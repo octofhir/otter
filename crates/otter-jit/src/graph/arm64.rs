@@ -6263,7 +6263,7 @@ impl<'a> Codegen<'a> {
                 let true_label = self.labels[&if_true];
                 let true_target = self.cond_target(true_label);
                 match kind {
-                    BranchKind::Int32BitSet(bit) => {
+                    BranchKind::BitSet(bit) => {
                         let sink = self.branch_sink(control, next);
                         self.emit_bit_branch(Self::gp(allocation.inputs[0]), bit, true, sink);
                         return Ok(());
@@ -6347,14 +6347,18 @@ impl<'a> Codegen<'a> {
                         dynasm!(self.ops ; .arch aarch64 ; cmp X(a), x16 ; b.eq =>true_target);
                     }
                     BranchKind::Nullish => {
-                        let a = Self::gp(allocation.inputs[0]);
-                        dynasm!(self.ops
-                            ; .arch aarch64
-                            ; cmp XSP(a), VALUE_NULL as u32
-                            ; b.eq =>true_target
-                            ; cmp XSP(a), VALUE_UNDEFINED as u32
-                            ; b.eq =>true_target
-                        );
+                        let input = Self::gp(allocation.inputs[0]);
+                        let sink = self.branch_sink(control, next);
+                        let (condition, target, otherwise) = sink.conditional(Condition::Equal);
+                        let target = self.cond_target(target);
+                        dynasm!(self.ops ; .arch aarch64
+                            ; orr x16, X(input), tag::UNDEFINED_TAG
+                            ; cmp x16, VALUE_UNDEFINED as u32);
+                        self.emit_branch_condition(condition, false, target);
+                        if let Some(otherwise) = otherwise {
+                            dynasm!(self.ops ; .arch aarch64 ; b =>otherwise);
+                        }
+                        return Ok(());
                     }
                     BranchKind::Truthy
                         if self.graph.node(data.inputs[0]).kind.produces_boolean() =>
@@ -6399,7 +6403,7 @@ impl<'a> Codegen<'a> {
         operands: &[Location],
     ) -> Result<SelectCondition, Unsupported> {
         Ok(match kind {
-            BranchKind::Int32BitSet(bit) => {
+            BranchKind::BitSet(bit) => {
                 let input = Self::gp(operands[0]);
                 dynasm!(self.ops ; .arch aarch64 ; tst W(input), 1u32 << bit);
                 SelectCondition::Ne

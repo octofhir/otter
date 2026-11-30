@@ -111,7 +111,7 @@ impl<'a> Codegen<'a> {
                 let true_label = self.labels[&if_true];
                 let false_label = self.labels[&if_false];
                 match kind {
-                    BranchKind::Int32BitSet(bit) => {
+                    BranchKind::BitSet(bit) => {
                         let input = Self::gp(allocation.inputs[0]);
                         dynasm!(self.ops ; .arch x64 ; test Rd(input), 1i32 << bit);
                         if next == Some(if_true) {
@@ -169,11 +169,17 @@ impl<'a> Codegen<'a> {
                         dynasm!(self.ops ; .arch x64 ; je =>true_label);
                     }
                     BranchKind::Nullish => {
-                        let a = Self::gp(allocation.inputs[0]);
+                        let input = Self::gp(allocation.inputs[0]);
+                        let sink = self.branch_sink(node, next);
+                        let (condition, target, otherwise) = sink.conditional(Condition::Equal);
                         dynasm!(self.ops ; .arch x64
-                            ; cmp Rq(a), tag::VALUE_NULL as i32 ; je =>true_label
-                            ; cmp Rq(a), tag::VALUE_UNDEFINED as i32 ; je =>true_label
-                        );
+                            ; mov r10, Rq(input) ; or r10, tag::UNDEFINED_TAG as i32
+                            ; cmp r10, tag::VALUE_UNDEFINED as i32);
+                        self.emit_branch_condition(condition, false, target);
+                        if let Some(otherwise) = otherwise {
+                            dynasm!(self.ops ; .arch x64 ; jmp =>otherwise);
+                        }
+                        return Ok(());
                     }
                     BranchKind::Truthy
                         if self

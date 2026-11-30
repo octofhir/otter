@@ -140,7 +140,6 @@ pub(super) fn narrow(
         graph.block_mut(osr).body.push(check);
     }
     (graph.position, graph.origin) = saved;
-    let true_value = graph.constant(Kind::ConstTagged(VALUE_TRUE));
     for (block, node, ty) in selected {
         match ty {
             Type::String => {
@@ -153,8 +152,7 @@ pub(super) fn narrow(
                 let Kind::Branch { kind, .. } = &mut data.kind else {
                     unreachable!()
                 };
-                *kind = BranchKind::TaggedEqual;
-                data.inputs.push(true_value);
+                *kind = BranchKind::BitSet(0);
             }
         }
     }

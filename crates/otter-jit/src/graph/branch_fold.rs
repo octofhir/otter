@@ -12,11 +12,11 @@
 //! # Contents
 //! - [`fold_branch_negations`] unwraps truthiness conversions.
 //! - [`fold_bit_tests`] turns single-bit int32 comparisons into branches on the source word.
-//! - [`fold_boolean_phis`] uses a tagged Boolean comparison after merges.
+//! - [`fold_boolean_phis`] tests the truth bit of proved tagged Booleans.
 //!
 //! # Invariants
-//! - Only typed int32 operands participate in bit tests. Predicate selection and
-//!   successor swaps preserve every CFG edge and phi assignment.
+//! - Bit tests use a known Int32 mask or the truth bit of a proved Boolean.
+//!   Predicate selection and successor swaps preserve CFG edge assignments.
 //! - A conversion other nodes still read stays in place for them.
 //!
 //! # See also
@@ -60,7 +60,7 @@ pub(super) fn fold_boolean_phis(graph: &mut Graph, layout: &[BlockId]) {
             }
         }
     }
-    let true_value = graph.constant(Kind::ConstTagged(VALUE_TRUE));
+    const _: () = assert!(VALUE_TRUE ^ VALUE_FALSE == 1 && VALUE_TRUE & 1 != 0);
     for &block in layout {
         let Some(control) = graph.block(block).control else {
             continue;
@@ -70,8 +70,7 @@ pub(super) fn fold_boolean_phis(graph: &mut Graph, layout: &[BlockId]) {
             && *kind == BranchKind::Truthy
             && boolean[node.inputs[0].0 as usize]
         {
-            *kind = BranchKind::TaggedEqual;
-            node.inputs.push(true_value);
+            *kind = BranchKind::BitSet(0);
         }
     }
 }
@@ -162,7 +161,7 @@ pub(crate) fn fold_bit_tests(graph: &mut Graph, layout: &[BlockId]) -> bool {
         };
         let branch = graph.node_mut(control);
         branch.kind = Kind::Branch {
-            kind: BranchKind::Int32BitSet(bit),
+            kind: BranchKind::BitSet(bit),
             if_true,
             if_false,
         };
@@ -199,6 +198,47 @@ fn tested_bit(graph: &Graph, and: NodeId, constant: NodeId) -> Option<(NodeId, u
 mod tests {
     use super::*;
     use crate::graph::ir::Repr;
+
+    #[test]
+    fn a_boolean_merge_branches_on_its_bit_without_boxed_true() {
+        for (incoming, expected) in [
+            (Kind::ConstTagged(VALUE_FALSE), BranchKind::BitSet(0)),
+            (
+                Kind::ConstTagged(otter_vm::value::tag::VALUE_UNDEFINED),
+                BranchKind::Truthy,
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let join = graph.new_block();
+            let yes = graph.new_block();
+            let no = graph.new_block();
+            let first = graph.constant(Kind::ConstTagged(VALUE_TRUE));
+            let second = graph.constant(incoming);
+            let value = graph.add_node(Kind::Phi, &[first, second], Repr::Tagged);
+            graph.block_mut(join).phis.push(value);
+            let branch = graph.add_node(
+                Kind::Branch {
+                    kind: BranchKind::Truthy,
+                    if_true: yes,
+                    if_false: no,
+                },
+                &[value],
+                Repr::None,
+            );
+            graph.block_mut(join).control = Some(branch);
+
+            fold_boolean_phis(&mut graph, &[join, yes, no]);
+            assert_eq!(
+                graph.node(branch).kind,
+                Kind::Branch {
+                    kind: expected,
+                    if_true: yes,
+                    if_false: no,
+                }
+            );
+            assert_eq!(graph.node(branch).inputs.as_slice(), [value]);
+        }
+    }
 
     #[test]
     fn single_bit_comparisons_keep_the_correct_successors() {
@@ -245,7 +285,7 @@ mod tests {
                     assert_eq!(
                         result.kind,
                         Kind::Branch {
-                            kind: BranchKind::Int32BitSet(mask.trailing_zeros() as u8),
+                            kind: BranchKind::BitSet(mask.trailing_zeros() as u8),
                             if_true,
                             if_false
                         }

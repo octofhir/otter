@@ -228,8 +228,8 @@ pub(crate) enum BranchKind {
     Truthy,
     /// `input0 cond input1` on int32 operands.
     Int32(Condition),
-    /// Bit 0..31 of the int32 input is set.
-    Int32BitSet(u8),
+    /// Bit 0..31 of a raw Int32 or a proved tagged Boolean is set.
+    BitSet(u8),
     /// `input0 cond input1` on float64 operands; unordered satisfies only `!=`.
     Float64(Condition),
     /// `ToBoolean` of the float64 `input0`: neither zero nor NaN.
@@ -251,7 +251,7 @@ impl BranchKind {
             | Self::Float64Truthy
             | Self::Nullish
             | Self::WordEqual(_)
-            | Self::Int32BitSet(_) => 1,
+            | Self::BitSet(_) => 1,
         }
     }
 }

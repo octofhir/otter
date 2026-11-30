@@ -959,7 +959,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         BranchKind::Truthy,
         BranchKind::Float64(condition),
         BranchKind::Float64Truthy,
-        BranchKind::Int32BitSet(31),
+        BranchKind::BitSet(31),
         BranchKind::TaggedEqual,
         BranchKind::Nullish,
         BranchKind::WordEqual(0),

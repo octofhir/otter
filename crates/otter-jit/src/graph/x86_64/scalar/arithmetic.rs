@@ -167,7 +167,7 @@ impl Codegen<'_> {
                 let picked = self.ops.new_dynamic_label();
                 let done = self.ops.new_dynamic_label();
                 match test {
-                    BranchKind::Int32BitSet(bit) => {
+                    BranchKind::BitSet(bit) => {
                         let input = Self::gp(inputs[0]);
                         dynasm!(self.ops ; .arch x64 ; test Rd(input), 1i32 << bit ; jnz =>picked);
                     }

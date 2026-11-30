@@ -2954,14 +2954,7 @@ impl<'a> Codegen<'a> {
             Kind::Instanceof => {
                 let (value, target) = (Self::gp(input(0)), Self::gp(input(1)));
                 let destination = Self::gp(result.expect("a result"));
-                let temps = [
-                    allocation.gp_temps[0],
-                    allocation.gp_temps[1],
-                    allocation.gp_temps[2],
-                    allocation.gp_temps[3],
-                    allocation.gp_temps[4],
-                ];
-                self.emit_instanceof(node, [value, target], temps, destination)?;
+                self.emit_instanceof(node, [value, target], destination)?;
             }
             Kind::CheckNotHole => {
                 let value = Self::gp(input(0));
@@ -4220,23 +4213,16 @@ impl<'a> Codegen<'a> {
         Ok(())
     }
 
-    /// `X(destination)` = `X(value) instanceof X(target)`. A target that is
-    /// an ordinary closure without symbol-keyed own properties uses the
-    /// default `@@hasInstance`, OrdinaryHasInstance: its `prototype` (an
-    /// ordinary object, as its rare record's flag states) is searched on the
-    /// value's prototype chain, a primitive answers false. The site's cell
-    /// caches the last target proved without any own property, with its
-    /// prototype, so the same target skips the proof: the VM empties the
-    /// cell before such a closure changes. Every other case, an opaque chain
-    /// link and a chain longer than the walk bound complete in the runtime.
+    /// Inline the direct receiver-shape proof. The shared walk and the
+    /// canonical runtime operation execute out of line with both operands.
     fn emit_instanceof(
         &mut self,
         node: NodeId,
         [value, target]: [u8; 2],
-        [cage, rare, prototype, cursor, budget]: [u8; 5],
         destination: u8,
     ) -> Result<(), Unsupported> {
         let view = self.view_of(node);
+        let string_map = view.string_layout.map_atom_word as u32;
         let yes = self.ops.new_dynamic_label();
         let no = self.ops.new_dynamic_label();
         let miss = self.ops.new_dynamic_label();
@@ -4289,72 +4275,85 @@ impl<'a> Codegen<'a> {
                 ; ldr w16, [X(value), array.exotic_byte] ; cbz w16, =>yes
                 ; =>other);
         }
-        const _: () = assert!(
-            otter_vm::jit::JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET
-                == otter_vm::jit::JIT_INSTANCEOF_CELL_TARGET_OFFSET + 8
-        );
-        crate::arm64::instanceof::emit_ordinary_has_instance(
-            &mut self.ops,
-            &mut self.relocations,
-            view,
-            cell,
-            [value, target],
-            [cage, rare, prototype, cursor, budget],
-            [yes, no, miss],
-        );
-        self.emit_boolean_outcomes([yes, no], destination, done);
-        dynasm!(self.ops ; .arch aarch64 ; =>miss);
-        // A native target (a builtin constructor), or a closure whose
-        // `@@hasInstance` chain is the default (a re-parented constructor),
-        // answers through the leaf probe without running JavaScript; any
-        // other case completes in the runtime. The probe keeps every live value and both operands.
-        let mut saved = self.allocation.node(node).live_registers.clone();
-        for register in [value, target] {
-            if !saved
-                .iter()
-                .any(|(location, _)| *location == Location::Gp(register))
-            {
-                saved.push((Location::Gp(register), Repr::Tagged));
-            }
+        if let Some((address, relocation)) = &cell {
+            emit_load_symbol_u64(
+                &mut self.ops,
+                &mut self.relocations,
+                16,
+                *address,
+                relocation.clone(),
+            );
+            crate::arm64::instanceof::emit_cached_receiver(
+                &mut self.ops,
+                16,
+                string_map,
+                [value, target],
+                [yes, no, miss],
+            );
+        } else {
+            dynasm!(self.ops ; .arch aarch64 ; b =>miss);
         }
-        let runtime = self.ops.new_dynamic_label();
-        let bytes = self.emit_save_registers(&saved);
-        dynasm!(self.ops
-            ; .arch aarch64
-            ; mov x16, X(value)
-            ; mov x17, X(target)
-            ; ldr x0, [x20, THREAD_OFFSET]
-            ; mov x1, x16
-            ; mov x2, x17
-        );
-        emit_load_symbol_u64(
-            &mut self.ops,
-            &mut self.relocations,
-            16,
-            otter_vm::runtime_stubs::INSTANCEOF_LEAF.entry_addr() as u64,
-            RelocationTarget::runtime_stub(abi::STUB_INSTANCEOF_LEAF),
-        );
-        dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov x16, x0 ; mov x17, x1);
-        self.emit_restore_registers(&saved, bytes);
-        dynasm!(self.ops
-            ; .arch aarch64
-            ; cbnz x17, =>runtime
-            ; mov X(destination), x16
-            ; b =>done
-            ; =>runtime
-        );
-        self.emit_committed_call(
-            node,
-            abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
-            &[
-                CommittedArgument::Value(value),
-                CommittedArgument::Value(target),
-                CommittedArgument::Scalar(ObjectProtocolValueOp::Instanceof.encode_abi()),
-            ],
-            Some(destination),
-        )?;
+        self.emit_boolean_outcomes([yes, no], destination, done);
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         self.emit_sink_register(destination);
+
+        let saved = self.slow_path_registers(node, &[value, target]);
+        self.defer(move |codegen| {
+            use crate::arm64::instanceof::{ROUTINE_CACHE, ROUTINE_TARGET, ROUTINE_VALUE};
+            let answered = codegen.ops.new_dynamic_label();
+            let runtime = codegen.ops.new_dynamic_label();
+            dynasm!(codegen.ops ; .arch aarch64 ; =>miss);
+            let bytes = codegen.emit_save_registers(&saved);
+            dynasm!(codegen.ops ; .arch aarch64
+                ; mov x16, X(value) ; mov x17, X(target)
+                ; mov X(ROUTINE_VALUE), x16 ; mov X(ROUTINE_TARGET), x17);
+            if let Some((address, relocation)) = cell {
+                emit_load_symbol_u64(
+                    &mut codegen.ops,
+                    &mut codegen.relocations,
+                    ROUTINE_CACHE,
+                    address,
+                    relocation,
+                );
+            } else {
+                dynasm!(codegen.ops ; .arch aarch64 ; mov X(ROUTINE_CACHE), xzr);
+            }
+            crate::template::arm64::shared_property::emit_call(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                codegen.routines,
+                crate::routines::Routine::Instanceof,
+            );
+            // The shared procedure preserves both operands for the native
+            // leaf and both calls run without collecting or executing JS.
+            dynasm!(codegen.ops ; .arch aarch64
+                ; cbz x17, =>answered
+                ; ldr x0, [x20, THREAD_OFFSET]
+                ; mov x1, X(ROUTINE_VALUE) ; mov x2, X(ROUTINE_TARGET));
+            emit_load_symbol_u64(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                16,
+                otter_vm::runtime_stubs::INSTANCEOF_LEAF.entry_addr() as u64,
+                RelocationTarget::runtime_stub(abi::STUB_INSTANCEOF_LEAF),
+            );
+            dynasm!(codegen.ops ; .arch aarch64 ; blr x16 ; mov x16, x0 ; mov x17, x1 ; =>answered);
+            codegen.emit_restore_registers(&saved, bytes);
+            dynasm!(codegen.ops ; .arch aarch64
+                ; cbnz x17, =>runtime ; mov X(destination), x16 ; b =>done ; =>runtime);
+            codegen.emit_committed_call(
+                node,
+                abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
+                &[
+                    CommittedArgument::Value(value),
+                    CommittedArgument::Value(target),
+                    CommittedArgument::Scalar(ObjectProtocolValueOp::Instanceof.encode_abi()),
+                ],
+                Some(destination),
+            )?;
+            dynasm!(codegen.ops ; .arch aarch64 ; b =>done);
+            Ok(())
+        });
         Ok(())
     }
 

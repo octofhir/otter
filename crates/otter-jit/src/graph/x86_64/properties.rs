@@ -337,12 +337,7 @@ impl Codegen<'_> {
                     dynasm!(self.ops ; .arch x64 ; mov Rq(result()), [Rq(result()) + byte as i32]);
                 }
             }
-            Kind::Instanceof => self.emit_instanceof(
-                node,
-                [input(0), input(1)],
-                assigned.gp_temps[..5].try_into().unwrap(),
-                result(),
-            )?,
+            Kind::Instanceof => self.emit_instanceof(node, [input(0), input(1)], result())?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -1233,14 +1228,16 @@ impl Codegen<'_> {
         Ok(())
     }
 
+    /// Inline the direct receiver-shape proof. The shared walk and the
+    /// canonical runtime operation execute out of line with both operands.
     fn emit_instanceof(
         &mut self,
         node: NodeId,
         [value, target]: [u8; 2],
-        [cage, rare, prototype, cursor, budget]: [u8; 5],
         destination: u8,
     ) -> Result<(), Unsupported> {
         let view = self.view_of(node);
+        let string_map = view.string_layout.map_atom_word as u32;
         let miss = self.ops.new_dynamic_label();
         let yes = self.ops.new_dynamic_label();
         let no = self.ops.new_dynamic_label();
@@ -1291,60 +1288,75 @@ impl Codegen<'_> {
                 ; cmp DWORD [Rq(value) + array.exotic_byte as i32], 0 ; je =>yes
                 ; =>other);
         }
-        crate::x86_64::instanceof::emit_ordinary_has_instance(
-            &mut self.ops,
-            &mut self.relocations,
-            view,
-            cell,
-            [value, target],
-            [cage, rare, prototype, cursor, budget],
-            [yes, no, miss],
-        );
-        self.emit_boolean_outcomes([yes, no], destination, done);
-        dynasm!(self.ops ; .arch x64 ; =>miss);
-        // A native target (a builtin constructor), or a closure whose
-        // `@@hasInstance` chain is the default (a re-parented constructor),
-        // answers through the leaf probe without running JavaScript; any
-        // other case completes in the runtime. The probe keeps every live value and both operands.
-        let mut saved = self.loc(node).live_registers.clone();
-        for register in [value, target] {
-            if !saved
-                .iter()
-                .any(|(location, _)| *location == super::Location::Gp(register))
-            {
-                saved.push((super::Location::Gp(register), super::Repr::Tagged));
-            }
+        if let Some((address, relocation)) = &cell {
+            emit_load_symbol_u64(
+                &mut self.ops,
+                &mut self.relocations,
+                10,
+                *address,
+                relocation.clone(),
+            );
+            crate::x86_64::instanceof::emit_cached_receiver(
+                &mut self.ops,
+                10,
+                string_map,
+                [value, target],
+                [yes, no, miss],
+            );
+        } else {
+            dynasm!(self.ops ; .arch x64 ; jmp =>miss);
         }
-        let runtime = self.ops.new_dynamic_label();
-        let bytes = self.emit_save_registers(&saved);
-        dynasm!(self.ops ; .arch x64
-            ; mov r10, Rq(value) ; mov r11, Rq(target)
-            ; mov rsi, r10 ; mov rdx, r11
-            ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
-        );
-        self.emit_scalar_vm_leaf(
-            abi::STUB_INSTANCEOF_LEAF,
-            otter_vm::runtime_stubs::INSTANCEOF_LEAF.entry_addr() as u64,
-        );
-        dynasm!(self.ops ; .arch x64 ; mov r10, rax ; mov r11, rdx);
-        self.emit_restore_registers(&saved, bytes);
-        dynasm!(self.ops ; .arch x64
-            ; test r11, r11 ; jnz =>runtime
-            ; mov Rq(destination), r10 ; jmp =>done
-            ; =>runtime
-        );
-        self.emit_committed_call(
-            node,
-            abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
-            &[
-                CommittedArgument::Value(value),
-                CommittedArgument::Value(target),
-                CommittedArgument::Scalar(ObjectProtocolValueOp::Instanceof.encode_abi()),
-            ],
-            Some(destination),
-        )?;
+        self.emit_boolean_outcomes([yes, no], destination, done);
         dynasm!(self.ops ; .arch x64 ; =>done);
         self.emit_sink_register(destination);
+
+        let saved = self.slow_path_registers(node, &[value, target]);
+        self.defer(move |codegen| {
+            use crate::x86_64::instanceof::{ROUTINE_CACHE, ROUTINE_TARGET, ROUTINE_VALUE};
+            let answered = codegen.ops.new_dynamic_label();
+            let runtime = codegen.ops.new_dynamic_label();
+            dynasm!(codegen.ops ; .arch x64 ; =>miss);
+            let bytes = codegen.emit_save_registers(&saved);
+            dynasm!(codegen.ops ; .arch x64
+                ; mov r10, Rq(value) ; mov r11, Rq(target)
+                ; mov Rq(ROUTINE_VALUE), r10 ; mov Rq(ROUTINE_TARGET), r11);
+            if let Some((address, relocation)) = cell {
+                emit_load_symbol_u64(
+                    &mut codegen.ops, &mut codegen.relocations, ROUTINE_CACHE, address, relocation,
+                );
+            } else {
+                dynasm!(codegen.ops ; .arch x64 ; xor Rd(ROUTINE_CACHE), Rd(ROUTINE_CACHE));
+            }
+            crate::template::x86_64::shared_property::emit_call(
+                &mut codegen.ops, &mut codegen.relocations, codegen.routines,
+                crate::routines::Routine::Instanceof,
+            );
+            // The shared procedure preserves both operands for the native
+            // leaf and both calls run without collecting or executing JS.
+            dynasm!(codegen.ops ; .arch x64
+                ; test r11, r11 ; jz =>answered
+                ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]);
+            codegen.emit_scalar_vm_leaf(
+                abi::STUB_INSTANCEOF_LEAF,
+                otter_vm::runtime_stubs::INSTANCEOF_LEAF.entry_addr() as u64,
+            );
+            dynasm!(codegen.ops ; .arch x64 ; mov r11, rdx ; =>answered ; mov r10, rax);
+            codegen.emit_restore_registers(&saved, bytes);
+            dynasm!(codegen.ops ; .arch x64
+                ; test r11, r11 ; jnz =>runtime ; mov Rq(destination), r10 ; jmp =>done ; =>runtime);
+            codegen.emit_committed_call(
+                node,
+                abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
+                &[
+                    CommittedArgument::Value(value),
+                    CommittedArgument::Value(target),
+                    CommittedArgument::Scalar(ObjectProtocolValueOp::Instanceof.encode_abi()),
+                ],
+                Some(destination),
+            )?;
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            Ok(())
+        });
         Ok(())
     }
 }

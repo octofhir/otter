@@ -1051,8 +1051,8 @@ pub(crate) enum Kind {
     /// Eager deopt when input0 is the hole of a binding still in its
     /// temporal dead zone.
     CheckNotHole,
-    /// `input0 instanceof input1`: the prototype chain walk of the default
-    /// `@@hasInstance` inline, every other case in the runtime.
+    /// `input0 instanceof input1`: inline direct receiver-shape proof,
+    /// shared ordinary prototype walk and committed runtime fallback.
     Instanceof,
     /// Append `input1` to Array `input0` with `%Array.prototype.push%`.
     /// A byte PC names the method lookup proof. Without one, an earlier
@@ -2043,13 +2043,7 @@ impl Kind {
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::StoreBodySlot(_) => simple(2, ResultPolicy::None),
-            Self::Instanceof => Constraints {
-                inputs: registers(2),
-                result: ResultPolicy::Register,
-                gp_temps: 5,
-                fp_temps: 0,
-                fixed_gp_clobbers: SmallVec::new(),
-            },
+            Self::Instanceof => simple(2, ResultPolicy::Register),
             Self::ArrayPush(_) | Self::ArrayPop(_) => Constraints {
                 inputs: registers(input_count),
                 result: ResultPolicy::Register,

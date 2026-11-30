@@ -4,7 +4,7 @@
 //! - [`CompilationRoot`] owns embedded proof allocations and identity cells.
 //! - [`CalleeIdentityCell`] caches the callee a generated call site proved.
 //! - [`InstanceofCell`] caches the target an `instanceof` site proved, with
-//!   the prototype OrdinaryHasInstance searches for.
+//!   the prototype OrdinaryHasInstance searches for and one direct receiver shape.
 //! - Weak processing relocates live cache entries and forgets dead ones.
 //! - Installation retains only identity cells used by finalized native code.
 //! - [`CompileProofs`] — where a compilation reading feedback names the
@@ -36,7 +36,7 @@
 //! - [`crate::object::prototype_validity`] for mutation dependencies.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::object::{ShapeHandle, prototype_validity::PrototypeValidity};
 use otter_gc::raw::RawGc;
@@ -147,12 +147,14 @@ fn rewritten_weak_bits(bits: u64, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc
 /// or a `[[Prototype]]` override, whose `prototype` held an ordinary object,
 /// with that object. A later test against the identical target reads the
 /// cached prototype; the VM empties the cell before any change that could
-/// alter that answer becomes observable.
+/// alter that answer becomes observable. A positive direct link can also
+/// memoize the receiver's immutable shape with that same target.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct InstanceofCell {
     target: AtomicU64,
     prototype: AtomicU64,
+    receiver_shape: AtomicU32,
 }
 
 const _: () = assert!(
@@ -163,12 +165,17 @@ const _: () = assert!(
     std::mem::offset_of!(InstanceofCell, prototype)
         == crate::jit::JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET as usize
 );
+const _: () = assert!(
+    std::mem::offset_of!(InstanceofCell, receiver_shape)
+        == crate::jit::JIT_INSTANCEOF_CELL_RECEIVER_SHAPE_OFFSET as usize
+);
 
 impl InstanceofCell {
     pub(crate) fn new() -> Self {
         Self {
             target: AtomicU64::new(CalleeIdentityCell::EMPTY),
             prototype: AtomicU64::new(CalleeIdentityCell::EMPTY),
+            receiver_shape: AtomicU32::new(0),
         }
     }
 
@@ -177,12 +184,13 @@ impl InstanceofCell {
         std::ptr::from_ref(self) as u64
     }
 
-    /// Forget the cached pair: the next test re-proves its target.
+    /// Forget the cached proof, including any direct receiver shape.
     pub(crate) fn clear(&self) {
         self.target
             .store(CalleeIdentityCell::EMPTY, Ordering::Relaxed);
         self.prototype
             .store(CalleeIdentityCell::EMPTY, Ordering::Relaxed);
+        self.receiver_shape.store(0, Ordering::Relaxed);
     }
 
     fn process_weak(&self, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
@@ -191,6 +199,11 @@ impl InstanceofCell {
         if let (Some(target), Some(prototype)) = (target, prototype) {
             self.target.store(target, Ordering::Relaxed);
             self.prototype.store(prototype, Ordering::Relaxed);
+            let shape = RawGc(self.receiver_shape.load(Ordering::Relaxed));
+            if !shape.is_null() {
+                self.receiver_shape
+                    .store(visitor(shape).map_or(0, |live| live.0), Ordering::Relaxed);
+            }
         } else {
             self.clear();
         }
@@ -427,9 +440,12 @@ mod tests {
         let mut heap = otter_gc::GcHeap::new().expect("heap");
         let target = context(&mut heap);
         let prototype = context(&mut heap);
+        let orphan = context(&mut heap);
         let pair = Arc::new(InstanceofCell::new());
         pair.target.store(target.to_bits(), Ordering::Relaxed);
         pair.prototype.store(prototype.to_bits(), Ordering::Relaxed);
+        pair.receiver_shape
+            .store(orphan.as_raw_gc().unwrap().0, Ordering::Relaxed);
         let owners = Owners {
             roots: vec![CompilationRoot::Instanceof(Arc::clone(&pair))],
             live: Cell::new([target, prototype]),
@@ -447,6 +463,11 @@ mod tests {
             pair.prototype.load(Ordering::Relaxed),
             owners.live.get()[1].to_bits()
         );
+        assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
+        pair.receiver_shape.store(
+            owners.live.get()[0].as_raw_gc().unwrap().0,
+            Ordering::Relaxed,
+        );
         owners
             .live
             .set([owners.live.get()[0], crate::Value::undefined()]);
@@ -460,5 +481,6 @@ mod tests {
             pair.prototype.load(Ordering::Relaxed),
             CalleeIdentityCell::EMPTY
         );
+        assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
     }
 }

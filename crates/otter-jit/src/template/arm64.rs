@@ -91,13 +91,15 @@ use self::arith::{
     emit_fused_numeric_chain, emit_increment, emit_int_bitwise, emit_loose_compare, emit_negate,
     emit_numeric_slow_paths, emit_to_numeric, emit_to_primitive, emit_unsigned_shift_right,
 };
-use self::values::{emit_load_reg, emit_load_runtime_stub, emit_load_u64, emit_store_reg};
+use self::values::{
+    emit_load_reg, emit_load_runtime_stub, emit_load_symbol_u64, emit_load_u64, emit_store_reg,
+};
 use super::operation::OperationExits;
 use super::{TemplateCode, TemplateOp, TemplatePlan};
 use crate::CompiledCode;
 use crate::artifact::{
     ArtifactRequest, CodeMapCapture, CodeRegion, NativeCompileOutput, build_bundle,
-    relocation::RelocationCapture,
+    relocation::{RelocationCapture, RelocationTarget},
 };
 use crate::entry::{
     CANONICAL_NAN_HI16, DOUBLE_OFFSET_HI16, NATIVE_FRAME_PC_OFFSET, NATIVE_FRAME_SELF_OFFSET,
@@ -1879,10 +1881,24 @@ pub(crate) fn emit_operation<'a>(
             if operation == otter_vm::native_abi::ObjectProtocolValueOp::Instanceof
                 && let (Some(result), Some(value1)) = (result, value1)
             {
-                use crate::arm64::instanceof::{ROUTINE_TARGET, ROUTINE_VALUE};
+                use crate::arm64::instanceof::{ROUTINE_CACHE, ROUTINE_TARGET, ROUTINE_VALUE};
                 let miss = ops.new_dynamic_label();
                 emit_load_reg(ops, ROUTINE_VALUE, value0)?;
                 emit_load_reg(ops, ROUTINE_TARGET, value1)?;
+                if let Some(&address) = view.instanceof_cells.get(&instr.byte_pc) {
+                    emit_load_symbol_u64(
+                        ops,
+                        relocations,
+                        ROUTINE_CACHE,
+                        address,
+                        RelocationTarget::InstanceofCell {
+                            function_id: view.code_block.id,
+                            byte_pc: instr.byte_pc,
+                        },
+                    );
+                } else {
+                    dynasm!(ops ; .arch aarch64 ; mov X(ROUTINE_CACHE), xzr);
+                }
                 shared_property::emit_call(
                     ops,
                     relocations,

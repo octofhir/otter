@@ -216,7 +216,7 @@ impl Codegen<'_> {
 
     /// The registers a non-collecting slow path of `node` saves: the values
     /// live across it and the operands in `keep` the node still reads.
-    fn slow_path_registers(
+    pub(super) fn slow_path_registers(
         &self,
         node: NodeId,
         keep: &[u8],

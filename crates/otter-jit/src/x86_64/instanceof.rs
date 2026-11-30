@@ -2,29 +2,27 @@
 //! baseline and optimizing tiers.
 //!
 //! # Contents
-//! - [`emit_routine`] — the baseline tier's one shared `instanceof` routine.
-//! - [`emit_ordinary_has_instance`] — an ordinary closure target without an
-//!   own `@@hasInstance`, its `prototype` an ordinary object, and the value's
-//!   prototype chain walked up to
-//!   [`crate::graph::INSTANCEOF_CHAIN_BOUND`] links.
+//! - [`emit_routine`] — the shared bounded `OrdinaryHasInstance` walk.
+//! - [`emit_cached_receiver`] — the inline proof for one direct receiver shape.
 //!
 //! # Invariants
-//! - Every outcome is decided before any effect but the site's `instanceof`
-//!   cell: a caching write of the proved target and prototype, with the
-//!   target's rare-record flag that asks the VM to empty the cell before the
-//!   closure changes.
-//! - A non-cell or primitive value answers `false`; an opaque link, an exotic
-//!   link, a long chain or any other target jumps to `miss`, whose caller
-//!   completes the operation in the runtime.
-//! - Writes only the five temporaries, `r10` and `r11`; `value` and `target`
-//!   survive.
+//! - A site's weak cell pairs a default ordinary target with its prototype
+//!   and, after a successful first link, an immutable ordinary receiver
+//!   shape. The VM clears the pair before mutation of the closure and
+//!   relocates or clears its weak references during collection.
+//! - The receiver's map word identifies the ordinary shape without a second
+//!   type test. Opaque links and nonordinary targets use the committed path.
 //!
 //! # See also
 //! - `otter_vm::closure` owns the closure layout and named-lookup byte.
-//! - `crate::graph::x86_64` and `crate::template::x86_64` call it.
+//! - `crate::graph` and `crate::template` consume the same native routine.
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, dynasm, x64::Assembler};
 use otter_vm::JitCompileSnapshot;
+use otter_vm::jit::{
+    JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET, JIT_INSTANCEOF_CELL_RECEIVER_SHAPE_OFFSET,
+    JIT_INSTANCEOF_CELL_TARGET_OFFSET, JIT_MAP_WORD_BYTE,
+};
 use otter_vm::object::ShapeState;
 
 use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
@@ -36,26 +34,37 @@ fn emit_cell_guard(ops: &mut Assembler, value: u8, miss: DynamicLabel) {
     dynasm!(ops ; .arch x64 ; test Rq(value), r10 ; jnz =>miss ; test Rq(value), Rq(value) ; jz =>miss);
 }
 
-/// The immutable shape state of the object in `receiver`, in `r10d`.
-fn emit_shape_state(ops: &mut Assembler, view: &JitCompileSnapshot, receiver: u8) {
-    emit_load_u64(ops, 11, 0xffff_ffff_0000_0000);
-    dynasm!(ops ; .arch x64
-        ; and r11, Rq(receiver)
-        ; mov r10d, [Rq(receiver) + view.object_shape_byte as i32]
-        ; add r10, r11
-        ; movzx r10d, BYTE [r10 + view.shape_state_byte as i32]);
-}
-
 /// Routine input: the value `instanceof` tests.
 pub(crate) const ROUTINE_VALUE: u8 = 6;
 /// Routine input: the target.
 pub(crate) const ROUTINE_TARGET: u8 = 2;
 
-/// The baseline `instanceof` routine: [`emit_ordinary_has_instance`] of
-/// `Rq(ROUTINE_VALUE)` and `Rq(ROUTINE_TARGET)` without a site cell.
-/// Returns `r11 == 0` with the boolean in `rax`, or `r11 != 0` for a case
-/// the caller completes in the runtime. Writes `rax`, `rcx`, `rdi`, `r8`–`r11`;
-/// both inputs survive.
+/// Routine input: the weak site cell address, or zero.
+pub(crate) const ROUTINE_CACHE: u8 = 1;
+
+/// A hit jumps to the corresponding boolean outcome. Uses only r10/r11.
+/// The caller proves that `cache` is an address-stable site cell.
+pub(crate) fn emit_cached_receiver(
+    ops: &mut Assembler,
+    cache: u8,
+    string_map: u32,
+    [value, target]: [u8; 2],
+    [yes, no, miss]: [DynamicLabel; 3],
+) {
+    dynasm!(ops ; .arch x64
+        ; cmp Rq(target), [Rq(cache) + JIT_INSTANCEOF_CELL_TARGET_OFFSET as i32]
+        ; jne =>miss);
+    emit_load_u64(ops, 11, otter_vm::value::tag::NOT_CELL_MASK);
+    dynasm!(ops ; .arch x64
+        ; test Rq(value), r11 ; jnz =>no
+        ; test Rq(value), Rq(value) ; jz =>miss
+        ; mov r11d, [Rq(value) + JIT_MAP_WORD_BYTE as i32]
+        ; cmp r11d, [Rq(cache) + JIT_INSTANCEOF_CELL_RECEIVER_SHAPE_OFFSET as i32]
+        ; je =>yes ; cmp r11d, string_map as i32 ; je =>no ; jmp =>miss);
+}
+
+/// Returns `r11 == 0` with the boolean in `rax`, or `r11 != 0` for a
+/// case the caller completes in the runtime. Writes `rax`, `rdi`, `r8`–`r11`.
 pub(crate) fn emit_routine(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
@@ -67,15 +76,17 @@ pub(crate) fn emit_routine(
         ops.new_dynamic_label(),
         ops.new_dynamic_label(),
     ];
-    emit_ordinary_has_instance(
+    let validate = ops.new_dynamic_label();
+    dynasm!(ops ; .arch x64 ; test rcx, rcx ; jz =>validate);
+    emit_cached_receiver(
         ops,
-        relocations,
-        view,
-        None,
+        ROUTINE_CACHE,
+        view.string_layout.map_atom_word as u32,
         [ROUTINE_VALUE, ROUTINE_TARGET],
-        [0, 1, 7, 8, 9],
-        [yes, no, miss],
+        [yes, no, validate],
     );
+    dynasm!(ops ; .arch x64 ; =>validate);
+    emit_ordinary_has_instance(ops, relocations, view, [yes, no, miss]);
     dynasm!(ops ; .arch x64 ; =>yes);
     emit_load_u64(ops, 0, crate::entry::VALUE_TRUE);
     dynasm!(ops ; .arch x64 ; xor r11d, r11d ; ret ; =>no);
@@ -87,28 +98,25 @@ pub(crate) fn emit_routine(
     }
 }
 
-/// Jump to `yes` when the value in `Rq(value)` is an instance of the target
-/// in `Rq(target)` by `OrdinaryHasInstance`, to `no` when it is not, and to
-/// `miss` for any case this walk does not decide. `cell` is the site's
-/// `instanceof` cell, when it has one.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_ordinary_has_instance(
+fn emit_ordinary_has_instance(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
     view: &JitCompileSnapshot,
-    cell: Option<(u64, RelocationTarget)>,
-    [value, target]: [u8; 2],
-    [cage, rare, prototype, cursor, budget]: [u8; 5],
     [yes, no, miss]: [DynamicLabel; 3],
 ) {
+    let [cache, value, target] = [ROUTINE_CACHE, ROUTINE_VALUE, ROUTINE_TARGET];
+    let [cage, prototype, cursor, budget] = [0, 7, 8, 9];
+    let rare = cursor;
     let layout = view.closure_call_layout;
     let symbols_absent = ops.new_dynamic_label();
     let proved = ops.new_dynamic_label();
     let validate = ops.new_dynamic_label();
     let walk = ops.new_dynamic_label();
     let step = ops.new_dynamic_label();
-    let target_byte = otter_vm::jit::JIT_INSTANCEOF_CELL_TARGET_OFFSET as i32;
-    let prototype_byte = otter_vm::jit::JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET as i32;
+    let matched = ops.new_dynamic_label();
+    let target_byte = JIT_INSTANCEOF_CELL_TARGET_OFFSET as i32;
+    let prototype_byte = JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET as i32;
+    let shape_byte = JIT_INSTANCEOF_CELL_RECEIVER_SHAPE_OFFSET as i32;
     if view.cage_base == 0 || layout.prototype_byte == 0 {
         dynasm!(ops ; .arch x64 ; jmp =>miss);
     } else {
@@ -119,14 +127,11 @@ pub(crate) fn emit_ordinary_has_instance(
             view.cage_base as u64,
             RelocationTarget::GcCageBase,
         );
-        if let Some((address, relocation)) = cell.clone() {
-            // The target this site last proved, and its prototype.
-            emit_load_symbol_u64(ops, relocations, 10, address, relocation);
-            dynasm!(ops ; .arch x64
-                ; cmp Rq(target), [r10 + target_byte] ; jne =>validate
-                ; mov Rq(prototype), [r10 + prototype_byte] ; jmp =>proved
-                ; =>validate);
-        }
+        dynasm!(ops ; .arch x64
+            ; test Rq(cache), Rq(cache) ; jz =>validate
+            ; cmp Rq(target), [Rq(cache) + target_byte] ; jne =>validate
+            ; mov Rq(prototype), [Rq(cache) + prototype_byte] ; jmp =>proved
+            ; =>validate);
         emit_cell_guard(ops, target, miss);
         dynasm!(ops ; .arch x64
             ; mov Rd(rare), Rd(target) ; add Rq(rare), Rq(cage)
@@ -150,15 +155,13 @@ pub(crate) fn emit_ordinary_has_instance(
             ; cmp DWORD [r10 + otter_vm::object::EXOTIC_SLOTS_SYMBOL_PROPS_BYTE as i32], 0 ; jne =>miss
             ; jmp =>proved
             ; =>symbols_absent);
-        if let Some((address, relocation)) = cell {
-            // A closure without own properties is cached; the flag asks
-            // the VM to empty the cell before the closure changes.
-            emit_load_symbol_u64(ops, relocations, 10, address, relocation);
-            dynasm!(ops ; .arch x64
-                ; mov [r10 + target_byte], Rq(target)
-                ; mov [r10 + prototype_byte], Rq(prototype)
-                ; mov BYTE [Rq(rare) + layout.instanceof_cached_byte as i32], 1);
-        }
+        // Publish a new proof only for a target without own properties.
+        dynasm!(ops ; .arch x64
+            ; test Rq(cache), Rq(cache) ; jz =>proved
+            ; mov DWORD [Rq(cache) + shape_byte], 0
+            ; mov [Rq(cache) + prototype_byte], Rq(prototype)
+            ; mov [Rq(cache) + target_byte], Rq(target)
+            ; mov BYTE [Rq(rare) + layout.instanceof_cached_byte as i32], 1);
         dynasm!(ops ; .arch x64 ; =>proved);
         emit_cell_guard(ops, value, no);
         dynasm!(ops ; .arch x64 ; mov Rd(cursor), Rd(value) ; add Rq(cursor), Rq(cage)
@@ -169,12 +172,22 @@ pub(crate) fn emit_ordinary_has_instance(
         dynasm!(ops ; .arch x64 ; jmp =>miss
             ; =>walk ; mov Rd(budget), crate::graph::INSTANCEOF_CHAIN_BOUND as i32
             ; =>step);
-        emit_shape_state(ops, view, cursor);
-        dynasm!(ops ; .arch x64 ; test r10b, ShapeState::OPAQUE_LOOKUP_MASK as i8 ; jnz =>miss);
-        crate::x86_64::fields::emit_load_prototype(ops, view, 10, cursor, cage);
-        dynasm!(ops ; .arch x64 ; test r10d, r10d ; jz =>no
-            ; lea Rq(cursor), [Rq(cage) + r10] ; cmp Rq(cursor), Rq(prototype) ; je =>yes
+        dynasm!(ops ; .arch x64
+            ; mov r10d, [Rq(cursor) + view.object_shape_byte as i32]
+            ; add r10, Rq(cage)
+            ; test BYTE [r10 + view.shape_state_byte as i32], ShapeState::OPAQUE_LOOKUP_MASK as i8
+            ; jnz =>miss
+            ; mov r10d, [r10 + view.shape_prototype_byte as i32]
+            ; test r10d, r10d ; jz =>no
+            ; lea Rq(cursor), [Rq(cage) + r10] ; cmp Rq(cursor), Rq(prototype) ; je =>matched
             ; cmp BYTE [Rq(cursor)], crate::entry::OBJECT_BODY_TYPE_TAG as i8 ; jne =>miss
-            ; dec Rd(budget) ; jnz =>step ; jmp =>miss);
+            ; dec Rd(budget) ; jnz =>step ; jmp =>miss
+            ; =>matched
+            ; test Rq(cache), Rq(cache) ; jz =>yes
+            ; cmp Rd(budget), crate::graph::INSTANCEOF_CHAIN_BOUND as i32 ; jne =>yes
+            ; cmp Rq(target), [Rq(cache) + target_byte] ; jne =>yes
+            ; mov r10d, [Rq(value) + JIT_MAP_WORD_BYTE as i32]
+            ; mov [Rq(cache) + shape_byte], r10d
+            ; jmp =>yes);
     }
 }

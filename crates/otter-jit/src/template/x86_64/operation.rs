@@ -875,10 +875,24 @@ pub(crate) fn emit_operation(
             if operation == abi::ObjectProtocolValueOp::Instanceof
                 && let (Some(result), Some(value1)) = (result, value1)
             {
-                use crate::x86_64::instanceof::{ROUTINE_TARGET, ROUTINE_VALUE};
+                use crate::x86_64::instanceof::{ROUTINE_CACHE, ROUTINE_TARGET, ROUTINE_VALUE};
                 let miss = ops.new_dynamic_label();
                 emit_load_reg(ops, ROUTINE_VALUE, value0);
                 emit_load_reg(ops, ROUTINE_TARGET, value1);
+                if let Some(&address) = view.instanceof_cells.get(&instruction.byte_pc) {
+                    emit_load_symbol_u64(
+                        ops,
+                        relocations,
+                        ROUTINE_CACHE,
+                        address,
+                        RelocationTarget::InstanceofCell {
+                            function_id: view.code_block.id,
+                            byte_pc: instruction.byte_pc,
+                        },
+                    );
+                } else {
+                    dynasm!(ops ; .arch x64 ; xor Rd(ROUTINE_CACHE), Rd(ROUTINE_CACHE));
+                }
                 super::shared_property::emit_call(
                     ops,
                     relocations,

@@ -439,6 +439,8 @@ pub struct JitClosureCallLayout {
 pub const JIT_INSTANCEOF_CELL_TARGET_OFFSET: u32 = 0;
 /// Byte offset of the cached prototype in a generated `instanceof` site's cell.
 pub const JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET: u32 = 8;
+/// Offset of the cached ordinary receiver's shape, or zero when absent.
+pub const JIT_INSTANCEOF_CELL_RECEIVER_SHAPE_OFFSET: u32 = 16;
 
 /// Machine-readable class-constructor wrapper layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

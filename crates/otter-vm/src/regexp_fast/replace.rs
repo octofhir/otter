@@ -6,7 +6,7 @@
 //!   built with one exact-size allocation.
 //! - [`replace_direct`] — the same core with no native frame or handle
 //!   scope, for generated code and the String method's own fast path.
-//! - `expand_template` — `GetSubstitution` as runs, never as copied units.
+//! - `template` — parse GetSubstitution once, then apply it to each match.
 //! - The functional replacer path: matches collected before any callback,
 //!   callback results assembled in an owned width-preserving buffer.
 //!
@@ -30,10 +30,12 @@ use smallvec::SmallVec;
 use crate::regexp::engine::MatchStream;
 use crate::runtime_cx::{NativeCtx, NativeScope};
 use crate::string::CodeUnits;
-use crate::string::gc_body::SpliceRun;
+use crate::string::gc_body::{SpliceRun, SubstringSource};
 use crate::{Local, NativeError, Value};
 
 use super::slice;
+
+mod template;
 
 #[cfg(test)]
 #[path = "replace_tests.rs"]
@@ -104,11 +106,14 @@ pub(crate) fn replace_direct(
 ) -> Option<Result<Value, crate::VmError>> {
     let regexp = receiver.as_regexp()?;
     let heap = &interp.gc_heap;
-    let (subject, replacement) = (input.as_string(heap)?, template.as_string(heap)?);
     let flags = regexp.flags(heap);
-    if flags.sticky || !subject.is_contiguous(heap) || !replacement.is_contiguous(heap) {
+    if flags.sticky {
         return None;
     }
+    let (subject, units) = SubstringSource::with_units(heap, input.as_string(heap)?.handle())?;
+    let (replacement, template) =
+        SubstringSource::with_units(heap, template.as_string(heap)?.handle())?;
+    let mut sources = [subject.span(), replacement.span()];
     let step_limit = interp.regex_step_limit();
     // SAFETY: the pattern record is shared, never moves, and the body keeps
     // it alive; nothing collects before the stream has ended.
@@ -119,48 +124,51 @@ pub(crate) fn replace_direct(
     if flags.global {
         regexp.set_last_index(heap, 0);
     }
-    let size = subject.len() as usize;
+    let size = units.len();
     let max_matches = if flags.global { usize::MAX } else { 1 };
     let mut next = 0usize;
     let mut found = 0usize;
-    let (scratch, steps, outcome) = subject.with_code_units(heap, |units| {
-        replacement.with_code_units(heap, |template| {
-            let plain = !template.contains(u16::from(b'$'));
-            let mut stream = MatchStream::new(regex, units, 0, false, step_limit, scratch);
-            let mut outcome = Ok(());
-            while found < max_matches {
-                let slots = match stream.next() {
-                    None => break,
-                    Some(Err(error)) => {
-                        outcome = Err(error);
-                        break;
-                    }
-                    Some(Ok(slots)) => slots,
-                };
-                found += 1;
-                let range = slots.range();
-                let position = range.start;
-                if position > next {
-                    runs.push(run(SUBJECT, next..position));
+    let (scratch, steps, outcome) = {
+        let plain = !template.contains(u16::from(b'$'));
+        let mut expansion = None;
+        let mut stream = MatchStream::new(regex, units, 0, false, step_limit, scratch);
+        let mut outcome = Ok(());
+        while found < max_matches {
+            let slots = match stream.next() {
+                None => break,
+                Some(Err(error)) => {
+                    outcome = Err(error);
+                    break;
                 }
-                let mark = runs.len();
-                if plain {
-                    if !template.is_empty() {
-                        runs.push(run(TEMPLATE, 0..template.len()));
-                    }
-                } else {
-                    expand_template(&mut runs, template, size, slots, names);
-                }
-                if position >= next {
-                    next = range.end;
-                } else {
-                    runs.truncate(mark);
-                }
+                Some(Ok(slots)) => slots,
+            };
+            found += 1;
+            let range = slots.range();
+            let position = range.start;
+            if position > next {
+                runs.push(run(SUBJECT, next..position));
             }
-            let (scratch, steps) = stream.finish();
-            (scratch, steps, outcome)
-        })
-    });
+            let mark = runs.len();
+            if plain {
+                if !template.is_empty() {
+                    runs.push(run(TEMPLATE, 0..template.len()));
+                }
+            } else {
+                expansion
+                    .get_or_insert_with(|| {
+                        template::Expansion::parse(template, slots.groups() - 1, names)
+                    })
+                    .append(&mut runs, size, slots);
+            }
+            if position >= next {
+                next = range.end;
+            } else {
+                runs.truncate(mark);
+            }
+        }
+        let (scratch, steps) = stream.finish();
+        (scratch, steps, outcome)
+    };
     *interp.regex_scratch.get_mut() = scratch;
     if let Err(error) = interp.charge_regex_backtrack_steps(steps) {
         return Some(Err(error));
@@ -185,7 +193,6 @@ pub(crate) fn replace_direct(
         interp.regexp_legacy.record_slots(input, slots);
     }
     interp.regex_scratch.get_mut().release_oversized();
-    let mut sources = [subject.handle(), replacement.handle()];
     let heap = &mut interp.gc_heap;
     Some(
         crate::string::gc_body::splice_string_body(heap, &mut sources, &runs, &mut |_| {})
@@ -200,120 +207,6 @@ fn run(source: u8, range: std::ops::Range<usize>) -> SpliceRun {
         start: range.start as u32,
         len: (range.end - range.start) as u32,
     }
-}
-
-/// §22.2.6.11.1 `GetSubstitution` for one match as runs: literal template
-/// spans stay template runs and every substitution is a subject run.
-fn expand_template(
-    runs: &mut SmallVec<[SpliceRun; 16]>,
-    template: CodeUnits<'_>,
-    subject_len: usize,
-    matched: otter_regex::MatchSlots<'_>,
-    names: &[String],
-) {
-    const DOLLAR: u16 = b'$' as u16;
-    let digit = |unit: u16| {
-        (u16::from(b'0')..=u16::from(b'9'))
-            .contains(&unit)
-            .then(|| usize::from(unit - u16::from(b'0')))
-    };
-    let groups = matched.groups() - 1;
-    let range = matched.range();
-    let tail = range.end.min(subject_len);
-    let named = names.iter().any(|name| !name.is_empty());
-    // The literal template span not yet emitted starts here.
-    let mut literal = 0;
-    let mut i = 0;
-    let substitute = |runs: &mut SmallVec<[SpliceRun; 16]>,
-                      literal: &mut usize,
-                      at: usize,
-                      resume: usize,
-                      piece: Option<std::ops::Range<usize>>| {
-        if at > *literal {
-            runs.push(run(TEMPLATE, *literal..at));
-        }
-        if let Some(piece) = piece.filter(|piece| !piece.is_empty()) {
-            runs.push(run(SUBJECT, piece));
-        }
-        *literal = resume;
-    };
-    while let Some(unit) = template.get(i) {
-        let Some(next) = template.get(i + 1).filter(|_| unit == DOLLAR) else {
-            i += 1;
-            continue;
-        };
-        match next {
-            // `$$`: the second dollar is the literal kept.
-            DOLLAR => {
-                substitute(runs, &mut literal, i, i + 1, None);
-                i += 2;
-            }
-            0x26 => {
-                substitute(runs, &mut literal, i, i + 2, Some(range.clone()));
-                i += 2;
-            }
-            0x60 => {
-                substitute(runs, &mut literal, i, i + 2, Some(0..range.start));
-                i += 2;
-            }
-            0x27 => {
-                substitute(runs, &mut literal, i, i + 2, Some(tail..subject_len));
-                i += 2;
-            }
-            _ if digit(next).is_some() => {
-                let first = digit(next).expect("digit");
-                let second = template.get(i + 2).and_then(digit);
-                let group = |index: usize| (index > 0 && index <= groups).then_some(index);
-                let (index, consumed) = match second.map(|second| first * 10 + second) {
-                    Some(two) if group(two).is_some() => (Some(two), 3),
-                    _ => (group(first), 2),
-                };
-                if let Some(index) = index {
-                    substitute(runs, &mut literal, i, i + consumed, matched.group(index));
-                }
-                i += consumed;
-            }
-            0x3c if named => {
-                let close =
-                    (i + 2..template.len()).find(|&j| template.get(j) == Some(u16::from(b'>')));
-                let Some(close) = close else {
-                    i += 1;
-                    continue;
-                };
-                let name: String =
-                    char::decode_utf16((i + 2..close).filter_map(|j| template.get(j)))
-                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                        .collect();
-                let piece = named_group(matched, names, &name);
-                substitute(runs, &mut literal, i, close + 1, piece);
-                i = close + 1;
-            }
-            _ => i += 2,
-        }
-    }
-    if template.len() > literal {
-        runs.push(run(TEMPLATE, literal..template.len()));
-    }
-}
-
-/// The range of the group named `name` in `matched`, preferring an
-/// alternative that participated; `None` for no such name or one that did
-/// not participate.
-fn named_group(
-    matched: otter_regex::MatchSlots<'_>,
-    names: &[String],
-    name: &str,
-) -> Option<std::ops::Range<usize>> {
-    let mut first = None;
-    for (index, candidate) in names.iter().enumerate() {
-        if candidate == name {
-            if let Some(range) = matched.group(index + 1) {
-                return Some(range);
-            }
-            first.get_or_insert(index + 1);
-        }
-    }
-    first.and_then(|index| matched.group(index))
 }
 
 fn invalid_length() -> NativeError {

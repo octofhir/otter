@@ -42,13 +42,18 @@ fn render(
         u64::MAX,
         otter_regex::MatchScratch::default(),
     );
+    let mut expansion = None;
     while let Some(found) = stream.next() {
         let matched = found.unwrap();
         let range = matched.range();
         if range.start > next {
             runs.push(run(SUBJECT, next..range.start));
         }
-        expand_template(&mut runs, template, subject.len(), matched, names);
+        expansion
+            .get_or_insert_with(|| {
+                template::Expansion::parse(template, matched.groups() - 1, names)
+            })
+            .append(&mut runs, subject.len(), matched);
         next = range.end;
     }
     if next < subject.len() {
@@ -154,7 +159,12 @@ fn splices_narrow_wide_runs_and_keep_wide_ones() {
     let mut heap = otter_gc::GcHeap::new().expect("heap");
     let wide = crate::string::JsString::from_utf16_units(&[0x41, 0x4e2d, 0x42], &mut heap).unwrap();
     let narrow = crate::string::JsString::from_str("xy", &mut heap).unwrap();
-    let mut sources = [wide.handle(), narrow.handle()];
+    let mut sources = [
+        SubstringSource::of(&heap, wide.handle()).unwrap().span(),
+        SubstringSource::of(&heap, narrow.handle()).unwrap().span(),
+    ];
+    let before = heap.gc_cycle_counts().0;
+    heap.set_gc_stress(1, false);
     let both = |start, len, source| SpliceRun { source, start, len };
     let spliced = crate::string::gc_body::splice_string_body(
         &mut heap,
@@ -178,4 +188,5 @@ fn splices_narrow_wide_runs_and_keep_wide_ones() {
     .unwrap();
     let spliced = crate::string::JsString::from_handle(spliced, &heap);
     assert_eq!(spliced.to_utf16_vec(&heap), [0x4e2d, 0x42, b'y' as u16]);
+    assert!(heap.gc_cycle_counts().0 > before);
 }

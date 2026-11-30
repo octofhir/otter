@@ -67,6 +67,10 @@ use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::{RawGc, SlotVisitor};
 
+mod splice;
+
+pub(crate) use splice::{SpliceRun, splice_string_body};
+
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`JsStringBody`].
 pub const JS_STRING_BODY_TYPE_TAG: u8 = 0x20;
 
@@ -294,10 +298,11 @@ impl JsStringBody {
                 }
             }
             STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
-                let (parent, _) = self.pair_words();
-                // SAFETY: a sliced body's second word is its start.
-                let start = unsafe { self.trailing_ptr().cast::<u32>().add(1).read() };
-                JsStringBodyRepr::Sliced { parent, start }
+                let (parent, start) = self.pair_words();
+                JsStringBodyRepr::Sliced {
+                    parent,
+                    start: start.offset(),
+                }
             }
             kind => unreachable!("string body kind {kind}"),
         }
@@ -998,84 +1003,6 @@ pub fn slice_string_body(
     }
 }
 
-/// One run of a [`splice_string_body`] result: `len` units of source
-/// `source` from its unit `start`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SpliceRun {
-    pub(crate) source: u8,
-    pub(crate) start: u32,
-    pub(crate) len: u32,
-}
-
-/// The sequential string of `runs` in order, each a span of one of
-/// `sources`, built with a single allocation of the exact length and one
-/// copy per run. Every source reads contiguously (a caller flattens a rope
-/// first) and its runs lie within it; `sources` are rooted across the
-/// allocation and updated in place if it moves them. The result is Latin-1
-/// when every unit of every run fits a byte, and WTF-16 otherwise.
-///
-/// # Errors
-/// Surfaces [`otter_gc::OutOfMemory`] verbatim.
-pub(crate) fn splice_string_body(
-    heap: &mut GcHeap,
-    sources: &mut [JsStringHandle],
-    runs: &[SpliceRun],
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
-    let run_content = |heap: &GcHeap, sources: &[JsStringHandle], run: SpliceRun| {
-        let (parent, base, _) = contiguous_view(heap, sources[usize::from(run.source)])
-            .expect("splice source reads contiguously");
-        (parent, base + run.start, run.len)
-    };
-    let mut total = 0usize;
-    let mut latin1 = true;
-    for &run in runs {
-        total += run.len as usize;
-        if latin1 {
-            let (parent, start, len) = run_content(heap, sources, run);
-            latin1 = heap.read_payload(parent, |body| {
-                match flat_content_range(body, start, len).expect("sequential parent") {
-                    FlatContent::Latin1(_) => true,
-                    FlatContent::Wide(units) => units.iter().all(|&unit| unit <= 0xFF),
-                }
-            });
-        }
-    }
-    let length = u32::try_from(total).expect("a splice is no longer than its sources");
-    let slots = sources.as_mut_ptr();
-    let count = sources.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        for index in 0..count {
-            // SAFETY: `sources` outlives the allocation that visits it.
-            visitor(unsafe { slots.add(index) }.cast::<RawGc>());
-        }
-        external_visit(visitor);
-    };
-    let handle = heap.alloc_trailing_with_roots(
-        JsStringBody::seq(latin1, length),
-        JsStringBody::trailing_bytes(latin1, total),
-        &mut visit,
-    )?;
-    // Nothing below allocates: the source and destination cells stay put.
-    let mut at = 0usize;
-    for &run in runs {
-        let (parent, start, len) = run_content(heap, sources, run);
-        let (data, wide) = heap.read_payload(parent, |body| {
-            match flat_content_range(body, start, len).expect("sequential parent") {
-                FlatContent::Latin1(bytes) => (bytes.as_ptr(), false),
-                FlatContent::Wide(units) => (units.as_ptr().cast::<u8>(), true),
-            }
-        });
-        heap.with_payload(handle, |body| {
-            // SAFETY: the run lies within its distinct, live source cell;
-            // the destination reserved `total` units and `at + len <= total`.
-            unsafe { body.write_units_at(at, data, wide, len as usize) };
-        });
-        at += len as usize;
-    }
-    Ok(handle)
-}
-
 /// How a substring of a contiguous parent is built.
 enum SubstringBody<'a> {
     /// Copied into a sequential body: short, so it retains no parent.
@@ -1097,13 +1024,28 @@ fn substring_body(content: FlatContent<'_>) -> SubstringBody<'_> {
     }
 }
 
-/// The contiguous parent a group of substrings of one string is cut from,
-/// resolved once for the group.
-pub(crate) struct SubstringSource {
+/// An immutable span of a sequential parent's units. This contains no
+/// interior address: allocation owners can retain it by rooting its parent.
+#[derive(Clone, Copy)]
+pub(crate) struct ContiguousString {
     parent: JsStringHandle,
     base: u32,
-    data: *const u8,
+    len: u32,
     latin1: bool,
+}
+
+impl ContiguousString {
+    /// Resolve the parent after any collection, while the heap is borrowed.
+    fn payload(&self, heap: &GcHeap) -> *const u8 {
+        heap.read_payload(self.parent, JsStringBody::trailing_ptr)
+    }
+}
+
+/// A contiguous substring source resolved for a reservation that cannot
+/// collect. Its raw address is used only to plan and place individual cells.
+pub(crate) struct SubstringSource {
+    span: ContiguousString,
+    data: *const u8,
 }
 
 /// One substring of a [`SubstringSource`], decided before any cell is
@@ -1128,24 +1070,43 @@ impl SubstringSource {
         heap: &GcHeap,
         string: JsStringHandle,
     ) -> Option<(Self, CodeUnits<'_>)> {
-        let (parent, base, len) = contiguous_view(heap, string)?;
-        // SAFETY: the body lives in the heap, which the borrow keeps unchanged.
-        let body: &JsStringBody =
-            heap.read_payload(parent, |body| unsafe { &*std::ptr::from_ref(body) });
-        let (start, end) = (base as usize, base as usize + len as usize);
-        let (units, latin1) = match flat_content(body)? {
-            FlatContent::Latin1(bytes) => (CodeUnits::Latin1(&bytes[start..end]), true),
-            FlatContent::Wide(units) => (CodeUnits::Utf16(&units[start..end]), false),
+        let body_of = |handle| {
+            // SAFETY: the heap borrow keeps the body alive and in place.
+            heap.read_payload(handle, |body| unsafe { &*std::ptr::from_ref(body) })
+        };
+        let original: &JsStringBody = body_of(string);
+        let len = original.len;
+        let (parent, base, body) = match original.kind {
+            STRING_REPR_SEQ_LATIN1 | STRING_REPR_SEQ_FLAT => (string, 0, original),
+            STRING_REPR_SLICED_LATIN1 | STRING_REPR_SLICED_FLAT => {
+                let (parent, start) = original.pair_words();
+                (parent, start.offset(), body_of(parent))
+            }
+            _ => return None,
+        };
+        let range = base as usize..base as usize + len as usize;
+        let (units, latin1) = match body.kind {
+            STRING_REPR_SEQ_LATIN1 => (CodeUnits::Latin1(&body.seq_latin1_bytes()[range]), true),
+            STRING_REPR_SEQ_FLAT => (CodeUnits::Utf16(&body.seq_flat_units()[range]), false),
+            _ => return None,
         };
         Some((
             Self {
-                parent,
-                base,
+                span: ContiguousString {
+                    parent,
+                    base,
+                    len,
+                    latin1,
+                },
                 data: body.trailing_ptr(),
-                latin1,
             },
             units,
         ))
+    }
+
+    /// An address-free view of the same units, for callers that root the parent.
+    pub(crate) fn span(&self) -> ContiguousString {
+        self.span
     }
 
     /// The cell the substring at `range` takes and its bytes from the
@@ -1156,11 +1117,11 @@ impl SubstringSource {
         range: std::ops::Range<usize>,
     ) -> (SubstringCell, usize) {
         let length = range.len() as u32;
-        let start = self.base + range.start as u32;
+        let start = self.span.base + range.start as u32;
         if range.len() <= 1 {
             // SAFETY: a one-unit range lies inside the parent's payload.
             let unit = (range.len() == 1).then(|| unsafe {
-                if self.latin1 {
+                if self.span.latin1 {
                     u16::from(*self.data.add(start as usize))
                 } else {
                     *self.data.cast::<u16>().add(start as usize)
@@ -1172,12 +1133,12 @@ impl SubstringSource {
                 return (SubstringCell::Shared(shared.handle()), 0);
             }
         }
-        if self.latin1 && range.len() <= SHORT_CONCAT_LATIN1 {
+        if self.span.latin1 && range.len() <= SHORT_CONCAT_LATIN1 {
             (
                 SubstringCell::Latin1 { start, length },
                 GcHeap::cell_bytes::<JsStringBody>(range.len()),
             )
-        } else if !self.latin1 && range.len() <= SHORT_CONCAT_FLAT {
+        } else if !self.span.latin1 && range.len() <= SHORT_CONCAT_FLAT {
             (
                 SubstringCell::Wide { start, length },
                 GcHeap::cell_bytes::<JsStringBody>(range.len() * 2),
@@ -1230,9 +1191,9 @@ impl SubstringSource {
             ),
             SubstringCell::View { start, length } => heap.place(
                 carve,
-                JsStringBody::pair(JsStringBody::slice_kind(self.latin1), length, 0),
+                JsStringBody::pair(JsStringBody::slice_kind(self.span.latin1), length, 0),
                 PAIR_BYTES,
-                |body| body.init_pair(self.parent, start),
+                |body| body.init_pair(self.span.parent, start),
             ),
         }
     }

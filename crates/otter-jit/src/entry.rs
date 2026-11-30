@@ -348,6 +348,33 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
         committed_value2_binding!(abi::STUB_JIT_BINDING_VALUE, jit_binding_value_stub),
         committed_value2_binding!(abi::STUB_JIT_REGEXP_EXEC, jit_regexp_exec_stub),
         committed_value2_binding!(abi::STUB_JIT_REGEXP_TEST, jit_regexp_test_stub),
+        {
+            const _: () = assert!(matches!(
+                abi::STUB_JIT_ARRAY_SPLICE_DISCARD.signature,
+                abi::RuntimeStubSignature::ReentrantValueSpan
+            ));
+            let entry: extern "C" fn(
+                *mut JitCtx,
+                *mut otter_vm::Value,
+                u32,
+            ) -> abi::NativeResultPair = jit_array_splice_discard_stub;
+            binding(
+                abi::STUB_JIT_ARRAY_SPLICE_DISCARD,
+                entry as *const () as usize,
+            )
+        },
+        {
+            const _: () = assert!(matches!(
+                abi::STUB_JIT_ARRAY_PUSH_MANY.signature,
+                abi::RuntimeStubSignature::ReentrantValueSpan
+            ));
+            let entry: extern "C" fn(
+                *mut JitCtx,
+                *mut otter_vm::Value,
+                u32,
+            ) -> abi::NativeResultPair = jit_array_push_many_stub;
+            binding(abi::STUB_JIT_ARRAY_PUSH_MANY, entry as *const () as usize)
+        },
         committed_value2_binding!(abi::STUB_JIT_REGEXP_LITERAL, jit_regexp_literal_stub),
         committed_value2_binding!(
             abi::STUB_JIT_GLOBAL_DECLARATION_VALUE,

@@ -271,6 +271,14 @@ pub enum VirtualObjectKind {
         /// retains it.
         shape: u32,
     },
+    /// A bytecode closure deferred until an observable use. Fields are its
+    /// context, lexical this and lexical new.target in allocation ABI order.
+    Closure {
+        /// The function owning the MakeClosure instruction.
+        function_id: u32,
+        /// Logical PC of that instruction.
+        pc: u32,
+    },
     /// A rest parameter's list: a dense fixed-length ordinary Array of the
     /// deopting activation's actual arguments past the first `skip`. It has
     /// no fields; the deopt reads the actuals.
@@ -517,11 +525,12 @@ impl FrameState {
                     actual: object.id.0,
                 });
             }
-            if matches!(
-                object.kind,
-                VirtualObjectKind::PlainObject | VirtualObjectKind::RestArray { .. }
-            ) && !object.fields.is_empty()
-            {
+            let required_fields = match object.kind {
+                VirtualObjectKind::PlainObject | VirtualObjectKind::RestArray { .. } => Some(0),
+                VirtualObjectKind::Closure { .. } => Some(3),
+                _ => None,
+            };
+            if required_fields.is_some_and(|count| count != object.fields.len()) {
                 return Err(DeoptVerifyError::InvalidVirtualObjectFieldCount {
                     object: object.id.0,
                     fields: object.fields.len(),

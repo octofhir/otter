@@ -18,8 +18,7 @@
 //! - `ElementSlabBody::copy_hole_free_range` owns the fresh-slab copy contract.
 
 use super::{
-    DenseElementKind, JsArray, Value, elements, len, record_array_write, record_slab_contents,
-    reserve_dense_capacity,
+    JsArray, Value, elements, len, record_array_write, record_slab_contents, reserve_dense_capacity,
 };
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::RawGc;
@@ -78,9 +77,8 @@ pub(crate) fn append_plain_dense(
         let target_slab = heap.read_payload(dst, |body| body.slab);
         let source_kind = elements::kind_of(source_slab);
         let target_kind = elements::kind_of(target_slab);
-        let compatible = (source_kind == DenseElementKind::Tagged
-            && target_kind == DenseElementKind::Tagged)
-            || (source_kind.is_numeric() && target_kind.is_numeric());
+        let compatible =
+            source_kind == target_kind || source_kind.is_double() && target_kind.is_double();
         if source_slab != target_slab && compatible {
             let source = elements::body_of(source_slab).expect("plain dense source slab");
             let target = elements::body_of(target_slab).expect("fresh reserved slab");

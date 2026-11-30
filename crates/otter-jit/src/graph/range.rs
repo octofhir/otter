@@ -136,7 +136,7 @@ fn transfer(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> O
         Kind::Int32Mul | Kind::Int32MulIdentifyZeros => input(0).mul(input(1)).clamped(),
         Kind::Int32AddWrapping => input(0).add(input(1)).wrapped(),
         Kind::Int32SubWrapping => input(0).sub(input(1)).wrapped(),
-        Kind::Int32MulExact => input(0).mul(input(1)),
+        Kind::Int32MulWrapping => input(0).mul(input(1)).wrapped(),
         Kind::Int32Negate => Range::new(-input(0).hi, -input(0).lo).clamped(),
         Kind::Int32Div => {
             let magnitude = input(0).lo.abs().max(input(0).hi.abs());
@@ -299,7 +299,7 @@ pub(crate) fn narrow_checked_arithmetic(
                 Kind::Int32Mul
                     if a.mul(b).fits() && (identifies_zeros || !a.product_may_be_minus_zero(b)) =>
                 {
-                    Kind::Int32MulExact
+                    Kind::Int32MulWrapping
                 }
                 Kind::Int32Mul if identifies_zeros => Kind::Int32MulIdentifyZeros,
                 _ => continue,

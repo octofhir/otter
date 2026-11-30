@@ -117,3 +117,51 @@ fn an_interrupt_stops_a_call() {
     assert!(runtime.call(spin, &[]).is_err());
     stopper.join().expect("stopper");
 }
+
+#[test]
+fn kept_functions_are_local_to_the_runtime_that_rooted_them() {
+    let source = "var calls = 0; function tick() { return ++calls; }";
+    let mut first = runtime_with(source);
+    let mut second = runtime_with(source);
+    let first_tick = first.global_function("tick").unwrap();
+    let second_tick = second.global_function("tick").unwrap();
+
+    assert!(matches!(
+        second.call(first_tick, &[]),
+        Err(otter_runtime::OtterError::Usage { .. })
+    ));
+    assert!(!second.release_function(first_tick));
+    assert_eq!(
+        second.call(second_tick, &[]).unwrap().completion_string(),
+        "1"
+    );
+    assert_eq!(
+        first.call(first_tick, &[]).unwrap().completion_string(),
+        "1"
+    );
+    assert!(first.release_function(first_tick));
+    assert!(first.call(first_tick, &[]).is_err());
+}
+
+#[test]
+fn restored_runtime_rejects_a_donor_function_after_the_donor_drops() {
+    let (snapshot, donor_function) = {
+        let mut donor = Runtime::builder().build().unwrap();
+        let snapshot = donor.capture_isolate_snapshot().unwrap();
+        (snapshot, donor.global_function("parseInt").unwrap())
+    };
+    let mut restored = Runtime::from_isolate_snapshot(&snapshot).unwrap();
+    let local = restored.global_function("parseInt").unwrap();
+    assert!(!restored.release_function(donor_function));
+    assert!(matches!(
+        restored.call(donor_function, &[]),
+        Err(otter_runtime::OtterError::Usage { .. })
+    ));
+    assert_eq!(
+        restored
+            .call(local, &[CallArgument::String("42")])
+            .unwrap()
+            .completion_string(),
+        "42"
+    );
+}

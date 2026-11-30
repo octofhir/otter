@@ -34,6 +34,13 @@ pub(crate) enum IntrinsicCallForm {
 /// An intrinsic operation admitted at a `receiver.method(...arguments)` site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IntrinsicMethodForm {
+    /// `%Array.prototype.splice%` when the call result is dead. The argument
+    /// count is preserved because omitted bounds differ from `undefined`.
+    ArraySpliceDiscard {
+        argc: u8,
+        /// Fixed deletion count of a native replacement with Int32 inputs.
+        inline_delete: Option<u8>,
+    },
     /// `%RegExp.prototype.exec%`.
     RegExpExec,
     /// `%RegExp.prototype.test%`.
@@ -53,6 +60,7 @@ impl IntrinsicMethodForm {
     /// as `undefined`, which is what the method receives for them.
     pub(crate) const fn arity(self) -> usize {
         match self {
+            Self::ArraySpliceDiscard { argc, .. } => argc as usize,
             Self::RegExpExec | Self::RegExpTest | Self::StringMatch | Self::StringSearch => 1,
             Self::StringReplace | Self::StringSplit => 2,
         }
@@ -61,6 +69,7 @@ impl IntrinsicMethodForm {
     /// The canonical callable kind this form specializes.
     pub(crate) const fn kind(self) -> IntrinsicCallKind {
         match self {
+            Self::ArraySpliceDiscard { .. } => IntrinsicCallKind::ArraySplice,
             Self::RegExpExec => IntrinsicCallKind::RegExpExec,
             Self::RegExpTest => IntrinsicCallKind::RegExpTest,
             Self::StringReplace => IntrinsicCallKind::StringReplace,
@@ -77,9 +86,11 @@ impl IntrinsicMethodForm {
         match self {
             Self::RegExpExec => Some(otter_vm::runtime_stubs::REGEXP_EXEC_LEAF),
             Self::RegExpTest => Some(otter_vm::runtime_stubs::REGEXP_TEST_LEAF),
-            Self::StringReplace | Self::StringSplit | Self::StringMatch | Self::StringSearch => {
-                None
-            }
+            Self::ArraySpliceDiscard { .. }
+            | Self::StringReplace
+            | Self::StringSplit
+            | Self::StringMatch
+            | Self::StringSearch => None,
         }
     }
 
@@ -87,6 +98,7 @@ impl IntrinsicMethodForm {
     pub(crate) const fn stub(self) -> otter_vm::native_abi::RuntimeStubDescriptor {
         use otter_vm::native_abi as abi;
         match self {
+            Self::ArraySpliceDiscard { .. } => abi::STUB_JIT_ARRAY_SPLICE_DISCARD,
             Self::RegExpExec => abi::STUB_JIT_REGEXP_EXEC,
             Self::RegExpTest => abi::STUB_JIT_REGEXP_TEST,
             Self::StringReplace | Self::StringSplit | Self::StringMatch | Self::StringSearch => {
@@ -108,6 +120,10 @@ pub(crate) fn method_form(
         return None;
     }
     let form = match proof.kind {
+        IntrinsicCallKind::ArraySplice if argc <= 5 => IntrinsicMethodForm::ArraySpliceDiscard {
+            argc: argc as u8,
+            inline_delete: None,
+        },
         IntrinsicCallKind::RegExpExec => IntrinsicMethodForm::RegExpExec,
         IntrinsicCallKind::RegExpTest => IntrinsicMethodForm::RegExpTest,
         IntrinsicCallKind::StringReplace => IntrinsicMethodForm::StringReplace,

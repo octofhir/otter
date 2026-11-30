@@ -43,11 +43,15 @@ pub enum IntrinsicCallKind {
     StringSearch,
     /// The realm's original `Reflect.apply`.
     ReflectApply,
+    /// The realm's original `%Array.prototype.splice%`, called as a method.
+    ArraySplice,
+    /// The realm's original `%Array.prototype.slice%`, observed at a method call.
+    ArraySlice,
 }
 
 impl IntrinsicCallKind {
     /// Number of kinds.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 13;
 
     /// Every kind, in feedback-payload order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -62,6 +66,8 @@ impl IntrinsicCallKind {
         Self::StringMatch,
         Self::StringSearch,
         Self::ReflectApply,
+        Self::ArraySplice,
+        Self::ArraySlice,
     ];
 
     /// The scalar code feedback and runtime entries name this kind by.
@@ -84,7 +90,9 @@ impl IntrinsicCallKind {
     pub const fn is_method(self) -> bool {
         matches!(
             self,
-            Self::RegExpExec
+            Self::ArraySplice
+                | Self::ArraySlice
+                | Self::RegExpExec
                 | Self::RegExpTest
                 | Self::StringReplace
                 | Self::StringSplit
@@ -104,6 +112,8 @@ impl IntrinsicCallKind {
             Self::StringMatch => (MethodHome::StringPrototype, "match"),
             Self::StringSearch => (MethodHome::StringPrototype, "search"),
             Self::ReflectApply => (MethodHome::Reflect, "apply"),
+            Self::ArraySplice => (MethodHome::ArrayPrototype, "splice"),
+            Self::ArraySlice => (MethodHome::ArrayPrototype, "slice"),
             Self::Array | Self::Boolean | Self::Number | Self::Object => return None,
         })
     }
@@ -112,6 +122,7 @@ impl IntrinsicCallKind {
 /// The intrinsic prototype a method kind's original callable is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MethodHome {
+    ArrayPrototype,
     RegExpPrototype,
     StringPrototype,
     /// The `Reflect` namespace object.

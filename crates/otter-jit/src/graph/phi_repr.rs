@@ -157,7 +157,7 @@ fn untag(graph: &mut Graph, layout: &[BlockId], loop_headers: &[LoopHeader], tar
     let mut speculative: FxHashSet<(NodeId, usize)> = FxHashSet::default();
     let mut header_of: FxHashMap<NodeId, usize> = FxHashMap::default();
     for (header_index, header) in loop_headers.iter().enumerate() {
-        for &(_, phi) in &header.phis {
+        for &phi in &graph.block(header.block).phis {
             header_of.insert(phi, header_index);
             if !header.speculate || !target_used.contains(&phi) {
                 continue;
@@ -366,13 +366,27 @@ fn entry_check(
             (register, edge_value)
         })
         .collect();
-    let state = graph.add_frame_state(FrameState {
+    let mut state = FrameState {
         registers,
         ..back_edge
+    };
+    state.for_each_value_mut(|value| {
+        if graph.node(*value).block == Some(header.block)
+            && let Some(inputs) = original.get(value)
+        {
+            *value = inputs[index];
+        }
     });
-    // Loop headers belong to the compiled function itself.
+    let state = graph.add_frame_state(state);
     graph.position = back_edge.pc;
-    graph.origin = 0;
+    graph.origin = graph
+        .node(
+            graph
+                .block(header.block)
+                .control
+                .expect("loop header control"),
+        )
+        .origin;
     let check = graph.add_node(target.check_kind(), &[input], target.repr());
     let node = graph.node_mut(check);
     node.block = Some(predecessor);

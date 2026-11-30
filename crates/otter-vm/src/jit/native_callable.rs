@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`JitNativeCallLayout`] describes the native body's C dispatch prefix.
+//! - [`JitArrayInstanceof`] selects a default Array constructor proof.
 //!
 //! # Invariants
 //! Offsets start at the decompressed GC cell, including its collector header.
@@ -34,6 +35,8 @@ pub struct JitNativeCallLayout {
     pub extensible_flag: u8,
     /// Flag marking an installed `[[Prototype]]` override.
     pub prototype_override_flag: u8,
+    /// Any of these bits blocks the default native `@@hasInstance` proof.
+    pub nondefault_instanceof_flags: u8,
 }
 
 impl JitNativeCallLayout {
@@ -42,4 +45,13 @@ impl JitNativeCallLayout {
     pub fn current() -> Self {
         crate::native_function::jit_call_layout()
     }
+}
+
+/// A realm's exact Array constructor with a fixed own data prototype.
+#[derive(Debug, Clone)]
+pub struct JitArrayInstanceof {
+    /// Collector-rewritten identity of the original callable.
+    pub constructor_cell: u64,
+    /// Source byte PCs of the global reads that try this constructor.
+    pub global_reads: Box<[u32]>,
 }

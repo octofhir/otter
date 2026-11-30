@@ -1170,10 +1170,10 @@ impl Interpreter {
     /// receiver's chain, or any other target, returns `None` for the full
     /// algorithm.
     fn instanceof_fixed_target(&mut self, value: &Value, target: &Value) -> Option<bool> {
-        let prototype = self.fixed_has_instance_prototype(target)?;
         if !value.is_object_type() {
-            return Some(false);
+            return self.inherits_default_has_instance(target).then_some(false);
         }
+        let prototype = self.fixed_has_instance_prototype(target)?;
         let mut current = *value;
         for _ in 0..object::PROTO_CHAIN_HARD_CAP {
             if current.is_proxy() {
@@ -1191,12 +1191,70 @@ impl Interpreter {
         None
     }
 
-    /// The fixed `prototype` of a target that inherits the built-in
-    /// `@@hasInstance`, walking a class's `extends` chain or a function's
-    /// `[[Prototype]]` overrides to `%Function.prototype%`.
-    fn fixed_has_instance_prototype(&self, target: &Value) -> Option<Value> {
+    /// Prove the target's ordinary handler without reading its `prototype`.
+    /// A primitive receiver can finish before that property is consulted.
+    pub(crate) fn inherits_default_has_instance(&self, target: &Value) -> bool {
         let heap = &self.gc_heap;
         let has_instance = crate::symbol::WellKnown::HasInstance;
+        let Some(default) = self
+            .realm_intrinsics
+            .function_prototype()
+            .map(Value::object)
+        else {
+            return false;
+        };
+        let mut current = *target;
+        for _ in 0..object::PROTO_CHAIN_HARD_CAP {
+            if let Some(class) = current.as_class_constructor() {
+                if object::has_own_well_known_symbol(class.statics(heap), heap, has_instance) {
+                    return false;
+                }
+                let parent = class.ctor_proto(heap);
+                if parent.is_undefined() {
+                    return true;
+                }
+                current = parent;
+                continue;
+            }
+            // `%Function.prototype%[@@hasInstance]` is non-writable and
+            // non-configurable: a function reaching it without an own
+            // `@@hasInstance` on the way runs OrdinaryHasInstance.
+            if let Some(closure) = current.as_closure(heap) {
+                if closure
+                    .own_props(heap)
+                    .is_some_and(|bag| object::has_own_well_known_symbol(bag, heap, has_instance))
+                {
+                    return false;
+                }
+                match closure.proto_override(heap) {
+                    None => return true,
+                    Some(parent) if parent == default => return true,
+                    Some(parent) => current = parent,
+                }
+                continue;
+            }
+            let Some(native) = current.as_native_function() else {
+                return false;
+            };
+            let bag = native.own_properties_bag(heap);
+            if bag.is_null() || object::has_own_well_known_symbol(bag, heap, has_instance) {
+                return false;
+            }
+            match native.prototype_override(heap) {
+                None => return true,
+                Some(parent) if parent == default => return true,
+                Some(parent) => current = parent,
+            }
+        }
+        false
+    }
+
+    /// The target's own, non-observable prototype value for a default handler.
+    pub(crate) fn fixed_has_instance_prototype(&self, target: &Value) -> Option<Value> {
+        if !self.inherits_default_has_instance(target) {
+            return None;
+        }
+        let heap = &self.gc_heap;
         let own_prototype = if let Some(class) = target.as_class_constructor() {
             Value::object(class.prototype(heap))
         } else if let Some(closure) = target.as_closure(heap) {
@@ -1219,56 +1277,7 @@ impl Interpreter {
         if !own_prototype.is_object_type() || own_prototype.is_proxy() {
             return None;
         }
-        let mut current = *target;
-        for _ in 0..object::PROTO_CHAIN_HARD_CAP {
-            if let Some(class) = current.as_class_constructor() {
-                if object::has_own_well_known_symbol(class.statics(heap), heap, has_instance) {
-                    return None;
-                }
-                let parent = class.ctor_proto(heap);
-                if parent.is_undefined() {
-                    return Some(own_prototype);
-                }
-                current = parent;
-                continue;
-            }
-            // `%Function.prototype%[@@hasInstance]` is non-writable and
-            // non-configurable: a function reaching it without an own
-            // `@@hasInstance` on the way runs OrdinaryHasInstance.
-            if let Some(closure) = current.as_closure(heap) {
-                if closure
-                    .own_props(heap)
-                    .is_some_and(|bag| object::has_own_well_known_symbol(bag, heap, has_instance))
-                {
-                    return None;
-                }
-                match closure.proto_override(heap) {
-                    None => return Some(own_prototype),
-                    Some(parent)
-                        if parent.as_object() == self.realm_intrinsics.function_prototype() =>
-                    {
-                        return Some(own_prototype);
-                    }
-                    Some(parent) => current = parent,
-                }
-                continue;
-            }
-            let native = current.as_native_function()?;
-            let bag = native.own_properties_bag(heap);
-            if bag.is_null() || object::has_own_well_known_symbol(bag, heap, has_instance) {
-                return None;
-            }
-            match native.prototype_override(heap) {
-                None => return Some(own_prototype),
-                Some(parent)
-                    if parent.as_object() == self.realm_intrinsics.function_prototype() =>
-                {
-                    return Some(own_prototype);
-                }
-                Some(parent) => current = parent,
-            }
-        }
-        None
+        Some(own_prototype)
     }
 
     /// ECMA-262 §13.10.2 `InstanceofOperator(V, target)`.

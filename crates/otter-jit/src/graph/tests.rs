@@ -393,6 +393,30 @@ fn int32_loop_sums() {
 }
 
 #[test]
+fn a_sign_bit_branch_preserves_the_masked_value_on_its_taken_edge() {
+    use Operand::{Imm32, Register};
+    let mut view = snapshot(
+        1,
+        4,
+        vec![
+            (
+                Op::BitwiseAndImm,
+                vec![Register(1), Register(0), Imm32(i32::MIN)],
+            ),
+            (Op::LoadInt32, vec![Register(2), Imm32(0)]),
+            (Op::Equal, vec![Register(3), Register(1), Register(2)]),
+            (Op::JumpIfTrue, vec![Imm32(1), Register(3)]),
+            (Op::ReturnValue, vec![Register(1)]),
+            (Op::ReturnValue, vec![Register(0)]),
+        ],
+    );
+    seed(&mut view, &[0, 2], ARITH_INT32);
+    for (input, expected) in [(-1, i32::MIN), (7, 7), (0, 0)] {
+        assert_eq!(returned(run(&view, &[int(input)]).0), int(expected));
+    }
+}
+
+#[test]
 fn branches_merge_through_phis() {
     // r1 = a < b ? a : b ; return r1 + 1
     let mut view = snapshot(
@@ -642,7 +666,9 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::AllocationGroup(0),
         Kind::AllocationProjection(0),
         Kind::NewObject,
+        Kind::NewNullPrototypeObject,
         Kind::NewArrayEmpty,
+        Kind::NewRegExp(0),
         Kind::NewObjectLiteral { fields: None },
         Kind::NewArrayLiteral,
         Kind::NativeNewContext(0),
@@ -651,12 +677,19 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::NewReceiver(plan),
         Kind::CheckReceiverPlan(plan),
         Kind::VirtualObject { shape: 0 },
+        Kind::VirtualClosure {
+            function_id: 0,
+            pc: 0,
+        },
+        Kind::VirtualArray,
         Kind::VirtualRestArray(0),
         Kind::NewArrayWithLength,
         Kind::NewRestArray(0),
         Kind::PrimitiveAdd {
             input_strings: [false; 2],
         },
+        Kind::ArrayCharCodeSpan,
+        Kind::AppendArrayCharCodes,
         Kind::NumberToString,
         Kind::BigIntBinary(otter_vm::bigint::ops::Operator::Add),
         Kind::PrimitiveCompare(condition),
@@ -665,7 +698,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::Int32AddWrapping,
         Kind::Int32SubWrapping,
         Kind::Int32Mul,
-        Kind::Int32MulExact,
+        Kind::Int32MulWrapping,
         Kind::Int32MulIdentifyZeros,
         Kind::Int32Div,
         Kind::Int32Mod,
@@ -674,6 +707,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::Int32BitOr,
         Kind::Int32BitXor,
         Kind::Int32BitNot,
+        Kind::TaggedInt32Bit { bit: 2, set: true },
         Kind::Int32ShiftLeft,
         Kind::Int32ShiftRight,
         Kind::Int32ShiftRightLogical,
@@ -701,6 +735,13 @@ fn every_kind() -> Vec<super::ir::Kind> {
             negate: false,
             same_value: false,
         },
+        Kind::StringLengthOrSentinel,
+        Kind::StringEqualsLiteral {
+            literal: super::ir::NodeId(0),
+            negate: false,
+            value_is_string: true,
+            length_proved: true,
+        },
         Kind::NumberTest(otter_vm::jit_static_native::JitNumberTest::Integer),
         Kind::IsArray,
         Kind::LooseEqual { negate: false },
@@ -721,6 +762,8 @@ fn every_kind() -> Vec<super::ir::Kind> {
             cell_proved: false,
         },
         Kind::CheckBounds,
+        Kind::CheckArrayBufferProtector,
+        Kind::CheckArrayIndexProtector,
         Kind::CheckElements {
             type_tag: 0,
             guards: [None, None],
@@ -728,7 +771,8 @@ fn every_kind() -> Vec<super::ir::Kind> {
             cached_base: None,
         },
         Kind::CheckElementPresent,
-        Kind::LoadPresentElement,
+        Kind::LoadPresentElement { exact_int32: false },
+        Kind::LoadPresentElement { exact_int32: true },
         Kind::LoadElementOrUndefined,
         Kind::CheckHoleyElementPresent(holes),
         Kind::LoadOwnField { field, atom: 0 },
@@ -738,7 +782,13 @@ fn every_kind() -> Vec<super::ir::Kind> {
             atom: 0,
         },
         Kind::LoadArrayExpando(JitArrayLayout::default()),
-        Kind::StringCharCodeAt { code_point: false },
+        Kind::StringFromCharCode,
+        Kind::StringFromLatin1Packet(3),
+        Kind::StringUnitOrSentinel,
+        Kind::StringCharCodeAt {
+            code_point: false,
+            string_proved: false,
+        },
         Kind::LoadStringLength,
         Kind::LoadFunctionBag,
         Kind::LoadFunctionBagCell(0),
@@ -795,10 +845,15 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::StorePropertyCached { pc: 0 },
         Kind::StoreKeyedCached { pc: 0 },
         Kind::LoadKeyedCached { pc: 0 },
+        Kind::LoadOwnInt32Element,
+        Kind::DenseInt32ReadMode,
+        Kind::PrivateArraySlice,
+        Kind::CanReuseArraySlice(8),
         Kind::BuiltinMethod(crate::intrinsic_calls::IntrinsicMethodForm::RegExpTest),
         Kind::BuiltinMethod(crate::intrinsic_calls::IntrinsicMethodForm::StringReplace),
+        Kind::LoadContextSlot(8),
+        Kind::StoreContextSlot(8),
         Kind::LoadTaggedField(8),
-        Kind::StoreTaggedField(8),
         Kind::WriteBarrier,
         Kind::ElementWriteBarrier,
         Kind::LoadContextParent,
@@ -813,12 +868,15 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::LoadElementsBase {
             byte: 8,
-            off_heap: false,
+            check_nonnull: false,
         },
         Kind::LoadElement(JitElementRepr::default()),
         Kind::LoadElementUint32ToFloat64,
         Kind::LoadHoleyFloat64Element(holes),
         Kind::StoreElement(JitElementRepr::default()),
+        Kind::CopyUint8Step { within: true },
+        Kind::CheckPackedAppendEntry,
+        Kind::StorePackedAppend { string_copy: true },
         Kind::CallJs {
             pc: 0,
             plan: crate::call_linkage::CallPlan::Generic,
@@ -842,6 +900,10 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::CheckArgumentsElided,
         Kind::CheckSymbolAtom(0),
         Kind::CheckTaggedBits(0),
+        Kind::CheckBoolean,
+        Kind::ParseDecimalInt,
+        Kind::CheckFloat64Bits(0),
+        Kind::CheckStackHeadroom,
         Kind::LoadArgumentCount,
         Kind::LoadActualArgument,
         Kind::SelectArgument { count: 1 },
@@ -857,7 +919,9 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::NoteContextWrite(0),
         Kind::CheckNotHole,
         Kind::Instanceof,
-        Kind::ArrayPush(0),
+        Kind::ArrayPush(Some(0)),
+        Kind::ArrayPushStringSpan,
+        Kind::ArrayPushMany(0),
         Kind::ArrayPop(0),
         Kind::LoadGuardedMethod {
             byte_pc: 0,
@@ -890,6 +954,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         BranchKind::Truthy,
         BranchKind::Float64(condition),
         BranchKind::Float64Truthy,
+        BranchKind::Int32BitSet(31),
         BranchKind::TaggedEqual,
         BranchKind::Nullish,
         BranchKind::WordEqual(0),
@@ -947,10 +1012,14 @@ fn listed(kind: &super::ir::Kind) {
         | K::NewReceiver(_)
         | K::CheckReceiverPlan(_)
         | K::VirtualObject { .. }
+        | K::VirtualClosure { .. }
+        | K::VirtualArray
         | K::VirtualRestArray(_)
         | K::NewArrayWithLength
         | K::NewRestArray(_)
         | K::PrimitiveAdd { .. }
+        | K::ArrayCharCodeSpan
+        | K::AppendArrayCharCodes
         | K::NumberToString
         | K::NativeAllocLeaf(_)
         | K::BigIntBinary(_)
@@ -960,7 +1029,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::Int32AddWrapping
         | K::Int32SubWrapping
         | K::Int32Mul
-        | K::Int32MulExact
+        | K::Int32MulWrapping
         | K::Int32MulIdentifyZeros
         | K::Int32Div
         | K::Int32Mod
@@ -968,6 +1037,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::Int32BitAnd
         | K::Int32BitOr
         | K::Int32BitXor
+        | K::TaggedInt32Bit { .. }
         | K::Int32BitNot
         | K::Int32ShiftLeft
         | K::Int32ShiftRight
@@ -992,6 +1062,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckedTaggedToIndex
         | K::CheckedFloat64ToIndex
         | K::StrictEqual { .. }
+        | K::StringLengthOrSentinel
+        | K::StringEqualsLiteral { .. }
         | K::NumberTest(_)
         | K::IsArray
         | K::LooseEqual { .. }
@@ -1005,14 +1077,23 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckFieldTypes(_)
         | K::CheckShapes { .. }
         | K::CheckBounds
+        | K::LoadOwnInt32Element
+        | K::DenseInt32ReadMode
+        | K::PrivateArraySlice
+        | K::CanReuseArraySlice(_)
+        | K::CheckArrayBufferProtector
+        | K::CheckArrayIndexProtector
         | K::CheckElements { .. }
         | K::CheckElementPresent
-        | K::LoadPresentElement
+        | K::LoadPresentElement { .. }
         | K::LoadElementOrUndefined
         | K::CheckHoleyElementPresent(_)
         | K::LoadOwnField { .. }
         | K::LoadNumberOwnField { .. }
         | K::LoadArrayExpando(_)
+        | K::StringFromCharCode
+        | K::StringFromLatin1Packet(_)
+        | K::StringUnitOrSentinel
         | K::StringCharCodeAt { .. }
         | K::LoadStringLength
         | K::LoadFunctionBag
@@ -1029,7 +1110,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::LoadKeyedCached { .. }
         | K::BuiltinMethod(_)
         | K::LoadTaggedField(_)
-        | K::StoreTaggedField(_)
+        | K::LoadContextSlot(_)
+        | K::StoreContextSlot(_)
         | K::WriteBarrier
         | K::ElementWriteBarrier
         | K::LoadContextParent
@@ -1042,7 +1124,11 @@ fn listed(kind: &super::ir::Kind) {
         | K::LoadElementUint32ToFloat64
         | K::LoadHoleyFloat64Element(_)
         | K::StoreElement(_)
+        | K::CopyUint8Step { .. }
+        | K::CheckPackedAppendEntry
+        | K::StorePackedAppend { .. }
         | K::NativeLeaf(_)
+        | K::ParseDecimalInt
         | K::CallJs { .. }
         | K::CallForward { .. }
         | K::CallApplyArray { .. }
@@ -1053,6 +1139,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckArgumentsElided
         | K::CheckSymbolAtom(_)
         | K::CheckTaggedBits(_)
+        | K::CheckBoolean
+        | K::CheckFloat64Bits(_)
         | K::CheckStackHeadroom
         | K::LoadArgumentCount
         | K::LoadActualArgument
@@ -1067,6 +1155,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckNotHole
         | K::Instanceof
         | K::ArrayPush(_)
+        | K::ArrayPushStringSpan
+        | K::ArrayPushMany(_)
         | K::ArrayPop(_)
         | K::LoadGuardedMethod { .. }
         | K::LoadReceiverShape

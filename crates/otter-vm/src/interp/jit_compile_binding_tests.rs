@@ -484,8 +484,8 @@ fn foreign_linked_source_never_bakes_ambient_global_proofs_or_inline_body() {
         })
         .expect("foreign linked source");
     let fid = foreign.function_base();
-    assert_eq!(interpreter.function_realm_ids()[&fid], realm.0);
-    assert_eq!(interpreter.foreign_function_realm(fid), Some(realm.0));
+    assert_eq!(interpreter.function_realm_ids()[&fid], realm.index);
+    assert_eq!(interpreter.foreign_function_realm(fid), Some(realm.index));
     let source_global = interpreter.global_this_for_function(fid).unwrap();
     assert_ne!(source_global, interpreter.global_this);
     assert_eq!(
@@ -554,7 +554,7 @@ fn disposed_source_global_never_substitutes_the_active_global() {
     assert!(interpreter.global_this_for_function(fid).is_ok());
     assert!(interpreter.dispose_host_realm(realm));
     assert!(interpreter.extra_realms.is_empty());
-    assert_eq!(interpreter.foreign_function_realm(fid), Some(realm.0));
+    assert_eq!(interpreter.foreign_function_realm(fid), Some(realm.index));
     assert!(matches!(
         interpreter.global_this_for_function(fid),
         Err(VmError::InvalidOperand)

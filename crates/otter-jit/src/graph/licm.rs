@@ -62,11 +62,11 @@ pub(crate) fn hoist_invariants(
 ) {
     let mut loops: Vec<(&LoopHeader, usize)> = loop_headers
         .iter()
-        .filter(|header| header.hoist)
         .map(|header| (header, loop_body(graph, header.block).len()))
         .collect();
     // Inner loops first: what leaves an inner loop, its pre-header
-    // included, may leave its outer one too.
+    // included, may leave its outer one too. A prior exit only excludes
+    // the checks that can raise its reason, not the whole loop.
     loops.sort_by_key(|&(_, size)| size);
     for (header, _) in loops {
         let body = loop_body(graph, header.block);
@@ -112,11 +112,14 @@ fn may_leave_at_header(kind: &Kind, header: &LoopHeader) -> bool {
     use otter_vm::native_abi::ExitReason as R;
     let reasons: &[R] = match kind {
         Kind::CheckShapes { .. }
+        | Kind::CheckArrayBufferProtector
+        | Kind::CheckArrayIndexProtector
         | Kind::CheckElements { .. }
         | Kind::LoadArrayLength { .. }
         | Kind::LoadTypedArrayLength
         | Kind::LoadGuardedMethod { .. }
         | Kind::LoadNamedProperty { .. }
+        | Kind::LoadGlobalBinding(_)
         | Kind::LoadArrayExpando(_)
         | Kind::LoadFunctionBag
         | Kind::LoadFunctionBagCell(_) => return header.hoist,
@@ -133,7 +136,6 @@ fn may_leave_at_header(kind: &Kind, header: &LoopHeader) -> bool {
             &[R::InvalidElementIndex]
         }
         Kind::CheckBounds => &[R::BoundsGuard],
-        Kind::StringCharCodeAt { .. } => &[R::TypeMismatch, R::BoundsGuard],
         Kind::LoadStringLength => &[R::TypeMismatch],
         Kind::Int32Add | Kind::Int32Sub | Kind::Int32Negate => &[R::Int32Overflow, R::NegativeZero],
         Kind::Int32Mul

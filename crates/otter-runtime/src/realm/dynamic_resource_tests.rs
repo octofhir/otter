@@ -126,7 +126,7 @@ fn completed_dynamic_module_keeps_exact_source_refusal_in_default_and_additional
                 let commonjs = &runtime.commonjs;
                 runtime
                     .interp
-                    .with_host_realm(realm.realm, |interp| {
+                    .with_host_realm(realm, |interp| {
                         Ok(
                             crate::dynamic_module_evaluation::evaluate_dynamic_linked_module_on(
                                 interp, records, config, commonjs, url, linked,

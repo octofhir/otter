@@ -400,8 +400,14 @@ impl Interpreter {
     /// Detach `buffer` (§25.1.3.5 DetachArrayBuffer), first invalidating the
     /// detach protector so no generated access reads a view's cached base.
     pub fn detach_array_buffer(&mut self, buffer: crate::binary::array_buffer::JsArrayBuffer) {
-        if !buffer.is_shared() {
+        if !buffer.is_shared() && !self.array_buffer_detach_protector {
             self.array_buffer_detach_protector = true;
+            let affected = self.jit_code_registry.invalidate_dependents(
+                crate::native_abi::CodeDependencyKind::Protector,
+                crate::native_abi::ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY,
+                1,
+            );
+            self.discard_invalidated_jit_state(&affected);
         }
         buffer.detach(&mut self.gc_heap);
     }
@@ -653,13 +659,6 @@ impl Interpreter {
         &self,
     ) -> Result<crate::code_space::snapshot::CodeSpaceSnapshot, otter_resource::ResourceError> {
         self.code_space.capture(&self.resource_account)
-    }
-
-    /// The property-name atom table, in id order. Restoring the list
-    /// through the interner re-mints identical atom ids.
-    #[must_use]
-    pub fn snapshot_atom_names(&self) -> Vec<Box<str>> {
-        crate::isolate_names::names(&self.gc_heap).snapshot_names()
     }
 
     /// Global lexical bindings: name, cell, `is_const`. Unordered; the

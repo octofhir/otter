@@ -17,6 +17,7 @@
 //! - [`crate::active_frame`] for checked, short-lived window access.
 //! - [`crate::native_abi::call_trampoline`] for call ownership.
 
+mod array_splice;
 mod bindings;
 mod class_ops;
 mod committed_values;

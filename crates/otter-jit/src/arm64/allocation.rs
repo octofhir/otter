@@ -46,7 +46,9 @@ pub(crate) use receiver_dynamic::{
 };
 
 mod string;
-pub(crate) use string::{emit_concat, emit_substring_latin1};
+pub(crate) use string::{
+    emit_concat, emit_latin1_packet, emit_reuse_latin1_tail, emit_substring_latin1,
+};
 
 mod bigint;
 pub(crate) use bigint::{emit_bigint64, emit_unbox_bigint64};
@@ -144,6 +146,16 @@ pub(crate) fn emit_value(ops: &mut Assembler, destination: u8, value: Allocation
         AllocationValue::StackByte(byte) => {
             emit_load_u64(ops, destination, u64::from(byte));
             dynasm!(ops ; .arch aarch64 ; add XSP(destination), sp, X(destination) ; ldr X(destination), [X(destination)]);
+        }
+        AllocationValue::StackInt32(byte) => {
+            if byte <= 16380 && byte.is_multiple_of(4) {
+                dynasm!(ops ; .arch aarch64 ; ldr W(destination), [sp, byte]);
+            } else {
+                emit_load_u64(ops, destination, u64::from(byte));
+                dynasm!(ops ; .arch aarch64
+                    ; add XSP(destination), sp, X(destination) ; ldr W(destination), [X(destination)]);
+            }
+            crate::template::arm64::values::emit_box_int32(ops, destination, 16);
         }
     }
 }

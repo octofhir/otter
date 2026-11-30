@@ -109,23 +109,22 @@ impl StartupImage {
         Some(Self { bytes })
     }
 
-    /// A reader over the image's bytes.
-    #[must_use]
-    pub fn reader(&self) -> otter_gc::image_codec::ImageReader<'static> {
-        otter_gc::image_codec::ImageReader::new(self.bytes)
-    }
-
-    /// The isolate snapshot the image holds after the caller read its own
-    /// prefix from `input`, or `None` when the rest is not one.
+    /// Decode this executable's image when its prefix matches the requested
+    /// runtime surface. The section itself supplies every trusted page byte.
     pub fn snapshot(
         &self,
-        input: &mut otter_gc::image_codec::ImageReader<'static>,
+        surface_fingerprint: u64,
         account: &otter_resource::ResourceAccount,
     ) -> Option<crate::snapshot::IsolateSnapshot> {
-        // SAFETY: a `StartupImage` names only this executable's own section,
+        let mut input = otter_gc::image_codec::ImageReader::new(self.bytes);
+        if input.u64()? != surface_fingerprint {
+            return None;
+        }
+        // SAFETY: the reader covers only this executable's own section,
         // which its post-link writer filled from a capture of this build.
-        let snapshot =
-            unsafe { crate::snapshot::IsolateSnapshot::decode(input, &mut |_| None, account) }?;
+        let snapshot = unsafe {
+            crate::snapshot::IsolateSnapshot::decode(&mut input, &mut |_| None, account)
+        }?;
         input.is_empty().then_some(snapshot)
     }
 

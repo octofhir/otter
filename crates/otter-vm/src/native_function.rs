@@ -309,6 +309,8 @@ pub(crate) fn jit_call_layout() -> crate::jit::JitNativeCallLayout {
         constructable_flag: NativeCallHeader::CONSTRUCTABLE,
         extensible_flag: NativeCallHeader::EXTENSIBLE,
         prototype_override_flag: NativeCallHeader::PROTOTYPE_OVERRIDE,
+        nondefault_instanceof_flags: NativeCallHeader::PROTOTYPE_OVERRIDE
+            | NativeCallHeader::INSTANCE_OVERRIDE,
     }
 }
 
@@ -443,17 +445,10 @@ pub(crate) fn dynamic_native_names(heap: &otter_gc::GcHeap) -> Vec<(u32, String)
     names
 }
 
-/// Move every static native entry point of `heap` by `slide`, the distance
-/// the program image moved since its startup image was written.
-pub(crate) fn slide_static_entries(heap: &otter_gc::GcHeap, slide: isize) {
-    let mut bodies: Vec<*mut NativeFunctionBody> = Vec::new();
-    heap.for_each_live_payload::<NativeFunctionBody, _>(|_space, body| {
-        bodies.push(body as *const NativeFunctionBody as *mut NativeFunctionBody);
-    });
-    for body in bodies {
-        // SAFETY: single mutator, no allocation since the walk; each pointer
-        // names a live native function body.
-        unsafe { (*body).call_header.slide_entry(slide) };
+impl NativeFunctionBody {
+    /// Adjust a restored static entry by the program image's load displacement.
+    pub(crate) fn slide_restored_entry(&mut self, slide: isize) {
+        self.call_header.slide_entry(slide);
     }
 }
 
@@ -1356,6 +1351,9 @@ impl NativeFunction {
         key: crate::symbol::JsSymbol,
         descriptor: crate::object::PartialPropertyDescriptor,
     ) -> Result<bool, otter_gc::OutOfMemory> {
+        if key.well_known_tag() == Some(crate::symbol::WellKnown::HasInstance) {
+            heap.with_payload(self.inner, |body| body.call_header.note_instance_override());
+        }
         let mut owner = self.inner;
         let mut roots = otter_gc::RootScope::new(heap);
         // SAFETY: the actual old shell handle remains live through table growth.

@@ -38,9 +38,8 @@
 //! - Supplementary code points are encoded as UTF-16 surrogate pairs
 //!   per §11.1.4 so the resulting `JsString` round-trips through the
 //!   engine's UTF-16 representation without re-validation.
-//! - The natives must not allocate JS objects on the GC heap. They
-//!   only allocate `JsString` instances through the runtime string
-//!   heap, which has its own (non-GC) lifecycle.
+//! - Numeric character codes need no execution context. One Latin-1 unit
+//!   reuses the heap's shared string; wider results use GC string storage.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-string-constructor>
@@ -193,7 +192,7 @@ fn string_raw(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
 /// `String.fromCharCode(...codeUnits)` — ECMA-262 §22.1.2.1.
 ///
 /// # Algorithm
-/// 1. Allocate a `Vec<u16>` sized to the argument count.
+/// 1. Reserve UTF-16 units for the result, keeping short calls inline.
 /// 2. For each `arg`, compute `unit = ToUint16(? ToNumber(arg))` via
 ///    [`to_uint16`] (the helper also collapses NaN / ±Infinity / ±0
 ///    to `0`, matching the spec's reduction in step 2).
@@ -213,22 +212,28 @@ pub(crate) fn string_from_char_code(
     // §22.1.2.1 — each argument is `ToUint16(? ToNumber(next))`, so an
     // object's `valueOf` runs and a Symbol / BigInt argument throws,
     // rather than being silently coerced to 0.
-    let exec = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| NativeError::TypeError {
-            name: "String.fromCharCode",
-            reason: "no execution context available".to_string(),
-        })?;
-    let mut units: Vec<u16> = Vec::with_capacity(args.len());
-    for arg in args {
-        let number = ctx.with_turn_parts(|interp, stack| {
-            crate::coerce::to_number_or_throw(interp, stack, &exec, arg)
-        });
-        let n = number
-            .map_err(|error| error.into_native(ctx.interp_mut(), "String.fromCharCode"))?
-            .as_f64();
-        units.push(to_uint16(n));
+    let mut units = smallvec::SmallVec::<[u16; 4]>::with_capacity(args.len());
+    if args.iter().all(|arg| arg.is_number()) {
+        units.extend(
+            args.iter()
+                .map(|arg| number_code_unit(arg.as_number().expect("numeric arguments"))),
+        );
+    } else {
+        let exec = ctx
+            .execution_context()
+            .cloned()
+            .ok_or_else(|| NativeError::TypeError {
+                name: "String.fromCharCode",
+                reason: "no execution context available".to_string(),
+            })?;
+        for arg in args {
+            let number = ctx
+                .with_turn_parts(|interp, stack| {
+                    crate::coerce::to_number_or_throw(interp, stack, &exec, arg)
+                })
+                .map_err(|error| error.into_native(ctx.interp_mut(), "String.fromCharCode"))?;
+            units.push(number_code_unit(number));
+        }
     }
     JsString::from_utf16_units(&units, ctx.heap_mut())
         .map(Value::string)
@@ -236,6 +241,14 @@ pub(crate) fn string_from_char_code(
             name: "String.fromCharCode",
             reason: "string allocation failed".to_string(),
         })
+}
+
+/// ECMA-262 ToUint16 of an already numeric operand, shared with generated calls.
+pub(crate) fn number_code_unit(number: crate::NumberValue) -> u16 {
+    match number {
+        crate::NumberValue::Smi(value) => value as u16,
+        crate::NumberValue::Double(value) => to_uint16(value),
+    }
 }
 
 /// `String.fromCodePoint(...codePoints)` — ECMA-262 §22.1.2.2.
@@ -315,6 +328,9 @@ fn string_from_code_point(
 /// explicit sign branch and avoids the saturating-cast trap when
 /// converting a very large `f64` directly to `u16`.
 pub(crate) fn to_uint16(n: f64) -> u16 {
+    if (0.0..65536.0).contains(&n) {
+        return n as u16;
+    }
     if !n.is_finite() {
         return 0;
     }

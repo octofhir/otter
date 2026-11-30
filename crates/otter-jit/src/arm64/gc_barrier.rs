@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - `emit_young_edge` leaves nursery edges to the caller's dirty/remembered
-//!   bookkeeping and resolves every old edge.
+//!   bookkeeping and resolves every old edge via `emit_old_edge`.
 //!
 //! # Invariants
 //! - The child is a live, non-null cell. The store has already committed.
@@ -34,6 +34,22 @@ pub(crate) fn emit_young_edge(
     dynasm!(ops ; .arch aarch64
         ; ldrb W(scratch), [X(child), layout.header_flags_byte]
         ; tbnz W(scratch), layout.young_flag.trailing_zeros(), =>young
+    );
+    emit_old_edge(ops, layout, context, scratch, done, slow);
+    dynasm!(ops ; .arch aarch64 ; =>young);
+}
+
+/// Resolve an old child using its already loaded header flags. A marked
+/// child and an inactive marking phase both finish the barrier.
+pub(crate) fn emit_old_edge(
+    ops: &mut Assembler,
+    layout: JitGcBarrierLayout,
+    context: u8,
+    scratch: u8,
+    done: DynamicLabel,
+    slow: DynamicLabel,
+) {
+    dynasm!(ops ; .arch aarch64
         ; tst W(scratch), layout.mark_color_bits
         ; b.ne =>done
         ; ldr X(scratch), [X(context), THREAD_OFFSET]
@@ -41,6 +57,5 @@ pub(crate) fn emit_young_edge(
         ; ldrb W(scratch), [X(scratch)]
         ; cbnz W(scratch), =>slow
         ; b =>done
-        ; =>young
     );
 }

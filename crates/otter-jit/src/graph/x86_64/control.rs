@@ -111,6 +111,15 @@ impl<'a> Codegen<'a> {
                 let true_label = self.labels[&if_true];
                 let false_label = self.labels[&if_false];
                 match kind {
+                    BranchKind::Int32BitSet(bit) => {
+                        let input = Self::gp(allocation.inputs[0]);
+                        dynasm!(self.ops ; .arch x64 ; test Rd(input), 1i32 << bit);
+                        if next == Some(if_true) {
+                            dynasm!(self.ops ; .arch x64 ; jz =>false_label);
+                            return Ok(());
+                        }
+                        dynasm!(self.ops ; .arch x64 ; jnz =>true_label);
+                    }
                     BranchKind::Int32(condition) => {
                         let a = Self::gp(allocation.inputs[0]);
                         let b = allocation.inputs[1];

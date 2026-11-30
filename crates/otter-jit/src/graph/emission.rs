@@ -178,6 +178,7 @@ pub(crate) fn fused_branches(
                 graph.node(producer).kind,
                 Kind::Instanceof
                     | Kind::StrictEqual { .. }
+                    | Kind::StringEqualsLiteral { .. }
                     | Kind::LooseEqual { .. }
                     | Kind::NullishEqual { .. }
             )

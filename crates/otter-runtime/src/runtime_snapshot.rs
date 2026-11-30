@@ -68,7 +68,7 @@ impl RuntimeSnapshot {
 /// VM values, GC handles, or restoration capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshotDiagnostics {
-    atom_names: Vec<Box<str>>,
+    atom_names: Vec<std::sync::Arc<str>>,
     fixed_root_count: usize,
     global_lexical_names: Vec<Box<str>>,
     object_count: u64,
@@ -77,7 +77,7 @@ pub struct RuntimeSnapshotDiagnostics {
 impl RuntimeSnapshotDiagnostics {
     /// Borrow captured atom names in atom-id order.
     #[must_use]
-    pub fn atom_names(&self) -> &[Box<str>] {
+    pub fn atom_names(&self) -> &[std::sync::Arc<str>] {
         &self.atom_names
     }
 

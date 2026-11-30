@@ -1895,15 +1895,8 @@ pub fn native_regexp_symbol_split(
         let size = s_units.len();
 
         // Step 5 — C = ? SpeciesConstructor(rx, %RegExp%).
-        let default_ctor = {
-            let interp = &ctx.cx.interp;
-            crate::object::get(interp.global_this, &interp.gc_heap, "RegExp").ok_or_else(|| {
-                crate::NativeError::TypeError {
-                    name,
-                    reason: "%RegExp% intrinsic missing".to_string(),
-                }
-            })?
-        };
+        let default_ctor =
+            Value::native_function(ctx.interp_mut().realm_intrinsics.regexp_constructor);
         ctx.interp_mut()
             .set_iteration_anchor(anchor_base + DEFAULT_CTOR, default_ctor);
         let receiver = ctx.interp_mut().iteration_anchor(anchor_base + RECEIVER);

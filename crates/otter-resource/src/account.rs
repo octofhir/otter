@@ -162,6 +162,18 @@ impl ResourceAccount {
         })
     }
 
+    /// Remaining capacity for one class, accounting for every owner sharing
+    /// this ledger. Admission still needs a reservation to claim the bytes.
+    #[must_use]
+    pub fn available(&self, class: ResourceClass) -> u64 {
+        let state = lock_state(&self.shared);
+        let class = &state[class.index()];
+        class
+            .limit
+            .unwrap_or(u64::MAX)
+            .saturating_sub(class.current)
+    }
+
     /// Capture current usage and cumulative statistics in stable class order.
     #[must_use]
     pub fn snapshot(&self) -> ResourceSnapshot {

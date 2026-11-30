@@ -392,7 +392,7 @@ mod tests {
                 .link_module(module, crate::source_registry::SourceRegistry::default())
                 .expect("literal key context");
             let function_id = context.function_base();
-            vm.function_realm_ids_mut().insert(function_id, realm.0);
+            vm.function_realm_ids_mut().insert(function_id, realm.index);
             assert!(!vm.object_literal_layouts().contains_key(&(function_id, 0)));
             vm.with_runtime_roots(|vm| {
                 // The only pending child roots across the first literal call
@@ -526,7 +526,7 @@ mod tests {
     fn empty_literals_select_source_realm_and_restore_active_realm() {
         let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
         let realm = vm.create_host_realm().expect("extra realm");
-        vm.function_realm_ids_mut().insert(42, realm.0);
+        vm.function_realm_ids_mut().insert(42, realm.index);
         vm.with_runtime_roots(|vm| {
             vm.with_handle_scope(|vm, scope| {
                 let object = vm
@@ -564,7 +564,7 @@ mod tests {
                             .is_none()
                     );
                     assert_eq!(
-                        vm.active_realm_id, realm.0,
+                        vm.active_realm_id, realm.index,
                         "nested allocation restores calling realm"
                     );
                     Ok(())

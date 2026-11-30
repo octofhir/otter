@@ -38,7 +38,9 @@ use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
 use crate::x86_64::values::{emit_load_symbol_u64, emit_load_u64};
 
 mod allocation;
+mod array_char_codes;
 mod array_method;
+mod array_mutation;
 mod barriers;
 mod binding;
 mod calls;
@@ -57,6 +59,7 @@ mod properties;
 mod scalar;
 mod tail_call;
 pub(crate) mod truthy;
+mod typed_copy_loop;
 
 type Deferred<'a> = Box<dyn FnOnce(&mut Codegen<'a>) + 'a>;
 
@@ -285,6 +288,32 @@ pub(crate) fn emit(
 }
 
 impl<'a> Codegen<'a> {
+    fn emit_literal_cell(
+        &mut self,
+        source_node: NodeId,
+        byte_pc: u32,
+        dst: u8,
+    ) -> Result<(), Unsupported> {
+        let source = self.view_of(source_node);
+        let cell = source
+            .literal_cells
+            .get(&byte_pc)
+            .ok_or(Unsupported::OperandShape("graph string cell"))?
+            .cell_addr;
+        emit_load_symbol_u64(
+            &mut self.ops,
+            &mut self.relocations,
+            dst,
+            cell as u64,
+            RelocationTarget::LiteralCell {
+                function_id: source.code_block.id,
+                byte_pc,
+            },
+        );
+        dynasm!(self.ops ; .arch x64 ; mov Rq(dst), [Rq(dst)]);
+        Ok(())
+    }
+
     fn view_of(&self, node: NodeId) -> &'a JitCompileSnapshot {
         metadata::source_view(self.view, self.inline_views, self.graph, node)
     }
@@ -505,29 +534,18 @@ impl<'a> Codegen<'a> {
             Kind::LoadGlobalBinding(byte_pc) => self.emit_global_binding(node, *byte_pc)?,
             Kind::LoadGlobalThis => self.emit_global_this(node),
             Kind::LoadLiteral { byte_pc, .. } => {
-                let byte_pc = *byte_pc;
-                let source = self.view_of(node);
-                let cell = source
-                    .literal_cells
-                    .get(&byte_pc)
-                    .ok_or(Unsupported::OperandShape("graph string cell"))?
-                    .cell_addr;
-                let dst = Self::gp(self.loc(node).result.expect("result"));
-                emit_load_symbol_u64(
-                    &mut self.ops,
-                    &mut self.relocations,
-                    dst,
-                    cell as u64,
-                    RelocationTarget::LiteralCell {
-                        function_id: source.code_block.id,
-                        byte_pc,
-                    },
-                );
-                dynasm!(self.ops ; .arch x64 ; mov Rq(dst), [Rq(dst)]);
+                self.emit_literal_cell(
+                    node,
+                    *byte_pc,
+                    Self::gp(self.loc(node).result.expect("literal result")),
+                )?;
             }
             Kind::AllocationGroup(index) => self.emit_allocation_group(node, *index)?,
             Kind::AllocationProjection(byte) => self.emit_allocation_projection(node, *byte),
             Kind::NativeLeaf(stub) => self.emit_native_leaf(node, *stub)?,
+            Kind::ParseDecimalInt => self.emit_parse_decimal_int(node),
+            Kind::ArrayCharCodeSpan => self.emit_array_char_code_span(node),
+            Kind::AppendArrayCharCodes => self.emit_primitive_add(node, [true, true])?,
             Kind::PrimitiveAdd { input_strings } => {
                 self.emit_primitive_add(node, *input_strings)?
             }

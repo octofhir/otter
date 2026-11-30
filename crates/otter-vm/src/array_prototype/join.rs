@@ -1,18 +1,17 @@
 //! Array join with primitive snapshot admission and live reentrant reads.
 //!
 //! # Contents
-//! - Join driver, ordered length/separator/element coercion and UTF-16 output.
-//! - Existing Latin-1 fast path for contiguous primitive strings.
+//! - Ordered length, separator and element coercion.
+//! - Direct sequential allocation for dense string arrays, including ropes.
+//! - An encoding-aware output buffer fed by borrowed runs of own primitives
+//!   and ordered reads across reentrant conversions.
 //!
 //! # Invariants
-//! - A dense snapshot admits only own primitive data elements: no conversion
-//!   can run JavaScript and change a later indexed Get.
-//! - Object/function coercions, holes, getters and proxies use live reads.
-//! - Receiver and separator are scoped before boxing or coercion. The scope
-//!   closes on normal and abrupt completion; it
-//!   never leaves a manual JSON handle in an enclosing activation.
-//! - Existing primitive snapshot roots follow moving collection during number
-//!   formatting; reentrant receivers use the handle arena.
+//! - The direct path admits only present own strings and nullish data.
+//! - The collector updates the receiver and separator before copying any
+//!   ranges into the new body.
+//! - Every fallback read observes the live receiver after previous coercions.
+//! - Receiver and separator are scoped before boxing or coercion.
 //! - Output keeps UTF-16 units, including unpaired surrogates, end to end.
 //! - Materialization retains the existing Array-driver length ceiling.
 //!
@@ -20,10 +19,13 @@
 //! - `super::Interpreter::array_to_string` calls the receiver's currently resolved join.
 //! - `super::join_rooting_tests` checks collecting abrupt cleanup.
 
+use crate::array::JsArray;
 use crate::native_abi::CommittedValueError;
-use crate::rooting::RootScopeExt;
-use crate::string::JsString;
+use crate::string::gc_body::{copy_string, fits_latin1, visit_chunks};
+use crate::string::{CodeUnits, JsString, JsStringBody, JsStringHandle};
 use crate::{ActivationStack, ExecutionContext, Interpreter, Value};
+use otter_gc::raw::RawGc;
+use otter_gc::{GcHeap, SitePlacement};
 
 use super::{MAX_ARRAY_LIKE_PROBE_LEN, length_of_array_like};
 
@@ -61,149 +63,311 @@ impl Interpreter {
             // Kept as UTF-16 units end to end: a lossy Rust-string detour would
             // replace lone surrogates with U+FFFD, which join must preserve.
             let separator_value = interp.escape_scoped(separator_root);
-            let separator: Vec<u16> = if separator_value.is_undefined() {
-                vec![b',' as u16]
+            let separator = if separator_value.is_undefined() {
+                JsString::from_latin1(b",", interp.gc_heap_mut())
+                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else {
-                let js =
-                    crate::coerce::to_js_string_or_throw(interp, stack, context, &separator_value)?;
-                js.to_utf16_vec(&interp.gc_heap)
+                crate::coerce::to_js_string_or_throw(interp, stack, context, &separator_value)?
             };
-            // The existing materialization ceiling bounds the retained parts
-            // buffer for a pathological LengthOfArrayLike result.
-            let cap = len.min(MAX_ARRAY_LIKE_PROBE_LEN);
-            if cap == 0 {
+            let separator_root = interp.scoped_value(scope, Value::string(separator));
+            let count = len.min(MAX_ARRAY_LIKE_PROBE_LEN);
+            if count == 0 {
                 return Ok(Value::string(
-                    JsString::from_str("", interp.gc_heap_mut())
+                    JsString::from_latin1(b"", interp.gc_heap_mut())
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
                 ));
             }
-            // §23.1.3.16 steps 4-8 visit EVERY index 0..len through
-            // `[[Get]]` — a pre-collected present-index walk is unsound
-            // because an element's ToString can install prototype indices
-            // mid-join (`Object.prototype[3] = ...` inside a `toString`)
-            // that later Gets must observe. Only primitive own data can bypass
-            // those reads without a reentrant conversion changing their results.
-            let indices: Vec<usize> = (0..cap).collect();
-            let mut parts: Vec<Vec<u16>> = vec![Vec::new(); cap];
-            // Snapshot only primitive dense elements: their ToString cannot run
-            // JavaScript or mutate a later index. Object/function elements keep
-            // indexed reads live across reentrant coercion. Read the snapshot in
-            // ONE payload read before touching the allocator.
-            // `Get(O, ToString(k))` interns each index-key string, and
-            // that allocation can trigger a young-gen scavenge that relocates the
-            // (young) receiver array mid-loop — reading `o` again afterwards then
-            // dereferences a moved-from cell. A plain dense primitive array has no
-            // observable getters or conversions; anything exotic
-            // (accessors / sparse / prototype indices) keeps the full `[[Get]]`
-            // ladder, rooting the receiver across each allocating read.
-            let o = interp.escape_scoped(o_root);
-            let dense_snapshot: Option<Vec<Value>> = o.as_array().and_then(|arr| {
-                interp.gc_heap.read_payload(arr, |body| {
-                    // Plain dense array only (no accessors / sparse / prototype
-                    // override / named props), then check every value's conversion.
-                    if !body.exotic.is_null() {
-                        return None;
+            if let Some(array) = interp.escape_scoped(o_root).as_array()
+                && let Some(joined) = join_dense_strings(interp, array, count, separator)
+            {
+                return joined;
+            }
+
+            let mut output = JoinBuffer::default();
+            let mut index = 0;
+            while index < count {
+                let receiver = interp.escape_scoped(o_root);
+                let separator = interp
+                    .escape_scoped(separator_root)
+                    .as_string(&interp.gc_heap)
+                    .expect("rooted join separator");
+                if let Some(array) = receiver.as_array() {
+                    index = interp.gc_heap.read_payload(array, |body| {
+                        if !body.exotic.is_null() {
+                            return index;
+                        }
+                        output.append_dense_prefix(body, index, count, separator, &interp.gc_heap)
+                    });
+                    if index == count {
+                        break;
                     }
-                    let mut elems = Vec::with_capacity(cap);
-                    for k in 0..cap {
-                        let v = body.dense_value(k).unwrap_or(Value::hole());
-                        // A hole is only join-equivalent to `undefined` when
-                        // no prototype supplies the index — `Get(O, k)` walks
-                        // the chain, so any gap sends us to the generic
-                        // per-index `[[Get]]` ladder below.
-                        if v.is_hole() || v.is_object_type() {
+                }
+                if index != 0 && !separator.is_empty() {
+                    output.append(separator, &interp.gc_heap);
+                }
+                let own = receiver.as_array().and_then(|array| {
+                    interp.gc_heap.read_payload(array, |body| {
+                        if !body.exotic.is_null() {
                             return None;
                         }
-                        elems.push(v);
-                    }
-                    Some(elems)
-                })
-            });
-            // Latin-1 strings (and holes, `undefined` and `null`, which join as
-            // nothing) with a Latin-1 separator: no ToString runs, so the result
-            // is their bytes, written once.
-            if let Some(elems) = dense_snapshot.as_ref()
-                && let Some(joined) = join_latin1_strings(elems, &separator, &interp.gc_heap)
-            {
-                return JsString::from_latin1(&joined, interp.gc_heap_mut())
-                    .map(Value::string)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()));
-            }
-            if let Some(mut elems) = dense_snapshot {
-                // An element's ToString can scavenge; the not-yet-visited snapshot
-                // values must follow their cells.
-                let mut element_roots = otter_gc::RootScope::new(&mut interp.gc_heap);
-                // SAFETY: `elems` precedes the scope and never reallocates under it.
-                unsafe { element_roots.add_value_vec(&mut elems) };
-                for k in 0..elems.len() {
-                    let v = elems[k];
-                    if v.is_hole() || v.is_undefined() || v.is_null() {
-                        continue;
-                    }
-                    let js = crate::coerce::to_js_string_or_throw(interp, stack, context, &v)?;
-                    parts[k] = js.to_utf16_vec(&interp.gc_heap);
-                }
-            } else {
-                for k in indices {
-                    if k >= cap {
-                        continue;
-                    }
-                    let o_cur = interp.escape_scoped(o_root);
-                    let v = interp.get_property_value_for_call(
+                        body.dense_value(index).filter(|value| !value.is_hole())
+                    })
+                });
+                let value = match own {
+                    Some(value) => value,
+                    None => interp.get_property_value_for_call(
                         stack,
                         context,
-                        o_cur,
-                        &k.to_string(),
-                    )?;
-                    if v.is_undefined() || v.is_null() {
-                        parts[k] = Vec::new();
-                    } else {
-                        let js = crate::coerce::to_js_string_or_throw(interp, stack, context, &v)?;
-                        parts[k] = js.to_utf16_vec(interp.gc_heap());
-                    }
+                        receiver,
+                        &index.to_string(),
+                    )?,
+                };
+                if let Some(piece) = JoinPiece::of(value, &interp.gc_heap) {
+                    output.append_piece(piece, &interp.gc_heap);
+                } else {
+                    let string =
+                        crate::coerce::to_js_string_or_throw(interp, stack, context, &value)?;
+                    output.append(string, &interp.gc_heap);
                 }
+                index += 1;
             }
-            let total: usize = parts.iter().map(Vec::len).sum::<usize>()
-                + separator.len() * (parts.len().saturating_sub(1));
-            let mut joined: Vec<u16> = Vec::with_capacity(total);
-            for (k, part) in parts.iter().enumerate() {
-                if k > 0 {
-                    joined.extend_from_slice(&separator);
-                }
-                joined.extend_from_slice(part);
+            if output.len() > u32::MAX as usize {
+                return Err(join_overflow(interp));
             }
-            Ok(Value::string(
-                JsString::from_utf16_units(&joined, interp.gc_heap_mut())
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
-            ))
+            output.finish(interp.gc_heap_mut())
         })
     }
 }
 
-/// The bytes `join` of `elements` with `separator` produces when every
-/// element is a contiguous Latin-1 string, a hole, `undefined` or `null` and
-/// the separator is Latin-1; `None` for anything else, which takes the
-/// ToString of each element.
-fn join_latin1_strings(
-    elements: &[Value],
-    separator: &[u16],
-    heap: &otter_gc::GcHeap,
-) -> Option<Vec<u8>> {
-    let separator: Vec<u8> = separator
-        .iter()
-        .map(|&unit| u8::try_from(unit).ok())
-        .collect::<Option<_>>()?;
-    let mut joined = Vec::new();
-    for (index, element) in elements.iter().enumerate() {
-        if index > 0 {
-            joined.extend_from_slice(&separator);
-        }
-        if element.is_hole() || element.is_undefined() || element.is_null() {
-            continue;
-        }
-        element
-            .as_string(heap)?
-            .with_latin1(heap, |bytes| joined.extend_from_slice(bytes))?;
+fn join_overflow(interp: &Interpreter) -> CommittedValueError {
+    CommittedValueError::JavaScript(interp.err_range(crate::string::STRING_TOO_LONG_MESSAGE.into()))
+}
+
+/// Read a present own string or nullish value from a previously admitted
+/// ordinary array. A missing value means the direct path must decline.
+fn join_part(value: Value) -> Option<Option<JsStringHandle>> {
+    if value.is_null() || value.is_undefined() {
+        Some(None)
+    } else {
+        value.as_string_gc().map(Some)
     }
-    Some(joined)
+}
+
+fn join_dense_strings(
+    interp: &mut Interpreter,
+    mut array: JsArray,
+    count: usize,
+    separator: JsString,
+) -> Option<Result<Value, CommittedValueError>> {
+    let separator_len = separator.len() as u32;
+    let mut separator = separator.handle();
+    let mut latin1 = fits_latin1(separator, separator_len);
+    let total = interp.gc_heap.read_payload(array, |body| {
+        if !body.exotic.is_null() {
+            return None;
+        }
+        let mut total = u64::from(separator_len) * (count as u64 - 1);
+        for index in 0..count {
+            if let Some(string) = join_part(body.dense_value(index)?)? {
+                let len = otter_gc::read_payload(string, JsStringBody::len);
+                total += u64::from(len);
+                latin1 = latin1 && fits_latin1(string, len);
+            }
+        }
+        Some(total)
+    })?;
+    let Ok(total) = u32::try_from(total) else {
+        return Some(Err(join_overflow(interp)));
+    };
+    if total == 0 {
+        return Some(JoinBuffer::default().finish(interp.gc_heap_mut()));
+    }
+
+    let array_slot = std::ptr::from_mut(&mut array);
+    let separator_slot = std::ptr::from_mut(&mut separator);
+    let result = interp
+        .gc_heap
+        .alloc_trailing_at_site_with_roots_initialized(
+            JsStringBody::seq(latin1, total),
+            JsStringBody::trailing_bytes(latin1, total as usize),
+            SitePlacement::Young(0),
+            &mut |visitor| {
+                visitor(array_slot.cast::<RawGc>());
+                visitor(separator_slot.cast::<RawGc>());
+            },
+            |destination| {
+                // SAFETY: the two local slots outlive the initializer and have
+                // been forwarded by any collection during allocation.
+                let (array, separator) = unsafe { (array_slot.read(), separator_slot.read()) };
+                otter_gc::read_payload(array, |body| {
+                    let mut at = 0;
+                    for index in 0..count {
+                        if index != 0 {
+                            // SAFETY: the width and full span were proved before
+                            // allocation; collection did not change source units.
+                            unsafe { copy_string(separator, separator_len, at, destination) };
+                            at += separator_len;
+                        }
+                        let value = body.dense_value(index).expect("admitted join slot");
+                        if let Some(string) = join_part(value).expect("admitted join part") {
+                            let len = otter_gc::read_payload(string, JsStringBody::len);
+                            // SAFETY: this distinct live source is the next
+                            // admitted range of the sequential result.
+                            unsafe { copy_string(string, len, at, destination) };
+                            at += len;
+                        }
+                    }
+                    debug_assert_eq!(at, total);
+                });
+            },
+        );
+    Some(
+        result
+            .map(Value::string_gc)
+            .map_err(|error| CommittedValueError::JavaScript(error.into())),
+    )
+}
+
+enum JoinBuffer {
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>),
+}
+
+enum JoinPiece {
+    Empty,
+    String(JsString),
+    Number(f64),
+    Boolean(bool),
+}
+
+impl JoinPiece {
+    fn of(value: Value, heap: &GcHeap) -> Option<Self> {
+        if value.is_null() || value.is_undefined() {
+            Some(Self::Empty)
+        } else if let Some(string) = value.as_string_gc() {
+            Some(Self::String(JsString::from_handle(string, heap)))
+        } else if let Some(number) = value.as_f64() {
+            Some(Self::Number(number))
+        } else {
+            value.as_boolean().map(Self::Boolean)
+        }
+    }
+}
+
+impl Default for JoinBuffer {
+    fn default() -> Self {
+        Self::Latin1(Vec::new())
+    }
+}
+
+impl JoinBuffer {
+    /// Read the next run of present own primitive slots without repeatedly
+    /// reopening the Array's handle. The first hole or coercing value stays
+    /// at the cursor for the ordinary Get/ToString steps.
+    fn append_dense_prefix(
+        &mut self,
+        body: &crate::array::ArrayBody,
+        start: usize,
+        count: usize,
+        separator: JsString,
+        heap: &GcHeap,
+    ) -> usize {
+        let end = body.dense_len().min(count);
+        let mut add = |index, value: Value| {
+            if value.is_hole() {
+                return false;
+            }
+            let Some(piece) = JoinPiece::of(value, heap) else {
+                return false;
+            };
+            if index != 0 && !separator.is_empty() {
+                self.append(separator, heap);
+            }
+            self.append_piece(piece, heap);
+            true
+        };
+        if let Some(values) = body.tagged_dense_values() {
+            for index in start..end {
+                if !add(index, values[index]) {
+                    return index;
+                }
+            }
+        } else {
+            for index in start..end {
+                if !body
+                    .dense_value(index)
+                    .is_some_and(|value| add(index, value))
+                {
+                    return index;
+                }
+            }
+        }
+        end.max(start)
+    }
+
+    fn append_piece(&mut self, piece: JoinPiece, heap: &GcHeap) {
+        match piece {
+            JoinPiece::Empty => {}
+            JoinPiece::String(string) => self.append(string, heap),
+            JoinPiece::Number(number) => {
+                use crate::number::ecma::{ECMA_BUF_LEN, f64_to_ecma_string_buf};
+                let mut text = [0; ECMA_BUF_LEN];
+                let len = f64_to_ecma_string_buf(number, &mut text);
+                self.append_bytes(&text[..len]);
+            }
+            JoinPiece::Boolean(boolean) => {
+                self.append_bytes(if boolean { b"true" } else { b"false" })
+            }
+        }
+    }
+
+    fn append_bytes(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Latin1(output) => output.extend_from_slice(bytes),
+            Self::Utf16(output) => output.extend(bytes.iter().copied().map(u16::from)),
+        }
+    }
+
+    fn append(&mut self, source: JsString, heap: &GcHeap) {
+        visit_chunks(
+            heap,
+            source.handle(),
+            0,
+            source.len() as u32,
+            |units| match (&mut *self, units) {
+                (Self::Latin1(output), CodeUnits::Latin1(bytes)) => output.extend_from_slice(bytes),
+                (Self::Utf16(output), CodeUnits::Latin1(bytes)) => {
+                    output.extend(bytes.iter().copied().map(u16::from));
+                }
+                (Self::Utf16(output), CodeUnits::Utf16(units)) => output.extend_from_slice(units),
+                (Self::Latin1(output), CodeUnits::Utf16(units)) => {
+                    if units.iter().all(|&unit| unit <= 0xff) {
+                        output.extend(units.iter().map(|&unit| unit as u8));
+                    } else {
+                        let mut wide = Vec::with_capacity(output.len() + units.len());
+                        wide.extend(output.iter().copied().map(u16::from));
+                        wide.extend_from_slice(units);
+                        *self = Self::Utf16(wide);
+                    }
+                }
+            },
+        );
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Latin1(output) => output.len(),
+            Self::Utf16(output) => output.len(),
+        }
+    }
+
+    fn finish(self, heap: &mut GcHeap) -> Result<Value, CommittedValueError> {
+        let result = match self {
+            Self::Latin1(output) => JsString::from_latin1(&output, heap),
+            Self::Utf16(output) => JsString::from_utf16_units(&output, heap),
+        };
+        result
+            .map(Value::string)
+            .map_err(|error| CommittedValueError::JavaScript(error.into()))
+    }
 }

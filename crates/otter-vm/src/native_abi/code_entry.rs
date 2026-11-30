@@ -9,7 +9,7 @@
 //! - [`FunctionEntryCell`] — fixed-layout stable dispatch cell per function.
 //! - [`CodeEntryCell`] — fixed-layout per-generation entry and frame metadata.
 //! - [`CodeEntryLease`] — optional Rust-side ownership for users that outlive a
-//!   native-activation retirement epoch.
+//!   published physical activation.
 //!
 //! # Invariants
 //! - A function cell is allocated once and never reused for another function.
@@ -17,13 +17,12 @@
 //! - Publication switches the function cell before the old generation unlinks.
 //! - `entry_addr == 0` means unlinked and permanently rejects new entries.
 //! - Generated callers run on the isolate's single mutator and load the current
-//!   address before any possible VM transition. Their published outer native
-//!   activation defers executable retirement through reentrant invalidation.
-//!   Users that can outlive that epoch must instead acquire `active_count`.
+//!   address before any possible VM transition. A published activation pins
+//!   its function’s generations through reentrant invalidation and deopt.
+//!   Users that outlive publication must instead acquire `active_count`.
 //! - A generation's cell address and immutable identity/layout fields never
 //!   change, and cells are never repurposed for newer native code.
-//! - At a native-activation epoch boundary, executable ownership may retire
-//!   only after the cell is unlinked and `active_count == 0`.
+//! - Retirement also requires an unlinked cell and `active_count == 0`.
 //! - Template call entries count native entries for tiering; Graph entries
 //!   omit that hot-path accounting and record only their cold deopts. These
 //!   cells therefore cannot prove ordinary or OSR entry into Graph code.
@@ -289,9 +288,8 @@ impl CodeEntryCell {
 
     /// Try to acquire this exact generation for a new native activation.
     ///
-    /// Use this only when ownership can outlive the isolate's published
-    /// native-activation retirement epoch. Generated callers execute on the
-    /// single mutator and are pinned by that epoch instead.
+    /// Use this only when ownership can outlive the published activation. Generated
+    /// callers on the single mutator are pinned through their physical frame.
     #[must_use]
     pub fn try_acquire(&self) -> Option<CodeEntryLease<'_>> {
         let entry_addr = self.entry_addr.load(Ordering::Acquire);

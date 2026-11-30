@@ -108,6 +108,7 @@ fn load_program_indices(
                     // ordinary object cells established by shape proofs.
                     continue;
                 }
+                Some(JitCacheIrOp::LoadNumberPrototype { .. }) => continue,
                 Some(JitCacheIrOp::LoadArrayExpando {
                     object: 0,
                     result: 1,
@@ -141,7 +142,10 @@ fn load_program_indices(
     let speculative = |index: &u32| {
         matches!(
             programs[*index as usize].ops.first(),
-            Some(JitCacheIrOp::LoadIntrinsicPrototype { .. })
+            Some(
+                JitCacheIrOp::LoadIntrinsicPrototype { .. }
+                    | JitCacheIrOp::LoadNumberPrototype { .. }
+            )
         )
     };
     if candidates.len() > 4 {
@@ -376,6 +380,27 @@ pub(crate) fn named_load_programs(
     let selected = load_program_indices(programs, receivers)?;
     for &index in &selected {
         let program = &programs[index as usize];
+        // Number primitives select a pinned ordinary prototype. A shape
+        // proves own data, and a retained chain proof authorizes absence.
+        if matches!(
+            program.ops.first(),
+            Some(JitCacheIrOp::LoadNumberPrototype { .. })
+        ) {
+            let rest = &program.ops[1..];
+            if matches!(
+                rest,
+                [
+                    JitCacheIrOp::GuardShape { object: 1, .. },
+                    JitCacheIrOp::LoadUndefined
+                ] | [
+                    JitCacheIrOp::GuardShape { object: 1, .. },
+                    JitCacheIrOp::GuardPrototypeValidity { .. },
+                    JitCacheIrOp::LoadUndefined
+                ]
+            ) {
+                continue;
+            }
+        }
         // A closure's own `prototype` slot read stands alone.
         if let [JitCacheIrOp::LoadClosurePrototype { object: 0 }] = *program.ops {
             continue;
@@ -426,6 +451,7 @@ pub(crate) fn named_load_programs(
                     result: 1,
                     target,
                 } if index == 0 && target.is_generated_receiver() => holder = true,
+                JitCacheIrOp::LoadNumberPrototype { .. } if index == 0 => holder = true,
                 JitCacheIrOp::LoadArrayExpando {
                     object: 0,
                     result: 1,
@@ -459,6 +485,7 @@ pub(crate) fn named_load_programs(
             program.ops.first(),
             Some(
                 JitCacheIrOp::LoadIntrinsicPrototype { .. }
+                    | JitCacheIrOp::LoadNumberPrototype { .. }
                     | JitCacheIrOp::LoadArrayExpando { .. }
                     | JitCacheIrOp::LoadTypedArrayStart { .. }
             )
@@ -801,6 +828,37 @@ mod tests {
             ]
             .into_boxed_slice(),
         }
+    }
+
+    #[test]
+    fn primitive_number_absence_composes_with_string_and_excludes_ordinary_shapes() {
+        let mut view = JitCompileSnapshot::without_feedback(1, 0, 1, Vec::new());
+        let number = otter_vm::JitCacheIrProgram {
+            ops: Box::new([
+                JitCacheIrOp::LoadNumberPrototype {
+                    proto_offset: 128,
+                    active_realm: 0,
+                },
+                JitCacheIrOp::GuardShape {
+                    object: 1,
+                    shape: 256,
+                },
+                JitCacheIrOp::GuardPrototypeValidity {
+                    validity: otter_vm::jit::JitPrototypeValidity {
+                        address: 16,
+                        identity: 1,
+                    },
+                },
+                JitCacheIrOp::LoadUndefined,
+            ]),
+        };
+        view.property_programs
+            .insert(0, vec![string_program(), number]);
+        let selected = named_load_programs(&view, 0, None).unwrap();
+        assert_eq!(selected.programs.as_slice(), &[0, 1]);
+        assert!(selected.receiver_shapes.is_none());
+        assert!(!selected.dictionary);
+        assert!(named_load_programs(&view, 0, Some(&[256])).is_none());
     }
 
     #[test]

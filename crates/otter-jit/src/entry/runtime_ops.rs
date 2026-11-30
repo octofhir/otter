@@ -31,11 +31,13 @@ use otter_vm::{
 
 use super::JitCtx;
 
+mod array_splice;
 mod deopt;
 mod forward_arguments;
 mod literals;
 mod reentry;
 mod vm_ops;
+pub(crate) use array_splice::*;
 pub(crate) use deopt::*;
 pub(crate) use forward_arguments::*;
 pub(crate) use literals::*;

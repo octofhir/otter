@@ -27,15 +27,10 @@ impl<'a> Codegen<'a> {
         let destination = Self::gp(self.allocation.node(node).result.expect("a boolean result"));
         if object_or_nullish {
             // Ordinary cells have no OTHER_TAG bit; null and undefined do.
-            dynasm!(self.ops ; .arch aarch64 ; tst X(input), tag::OTHER_TAG);
-            if self.sink.is_some() {
-                let condition = if negate {
-                    Condition::Equal
-                } else {
-                    Condition::NotEqual
-                };
-                self.emit_sink_condition(condition);
+            if let Some(sink) = self.sink {
+                self.emit_bit_branch(input, tag::OTHER_TAG.trailing_zeros() as u8, !negate, sink);
             } else {
+                dynasm!(self.ops ; .arch aarch64 ; tst X(input), tag::OTHER_TAG);
                 if negate {
                     dynasm!(self.ops ; .arch aarch64 ; cset W(destination), eq);
                 } else {

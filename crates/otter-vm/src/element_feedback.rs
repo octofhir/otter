@@ -59,7 +59,15 @@ impl Interpreter {
             Op::StoreElement | Op::StoreElementStrict => {
                 self.element_index_out_of_bounds(receiver, key)
             }
-            Op::LoadElement => self.plain_array_index_absent(receiver, key),
+            Op::LoadElement => {
+                if let Some(string) = receiver.as_string(&self.gc_heap) {
+                    key.as_number()
+                        .and_then(crate::array::index_from_number)
+                        .is_none_or(|index| index >= string.len() as usize)
+                } else {
+                    self.plain_array_index_absent(receiver, key)
+                }
+            }
             _ => false,
         };
         if !absent {

@@ -3,7 +3,7 @@
 //! Arrays and keyed collections the builtin registry declares.
 //!
 //! # Contents
-//! - `Builder::emit_array_method` lowers a guarded `push` of one value or
+//! - `Builder::emit_array_method` lowers a guarded `push` or
 //!   `pop` of an Array receiver to [`Kind::ArrayPush`] / [`Kind::ArrayPop`].
 //! - `Builder::emit_registry_method` lowers a guarded registry method of a
 //!   primitive string, an Array or a `Map` / `Set` to its reduction, or to
@@ -64,20 +64,19 @@ impl Builder<'_> {
         {
             return false;
         }
-        let push = match (call.entry_stub_id, arguments) {
-            (id, [_]) if id == STUB_ARRAY_PUSH_LEAF.id => true,
-            (id, []) if id == STUB_ARRAY_POP_LEAF.id => false,
+        let kind = match (call.entry_stub_id, arguments.len()) {
+            (id, 1) if id == STUB_ARRAY_PUSH_LEAF.id => Kind::ArrayPush(Some(byte_pc)),
+            (id, 2..=8) if id == STUB_ARRAY_PUSH_LEAF.id => Kind::ArrayPushMany(byte_pc),
+            (id, 0) if id == STUB_ARRAY_POP_LEAF.id => Kind::ArrayPop(byte_pc),
             _ => return false,
         };
         let receiver = self.read(receiver);
-        let receiver = self.tagged(receiver);
-        let result = if push {
-            let value = self.read(arguments[0]);
-            let value = self.tagged(value);
-            self.add(Kind::ArrayPush(byte_pc), &[receiver, value], Repr::Tagged)
-        } else {
-            self.add(Kind::ArrayPop(byte_pc), &[receiver], Repr::Tagged)
-        };
+        let mut inputs: SmallVec<[NodeId; 9]> = smallvec::smallvec![self.tagged(receiver)];
+        inputs.extend(arguments.iter().map(|&argument| {
+            let value = self.read(argument);
+            self.tagged(value)
+        }));
+        let result = self.add(kind, &inputs, Repr::Tagged);
         self.write(instruction.writes[0], result);
         true
     }

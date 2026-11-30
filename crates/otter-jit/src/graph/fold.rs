@@ -38,11 +38,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use otter_bytecode::{TypeOfKind, TypeOfTest};
 use otter_vm::value::tag;
 
 use super::builder::LoopHeader;
 use super::dominators::{Dominators, successors};
-use super::ir::{BlockId, BranchKind, Condition, Graph, Kind, NodeId};
+use super::ir::{BlockId, BranchKind, Condition, Graph, Kind, NodeId, Repr};
 
 fn int32(graph: &Graph, node: NodeId) -> Option<i32> {
     match graph.node(node).kind {
@@ -66,11 +67,47 @@ fn boolean(value: bool) -> Kind {
     Kind::ConstTagged(tag::OTHER_TAG | tag::BOOL_TAG | u64::from(value))
 }
 
+fn known_typeof(graph: &Graph, id: NodeId) -> Option<TypeOfKind> {
+    let value = graph.node(id);
+    if matches!(value.repr, Repr::Int32 | Repr::Float64) {
+        return Some(TypeOfKind::Number);
+    }
+    Some(match value.kind {
+        Kind::Int32ToTagged | Kind::Float64ToTagged => TypeOfKind::Number,
+        Kind::LoadLiteral {
+            is_string: false, ..
+        } => TypeOfKind::BigInt,
+        Kind::NewArrayEmpty
+        | Kind::NewArrayLiteral
+        | Kind::NewArrayWithLength
+        | Kind::NewRestArray(_)
+        | Kind::NewObject
+        | Kind::NewNullPrototypeObject
+        | Kind::NewObjectLiteral { .. }
+        | Kind::NewRegExp(_) => TypeOfKind::Object,
+        Kind::ConstTagged(bits) if bits == tag::VALUE_NULL => TypeOfKind::Object,
+        Kind::ConstTagged(bits) if bits == tag::VALUE_UNDEFINED => TypeOfKind::Undefined,
+        Kind::ConstTagged(bits) if matches!(bits, tag::VALUE_TRUE | tag::VALUE_FALSE) => {
+            TypeOfKind::Boolean
+        }
+        Kind::ConstTagged(bits) if otter_vm::Value::from_bits(bits).is_number() => {
+            TypeOfKind::Number
+        }
+        ref kind if kind.produces_boolean() => TypeOfKind::Boolean,
+        ref kind if super::string_values::produces_string(kind) => TypeOfKind::String,
+        _ => return None,
+    })
+}
+
 /// The constant `node` computes from constant inputs, if it folds.
 fn folded(graph: &Graph, node: NodeId) -> Option<Kind> {
     let data = graph.node(node);
     let operand = |index: usize| int32(graph, *data.inputs.get(index)?);
     Some(match data.kind {
+        Kind::TestTypeOf { test } => {
+            let test = TypeOfTest::decode(test)?;
+            boolean((known_typeof(graph, data.inputs[0])? == test.kind) != test.negate)
+        }
         Kind::Int32Compare(condition) => boolean(holds(condition, operand(0)?, operand(1)?)),
         Kind::Int32BitAnd => Kind::ConstInt32(operand(0)? & operand(1)?),
         Kind::Int32BitOr => Kind::ConstInt32(operand(0)? | operand(1)?),

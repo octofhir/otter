@@ -43,6 +43,9 @@
 use crate::{RegisterWindow, Value, cold_frame::ColdFrameIdx};
 use otter_gc::raw::{RawGc, SlotVisitor};
 
+/// The value of the live splice species cache when the default is proved.
+pub const ARRAY_DEFAULT_SPECIES: u8 = crate::array_prototype::ArraySpeciesState::Default as u8;
+
 /// Stable VM-thread fields visible to native code.
 #[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +109,9 @@ pub struct VmThread {
     pub concat_cache: u64,
     /// Address of the isolate's one-byte inline admission wakeup.
     pub inline_calls_ready: u64,
+    /// Address of the default-realm species cache. A native splice fit
+    /// requires [`ARRAY_DEFAULT_SPECIES`] before altering element storage.
+    pub array_species_cell: u64,
 }
 
 impl VmThread {
@@ -124,6 +130,7 @@ impl VmThread {
             global_lexical_epoch_cell: 0,
             marking_flag_cell: 0,
             array_index_protector_cell: 0,
+            array_species_cell: 0,
             active_realm_cell: 0,
             array_buffer_detach_protector_cell: 0,
             cage_base: otter_gc::cage_base() as u64,
@@ -687,7 +694,8 @@ impl Frame {
     }
 }
 
-const _: [(); 144] = [(); std::mem::size_of::<VmThread>()];
+const _: [(); 152] = [(); std::mem::size_of::<VmThread>()];
+const _: [(); 144] = [(); std::mem::offset_of!(VmThread, array_species_cell)];
 const _: [(); 136] = [(); std::mem::offset_of!(VmThread, inline_calls_ready)];
 const _: [(); 8] = [(); std::mem::align_of::<VmThread>()];
 const _: [(); 12] = [(); std::mem::size_of::<VmFrameHeader>()];

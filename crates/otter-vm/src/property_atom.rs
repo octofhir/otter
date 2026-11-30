@@ -206,10 +206,20 @@ impl NameInterner {
         self.symbols
     }
 
-    /// Continue minting symbol atoms after the `count` an image's symbols
-    /// already hold.
-    pub(crate) fn restore_symbol_atoms(&mut self, count: u32) {
-        self.symbols = count;
+    /// Rebuild the lookup index for the snapshot's unique spellings. Their
+    /// position already is their atom id; each isolate owns its mutable index.
+    pub(crate) fn from_snapshot(names: &[Arc<str>], symbols: u32) -> Self {
+        let hashes: Vec<_> = names.iter().map(|name| Self::hash_str(name)).collect();
+        let mut table = hashbrown::HashTable::with_capacity(names.len());
+        for (id, &hash) in hashes.iter().enumerate() {
+            table.insert_unique(hash, id as u32, |&id| hashes[id as usize]);
+        }
+        Self {
+            table,
+            names: names.to_vec(),
+            hashes,
+            symbols,
+        }
     }
 
     /// The spelling `atom` was minted for.
@@ -239,15 +249,9 @@ impl NameInterner {
             .map_or(AtomId::NONE, |&id| AtomId(id))
     }
 
-    /// The whole table in id order, for the isolate snapshot: index
-    /// equals the atom's id, so replaying the list through [`Self::intern`]
-    /// on a fresh isolate re-mints identical ids.
-    #[must_use]
-    pub(crate) fn snapshot_names(&self) -> Vec<Box<str>> {
-        self.names
-            .iter()
-            .map(|name| Box::<str>::from(name.as_ref()))
-            .collect()
+    /// Immutable spelling owners, in permanent atom-id order.
+    pub(crate) fn names(&self) -> &[Arc<str>] {
+        &self.names
     }
 
     /// Number of distinct property names this isolate has interned.
@@ -418,8 +422,8 @@ impl AtomTable {
             .map(|slot| slot.id.load(Ordering::Relaxed))
     }
 
-    /// Take the ids [`Self::ids`] of an equal table resolved against an
-    /// interner this isolate's re-mints: what a startup-image chunk recorded.
+    /// Install the captured slot ids of a startup-image chunk. The restored
+    /// isolate's name interner already uses the same spelling order.
     pub(crate) fn adopt_ids(&self, ids: &[u32]) {
         for (slot, &id) in self.slots.iter().zip(ids) {
             slot.id.store(id, Ordering::Relaxed);

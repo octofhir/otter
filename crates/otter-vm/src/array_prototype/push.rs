@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - Native entry and internal dispatcher entry into one scoped spec driver.
-//! - Dense append guards and generic indexed/length `Set` operations.
+//! - One reserved dense append for an entire incoming argument span.
+//! - Generic indexed/length `Set` operations for refused receivers.
 //!
 //! # Invariants
 //! - The receiver and all pending arguments are handle indices across every
@@ -27,7 +28,7 @@ use crate::{
 
 use super::{format_index_key, length_of_array_like};
 
-pub(super) fn native_push(
+pub(crate) fn native_push(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
@@ -57,6 +58,19 @@ pub(super) fn native_push(
 }
 
 impl Interpreter {
+    /// A tail-only dense splice without any species work. The rooted
+    /// operand span will be filled under one reservation.
+    pub(crate) fn dense_push_plan(
+        &self,
+        array: crate::array::JsArray,
+        count: usize,
+    ) -> Option<crate::array::DenseSplice> {
+        if self.array_index_accessor_protector {
+            return None;
+        }
+        crate::array::DenseSplice::prepare(array, &self.gc_heap, count, |length| Some((length, 0)))
+    }
+
     /// Enter the shared push driver from a resolved internal builtin call.
     pub(crate) fn array_push(
         &mut self,
@@ -93,6 +107,17 @@ impl Interpreter {
             self.set_scoped(receiver, boxed);
         }
         if let Some(array) = self.escape_scoped(receiver).as_array() {
+            if let Some(plan) = self.dense_push_plan(array, arguments.len()) {
+                let length = plan.result_len();
+                let mut items: SmallVec<[Value; 8]> = arguments
+                    .iter()
+                    .map(|&argument| self.escape_scoped(argument))
+                    .collect();
+                plan.commit(&mut self.gc_heap, &mut items, None, &mut |_| {})
+                    .map_err(VmError::from)
+                    .map_err(CommittedValueError::JavaScript)?;
+                return Ok(Value::number_f64(length as f64));
+            }
             let start = crate::array::len(array, self.gc_heap());
             let end = start.saturating_add(arguments.len());
             if !self.array_index_accessor_protector
@@ -105,7 +130,7 @@ impl Interpreter {
                         .as_array()
                         .expect("push receiver is an array");
                     let value = self.escape_scoped(argument);
-                    crate::array::push_with_roots(array, self.gc_heap_mut(), value, &mut |_| {})
+                    crate::array::push_with_roots(array, self.gc_heap_mut(), value, 0, &mut |_| {})
                         .map_err(VmError::from)
                         .map_err(CommittedValueError::JavaScript)?;
                 }

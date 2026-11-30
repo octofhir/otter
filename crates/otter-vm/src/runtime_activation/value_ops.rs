@@ -466,7 +466,7 @@ impl RuntimeCall<'_> {
         recipes: &[VirtualObject<VirtualMaterializationValue>],
     ) -> Result<Vec<Value>, VmError> {
         let vm = unsafe { &mut *self.vm.as_ptr() };
-        vm.materialize_virtual_objects(recipes)
+        vm.materialize_virtual_objects(&self.context, recipes)
     }
 
     /// `CreateContext dst, parent, scope` over the current activation.

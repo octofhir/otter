@@ -148,7 +148,11 @@ check; canonical registration reserves finalized code, copied dependencies,
 root box and entry-cell payload before publication. Same-epoch retries remember
 the exact resource demand returned by that admission boundary. Resource denial
 disables the native wakeup until a later cold policy decision sees sufficient
-headroom; retirement can admit unchanged actual work.
+headroom. During installation the VM walks the published physical frames when
+unlinked generations await retirement. Each frame pins every generation of its
+function through deopt and tier transfer. Unlinked code for other functions
+releases its charge once its external owners and entry leases have dropped.
+This can admit compilation within the same JavaScript turn.
 Host load and elapsed compilation time do not change promotion or retry
 decisions; disabled event capture reads no compilation clock.
 
@@ -661,9 +665,12 @@ per compilation), at most three levels deep, and the call must lie outside any
 exception region of the compiled function. An inlined body's frame states link
 to its caller's state after the call, so an exit from it rebuilds the whole
 chain of interpreter frames. Monomorphic method calls load the method with
-`LoadGuardedMethod`; polymorphic sites switch on the receiver shape
-(`LoadReceiverShape`); a megamorphic method is read like a named load and
-called through the generic entry. Calls to a declared native leaf keep their
+`LoadGuardedMethod`. At a polymorphic site, Graph emits arms only for shapes
+still possible on that path. An exact receiver proof selects its target
+directly. Other receivers dispatch through `LoadReceiverShape`, with a
+`WrongShape` exit if an unhandled shape remains possible. Each arm retains
+its original feedback index and its holder and method identity checks.
+Megamorphic sites read the method like a named load and use the generic entry. Calls to a declared native leaf keep their
 baseline operation as a `Generic` node.
 
 Eligible `LoadGlobalOrThrow` and `LoadGlobalOrUndefined` operations use
@@ -839,7 +846,7 @@ between staging and entry.
 
 A Template call whose feedback names a declared native leaf emits a
 `nativeLeafCall` region. Its `nativeLeafCall` field names the leaf entry, such
-as `math_abs_leaf`, `parse_int_i32_leaf`, or `string_index_of_leaf`, and the
+as `math_abs_leaf`, `parse_int_leaf`, or `string_index_of_leaf`, and the
 entry also appears as a runtime-stub target in `relocations.json`. The region
 guards the exact original builtin identity and calls the entry directly, with
 no frame, safepoint, or argument packet: a declared leaf is a pure read, or an

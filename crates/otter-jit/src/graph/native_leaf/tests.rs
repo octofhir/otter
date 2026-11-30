@@ -125,6 +125,48 @@ fn declaration_arity_effects_and_identity_layout_have_one_admission() {
     absent.native_call_layout = JitNativeCallLayout::default();
     assert!(super::admit(&absent, target(abi::STUB_STRING_INDEX_OF_LEAF.id, 1), 1).is_none());
 }
+
+#[test]
+fn optional_leaf_pads_its_missing_trailing_argument() {
+    for count in [1, 2] {
+        let mut view = call(abi::STUB_PARSE_INT_LEAF.id, count);
+        prepare(&mut view, 0, target(abi::STUB_PARSE_INT_LEAF.id, 2));
+        assert!(
+            super::admit(
+                &view,
+                target(abi::STUB_PARSE_INT_LEAF.id, 2),
+                count as usize
+            )
+            .is_some()
+        );
+        let built = build(&view);
+        let leaf = built.graph.nodes.iter().find(|node| {
+            matches!(node.kind, Kind::NativeLeaf(id) if id == abi::STUB_PARSE_INT_LEAF.id)
+        }).expect("admitted parseInt leaf");
+        assert_eq!(leaf.inputs.len(), 2);
+        if count == 1 {
+            assert!(matches!(built.graph.node(leaf.inputs[1]).kind,
+                Kind::ConstTagged(bits) if bits == otter_vm::Value::undefined().to_bits()));
+        }
+    }
+}
+
+#[test]
+fn loaded_push_requires_its_one_actual_argument() {
+    let view = call(abi::STUB_ARRAY_PUSH_ALLOC.id, 1);
+    let target = target(abi::STUB_ARRAY_PUSH_ALLOC.id, 1);
+    assert!(super::admit(&view, target, 1).is_some());
+    assert!(super::admit(&view, target, 0).is_none());
+    assert!(super::admit(&view, target, 2).is_none());
+    let built = build(&view);
+    assert!(
+        built
+            .graph
+            .nodes
+            .iter()
+            .any(|node| node.kind == Kind::ArrayPush(None))
+    );
+}
 #[test]
 fn char_code_at_reads_its_unit_inline_from_the_evaluated_operands() {
     let view = call(abi::STUB_STRING_CHAR_CODE_AT_LEAF.id, 1);
@@ -142,9 +184,30 @@ fn char_code_at_reads_its_unit_inline_from_the_evaluated_operands() {
         .find(|node| matches!(node.kind, Kind::StringCharCodeAt { .. }))
         .expect("an inline code-unit read");
     assert_eq!(graph.node(unit.inputs[0]).kind, Kind::InitialRegister(1));
-    let index = graph.node(unit.inputs[1]);
+    let tagged_index = graph.node(unit.inputs[1]);
+    assert_eq!(tagged_index.kind, Kind::Int32ToTagged);
+    let index = graph.node(tagged_index.inputs[0]);
     assert_eq!(index.kind, Kind::CheckedNumberToInt32);
     assert_eq!(graph.node(index.inputs[0]).kind, Kind::InitialRegister(2));
+}
+
+#[test]
+fn from_char_code_reads_the_shared_unit_for_the_argument() {
+    let view = call(abi::STUB_STRING_FROM_CHAR_CODE_LEAF.id, 1);
+    let built = build(&view);
+    let graph = &built.graph;
+    let unit = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == Kind::StringFromCharCode)
+        .expect("native unit string lookup");
+    let truncation = graph.node(unit.inputs[0]);
+    assert_eq!(truncation.kind, Kind::TruncateFloat64ToInt32);
+    let number = graph.node(truncation.inputs[0]);
+    assert_eq!(number.kind, Kind::CheckedTaggedToFloat64);
+    assert_eq!(graph.node(number.inputs[0]).kind, Kind::InitialRegister(2));
+    assert_eq!(unit.eager, number.eager);
+    assert!(unit.eager.is_some());
 }
 
 #[test]

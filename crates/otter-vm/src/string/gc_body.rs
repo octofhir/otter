@@ -10,12 +10,17 @@
 //!
 //! # Contents
 //! - [`JsStringBody`] — the 20-byte fixed part: map word, recorded atom,
-//!   length, hash, representation kind and rope depth.
+//!   length, hash and representation kind.
 //! - [`JsStringBodyRepr`] — the by-value view of a body's representation.
 //! - Stable representation tags and payload offsets consumed by generated
 //!   code for contiguous string operations.
 //! - `alloc_*` helpers and heap-level
 //!   [`concat`] / [`slice`] / [`flatten`] / [`equals`] / [`to_utf16_vec`].
+//! - Rope flattening and slicing initialize the destination from a rooted
+//!   range of the original tree.
+//! - Array join can copy several rooted sources into one sequential body.
+//! - Latin-1 append tails share storage while each rope retains its own
+//!   visible range.
 //! - [`splice_string_body`] — one sequential string of runs taken from
 //!   contiguous sources: one allocation, one copy per run.
 //!
@@ -43,10 +48,13 @@
 //! - A short slice is copied into a sequential body: no parent retention.
 //! - A splice is Latin-1 exactly when every unit of every run fits a byte.
 //! - Cons depth never exceeds [`MAX_ROPE_DEPTH`]; concatenations
-//!   that would exceed it flatten the deeper child eagerly.
+//!   at the limit compact their deep operands before allocating a parent.
+//! - A shared Latin-1 tail only receives bytes beyond every extant view.
+//!   A branch from an older prefix gets private storage.
 //! - Slicing a flat body is O(1) for either storage width. Slicing a `Cons`
 //!   materialises only the requested span; slicing a `Sliced` collapses into a
-//!   single view (no `Sliced(Sliced(...))`).
+//!   single view (no `Sliced(Sliced(...))`). A view tag records its
+//!   sequential parent's storage width, which never changes.
 //! - The fixed part's field offsets and the representation tags are an
 //!   explicit generated-code contract ([`jit_layout`]). Changing either
 //!   requires updating the baked JIT layout and its machine-code consumers
@@ -63,8 +71,7 @@ use otter_gc::raw::{RawGc, SlotVisitor};
 pub const JS_STRING_BODY_TYPE_TAG: u8 = 0x20;
 
 /// Maximum depth of an unflattened cons rope. Concatenations that
-/// would exceed this trigger an eager flatten before the new `Cons`
-/// node is built.
+/// would exceed this compact their operands before allocating the parent.
 pub const MAX_ROPE_DEPTH: u8 = 254;
 /// Longest concatenation of two flat Latin-1 strings that copies into a
 /// sequential result instead of building a rope.
@@ -79,8 +86,27 @@ pub const STRING_REPR_SEQ_FLAT: u8 = 1;
 pub const STRING_REPR_SEQ_LATIN1: u8 = 3;
 /// Rope representation tag; generated code must use the cold path.
 pub const STRING_REPR_CONS: u8 = 4;
-/// Slice representation tag; generated code must use the cold path.
-pub const STRING_REPR_SLICED: u8 = 5;
+/// Slice over a sequential UTF-16 parent.
+const STRING_REPR_SLICED_FLAT: u8 = 5;
+/// A cons whose right child includes unexposed Latin-1 capacity.
+const STRING_REPR_BUFFERED: u8 = 6;
+/// Slice over a sequential Latin-1 parent.
+const STRING_REPR_SLICED_LATIN1: u8 = 7;
+const _: () = {
+    use crate::jit::JitStringLayout;
+    let direct = 1 << JitStringLayout::DIRECT_REPR_BIT;
+    let latin1 = 1 << JitStringLayout::LATIN1_REPR_BIT;
+    let slice = 1 << JitStringLayout::SLICE_REPR_BIT;
+    assert!(STRING_REPR_SEQ_FLAT == direct);
+    assert!(STRING_REPR_SEQ_LATIN1 == direct | latin1);
+    assert!(STRING_REPR_SLICED_FLAT == direct | slice);
+    assert!(STRING_REPR_SLICED_LATIN1 == direct | latin1 | slice);
+    assert!((STRING_REPR_CONS | STRING_REPR_BUFFERED) & direct == 0);
+};
+// Leave room to amortize the next wrapper and slab while keeping the
+// per-version visible byte count in the existing single-byte field.
+const LATIN1_TAIL_CAPACITY: u8 = 224;
+const LATIN1_TAIL_DEPTH: u8 = 8;
 
 /// Trailing bytes of a cons or sliced body: its two words.
 const PAIR_BYTES: usize = 8;
@@ -124,6 +150,8 @@ pub enum JsStringBodyRepr {
         /// Maximum depth of either child plus one. Bounded by
         /// [`MAX_ROPE_DEPTH`].
         depth: u8,
+        /// Visible units of a buffered right child, or zero for a full child.
+        right_prefix: u8,
     },
     /// Slice view over a parent string. Tracing visits the parent.
     Sliced {
@@ -157,7 +185,9 @@ pub struct JsStringBody {
     kind: u8,
     /// A cons's rope depth; zero for every other kind.
     depth: u8,
-    reserved: [u8; 2],
+    /// Visible right units for a buffered cons, written units for its slab.
+    tail_len: u8,
+    reserved: u8,
 }
 
 const _: () = assert!(std::mem::offset_of!(JsStringBody, map) == 0);
@@ -189,6 +219,7 @@ pub(crate) fn jit_layout() -> crate::jit::JitStringLayout {
         cons_left_byte: payload,
         cons_right_byte: payload + 4,
         cons_depth_byte: header + std::mem::offset_of!(JsStringBody, depth) as u32,
+        tail_len_byte: header + std::mem::offset_of!(JsStringBody, tail_len) as u32,
         sliced_parent_byte: payload,
         sliced_start_byte: payload + 4,
         short_concat_flat: SHORT_CONCAT_FLAT as u8,
@@ -197,13 +228,17 @@ pub(crate) fn jit_layout() -> crate::jit::JitStringLayout {
         seq_flat_tag: STRING_REPR_SEQ_FLAT,
         seq_latin1_tag: STRING_REPR_SEQ_LATIN1,
         cons_tag: STRING_REPR_CONS,
-        sliced_tag: STRING_REPR_SLICED,
+        sliced_flat_tag: STRING_REPR_SLICED_FLAT,
+        sliced_latin1_tag: STRING_REPR_SLICED_LATIN1,
+        buffered_tag: STRING_REPR_BUFFERED,
+        latin1_tail_capacity: LATIN1_TAIL_CAPACITY,
+        latin1_tail_depth: LATIN1_TAIL_DEPTH,
     }
 }
 
 impl JsStringBody {
     /// The fixed part of a sequential body of `len` code units.
-    const fn seq(latin1: bool, len: u32) -> Self {
+    pub(crate) const fn seq(latin1: bool, len: u32) -> Self {
         Self {
             map: otter_gc::cell_map::TypeMap::NEW,
             atom: 0,
@@ -215,7 +250,8 @@ impl JsStringBody {
                 STRING_REPR_SEQ_FLAT
             },
             depth: 0,
-            reserved: [0; 2],
+            tail_len: 0,
+            reserved: 0,
         }
     }
 
@@ -229,7 +265,16 @@ impl JsStringBody {
             hash: 0,
             kind,
             depth,
-            reserved: [0; 2],
+            tail_len: 0,
+            reserved: 0,
+        }
+    }
+
+    const fn slice_kind(latin1: bool) -> u8 {
+        if latin1 {
+            STRING_REPR_SLICED_LATIN1
+        } else {
+            STRING_REPR_SLICED_FLAT
         }
     }
 
@@ -239,15 +284,16 @@ impl JsStringBody {
         match self.kind {
             STRING_REPR_SEQ_FLAT => JsStringBodyRepr::SeqFlat,
             STRING_REPR_SEQ_LATIN1 => JsStringBodyRepr::SeqLatin1,
-            STRING_REPR_CONS => {
+            STRING_REPR_CONS | STRING_REPR_BUFFERED => {
                 let (left, right) = self.pair_words();
                 JsStringBodyRepr::Cons {
                     left,
                     right,
                     depth: self.depth,
+                    right_prefix: self.tail_len,
                 }
             }
-            STRING_REPR_SLICED => {
+            STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
                 let (parent, _) = self.pair_words();
                 // SAFETY: a sliced body's second word is its start.
                 let start = unsafe { self.trailing_ptr().cast::<u32>().add(1).read() };
@@ -260,12 +306,18 @@ impl JsStringBody {
     /// Whether the body is a cons rope.
     #[must_use]
     pub fn is_cons(&self) -> bool {
-        self.kind == STRING_REPR_CONS
+        matches!(self.kind, STRING_REPR_CONS | STRING_REPR_BUFFERED)
     }
 
     /// The two handle words of a cons or sliced body.
     fn pair_words(&self) -> (JsStringHandle, JsStringHandle) {
-        debug_assert!(matches!(self.kind, STRING_REPR_CONS | STRING_REPR_SLICED));
+        debug_assert!(
+            self.is_cons()
+                || matches!(
+                    self.kind,
+                    STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1
+                )
+        );
         // SAFETY: a cons or sliced body reserved two words of trailing
         // storage, and handles are four-byte compressed offsets.
         unsafe {
@@ -292,11 +344,12 @@ impl JsStringBody {
     /// Rewrite a cons in place into a view over the whole of `flat`, its
     /// flattened copy: the same length, hash and identity, the same trailing
     /// size. The kind is written last.
-    fn become_slice_of(&mut self, flat: JsStringHandle) {
-        debug_assert_eq!(self.kind, STRING_REPR_CONS);
+    fn become_slice_of(&mut self, flat: JsStringHandle, latin1: bool) {
+        debug_assert!(self.is_cons());
         self.init_pair(flat, 0);
         self.depth = 0;
-        self.kind = STRING_REPR_SLICED;
+        self.tail_len = 0;
+        self.kind = Self::slice_kind(latin1);
     }
 
     /// The interned atom of this string's content, when one was recorded.
@@ -474,13 +527,13 @@ impl otter_gc::SafeTraceable for JsStringBody {
 
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
         match self.kind {
-            STRING_REPR_CONS => {
+            STRING_REPR_CONS | STRING_REPR_BUFFERED => {
                 let slots = self.pair_slots();
                 visitor(slots);
                 // SAFETY: a cons reserved two trailing handle words.
                 visitor(unsafe { slots.add(1) });
             }
-            STRING_REPR_SLICED => visitor(self.pair_slots()),
+            STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => visitor(self.pair_slots()),
             _ => {}
         }
     }
@@ -666,9 +719,8 @@ pub(crate) fn alloc_latin1_string_body_diagnostic(
 
 /// Concatenate two GC string bodies into a `Cons` rope node.
 ///
-/// Cheap: bounded by the depth-bound check plus one allocation. If
-/// the resulting depth would exceed [`MAX_ROPE_DEPTH`], the deeper
-/// child is flattened first.
+/// A normal join allocates one node. At the depth limit, compact each
+/// saturated operand, retaining a large prefix or suffix when possible.
 ///
 /// # Errors
 /// Returns [`StringConcatError::StringTooLong`] before flattening or allocation
@@ -746,31 +798,59 @@ pub fn concat_string_bodies(
         }
     }
 
-    let projected_depth = left_depth.max(right_depth).saturating_add(1);
+    if left_depth >= LATIN1_TAIL_DEPTH
+        && (1..=4).contains(&right_len)
+        && let Some(packet) = heap.read_payload(right, |body| match flat_content(body) {
+            Some(FlatContent::Latin1(bytes)) => {
+                let mut packet = [0; 4];
+                packet[..bytes.len()].copy_from_slice(bytes);
+                Some(packet)
+            }
+            _ => None,
+        })
+        && let Some(result) = latin1_tail::append(
+            heap,
+            left,
+            left_depth,
+            new_len,
+            &packet[..right_len as usize],
+            placement,
+            external_visit,
+        )?
+    {
+        return Ok(result);
+    }
 
-    // Flatten deeper side eagerly if we'd exceed the depth budget. The
-    // flattened copy allocates, so the other side stays in a rooted slot.
-    let (left, right, left_depth, right_depth) = if projected_depth > MAX_ROPE_DEPTH {
-        let flatten_left = left_depth >= right_depth;
-        let (deeper, mut other) = if flatten_left {
-            (left, right)
+    if (left_depth == MAX_ROPE_DEPTH) != (right_depth == MAX_ROPE_DEPTH) {
+        let prefix = left_depth == MAX_ROPE_DEPTH;
+        let (root, extra, extra_len, extra_depth) = if prefix {
+            (left, right, right_len, right_depth)
         } else {
-            (right, left)
+            (right, left, left_len, left_depth)
         };
-        let other_slot: *mut JsStringHandle = &mut other;
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(other_slot.cast::<RawGc>());
-            external_visit(visitor);
-        };
-        let flat = flatten_string_body(heap, deeper, &mut visit)?;
-        if flatten_left {
-            (flat, other, 0u8, right_depth)
-        } else {
-            (other, flat, left_depth, 0u8)
+        if extra_depth == 0
+            && extra_len <= if prefix { left_len } else { right_len }
+            && let Some(result) =
+                extend_saturated_rope(heap, root, extra, prefix, placement, external_visit)?
+        {
+            return Ok(result);
         }
-    } else {
-        (left, right, left_depth, right_depth)
+    }
+
+    let (mut left, mut right) = (left, right);
+    let mut compact = |operand, depth, other: &mut JsStringHandle| {
+        if depth < MAX_ROPE_DEPTH {
+            return Ok((operand, depth));
+        }
+        compact_deep_rope(heap, operand, placement, &mut |visitor| {
+            visitor(std::ptr::from_mut(other).cast::<RawGc>());
+            external_visit(visitor);
+        })
     };
+    let (compacted, left_depth) = compact(left, left_depth, &mut right)?;
+    left = compacted;
+    let (compacted, right_depth) = compact(right, right_depth, &mut left)?;
+    right = compacted;
 
     let final_depth = left_depth.max(right_depth).saturating_add(1);
 
@@ -784,6 +864,83 @@ pub fn concat_string_bodies(
     )?)
 }
 
+/// Append already packed Latin-1 units without materializing a temporary
+/// operand. Packed producers give this function at most one tail's capacity.
+pub(crate) fn append_latin1_span(
+    heap: &mut GcHeap,
+    left: JsStringHandle,
+    packet: &[u8],
+    external_visit: &mut RootSlotVisitor<'_>,
+) -> Result<JsStringHandle, StringConcatError> {
+    assert!(packet.len() <= usize::from(LATIN1_TAIL_CAPACITY));
+    if packet.is_empty() {
+        return Ok(left);
+    }
+    let (left_len, depth) = heap.read_payload(left, |body| (body.len, body.depth()));
+    let right_len = packet.len() as u32;
+    let new_len = left_len
+        .checked_add(right_len)
+        .ok_or(StringConcatError::StringTooLong {
+            left_len,
+            right_len,
+        })?;
+    let placement = otter_gc::SitePlacement::Young(0);
+    if left_len == 0 {
+        return Ok(alloc_latin1_string_body_at(
+            heap,
+            packet,
+            placement,
+            external_visit,
+        )?);
+    }
+    if new_len as usize <= SHORT_CONCAT_LATIN1 {
+        let mut bytes = [0; SHORT_CONCAT_LATIN1];
+        let copied = with_latin1(heap, left, |prefix| {
+            bytes[..prefix.len()].copy_from_slice(prefix)
+        });
+        if copied.is_some() {
+            bytes[left_len as usize..new_len as usize].copy_from_slice(packet);
+            return Ok(alloc_latin1_string_body_at(
+                heap,
+                &bytes[..new_len as usize],
+                placement,
+                external_visit,
+            )?);
+        }
+    }
+    if let Some(result) = latin1_tail::append(
+        heap,
+        left,
+        depth,
+        new_len,
+        packet,
+        placement,
+        external_visit,
+    )? {
+        return Ok(result);
+    }
+    let (prefix, depth) = compact_deep_rope(heap, left, placement, external_visit)?;
+    let result = latin1_tail::append(
+        heap,
+        prefix,
+        depth,
+        new_len,
+        packet,
+        placement,
+        external_visit,
+    )?;
+    Ok(result.expect("compaction leaves room for a Latin-1 tail"))
+}
+
+#[path = "rope_compaction.rs"]
+mod rope_compaction;
+use rope_compaction::{compact_deep_rope, extend_saturated_rope};
+#[path = "latin1_tail.rs"]
+mod latin1_tail;
+#[path = "rope_materialize.rs"]
+mod rope_materialize;
+pub(crate) use rope_materialize::{copy_string, fits_latin1};
+
 /// Take an O(1) substring view over a contiguous parent. Cons sources
 /// materialise only the requested range. Bounds are clamped to `[0, len()]`.
 ///
@@ -791,7 +948,7 @@ pub fn concat_string_bodies(
 /// Surfaces [`otter_gc::OutOfMemory`] verbatim.
 pub fn slice_string_body(
     heap: &mut GcHeap,
-    string: JsStringHandle,
+    mut string: JsStringHandle,
     start: u32,
     length: u32,
     external_visit: &mut RootSlotVisitor<'_>,
@@ -836,8 +993,7 @@ pub fn slice_string_body(
             // commonly slice thousands of short fields out of one large
             // concatenated input string; materialising the full source for
             // each field turns that workload into quadratic heap pressure.
-            let units = to_utf16_vec_slice(heap, string, start, length);
-            alloc_flat_string_body_with_roots(heap, &units, external_visit)
+            rope_materialize::materialize(heap, &mut string, start, length, external_visit)
         }
     }
 }
@@ -1074,7 +1230,7 @@ impl SubstringSource {
             ),
             SubstringCell::View { start, length } => heap.place(
                 carve,
-                JsStringBody::pair(STRING_REPR_SLICED, length, 0),
+                JsStringBody::pair(JsStringBody::slice_kind(self.latin1), length, 0),
                 PAIR_BYTES,
                 |body| body.init_pair(self.parent, start),
             ),
@@ -1093,8 +1249,8 @@ fn slice_view(
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     let mut latin1 = [0u8; SHORT_CONCAT_LATIN1];
     let mut wide = [0u16; SHORT_CONCAT_FLAT];
-    let built = heap.read_payload(parent, |body| {
-        match substring_body(
+    let (built, parent_is_latin1) = heap.read_payload(parent, |body| {
+        let built = match substring_body(
             flat_content_range(body, start, length).expect("slice parent has contiguous content"),
         ) {
             SubstringBody::Latin1(bytes) => {
@@ -1106,7 +1262,8 @@ fn slice_view(
                 Some((false, units.len()))
             }
             SubstringBody::View => None,
-        }
+        };
+        (built, body.kind == STRING_REPR_SEQ_LATIN1)
     });
     match built {
         Some((true, len)) => {
@@ -1115,7 +1272,7 @@ fn slice_view(
         Some((false, len)) => alloc_flat_string_body_with_roots(heap, &wide[..len], external_visit),
         None => alloc_pair_body(
             heap,
-            JsStringBody::pair(STRING_REPR_SLICED, length, 0),
+            JsStringBody::pair(JsStringBody::slice_kind(parent_is_latin1), length, 0),
             parent,
             PairSecond::Word(start),
             otter_gc::SitePlacement::Young(0),
@@ -1124,23 +1281,30 @@ fn slice_view(
     }
 }
 
-/// Realise a rope or sliced body into a fresh flat body. O(n) over
-/// the length; iterative DFS, no recursion.
+/// Realise a rope or sliced body into a fresh sequential body by
+/// visiting its ranges. An existing sequential body is returned directly.
 ///
 /// # Errors
 /// Surfaces [`otter_gc::OutOfMemory`] verbatim.
 pub fn flatten_string_body(
     heap: &mut GcHeap,
-    string: JsStringHandle,
+    mut string: JsStringHandle,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // Fast path — already flat.
-    let is_flat = heap.read_payload(string, |b| b.repr() == JsStringBodyRepr::SeqFlat);
+    let (length, is_flat) = heap.read_payload(string, |body| {
+        (
+            body.len,
+            matches!(
+                body.repr(),
+                JsStringBodyRepr::SeqFlat | JsStringBodyRepr::SeqLatin1
+            ),
+        )
+    });
     if is_flat {
         return Ok(string);
     }
-    let units = to_utf16_vec(heap, string);
-    alloc_flat_string_body_with_roots(heap, &units, external_visit)
+    rope_materialize::materialize(heap, &mut string, 0, length, external_visit)
 }
 
 /// Flatten a cons rope / slice view **in place**: materialize its contents once
@@ -1168,29 +1332,19 @@ pub fn flatten_in_place(
     if contiguous_view(heap, string).is_some() {
         return Ok(());
     }
-    let units = to_utf16_vec(heap, string);
-    let latin1 = units.iter().all(|&u| u <= 0xFF);
     // Keep `string` rooted: allocating the flattened body can scavenge, and
     // the handle we are about to rewrite must be the forwarded one.
     let mut rooted = string;
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        let p = &mut rooted as *mut JsStringHandle as *mut RawGc;
-        visitor(p);
-        external_visit(visitor);
-    };
+    let length = heap.read_payload(rooted, |body| body.len);
     // A sequential body sizes its storage at allocation, so the rope cannot
     // become one in place. Allocate the flat string and turn the rope node
     // into a view over it: same length, same hash, same identity, the same
     // two trailing words, and every later access takes the flat fast path
     // through one hop. The content is unchanged, so a hash computed earlier
     // stays exact.
-    let flat = if latin1 {
-        let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
-        alloc_latin1_string_body_with_roots(heap, &bytes, &mut visit)?
-    } else {
-        alloc_flat_string_body_with_roots(heap, &units, &mut visit)?
-    };
-    heap.with_payload_relayout(rooted, |b| b.become_slice_of(flat));
+    let flat = rope_materialize::materialize(heap, &mut rooted, 0, length, external_visit)?;
+    let latin1 = heap.read_payload(flat, |body| body.kind == STRING_REPR_SEQ_LATIN1);
+    heap.with_payload_relayout(rooted, |b| b.become_slice_of(flat, latin1));
     heap.record_write(rooted, &flat);
     Ok(())
 }
@@ -1576,12 +1730,24 @@ fn to_utf16_vec_slice(
 /// Visit borrowed ranges of leaves, at their stored width, without flattening
 /// or collecting. A caller that decodes UTF-16 must carry a trailing high
 /// surrogate across adjacent leaves.
-pub(super) fn visit_chunks(
+pub(crate) fn visit_chunks(
     heap: &impl crate::heap_read::HeapRead,
     string: JsStringHandle,
     start: u32,
     length: u32,
     mut visit: impl FnMut(CodeUnits<'_>),
+) {
+    visit_leaf_chunks(heap, string, start, length, |_, _, chunk| visit(chunk));
+}
+
+/// Visit the same borrowed chunks together with their sequential owner and
+/// starting unit. A planner may retain and root those owners across allocation.
+fn visit_leaf_chunks(
+    heap: &impl crate::heap_read::HeapRead,
+    string: JsStringHandle,
+    start: u32,
+    length: u32,
+    mut visit: impl FnMut(JsStringHandle, u32, CodeUnits<'_>),
 ) {
     let mut stack = smallvec::SmallVec::<[_; 8]>::new();
     stack.push((string, start, length));
@@ -1610,14 +1776,14 @@ pub(super) fn visit_chunks(
                 // pre-existing `String.prototype.slice` clamping.
                 let s = (start as usize).min(units.len());
                 let e = s.saturating_add(length as usize).min(units.len());
-                visit(CodeUnits::Utf16(&units[s..e]));
+                visit(node, s as u32, CodeUnits::Utf16(&units[s..e]));
                 Resolved::Done
             }
             JsStringBodyRepr::SeqLatin1 => {
                 let bytes = b.seq_latin1_bytes();
                 let s = (start as usize).min(bytes.len());
                 let e = s.saturating_add(length as usize).min(bytes.len());
-                visit(CodeUnits::Latin1(&bytes[s..e]));
+                visit(node, s as u32, CodeUnits::Latin1(&bytes[s..e]));
                 Resolved::Done
             }
             JsStringBodyRepr::Sliced {

@@ -32,6 +32,9 @@ impl Interpreter {
         // Prototypes first: the intrinsic programs' layout stamp names their
         // final shapes.
         self.prepare_intrinsic_prototypes();
+        if self.gc_heap.has_frame_root_providers() {
+            self.prepare_number_property_chain();
+        }
         let owner = context.for_function(fid).ok()?;
         let function = owner.exec_function(fid)?;
         let mut iterates = false;

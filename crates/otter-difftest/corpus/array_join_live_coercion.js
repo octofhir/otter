@@ -63,7 +63,9 @@ for (const mutation of ["replace", "accessor", "shrink", "nested"]) {
     checkJoin(["a", "\u00e9", null, undefined, "z"].join("\u00fe") === "a\u00fe\u00e9\u00fe\u00fe\u00fez",
         "primitive Latin-1 path");
     checkJoin(["\ud800", 719, "\udc00", true, 17n].join("|") === "\ud800|719|\udc00|true|17",
-        "wide primitive snapshot and allocating number conversions");
+        "wide join over mixed primitives");
+    checkJoin([-0, NaN, -Infinity, 1e21, 0.000001, false].join('') === '0NaN-Infinity1e+210.000001false',
+        'direct numeric and boolean formatting');
 }
 for (const stage of ["length", "separator", "get", "coerce"]) {
     const marker = {}, events = [];
@@ -98,6 +100,22 @@ for (const stage of ["length", "separator", "get", "coerce"]) {
     checkJoin(Array.prototype.join.call("\ud800x\udc00", separator)
         === "\ud800\ud800|\udc00x\ud800|\udc00\udc00" && calls === 1,
         "boxed string indices and pending separator roots");
+}
+{
+    function verifyRopes(wide) {
+        let left = '', separator = '';
+        for (let i = 0; i < 33; i++) {
+            left += wide ? (i % 2 ? '\ud800' : '\udc00') : '\u00e9';
+            separator += '<>';
+        }
+        const middle = (left + 'tail').slice(4, -1);
+        const parts = [left, null, undefined, '', middle, left];
+        const joined = parts.join(separator);
+        const expected = left + separator.repeat(4) + middle + separator + left;
+        checkJoin(joined === expected, 'dense join copies exact rooted rope ranges');
+        checkJoin(parts[0] === left && parts[4] === middle, 'join preserves its source ranges');
+    }
+    for (let i = 0; i < 40; i++) verifyRopes(i % 2 === 0);
 }
 console.log("ok:join-live-coercion");
 "ok:join-live-coercion";

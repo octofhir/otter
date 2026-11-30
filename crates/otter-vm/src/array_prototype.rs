@@ -29,6 +29,8 @@
 //!   slab growth, length coercions, and reentrant setters.
 //! - Species-created arrays and their receivers stay in the interpreter handle
 //!   arena across every allocating property operation.
+//! - Dense splice results use scoped element handles through result allocation;
+//!   the scoped allocator owns runtime roots without rebuilding stack root lists.
 //! - Fill and reverse root receivers and pending operands before length/index
 //!   coercion and re-read them after reentrant operations.
 //! - Reverse walks the full captured range, charging native work before each
@@ -53,6 +55,8 @@ mod flatten;
 mod join;
 mod mutate;
 mod push;
+mod splice_discard;
+pub(crate) use splice_discard::ArraySpeciesState;
 
 #[cfg(test)]
 mod species_rooting_tests;
@@ -65,7 +69,7 @@ mod mutate_tests;
 
 use crate::ValueWindow;
 use crate::native_abi::CommittedValueError;
-use push::native_push;
+pub(crate) use push::native_push;
 use smallvec::SmallVec;
 
 use otter_bytecode::Op;
@@ -3294,48 +3298,41 @@ impl Interpreter {
         crate::array::with_plain_dense_range(array, heap, range, |values| values.collect())
     }
 
-    /// `splice` of a plain array without holes whose `ArraySpeciesCreate` is
-    /// `%Array%`, after its arguments were coerced: no element read or write
+    /// `splice` of a plain array whose removed elements are present and whose
+    /// `ArraySpeciesCreate` is `%Array%`, after argument coercion: no read or write
     /// of the specification loop is observable, so the dense storage slides
     /// once. `len` is the length the coercions saw; any change since, an
     /// unwritable `length`, an indexed accessor on a prototype or a range a
     /// direct write cannot fill leaves the specification steps (`None`).
     fn dense_splice(
         &mut self,
-        stack: &ActivationStack,
+        scope: &crate::handles::HandleScope,
         receiver: Value,
         len: usize,
         start: usize,
         delete: usize,
         items: &[Value],
     ) -> Option<Result<Value, VmError>> {
-        let array = receiver.as_array()?;
-        let heap = &self.gc_heap;
-        let new_len = len - delete + items.len();
-        if self.active_realm_id != 0
-            || self.array_index_accessor_protector
-            || !crate::array::is_ordinary_dense(array, heap)
-            || !crate::array::is_fully_dense(array, heap)
-            || crate::array::len(array, heap) != len
-            || !crate::array::length_writable(array, heap)
-            || !crate::array::can_fast_fill_dense_range(array, heap, start, new_len.max(len))
-            || !self.array_species_is_default()
-        {
-            return None;
-        }
-        let mut items: SmallVec<[Value; 8]> = items.iter().copied().collect();
-        let spliced = crate::array::dense_splice_with_roots(
-            array,
+        let plan = self.dense_splice_plan(receiver.as_array()?, items.len(), |live| {
+            (live == len).then_some((start, delete))
+        })?;
+        let mut items: SmallVec<[Value; 8]> = SmallVec::from_slice(items);
+        let mut removed = SmallVec::new();
+        let spliced = plan.commit(
             &mut self.gc_heap,
-            start,
-            delete,
             &mut items,
+            Some(&mut removed),
             &mut |_| {},
         );
         Some(match spliced {
-            Ok((_, removed)) => self
-                .alloc_stack_rooted_array_from_values(stack, removed, &mut [], &mut [])
-                .map(Value::array),
+            Ok(()) => {
+                let removed: SmallVec<[crate::handles::Local<'_>; 8]> = removed
+                    .into_iter()
+                    .map(|value| self.scoped_value(scope, value))
+                    .collect();
+                self.scoped_array_from(scope, &removed)
+                    .map(|result| self.escape_scoped(result))
+            }
             Err(error) => Err(error.into()),
         })
     }
@@ -3344,11 +3341,20 @@ impl Interpreter {
     /// `%Array%`: `%Array.prototype%.constructor` is `%Array%` and its
     /// `@@species` is the original getter, which answers `this`.
     fn array_species_is_default(&self) -> bool {
-        if let Some(default) = self.array_species_default.get() {
-            return default;
+        if self.active_realm_id != 0 {
+            return self.compute_array_species_default();
+        }
+        match self.array_species_default.get() {
+            ArraySpeciesState::Default => return true,
+            ArraySpeciesState::Custom => return false,
+            ArraySpeciesState::Unknown => {}
         }
         let default = self.compute_array_species_default();
-        self.array_species_default.set(Some(default));
+        self.array_species_default.set(if default {
+            ArraySpeciesState::Default
+        } else {
+            ArraySpeciesState::Custom
+        });
         default
     }
 
@@ -3366,24 +3372,9 @@ impl Interpreter {
             object::lookup_own(prototype, heap, "constructor"),
             object::PropertyLookup::Data { value, .. } if value == Value::native_function(array)
         );
-        let species = self
-            .well_known_symbols
-            .get(crate::symbol::WellKnown::Species);
         constructor
-            && array
-                .own_symbol_property_descriptor(heap, species)
-                .is_some_and(|descriptor| {
-                    matches!(
-                        descriptor.kind,
-                        object::DescriptorKind::Accessor { getter: Some(getter), .. }
-                            if getter.as_native_function().is_some_and(|getter| {
-                                getter.is_static_fn(
-                                    heap,
-                                    crate::intrinsics::symbol::constructor_species_get,
-                                )
-                            })
-                    )
-                })
+            && crate::realm_intrinsics::own_species_getter(array, heap)
+                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.array_species))
     }
 
     fn slice_copy_index(
@@ -3660,7 +3651,7 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let original_receiver = interp.scoped_value(scope, receiver);
-            let arguments: Vec<_> = args
+            let arguments: SmallVec<[crate::handles::Local<'_>; 8]> = args
                 .iter()
                 .map(|value| interp.scoped_value(scope, *value))
                 .collect();
@@ -3717,7 +3708,7 @@ impl Interpreter {
             }
             let current_receiver = interp.escape_scoped(receiver);
             if let Some(removed) = interp.dense_splice(
-                stack,
+                scope,
                 current_receiver,
                 len,
                 actual_start,

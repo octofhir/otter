@@ -1512,7 +1512,7 @@ impl<'rt> NativeCtx<'rt> {
         let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
             visit_native_value_roots(visitor, &mut [&mut value_root], &mut []);
         };
-        array::push_with_roots(array, self.heap_mut(), value, &mut external_visit)
+        array::push_with_roots(array, self.heap_mut(), value, 0, &mut external_visit)
     }
 
     /// Allocate iterator state through the native root contract.

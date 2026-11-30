@@ -1957,7 +1957,7 @@ mod tests {
                     .collect();
                 assert_eq!(installed, [replacement.metadata().id]);
                 drop(old);
-                assert_eq!(vm.jit_code_registry.retire_unreferenced(), 1);
+                assert_eq!(vm.retire_unreferenced_jit_code(), 1);
                 assert_eq!(vm.jit_code_residency().unique_code_objects, 1);
             }
         }

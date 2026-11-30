@@ -35,6 +35,7 @@ pub(crate) struct BakeEnv {
     /// [`Self::refresh`] reads them back.
     held: Box<[std::sync::Arc<crate::jit_roots::CalleeIdentityCell>]>,
     pub(crate) string_prototype: Option<JsObject>,
+    pub(crate) number_prototype: Option<JsObject>,
     pub(crate) map_prototype: Option<JsObject>,
     pub(crate) set_prototype: Option<JsObject>,
     pub(crate) function_prototype: Option<JsObject>,
@@ -47,6 +48,10 @@ pub(crate) struct BakeEnv {
     pub(crate) null_prototype_root: ShapeHandle,
     pub(crate) stamp_prototypes: [Option<JsObject>; 5],
     pub(crate) array_iteration: Option<crate::iteration_protocol::ArrayIterationCells>,
+    /// Fixed local backing stores still satisfy the detach protector.
+    pub(crate) array_buffer_detach_protected: bool,
+    pub(crate) array_index_push_protected: bool,
+    pub(crate) array_instanceof_fixed_prototype: bool,
     pub(crate) debug: crate::jit_debug::JitDebugRequest,
     pub(crate) fuel_cell: usize,
     pub(crate) property_action_cache: jit::JitPropertyActionCache,
@@ -68,7 +73,27 @@ pub(crate) struct BakeEnv {
 unsafe impl Send for BakeEnv {}
 
 /// How many handles [`BakeEnv::held`] keeps.
-const HELD_HANDLES: usize = 7 + 5 + crate::IntrinsicCallKind::COUNT;
+const HELD_HANDLES: usize = 8 + 5 + crate::IntrinsicCallKind::COUNT;
+
+fn fixed_array_instanceof_prototype(vm: &Interpreter) -> bool {
+    use crate::object::{self, PropertyLookup};
+    let intrinsics = &vm.realm_intrinsics;
+    let (Some(constructor), Some(prototype)) = (
+        intrinsics.callable(crate::IntrinsicCallKind::Array),
+        intrinsics.array_prototype(),
+    ) else {
+        return false;
+    };
+    if vm.active_realm_id != 0 || intrinsics.function_prototype().is_none() {
+        return false;
+    }
+    let heap = &vm.gc_heap;
+    let bag = constructor.own_properties_bag(heap);
+    !bag.is_null()
+        && matches!(object::lookup_own(bag, heap, "prototype"), PropertyLookup::Data { value, flags }
+            if value == crate::Value::object(prototype) && !flags.writable() && !flags.configurable())
+        && !object::has_own_well_known_symbol(bag, heap, crate::symbol::WellKnown::HasInstance)
+}
 
 impl BakeEnv {
     /// Capture `vm` as one compilation's bake reads it.
@@ -80,6 +105,7 @@ impl BakeEnv {
             read_right: vm.gc_heap.read_right(),
             held: Box::new([]),
             string_prototype: vm.realm_intrinsics.string_prototype(),
+            number_prototype: vm.realm_intrinsics.number_prototype(),
             map_prototype: vm.realm_intrinsics.map_prototype(),
             set_prototype: vm.realm_intrinsics.set_prototype(),
             function_prototype: vm.realm_intrinsics.function_prototype(),
@@ -97,6 +123,9 @@ impl BakeEnv {
             null_prototype_root: vm.null_prototype_root(),
             stamp_prototypes: vm.intrinsic_stamp_prototypes(),
             array_iteration: vm.proven_array_iteration_cells(),
+            array_buffer_detach_protected: !vm.array_buffer_detach_protector,
+            array_index_push_protected: !vm.array_index_accessor_protector,
+            array_instanceof_fixed_prototype: fixed_array_instanceof_prototype(vm),
             debug: vm.jit_debug.request(),
             fuel_cell: vm.interrupt.fuel_ptr() as usize,
             property_action_cache: vm.property_cache.jit_layout(),
@@ -136,12 +165,13 @@ impl BakeEnv {
             object(self.function_prototype),
             object(self.object_prototype),
             object(self.default_array_prototype),
+            object(self.number_prototype),
         ];
-        values[..7].copy_from_slice(&fixed);
-        for (value, prototype) in values[7..12].iter_mut().zip(self.stamp_prototypes) {
+        values[..8].copy_from_slice(&fixed);
+        for (value, prototype) in values[8..13].iter_mut().zip(self.stamp_prototypes) {
             *value = object(prototype);
         }
-        for (value, callable) in values[12..].iter_mut().zip(self.callables) {
+        for (value, callable) in values[13..].iter_mut().zip(self.callables) {
             if !callable.raw().is_null() {
                 *value = crate::Value::native_function(callable);
             }
@@ -173,11 +203,12 @@ impl BakeEnv {
         self.function_prototype = object(4);
         self.object_prototype = object(5);
         self.default_array_prototype = object(6);
+        self.number_prototype = object(7);
         for (index, prototype) in self.stamp_prototypes.iter_mut().enumerate() {
-            *prototype = object(7 + index);
+            *prototype = object(8 + index);
         }
         for (index, callable) in self.callables.iter_mut().enumerate() {
-            *callable = value(12 + index).as_native_function().unwrap_or_else(|| {
+            *callable = value(13 + index).as_native_function().unwrap_or_else(|| {
                 crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
             });
         }

@@ -109,24 +109,12 @@ impl Interpreter {
         else {
             return false;
         };
-        let species = self
-            .well_known_symbols
-            .get(crate::symbol::WellKnown::Species);
-        value
-            .as_native_function()
-            .and_then(|constructor| constructor.own_symbol_property_descriptor(heap, species))
-            .is_some_and(|descriptor| {
-                matches!(
-                    descriptor.kind,
-                    object::DescriptorKind::Accessor { getter: Some(getter), .. }
-                        if getter.as_native_function().is_some_and(|getter| {
-                            getter.is_static_fn(
-                                heap,
-                                crate::intrinsics::symbol::constructor_species_get,
-                            )
-                        })
-                )
-            })
+        let Some(constructor) = value.as_native_function() else {
+            return false;
+        };
+        constructor.ptr_eq(&self.realm_intrinsics.regexp_constructor)
+            && crate::realm_intrinsics::own_species_getter(constructor, heap)
+                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.regexp_species))
     }
 
     fn regexp_prototype_is_builtin(&mut self) -> bool {
@@ -580,7 +568,13 @@ pub(crate) fn split(
             reason: "work budget exceeded in a regular expression search".to_string(),
         })?;
         if !last.is_empty() {
-            matching::record_legacy(&mut scope, receiver, input, last);
+            // The built-in splitter is constructed with %RegExp% as new.target.
+            // Its match updates legacy statics even for a legacy-disabled source.
+            let subject = scope.raw(input);
+            let matched = crate::regexp::engine::MatchOffsets(last);
+            scope.with_turn_parts(|interp, _| {
+                interp.regexp_legacy.record_offsets(subject, &matched)
+            });
         }
         let mut locals = SmallVec::<[Local<'_>; 16]>::with_capacity(pieces.len());
         for piece in pieces {

@@ -39,6 +39,8 @@ pub(crate) enum EmptyLiteralLayout {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AllocationValue {
     StackByte(u32),
+    /// An unboxed Int32 home, boxed when passed to an allocation Probe.
+    StackInt32(u32),
     Constant(u64),
     /// A Template operand register outside the allocator temporary set.
     Register(u8),
@@ -76,6 +78,10 @@ mod string_group_tests;
 pub(crate) struct ConcatInputs {
     pub(crate) values: [AllocationValue; 2],
     pub(crate) input_strings: [bool; 2],
+    /// Known short sequential Latin-1 lengths, zero when unspecified.
+    pub(crate) latin1_lengths: [u8; 2],
+    /// The optimizer found a computed suffix worth checking for a short leaf.
+    pub(crate) buffer_short_suffix: bool,
 }
 
 impl From<[AllocationValue; 2]> for ConcatInputs {
@@ -83,6 +89,8 @@ impl From<[AllocationValue; 2]> for ConcatInputs {
         Self {
             values,
             input_strings: [false; 2],
+            latin1_lengths: [0; 2],
+            buffer_short_suffix: false,
         }
     }
 }
@@ -132,6 +140,11 @@ impl ConcatPlacement {
         } else {
             otter_vm::Value::number_i32(i32::from(site.id)).to_bits()
         }
+    }
+
+    /// Complement the site id for a result that must stay off the cache.
+    pub(crate) fn uncached_stub_operand(site: JitAllocationSite) -> u64 {
+        otter_vm::Value::number_i32(!i32::from(site.id)).to_bits()
     }
 
     /// The header word a new string is born with, from the plain young one.

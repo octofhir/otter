@@ -1,6 +1,8 @@
-//! x86-64 inline `Array.prototype.push` and `pop` at a guarded method call.
+//! x86-64 inline `Array.prototype.push` and `pop` with a proved builtin identity.
 //!
 //! # Contents
+//! - `Codegen::emit_array_push_many` publishes a complete tagged argument span.
+//! - `Codegen::emit_array_push_string_span` appends a Latin-1 byte span.
 //! - [`Codegen::emit_array_method`] appends to tagged storage, growing it
 //!   when full, or a Number to packed numeric storage with spare capacity,
 //!   or removes a present tagged or packed numeric last element; any other
@@ -9,10 +11,10 @@
 //! # Invariants
 //! - Growing storage and the VM's push are deferred code: the body holds
 //!   only the append into spare capacity.
-//! - The receiver is proved an Array that reads the site's builtin from its
-//!   pinned `%Array.prototype%` before any effect; a failed proof, or for an
-//!   append an indexed accessor anywhere in the realm, leaves through the
-//!   eager deopt.
+//! - A method call proves the builtin on the pinned `%Array.prototype%`
+//!   before any effect. An append with a checked loaded callable proves the
+//!   receiver's ordinary indexed state here. A failed proof or an invalid
+//!   array-index protector leaves through the eager deopt.
 //! - The inline paths cover an Array whose dense prefix is its whole length:
 //!   an append to tagged storage, which grows full or absent storage into a
 //!   nursery slab while no marking runs, an append of a Number to packed
@@ -24,7 +26,10 @@
 //! - Grown storage is young, so its copied words owe no barrier; the Array
 //!   takes the barrier for the slab it now holds.
 //! - The appended value takes the element write barrier before the lengths
-//!   publish it; the removed slot is cleared to `undefined`, which needs none.
+//!   publish it if the value can hold a GC edge. Latin-1 units are immediate
+//!   Int32 values. A removed slot is cleared to `undefined`.
+//! - A string span fits the live private slab and charges its backedges
+//!   before copying. It publishes all three lengths after the last write.
 //! - The Array's dense length, its slab's length and its `length` move
 //!   together, as the VM's own append and truncation do.
 //! - Storage shared with a literal boilerplate reports no capacity, so an
@@ -49,14 +54,174 @@ use crate::{
     graph::{
         call::IntrinsicMethod,
         ir::{DeoptReason, Kind, NodeId},
+        regalloc::Location,
     },
 };
 
 impl Codegen<'_> {
+    /// Batch the in-bounds part of a Latin-1 push loop. Preserve the
+    /// already evaluated argument and use the scalar append for a refusal.
+    fn emit_array_push_string_span(&mut self, node: NodeId) -> Result<(), Unsupported> {
+        let assigned = self.loc(node);
+        let [array, value, index, bound, source] =
+            std::array::from_fn(|i| Self::gp(assigned.inputs[i]));
+        let [length, base, count] = assigned.gp_temps[..3].try_into().expect("span temporaries");
+        let result = Self::gp(assigned.result.expect("span step"));
+        let storage = JitArrayStorage::current();
+        let string = self.view.string_layout;
+        let maximum = i32::from(crate::graph::packed_append::MAX_STRING_COPY_STEP);
+        let exit = self.eager_exit(node, DeoptReason::WrongShape);
+        let slow = self.ops.new_dynamic_label();
+        let single = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        self.emit_cell_guard(array, exit);
+        dynasm!(self.ops ; .arch x64
+            ; cmp BYTE [Rq(array)], storage.type_tag as i8 ; jne =>exit
+            ; cmp DWORD [Rq(array) + storage.exotic_byte as i32], 0 ; jne =>exit);
+        if !self.view.array_index_push_protected {
+            dynasm!(self.ops ; .arch x64
+                ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
+                ; cmp BYTE [r10], 0 ; jne =>exit);
+        }
+        self.emit_whole_prefix(storage, array, length, false, slow);
+        dynasm!(self.ops ; .arch x64
+            ; mov r11d, [Rq(array) + storage.capacity_byte as i32]
+            ; sub r11d, Rd(length) ; jbe =>slow
+            ; cmp BYTE [Rq(source) + string.string_repr_byte as i32], string.seq_latin1_tag as i8 ; jne =>single
+            ; mov Rd(count), [Rq(source) + string.string_len_byte as i32]
+            ; cmp Rd(count), Rd(bound) ; cmova Rd(count), Rd(bound)
+            ; sub Rd(count), Rd(index) ; jbe =>single
+            ; cmp Rd(count), r11d ; cmova Rd(count), r11d
+            ; mov r10d, maximum ; cmp Rd(count), r10d ; cmova Rd(count), r10d
+            ; cmp Rd(count), 1 ; jbe =>single);
+        crate::x86_64::values::emit_load_backedge_fuel_cell(
+            &mut self.ops,
+            &mut self.relocations,
+            10,
+            self.view.backedge_fuel_cell,
+        );
+        dynasm!(self.ops ; .arch x64
+            ; mov r11, [r10] ; sub r11, Rq(count) ; js =>single
+            ; add r11, 1 ; mov [r10], r11
+            ; lea r10, [Rq(source) + Rq(index) + string.string_body_size as i32]
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
+            ; lea Rq(base), [Rq(base) + Rq(length) * 8]
+            ; mov Rd(length), Rd(count));
+        self.load_immediate(11, tag::NUMBER_TAG);
+        dynasm!(self.ops ; .arch x64
+            ; byte_copy:
+            ; mov r11b, [r10] ; mov [Rq(base)], r11
+            ; inc r10 ; add Rq(base), 8
+            ; dec Rd(length) ; jnz <byte_copy
+            ; mov Rd(length), [Rq(array) + storage.length_byte as i32]
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32] ; jmp >publish
+            ; =>single
+            ; mov Rd(count), 1
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
+            ; mov [Rq(base) + Rq(length) * 8], Rq(value)
+            ; publish:
+            ; add Rd(length), Rd(count)
+            ; mov [Rq(base) + storage.slab_length_from_base], Rd(length)
+            ; mov [Rq(array) + storage.length_byte as i32], Rd(length)
+            ; mov [Rq(array) + storage.logical_length_byte as i32], Rd(length)
+            ; mov Rd(result), Rd(count)
+            ; =>done);
+        self.defer(move |codegen| {
+            let grown = codegen.ops.new_dynamic_label();
+            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            codegen.emit_array_push_grow(node, [array, value, value], exit, grown)?;
+            dynasm!(codegen.ops ; .arch x64 ; =>grown ; mov Rd(result), 1 ; jmp =>done);
+            Ok(())
+        });
+        Ok(())
+    }
+
+    fn emit_array_push_many(&mut self, node: NodeId, byte_pc: u32) -> Result<(), Unsupported> {
+        let assigned = self.allocation.node(node).clone();
+        let receiver = Self::gp(assigned.inputs[0]);
+        let destination = Self::gp(assigned.result.expect("array push result"));
+        let [length, base, new_len] = assigned.gp_temps[..3].try_into().expect("push temporaries");
+        let count = (assigned.inputs.len() - 1) as u32;
+        let storage = JitArrayStorage::current();
+        let barrier = otter_vm::jit::JitGcBarrierLayout::current();
+        let exit = self.eager_exit(node, DeoptReason::WrongShape);
+        let slow = self.ops.new_dynamic_label();
+        let fit = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        self.emit_array_method_guard(node, byte_pc, receiver, base, exit)?;
+        dynasm!(self.ops ; .arch x64
+            ; mov Rd(length), [Rq(receiver) + storage.logical_length_byte as i32]
+            ; cmp Rd(length), (storage.max_dense_len - count) as i32 ; ja =>exit
+            ; cmp Rd(length), [Rq(receiver) + storage.length_byte as i32] ; jne =>exit
+            ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+            ; mov r11, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
+            ; cmp BYTE [r11], 0 ; jne =>exit
+            ; cmp BYTE [Rq(receiver) + storage.numeric.kind_byte as i32], storage.tagged_kind as i8
+            ; jne =>slow
+            ; lea Rd(new_len), [Rq(length) + count as i32]
+            ; cmp Rd(new_len), [Rq(receiver) + storage.capacity_byte as i32] ; ja =>slow
+            ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
+            ; mov r11, [r10 + crate::entry::VM_THREAD_MARKING_FLAG_CELL_OFFSET as i32]
+            ; cmp BYTE [r11], 0 ; jne =>slow
+            ; test BYTE [Rq(base) + storage.slab_header_from_base + barrier.header_flags_byte as i32],
+                (barrier.young_flag | barrier.remembered_flag) as i8 ; jnz =>fit
+        );
+        self.load_immediate(11, tag::NOT_CELL_MASK);
+        for &value in &assigned.inputs[1..] {
+            let next = self.ops.new_dynamic_label();
+            self.emit_move(value, Location::Gp(10));
+            dynasm!(self.ops ; .arch x64
+                ; test r10, r11 ; jnz =>next
+                ; test r10, r10 ; jz =>next
+                ; test BYTE [r10 + barrier.header_flags_byte as i32], barrier.young_flag as i8
+                ; jnz =>slow
+                ; =>next);
+        }
+        dynasm!(self.ops ; .arch x64 ; =>fit
+            ; mov r10d, [Rq(base) + storage.slab_dirty_start_from_base]
+            ; cmp Rd(length), r10d ; cmovb r10d, Rd(length)
+            ; mov [Rq(base) + storage.slab_dirty_start_from_base], r10d
+            ; mov r10d, [Rq(base) + storage.slab_dirty_end_from_base]
+            ; cmp Rd(new_len), r10d ; cmova r10d, Rd(new_len)
+            ; mov [Rq(base) + storage.slab_dirty_end_from_base], r10d
+            ; lea Rq(length), [Rq(base) + Rq(length) * 8]);
+        for (index, &value) in assigned.inputs[1..].iter().enumerate() {
+            self.emit_move(value, Location::Gp(10));
+            dynasm!(self.ops ; .arch x64 ; mov [Rq(length) + index as i32 * 8], r10);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; mov [Rq(base) + storage.slab_length_from_base], Rd(new_len)
+            ; mov [Rq(receiver) + storage.length_byte as i32], Rd(new_len)
+            ; mov [Rq(receiver) + storage.logical_length_byte as i32], Rd(new_len));
+        crate::x86_64::values::emit_box_int32(&mut self.ops, new_len, destination, 11);
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            codegen.emit_committed_span_call(
+                node,
+                otter_vm::native_abi::STUB_JIT_ARRAY_PUSH_MANY,
+                &assigned.inputs,
+                destination,
+            )?;
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            Ok(())
+        });
+        Ok(())
+    }
+
     pub(super) fn emit_array_method(&mut self, node: NodeId) -> Result<bool, Unsupported> {
-        let (byte_pc, push) = match self.graph.node(node).kind {
-            Kind::ArrayPush(byte_pc) => (byte_pc, true),
-            Kind::ArrayPop(byte_pc) => (byte_pc, false),
+        let (method, push) = match self.graph.node(node).kind {
+            Kind::ArrayPush(method) => (method, true),
+            Kind::ArrayPushStringSpan => {
+                self.emit_array_push_string_span(node)?;
+                return Ok(true);
+            }
+            Kind::ArrayPushMany(byte_pc) => {
+                self.emit_array_push_many(node, byte_pc)?;
+                return Ok(true);
+            }
+            Kind::ArrayPop(byte_pc) => (Some(byte_pc), false),
             _ => return Ok(false),
         };
         let assigned = self.allocation.node(node).clone();
@@ -69,17 +234,29 @@ impl Codegen<'_> {
         ];
         let storage = JitArrayStorage::current();
         let exit = self.eager_exit(node, DeoptReason::WrongShape);
-        self.emit_array_method_guard(node, byte_pc, receiver, temp, exit)?;
+        if let Some(byte_pc) = method {
+            self.emit_array_method_guard(node, byte_pc, receiver, temp, exit)?;
+        } else {
+            self.emit_cell_guard(receiver, exit);
+            dynasm!(self.ops ; .arch x64
+                ; cmp BYTE [Rq(receiver)], storage.type_tag as i8 ; jne =>exit
+                ; cmp DWORD [Rq(receiver) + storage.exotic_byte as i32], 0 ; jne =>exit);
+        }
         let runtime = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         if push {
             let value = Self::gp(assigned.inputs[1]);
+            let input = self.graph.node(node).inputs[1];
+            let immediate = crate::graph::write_barriers::is_immediate(self.graph, input);
+            let exact_int32 = crate::graph::write_barriers::is_boxed_int32(self.graph, input);
             let grow = self.ops.new_dynamic_label();
             let appended = self.ops.new_dynamic_label();
-            dynasm!(self.ops ; .arch x64
-                ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
-                ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
-                ; cmp BYTE [r10], 0 ; jne =>exit);
+            if !self.view.array_index_push_protected {
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                    ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
+                    ; cmp BYTE [r10], 0 ; jne =>exit);
+            }
             let numeric = self.ops.new_dynamic_label();
             // Absent storage reads the empty kind, zero capacity and an empty
             // prefix, so its first append grows it.
@@ -89,7 +266,15 @@ impl Codegen<'_> {
                 ; cmp Rd(length), r11d ; jae =>grow
                 ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
                 ; mov [Rq(base) + Rq(length) * 8], Rq(value));
-            self.emit_element_write_barrier(node, base, length, value, &[receiver, length, base]);
+            if !immediate {
+                self.emit_element_write_barrier(
+                    node,
+                    base,
+                    length,
+                    value,
+                    &[receiver, length, base],
+                );
+            }
             dynasm!(self.ops ; .arch x64
                 ; lea r10d, [Rq(length) + 1]
                 ; mov [Rq(receiver) + storage.length_byte as i32], r10d
@@ -108,21 +293,32 @@ impl Codegen<'_> {
             // Growing storage and the VM's push are the cold side of an
             // append.
             self.defer(move |codegen| {
-                // Packed numeric storage takes a Number as its double into
-                // spare capacity; its new slot reads as present, as the VM's
-                // own append leaves it, and its raw word owes no barrier.
+                // Both packed numeric kinds publish the new element by extending
+                // the prefix. Widening and growing go through the common leaf.
                 dynasm!(codegen.ops ; .arch x64 ; =>numeric);
-                codegen.emit_numeric_prefix(storage, receiver, length, runtime);
+                codegen.emit_numeric_prefix(storage, receiver, length, temp, runtime);
                 dynasm!(codegen.ops ; .arch x64
                     ; cmp BYTE [Rq(receiver) + storage.own_guard_byte as i32], 0 ; jne =>runtime
                     ; cmp Rd(length), DWORD [Rq(receiver) + storage.capacity_byte as i32]
                     ; jae =>runtime
                     ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]);
-                emit_tagged_number_to_float(&mut codegen.ops, value, 15, runtime);
-                codegen.emit_hole_bit(storage.numeric, base, length);
                 dynasm!(codegen.ops ; .arch x64
-                    ; jc =>runtime
-                    ; movsd [Rq(base) + Rq(length) * 8], xmm15
+                    ; cmp Rd(temp), i32::from(storage.packed_int32_kind) ; je >integer);
+                if exact_int32 {
+                    dynasm!(codegen.ops ; .arch x64 ; cvtsi2sd xmm15, Rd(value));
+                } else {
+                    emit_tagged_number_to_float(&mut codegen.ops, value, 15, runtime);
+                }
+                dynasm!(codegen.ops ; .arch x64
+                    ; movsd [Rq(base) + Rq(length) * 8], xmm15 ; jmp >publish
+                    ; integer:);
+                if !exact_int32 {
+                    dynasm!(codegen.ops ; .arch x64
+                        ; mov r11, Rq(value) ; sar r11, 49 ; cmp r11, -1 ; jne =>runtime);
+                }
+                dynasm!(codegen.ops ; .arch x64
+                    ; mov r11d, Rd(value) ; mov [Rq(base) + Rq(length) * 8], r11
+                    ; publish:
                     ; lea r10d, [Rq(length) + 1]
                     ; mov [Rq(receiver) + storage.length_byte as i32], r10d
                     ; mov [Rq(base) + storage.slab_length_from_base], r10d
@@ -196,17 +392,23 @@ impl Codegen<'_> {
             dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>numeric);
             // Packed numeric storage has no hole below its length, and its
             // truncated suffix keeps no state.
-            self.emit_numeric_prefix(storage, receiver, length, runtime);
+            self.emit_numeric_prefix(storage, receiver, length, temp, runtime);
             dynasm!(self.ops ; .arch x64
                 ; cmp BYTE [Rq(receiver) + storage.own_guard_byte as i32], 0 ; jne =>runtime
                 ; test Rd(length), Rd(length) ; jz =>empty
                 ; sub Rd(length), 1
                 ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
-                ; movsd xmm15, [Rq(base) + Rq(length) * 8]
+                ; mov r10, [Rq(base) + Rq(length) * 8]
                 ; mov [Rq(receiver) + storage.length_byte as i32], Rd(length)
                 ; mov [Rq(base) + storage.slab_length_from_base], Rd(length)
                 ; mov [Rq(receiver) + storage.logical_length_byte as i32], Rd(length));
+            let integer = self.ops.new_dynamic_label();
+            dynasm!(self.ops ; .arch x64
+                ; cmp Rd(temp), i32::from(storage.packed_int32_kind) ; je =>integer
+                ; movq xmm15, r10);
             crate::x86_64::values::emit_box_double(&mut self.ops, 15, destination, 11);
+            dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>integer);
+            crate::x86_64::values::emit_box_int32(&mut self.ops, 10, destination, 11);
             dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>runtime);
             self.emit_array_pop_leaf(node, receiver, exit);
             dynasm!(self.ops ; .arch x64 ; mov Rq(destination), r10);
@@ -287,17 +489,21 @@ impl Codegen<'_> {
 
     /// Load the Array `receiver`'s dense length into `length` and branch to
     /// `other` unless its storage is packed numeric and that dense prefix is
-    /// its whole `length`.
+    /// its whole `length`. Keep the exact numeric kind in `kind`.
     fn emit_numeric_prefix(
         &mut self,
         storage: JitArrayStorage,
         receiver: u8,
         length: u8,
+        kind: u8,
         other: DynamicLabel,
     ) {
+        let packed = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch x64
-            ; cmp BYTE [Rq(receiver) + storage.numeric.kind_byte as i32], storage.numeric.packed_kind as i8
-            ; jne =>other
+            ; movzx Rd(kind), BYTE [Rq(receiver) + storage.numeric.kind_byte as i32]
+            ; cmp Rd(kind), i32::from(storage.packed_int32_kind) ; je =>packed
+            ; cmp Rd(kind), i32::from(storage.numeric.packed_kind) ; jne =>other
+            ; =>packed
             ; mov Rd(length), [Rq(receiver) + storage.length_byte as i32]
             ; cmp [Rq(receiver) + storage.logical_length_byte as i32], Rd(length)
             ; jne =>other);

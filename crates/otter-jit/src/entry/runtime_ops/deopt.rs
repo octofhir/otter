@@ -9,8 +9,8 @@
 //! Code-owned recipes, canonical homes and the exit's register dump remain
 //! valid throughout preparation. The exit's recipe record is published before
 //! anything may collect, so the collector roots exactly the homes the recipe
-//! reads; every value is decoded before anything may collect, so a dumped
-//! register is never a root. No Rust preparation frame runs JavaScript. One-frame writeback returns its exact
+//! reads. Materializing exits use collector-updated homes for all physical
+//! values. No Rust preparation frame runs JavaScript. One-frame writeback returns its exact
 //! side exit; an inline exit resumes the restored physical frame and its
 //! descendants after every VM borrow ends. The call is never replayed.
 //!
@@ -54,7 +54,7 @@ extern "C" fn prepare_deopt_writeback(
     window: u64,
     registers: u64,
 ) -> NativeResultPair {
-    use otter_vm::deopt::{DeoptFrame, DeoptLocation, DeoptRuntime};
+    use otter_vm::deopt::{DeoptLocation, DeoptRuntime};
 
     // SAFETY: the live `JitCtx` reentry contract; the deopt-runtime allocation
     // lives exactly as long as the code that baked its address.
@@ -99,41 +99,17 @@ extern "C" fn prepare_deopt_writeback(
         };
         Ok(slot.repr.reconstitute(raw))
     };
-    let write_frame = |frame: &DeoptFrame, window: *mut otter_vm::Value| {
-        // SAFETY: the window spans exactly the frame's declared registers and
-        // stays rooted for the writeback. Unlisted registers resume undefined.
-        for register in 0..usize::from(frame.register_count) {
-            unsafe { window.add(register).write(otter_vm::Value::undefined()) };
-        }
-        for &(register, slot) in frame.slots.iter() {
-            let value = decode_physical(slot).unwrap_or_else(|_| otter_vm::Value::undefined());
-            // SAFETY: verified recipes name registers inside the window.
-            unsafe { window.add(usize::from(register)).write(value) };
-        }
-    };
-
-    if state.is_single_frame() {
-        let register_count = state.outermost().register_count;
+    let materialized = if state.virtual_objects.is_empty() {
+        Vec::new()
+    } else {
+        // SAFETY: the published frame keeps these actuals initialized for
+        // the entire activation. Copy them before materialization can collect.
         let Some(native_frame) = (unsafe { ctx.native_frame.as_ref() }) else {
             return compiled_fatal(ctx, VmError::InvalidOperand);
         };
-        if native_frame.header.function_id != state.outermost().function_id {
-            return compiled_fatal(ctx, VmError::InvalidOperand);
-        }
-        // SAFETY: runtime-capable JIT contexts publish this native frame for
-        // the full compiled entry dynamic extent.
-        let Some(native_frame) = (unsafe { ctx.native_frame.as_mut() }) else {
-            return compiled_fatal(ctx, VmError::InvalidOperand);
-        };
-        native_frame.header.register_count = register_count;
-        write_frame(state.outermost(), window as *mut otter_vm::Value);
-        // A rest list's elements are the activation's actuals past its
-        // formals, which the published frame still holds.
-        let actuals: &[otter_vm::Value] = if native_frame.argument_count == 0 {
+        let actuals = if native_frame.argument_count == 0 {
             &[]
         } else {
-            // SAFETY: the published frame keeps `argument_count` initialized
-            // actuals for its whole activation.
             unsafe {
                 std::slice::from_raw_parts(
                     native_frame.actuals,
@@ -141,7 +117,7 @@ extern "C" fn prepare_deopt_writeback(
                 )
             }
         };
-        let recipes = match state
+        let recipes = state
             .virtual_objects
             .iter()
             .map(|object| {
@@ -176,43 +152,56 @@ extern "C" fn prepare_deopt_writeback(
                         .collect::<Result<_, VmError>>()?,
                 })
             })
-            .collect::<Result<Vec<_>, VmError>>()
-        {
+            .collect::<Result<Vec<_>, VmError>>();
+        let recipes = match recipes {
             Ok(recipes) => recipes,
             Err(error) => return compiled_fatal(ctx, error),
         };
-        let materialized = if recipes.is_empty() {
-            Vec::new()
-        } else {
-            match ctx
-                .runtime_call()
-                .and_then(|mut runtime| runtime.materialize_virtual_objects(&recipes))
-            {
-                Ok(values) => values,
-                Err(error) => return compiled_error(ctx, error),
-            }
-        };
-        for &(register, slot) in state.outermost().slots.iter() {
-            let register = usize::from(register);
-            let DeoptLocation::VirtualObject(object) = slot.location else {
-                continue;
-            };
-            let Some(&value) = materialized.get(object.0 as usize) else {
-                return compiled_fatal(ctx, VmError::InvalidOperand);
-            };
-            // SAFETY: the validated published window is full-width and no
-            // allocation occurs after the materializer returns.
-            unsafe { (window as *mut otter_vm::Value).add(register).write(value) };
+        match ctx
+            .runtime_call()
+            .and_then(|mut runtime| runtime.materialize_virtual_objects(&recipes))
+        {
+            Ok(values) => values,
+            Err(error) => return compiled_error(ctx, error),
         }
-        native_frame.header.pc = exit.resume_pcs[0];
+    };
+    let decode = |slot: otter_vm::deopt::DeoptSlot| match slot.location {
+        DeoptLocation::VirtualObject(object) => materialized
+            .get(object.0 as usize)
+            .copied()
+            .ok_or(VmError::InvalidOperand),
+        // A materializing exit saves all tagged physical values in published
+        // homes. Read them after the allocations may have moved the objects.
+        _ => decode_physical(slot),
+    };
+    if state.is_single_frame() {
+        // SAFETY: runtime-capable JIT contexts publish this native frame for
+        // the full compiled entry dynamic extent.
+        let Some(native_frame) = (unsafe { ctx.native_frame.as_mut() }) else {
+            return compiled_fatal(ctx, VmError::InvalidOperand);
+        };
+        if native_frame.header.function_id != state.outermost().function_id {
+            return compiled_fatal(ctx, VmError::InvalidOperand);
+        }
+        let register_count = state.outermost().register_count;
+        native_frame.header.register_count = register_count;
+        // SAFETY: the live window spans the frame's declared registers.
+        let window = unsafe {
+            std::slice::from_raw_parts_mut(window as *mut otter_vm::Value, register_count as usize)
+        };
+        window.fill(otter_vm::Value::undefined());
+        for &(register, slot) in &state.outermost().slots {
+            match decode(slot) {
+                Ok(value) => window[usize::from(register)] = value,
+                Err(error) => return compiled_fatal(ctx, error),
+            }
+        }
         let resume_pc = exit.resume_pcs[0];
-        debug_assert_eq!(native_frame.header.pc, resume_pc);
+        native_frame.header.pc = resume_pc;
         return NativeResultPair::side_exit(SideExit::new(resume_pc, exit.reason, exit.action));
     }
 
-    // Decode the one shared frame schema. Root entry bindings remain owned by
-    // the published native activation; descendants carry explicit operands.
-    let decode = |slot: otter_vm::deopt::DeoptSlot| decode_physical(slot);
+    // Restore the inline chain from the same physical homes and identities.
     let frames = match state
         .frames
         .iter()

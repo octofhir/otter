@@ -901,7 +901,7 @@ pub(super) fn emit_call_with_receiver(
         && let Some(declaration) =
             otter_vm::jit_static_native::jit_leaf_builtin(target.leaf_stub_id)
         && view.native_call_layout.identity_byte != 0
-        && usize::from(argc) == usize::from(declaration.argument_count)
+        && declaration.leaf_admits(usize::from(argc))
         && otter_vm::runtime_stubs::leaf_entry_shape(target.leaf_stub_id)
             .is_some_and(|shape| declaration.operand_words() <= usize::from(shape.words))
     {
@@ -920,7 +920,7 @@ pub(super) fn emit_call_with_receiver(
             relocations,
             target.leaf_stub_id,
             crate::template::operation::AllocRoots::Window.packet(abi::NO_SAFEPOINT),
-            this_word + declaration.argument_count,
+            this_word + argc as u8,
             20,
             |ops, index, register| {
                 if this_word == 1 && index == 0 {
@@ -1008,6 +1008,7 @@ pub(super) fn emit_call_with_receiver(
                 target.builtin_native_ref,
                 9,
                 20,
+                argc as u8,
                 |ops, index, register| {
                     let source = argument_registers
                         .get(usize::from(index))

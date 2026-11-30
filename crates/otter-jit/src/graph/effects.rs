@@ -83,6 +83,8 @@ pub(crate) enum AbstractHeap {
     Movement,
     /// Source-owned inline admission counter, outside the JavaScript heap.
     InlineCallBudget,
+    /// One-way array buffer detachment protector, changed by JavaScript.
+    ArrayBufferProtector,
 }
 
 impl AbstractHeap {
@@ -95,6 +97,7 @@ impl AbstractHeap {
             | Self::Frame
             | Self::Dependencies
             | Self::Movement
+            | Self::ArrayBufferProtector
             | Self::InlineCallBudget => Self::World,
             Self::FieldTypes | Self::ChainFacts | Self::ContextFacts => Self::Dependencies,
             Self::Field(_) => Self::Fields,
@@ -239,12 +242,16 @@ pub(crate) fn clobberize(kind: &Kind) -> Effects {
 fn proves_inputs(kind: &Kind) -> bool {
     match kind {
         Kind::CheckShapes { .. }
+        | Kind::CheckArrayBufferProtector
+        | Kind::CheckArrayIndexProtector
+        | Kind::CheckPackedAppendEntry
         | Kind::CheckElements { .. }
         | Kind::CheckElementPresent
-        | Kind::LoadPresentElement
+        | Kind::LoadPresentElement { .. }
         | Kind::LoadElementOrUndefined
         | Kind::CheckHoleyElementPresent(_)
         | Kind::CheckBounds
+        | Kind::LoadOwnInt32Element
         | Kind::CheckNumber
         | Kind::CheckString
         | Kind::CheckNotNullish { .. }
@@ -259,6 +266,8 @@ fn proves_inputs(kind: &Kind) -> bool {
         | Kind::CheckCellValue(_)
         | Kind::CheckSymbolAtom(_)
         | Kind::CheckTaggedBits(_)
+        | Kind::CheckBoolean
+        | Kind::CheckFloat64Bits(_)
         | Kind::CheckNative(..)
         | Kind::CheckFunctionPrototypeCall(_)
         | Kind::CheckGuardedMethod(_)
@@ -271,6 +280,7 @@ fn proves_inputs(kind: &Kind) -> bool {
         Kind::LoadArrayExpando(_)
         | Kind::LoadFunctionBag
         | Kind::LoadFunctionBagCell(_)
+        | Kind::StringFromCharCode
         | Kind::StringCharCodeAt { .. }
         | Kind::LoadStringLength => true,
         _ => false,
@@ -291,6 +301,8 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::ConstInt32(_)
         | Kind::ConstFloat64(_)
         | Kind::VirtualObject { .. }
+        | Kind::VirtualClosure { .. }
+        | Kind::VirtualArray
         | Kind::VirtualRestArray(_)
         | Kind::Phi
         | Kind::Select(_)
@@ -305,7 +317,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::Int32AddWrapping
         | Kind::Int32SubWrapping
         | Kind::Int32Mul
-        | Kind::Int32MulExact
+        | Kind::Int32MulWrapping
         | Kind::Int32MulIdentifyZeros
         | Kind::Int32Div
         | Kind::Int32Mod
@@ -313,6 +325,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::Int32BitAnd
         | Kind::Int32BitOr
         | Kind::Int32BitXor
+        | Kind::TaggedInt32Bit { .. }
         | Kind::Int32BitNot
         | Kind::Int32ShiftLeft
         | Kind::Int32ShiftRight
@@ -337,6 +350,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::CheckedTaggedToIndex
         | Kind::CheckedFloat64ToIndex
         | Kind::StrictEqual { .. }
+        | Kind::StringEqualsLiteral { .. }
         | Kind::NumberTest(_)
         // A Proxy leaves; any other cell's type never changes.
         | Kind::IsArray
@@ -354,15 +368,20 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::CheckCellValue(_)
         | Kind::CheckSymbolAtom(_)
         | Kind::CheckTaggedBits(_)
+        | Kind::CheckBoolean
+        | Kind::CheckFloat64Bits(_)
         | Kind::CheckClosureContext(_)
         | Kind::CheckNotHole
         | Kind::NativeLeaf(_)
+        | Kind::ParseDecimalInt
         | Kind::BooleanToInt32
         // Identity, numbers and string or BigInt content, which never
         // changes; a pair that would convert leaves before reading more.
         | Kind::LooseEqual { .. }
         // String content never changes; the node tests its own receiver.
-        | Kind::StringCharCodeAt { .. }
+        | Kind::StringFromCharCode
+        | Kind::StringLengthOrSentinel
+        | Kind::StringUnitOrSentinel
         | Kind::LoadStringLength => Effects::default(),
         // A cell's map word decides the result. An unproved input is tested
         // for a cell first; a proved one is read directly.
@@ -377,18 +396,29 @@ fn heap_effects(kind: &Kind) -> Effects {
         // A closure's context and a context's parent never change. Context
         // and closure words are read through values that are contexts or
         // closures by construction, never by a guard's proof.
-        Kind::LoadContextParent | Kind::LoadClosureContext => Effects::default(),
+        Kind::LoadContextParent | Kind::LoadClosureContext | Kind::LoadTaggedField(_) => Effects::default(),
         Kind::CheckFunctionPrototypeCall(_) | Kind::CheckGuardedMethod(_) => {
             Effects::reads(&[H::Fields, H::MapWords])
         }
         Kind::CheckElements { .. } => Effects::reads(&[H::ElementStorage, H::MapWords]),
+        Kind::CheckArrayBufferProtector => Effects::reads(&[H::ArrayBufferProtector]),
+        Kind::CheckArrayIndexProtector => Effects::reads(&[H::ChainFacts]),
+        Kind::CheckPackedAppendEntry => {
+            Effects::reads(&[H::ChainFacts, H::MapWords, H::ElementStorage, H::ArrayLengths])
+        }
+        Kind::DenseInt32ReadMode => Effects::reads(&[H::MapWords, H::ElementStorage, H::ArrayLengths]),
+        Kind::CanReuseArraySlice(_) => Effects::reads(&[H::MapWords, H::ChainFacts, H::ElementStorage, H::ArrayLengths]),
+        Kind::PrivateArraySlice => Effects::writes(
+            &[H::MapWords, H::ChainFacts, H::Elements, H::ElementStorage, H::ArrayLengths],
+            &[H::Elements, H::ArrayLengths],
+        ),
         Kind::CheckElementPresent
-        | Kind::LoadPresentElement
+        | Kind::LoadPresentElement { .. }
         | Kind::LoadElementOrUndefined
         | Kind::CheckHoleyElementPresent(_) => Effects::deref(&[H::Elements]),
         Kind::LoadShapedProperty { atom } => Effects::reads(&[H::MapWords, H::Field(*atom)]),
         Kind::LoadOwnField { atom, .. } | Kind::LoadNumberOwnField { atom, .. } => Effects::deref(&[H::Field(*atom)]),
-        Kind::LoadTaggedField(offset) => Effects::reads(&[H::ContextSlot(*offset)]),
+        Kind::LoadContextSlot(offset) => Effects::reads(&[H::ContextSlot(*offset)]),
         Kind::LoadArrayLength { array_proved } => {
             if *array_proved {
                 Effects::deref(&[H::ArrayLengths])
@@ -396,18 +426,22 @@ fn heap_effects(kind: &Kind) -> Effects {
                 Effects::reads(&[H::ArrayLengths])
             }
         }
+        Kind::ArrayCharCodeSpan => Effects::reads(&[
+            H::MapWords, H::ArrayLengths, H::ElementStorage,
+        ]),
+        Kind::AppendArrayCharCodes => Effects::writes(
+            &[H::ArrayLengths, H::ElementStorage, H::Elements], &[H::Movement],
+        ),
+        Kind::LoadOwnInt32Element => Effects::reads(&[
+            H::MapWords, H::ElementStorage, H::ArrayLengths, H::Elements,
+            H::ArrayBufferProtector,
+        ]),
         Kind::LoadElementsLength { .. } => Effects::deref(&[H::ElementStorage]),
         // A view's count is fixed while its storage is; a named property
         // only appears through an appending store, which writes the map
         // words, or the runtime.
         Kind::LoadTypedArrayLength => Effects::reads(&[H::ElementStorage, H::MapWords]),
-        Kind::LoadElementsBase { off_heap, .. } => {
-            if *off_heap {
-                Effects::deref(&[H::ElementStorage])
-            } else {
-                Effects::deref(&[H::ElementStorage, H::Movement])
-            }
-        }
+        Kind::LoadElementsBase { .. } => Effects::deref(&[H::ElementStorage, H::Movement]),
         Kind::LoadElement(_)
         | Kind::LoadElementUint32ToFloat64
         | Kind::LoadHoleyFloat64Element(_) => Effects::deref(&[H::Elements]),
@@ -461,14 +495,15 @@ fn heap_effects(kind: &Kind) -> Effects {
             &[H::MapWords],
             &[H::Fields, H::MapWords, H::FieldTypes, H::ChainFacts],
         ),
-        Kind::StoreTaggedField(offset) => Effects::writes(&[], &[H::ContextSlot(*offset)]),
+        Kind::StoreContextSlot(offset) => Effects::writes(&[], &[H::ContextSlot(*offset)]),
         Kind::StoreBodySlot(_) => Effects::writes(&[H::MapWords], &[H::BodySlots]),
         Kind::StoreElement(_) => Effects::writes(&[], &[H::Elements]),
+        Kind::CopyUint8Step { .. } => Effects::writes(&[H::Elements], &[H::Elements]),
         // The receiver's proof reads its map word; the operation reads and
         // writes its storage and lengths, and an append may grow the
         // storage, which may collect. The realm's protector changes only
         // when JavaScript runs.
-        Kind::ArrayPush(_) => Effects::writes(
+        Kind::ArrayPush(_) | Kind::ArrayPushStringSpan | Kind::ArrayPushMany(_) | Kind::StorePackedAppend { .. } => Effects::writes(
             &[H::MapWords, H::ElementStorage, H::ArrayLengths],
             &[
                 H::Elements,
@@ -494,8 +529,10 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::NewRestArray(_)
         | Kind::NewReceiver(_) => Effects::writes(&[H::Dependencies], &[H::Movement]),
         Kind::PrimitiveAdd { .. }
+        | Kind::StringFromLatin1Packet(_)
         | Kind::NumberToString
         | Kind::NativeAllocLeaf(_)
+        | Kind::StringCharCodeAt { .. }
         | Kind::BigIntBinary(_)
         | Kind::NewObject
         | Kind::NewNullPrototypeObject
@@ -632,7 +669,7 @@ mod tests {
         let field_types = clobberize(&Kind::CheckFieldTypes(Default::default()));
         let base = clobberize(&Kind::LoadElementsBase {
             byte: 8,
-            off_heap: false,
+            check_nonnull: false,
         });
         for kind in [
             Kind::NewObject,
@@ -654,7 +691,7 @@ mod tests {
         let length = clobberize(&Kind::LoadArrayLength {
             array_proved: false,
         });
-        for kind in [Kind::ArrayPush(0), Kind::ArrayPop(0)] {
+        for kind in [Kind::ArrayPush(Some(0)), Kind::ArrayPop(0)] {
             let method = writes(&kind);
             assert!(!method.is_world(), "{kind:?}");
             assert!(!field.reads_overlap(&method), "{kind:?}");
@@ -662,7 +699,7 @@ mod tests {
             assert!(!field_types.reads_overlap(&method), "{kind:?}");
             assert!(length.reads_overlap(&method), "{kind:?}");
         }
-        assert!(base.reads_overlap(&writes(&Kind::ArrayPush(0))));
+        assert!(base.reads_overlap(&writes(&Kind::ArrayPush(Some(0)))));
         // Loose equality leaves before any pair that would convert.
         assert!(writes(&Kind::LooseEqual { negate: false }).is_empty());
         let load = Kind::LoadPropertyCached {

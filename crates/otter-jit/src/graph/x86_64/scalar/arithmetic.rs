@@ -70,7 +70,7 @@ impl Codegen<'_> {
                     emit_mul(&mut self.ops, a, b, dst, overflow, minus_zero);
                 }
             }
-            Kind::Int32MulExact => {
+            Kind::Int32MulWrapping => {
                 let (a, b, dst) = self.scalar_gp_binary(node);
                 dynasm!(self.ops ; .arch x64 ; mov r10d, Rd(a) ; imul r10d, Rd(b) ; mov Rd(dst), r10d);
             }
@@ -114,6 +114,18 @@ impl Codegen<'_> {
                 let dst = Self::gp(self.loc(node).result.unwrap());
                 emit_bitwise(&mut self.ops, &kind, a, b, dst);
             }
+            Kind::TaggedInt32Bit { bit, set } => {
+                let src = Self::gp(self.loc(node).inputs[0]);
+                let dst = Self::gp(self.loc(node).result.unwrap());
+                if src != dst {
+                    dynasm!(self.ops ; .arch x64 ; mov Rq(dst), Rq(src));
+                }
+                if set {
+                    dynasm!(self.ops ; .arch x64 ; bts Rq(dst), BYTE bit as i8);
+                } else {
+                    dynasm!(self.ops ; .arch x64 ; btr Rq(dst), BYTE bit as i8);
+                }
+            }
             Kind::Int32BitNot => {
                 let a = Self::gp(self.loc(node).inputs[0]);
                 let dst = Self::gp(self.loc(node).result.unwrap());
@@ -155,6 +167,10 @@ impl Codegen<'_> {
                 let picked = self.ops.new_dynamic_label();
                 let done = self.ops.new_dynamic_label();
                 match test {
+                    BranchKind::Int32BitSet(bit) => {
+                        let input = Self::gp(inputs[0]);
+                        dynasm!(self.ops ; .arch x64 ; test Rd(input), 1i32 << bit ; jnz =>picked);
+                    }
                     BranchKind::Int32(condition) => {
                         self.emit_int32_compare(Self::gp(inputs[0]), inputs[1]);
                         self.emit_branch_condition(condition, false, picked);

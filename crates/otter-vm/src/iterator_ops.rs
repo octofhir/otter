@@ -1899,7 +1899,7 @@ impl Interpreter {
             iter_root.trace_value_slots(visitor);
             value.trace_value_slots(visitor);
         };
-        array::push_with_roots(target, &mut self.gc_heap, value, &mut external_visit)
+        array::push_with_roots(target, &mut self.gc_heap, value, 0, &mut external_visit)
             .map_err(VmError::from)?;
         Ok(())
     }
@@ -2328,7 +2328,7 @@ impl Interpreter {
             iter_root.trace_value_slots(visitor);
             value.trace_value_slots(visitor);
         };
-        array::push_with_roots(buffer, &mut self.gc_heap, value, &mut external_visit)
+        array::push_with_roots(buffer, &mut self.gc_heap, value, 0, &mut external_visit)
             .map_err(VmError::from)?;
         Ok(())
     }

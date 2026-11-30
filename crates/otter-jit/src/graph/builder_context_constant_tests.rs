@@ -181,14 +181,14 @@ fn a_proven_method_reads_its_closure_constants_behind_slot_proofs() {
             .iter()
             .any(|node| node.kind == Kind::ConstInt32(7))
     );
-    assert!(!kinds.contains(&&Kind::LoadTaggedField(slots + 8)));
+    assert!(!kinds.contains(&&Kind::LoadContextSlot(slots + 8)));
     // The proven closure is a heap closure: no tagged-function dispatch.
     assert!(!kinds.contains(&&Kind::LoadClosureContext));
     // The slot two scopes out was not fixed: a parent hop and a load.
     assert!(kinds.contains(&&Kind::LoadContextParent));
-    assert!(kinds.contains(&&Kind::LoadTaggedField(slots)));
+    assert!(kinds.contains(&&Kind::LoadContextSlot(slots)));
     // The store keeps its write and tells the slot's watch.
-    assert!(kinds.contains(&&Kind::StoreTaggedField(slots + 16)));
+    assert!(kinds.contains(&&Kind::StoreContextSlot(slots + 16)));
     assert!(kinds.contains(&&Kind::NoteContextWrite(2)));
 }
 
@@ -237,6 +237,73 @@ fn method_guards_preserve_canonical_indices_past_template_only_targets() {
 }
 
 #[test]
+fn polymorphic_call_after_exact_guard_keeps_only_the_matching_target() {
+    use Operand::{ConstIndex as C, Register as R};
+    let pure = JitCompileSnapshot::without_feedback(
+        METHOD_FID,
+        0,
+        1,
+        vec![JitTestInstruction::new(Op::ReturnUndefined, 0, 0, vec![])],
+    );
+    let seed = caller(pure);
+    let exact = seed.method_targets[&0][0].clone();
+    let call = |pc, byte_pc| {
+        JitTestInstruction::new(
+            Op::CallMethodValue,
+            pc,
+            byte_pc,
+            vec![R(0), R(1), C(0), C(0)],
+        )
+    };
+    let mut view = JitCompileSnapshot::without_feedback(
+        7,
+        0,
+        4,
+        vec![
+            call(0, 0),
+            call(1, 32),
+            JitTestInstruction::new(Op::ReturnValue, 2, 64, vec![R(0)]),
+        ],
+    );
+    view.cage_base = seed.cage_base;
+    view.instructions[0].call_attempted = true;
+    view.instructions[1].call_attempted = true;
+    view.method_targets.insert(0, vec![exact.clone()]);
+    let mut other = exact.clone();
+    other.guard.recv_shape += 8;
+    other.target_count = 2;
+    let mut matched = exact;
+    matched.target_count = 2;
+    matched.target_index = 1;
+    view.method_targets.insert(32, vec![other, matched]);
+    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let built = build(
+        &view,
+        &analysis,
+        &BaselineSupport {
+            supported: vec![true; view.instructions.len()],
+        },
+        None,
+    )
+    .unwrap();
+    let kinds = placed(&built.graph);
+    assert!(!kinds.contains(&&Kind::LoadReceiverShape));
+    let guards: Vec<_> = kinds
+        .iter()
+        .filter_map(|kind| match kind {
+            Kind::LoadGuardedMethod {
+                byte_pc,
+                target,
+                receiver_proved,
+                ..
+            } => Some((*byte_pc, *target, *receiver_proved)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(guards, [(0, 0, false), (32, 1, true)]);
+}
+
+#[test]
 fn an_unproven_method_body_ignores_closure_constants() {
     let mut view = caller(body());
     view.method_targets.get_mut(&0).unwrap()[0]
@@ -260,7 +327,7 @@ fn an_unproven_method_body_ignores_closure_constants() {
             .any(|kind| matches!(kind, Kind::CheckContextSlot { .. }))
     );
     assert!(kinds.contains(&&Kind::LoadClosureContext));
-    assert!(kinds.contains(&&Kind::LoadTaggedField(slots + 8)));
+    assert!(kinds.contains(&&Kind::LoadContextSlot(slots + 8)));
 }
 
 #[test]
@@ -392,7 +459,7 @@ fn own_source_constants_use_a_dependency_without_a_context_identity_check() {
             .iter()
             .any(|kind| matches!(kind, Kind::CheckCellValue(_)))
     );
-    assert!(!kinds.contains(&&Kind::LoadTaggedField(
+    assert!(!kinds.contains(&&Kind::LoadContextSlot(
         view.context_layout.slots_byte as i32 + 8
     )));
 }

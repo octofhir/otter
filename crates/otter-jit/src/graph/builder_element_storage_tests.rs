@@ -115,7 +115,10 @@ fn assert_refreshed_accesses(built: &Built, before_pc: u32, after_pc: u32) -> [N
             .enumerate()
             .find(|(_, node)| {
                 node.pc == pc
-                    && matches!(node.kind, Kind::LoadElement(_) | Kind::LoadPresentElement)
+                    && matches!(
+                        node.kind,
+                        Kind::LoadElement(_) | Kind::LoadPresentElement { .. }
+                    )
             })
             .map(|(index, _)| NodeId(index as u32))
             .expect("own specialized array load")
@@ -171,7 +174,7 @@ fn boxed_load_proves_own_presence_as_it_reads_and_recovers_its_exact_pc() {
         .nodes
         .iter()
         .enumerate()
-        .find(|(_, node)| node.kind == Kind::LoadPresentElement)
+        .find(|(_, node)| matches!(node.kind, Kind::LoadPresentElement { .. }))
         .map(|(index, node)| (NodeId(index as u32), node))
         .expect("prototype-only admission requires an own-present read");
     assert_eq!(guard.pc, 0);

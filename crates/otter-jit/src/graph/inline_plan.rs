@@ -12,8 +12,8 @@
 //!
 //! # Invariants
 //! - A candidate's site frequency is its caller snapshot's baked frequency
-//!   at the site's byte PC; its size counts what its function's optimized
-//!   code inlined, unless its function already runs on its inline path.
+//!   for that exact target, including its observed share at a polymorphic
+//!   site. Its cost is the candidate body's own bytecode size.
 //! - Method candidates require a generated call plan; Template-only leaf
 //!   bodies do not enter the Graph inline budget.
 //! - Sites are offered in byte PC order, then by function: map order never
@@ -69,12 +69,12 @@ impl InlineTree for SnapshotTree<'_> {
         sites.sort_by_key(|&(byte_pc, body)| (byte_pc, body.code_block.id));
         sites
             .into_iter()
-            .map(|(byte_pc, body)| {
+            .map(|(_, body)| {
                 let key = Arc::as_ptr(body);
                 self.bodies.insert(key, (body.as_ref(), path.clone()));
                 InlineCandidate {
                     key,
-                    site_frequency: view.call_frequencies.get(&byte_pc).copied(),
+                    site_frequency: body.inline_frequency,
                     instructions: body.code_block.instruction_count(),
                     invokes: body.invokes,
                     recursion: path

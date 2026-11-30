@@ -2,6 +2,8 @@
 //!
 //! # Contents
 //! - Empty identity, short width-preserving flat concatenation and bounded Cons.
+//! - Reuse of a buffered Latin-1 tail for a fixed or computed short append.
+//! - Packed two- to four-unit Latin-1 construction.
 //! - A short Latin-1 substring of a sequential Latin-1 string.
 //! - VM-owned payload length/hash and complete initialized cell publication.
 //! - Allocation-site placement: tracked young cells, old cells, or a site
@@ -20,6 +22,8 @@
 //! insertion barrier for a white one while marking runs) before anything
 //! else runs. A tenured site read at run time misses before any write.
 //!
+//! The summed length and validated depth survive the LAB probe in reserved FP
+//! scratch. All string kinds initialize the common depth byte, zero for leaves.
 //! Same-width copies access only complete words and the exact tail, and
 //! Latin-1 widening initializes each full destination unit.
 //!
@@ -33,8 +37,8 @@ use crate::entry::{ALLOC_WINDOW_LAB_OFFSET, ALLOC_WINDOW_OLD_LAB_OFFSET};
 use crate::x86_64::values::emit_load_u64;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, dynasm, x64::Assembler};
 use otter_vm::jit::{
-    JIT_SITE_CREATED_OFFSET, JIT_SITE_DECIDED_BIT, JIT_SITE_DECISION_OFFSET, JitSiteMode,
-    JitStringLayout,
+    JIT_GC_YOUNG_FLAG, JIT_HEADER_FLAGS_BYTE, JIT_SITE_CREATED_OFFSET, JIT_SITE_DECIDED_BIT,
+    JIT_SITE_DECISION_OFFSET, JitSiteMode, JitStringLayout,
 };
 
 const SITE_ID_OFFSET: i32 = otter_vm::jit::JIT_SITE_ID_OFFSET as i32;
@@ -66,10 +70,12 @@ pub(crate) fn emit_concat(
     slow: DynamicLabel,
 ) -> Option<DynamicLabel> {
     let ConcatInputs {
-        values: inputs,
+        values,
         input_strings,
+        latin1_lengths,
+        buffer_short_suffix,
     } = inputs;
-    validate_inputs(r, &inputs);
+    validate_inputs(r, &values);
     debug_assert_eq!(r.size, 11);
     debug_assert!(
         [r.buffer, r.candidate, r.end, r.scratch]
@@ -84,7 +90,7 @@ pub(crate) fn emit_concat(
             ; cmp BYTE [Rq(record)+JIT_SITE_DECISION_OFFSET as i32],TENURE ; je =>slow
             ; placed:);
     }
-    let [a, b] = inputs;
+    let [a, b] = values;
     let latin = ops.new_dynamic_label();
     let flat = ops.new_dynamic_label();
     let cons = ops.new_dynamic_label();
@@ -103,19 +109,40 @@ pub(crate) fn emit_concat(
                 ; cmp BYTE [Rq(register)],p.string_type_tag as i8 ; jne =>slow);
         }
     }
-    dynasm!(ops ; .arch x64
-        ; mov Rd(r.scratch),[Rq(r.buffer)+p.string_len_byte as i32]
-        ; test Rd(r.scratch),Rd(r.scratch) ; jz =>empty_a
-        ; mov r11d,[Rq(r.end)+p.string_len_byte as i32]
-        ; test r11d,r11d ; jz =>empty_b
-        ; add Rd(r.scratch),r11d ; jc =>slow);
+    if latin1_lengths[0] != 0 {
+        dynasm!(ops ; .arch x64 ; mov Rd(r.scratch), i32::from(latin1_lengths[0]));
+    } else {
+        dynasm!(ops ; .arch x64
+            ; mov Rd(r.scratch), [Rq(r.buffer) + p.string_len_byte as i32]
+            ; test Rd(r.scratch), Rd(r.scratch) ; jz =>empty_a);
+    }
+    if latin1_lengths[1] != 0 {
+        dynasm!(ops ; .arch x64 ; add Rd(r.scratch), i32::from(latin1_lengths[1]) ; jc =>slow);
+    } else {
+        dynasm!(ops ; .arch x64
+            ; mov r11d, [Rq(r.end) + p.string_len_byte as i32]
+            ; test r11d, r11d ; jz =>empty_b
+            ; add Rd(r.scratch), r11d ; jc =>slow);
+    }
+    if buffer_short_suffix || latin1_lengths[1] != 0 {
+        dynasm!(ops ; .arch x64
+            ; cmp Rd(r.scratch), i32::from(p.short_concat_latin1) ; ja =>cons);
+    }
     let latin_a = ops.new_dynamic_label();
     let wide_a = ops.new_dynamic_label();
-    classify(ops, p, r.buffer, latin_a, wide_a, cons);
+    if latin1_lengths[0] == 0 {
+        classify(ops, p, r.buffer, latin_a, wide_a, cons);
+    }
     dynasm!(ops ; .arch x64 ; =>latin_a);
-    classify(ops, p, r.end, latin, flat, cons);
+    if latin1_lengths[1] != 0 {
+        dynasm!(ops ; .arch x64 ; jmp =>latin);
+    } else {
+        classify(ops, p, r.end, latin, flat, cons);
+    }
     dynasm!(ops ; .arch x64 ; =>wide_a);
-    classify(ops, p, r.end, flat, flat, cons);
+    if latin1_lengths[1] == 0 {
+        classify(ops, p, r.end, flat, flat, cons);
+    }
     dynasm!(ops ; .arch x64 ; =>flat
         ; cmp Rd(r.scratch),p.short_concat_flat as i32 ; ja =>cons);
     emit_flat(ops, context, p, inputs, r, placement, false, slow);
@@ -123,27 +150,203 @@ pub(crate) fn emit_concat(
         ; cmp Rd(r.scratch),p.short_concat_latin1 as i32 ; ja =>cons);
     emit_flat(ops, context, p, inputs, r, placement, true, slow);
     dynasm!(ops ; .arch x64 ; jmp =>done ; =>cons);
-    // Depth refusal precedes all candidate stores; canonical concat may flatten.
-    emit_depth(ops, p, a, r.scratch, r.buffer);
-    emit_depth(ops, p, b, r.end, r.buffer);
-    dynasm!(ops ; .arch x64 ; cmp Rd(r.scratch),Rd(r.end) ; cmovb Rd(r.scratch),Rd(r.end)
-        ; inc Rd(r.scratch) ; cmp Rd(r.scratch),p.max_rope_depth as i32 ; ja =>slow);
+    let count = latin1_lengths[1];
+    if (count != 0 || buffer_short_suffix) && !placement.old() {
+        let ordinary = ops.new_dynamic_label();
+        let start_tail = ops.new_dynamic_label();
+        if count == 0 {
+            // Empty suffixes already returned through the identity edge.
+            dynasm!(ops ; .arch x64
+                ; mov r11d, [Rq(r.end) + p.string_len_byte as i32]
+                ; cmp r11d, 4 ; ja =>ordinary
+                ; cmp BYTE [Rq(r.end) + p.string_repr_byte as i32], p.seq_latin1_tag as i8
+                ; jne =>ordinary);
+        }
+        dynasm!(ops ; .arch x64
+            ; cmp BYTE [Rq(r.buffer) + p.string_repr_byte as i32], p.buffered_tag as i8
+            ; jne =>start_tail);
+        append_latin1_tail(ops, context, p, [a, b], count, r, placement, slow);
+        dynasm!(ops ; .arch x64
+            ; jmp =>done ; =>start_tail
+            ; cmp BYTE [Rq(r.buffer) + p.cons_depth_byte as i32], p.latin1_tail_depth as i8
+            ; jae =>slow ; =>ordinary);
+    }
+    // buffer and end still hold both strings on every edge to cons.
+    dynasm!(ops ; .arch x64
+        ; movzx r10d,BYTE [Rq(r.buffer)+p.cons_depth_byte as i32]
+        ; movzx r11d,BYTE [Rq(r.end)+p.cons_depth_byte as i32]
+        ; cmp r10d,r11d ; cmovb r10d,r11d ; inc r10d
+        ; cmp r10d,i32::from(p.max_rope_depth) ; ja =>slow
+        ; shl r10,32 ; or r10,Rq(r.scratch) ; movq xmm15,r10);
     emit_load_u64(ops, r.size, u64::from(p.pair_cell_bytes));
-    initialize(ops, context, p, inputs, r, placement, p.cons_tag, slow);
+    initialize(ops, context, p, r, placement, p.cons_tag, slow);
     emit_value(ops, 10, a);
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)+p.cons_left_byte as i32],r10d);
     emit_value(ops, 10, b);
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)+p.cons_right_byte as i32],r10d);
-    emit_depth(ops, p, a, r.scratch, r.end);
-    emit_depth(ops, p, b, r.buffer, r.end);
-    dynasm!(ops ; .arch x64 ; cmp Rd(r.scratch),Rd(r.buffer) ; cmovb Rd(r.scratch),Rd(r.buffer)
-        ; inc Rd(r.scratch) ; mov [Rq(r.candidate)+p.cons_depth_byte as i32],Rb(r.scratch));
-    publish(ops, context, r, placement);
+    publish_probed(ops, r, placement);
     let old_cons = placement.old().then(|| ops.new_dynamic_label());
     let joined = old_cons.unwrap_or(done);
     dynasm!(ops ; .arch x64 ; jmp =>joined ; =>empty_a ; mov Rq(r.candidate),Rq(r.end)
         ; jmp =>done ; =>empty_b ; mov Rq(r.candidate),Rq(r.buffer) ; =>done);
     old_cons
+}
+
+/// Extend the latest version after reserving its fresh rope cell.
+fn append_latin1_tail(
+    ops: &mut Assembler,
+    context: u8,
+    p: JitStringLayout,
+    [left, right]: [AllocationValue; 2],
+    count: u8,
+    r: LabRegisters,
+    placement: ConcatPlacement,
+    slow: DynamicLabel,
+) {
+    check_writable_tail(ops, p, r, count, slow);
+    if count == 0 {
+        emit_value(ops, 11, right);
+        dynasm!(ops ; .arch x64 ; add r10d, [r11 + p.string_len_byte as i32]);
+    } else {
+        dynasm!(ops ; .arch x64 ; add r10d, i32::from(count));
+    }
+    dynasm!(ops ; .arch x64
+        ; movzx r11d, BYTE [Rq(r.buffer) + p.cons_depth_byte as i32]
+        ; shl r10d, 8 ; or r10d, r11d
+        ; shl r10, 32 ; or r10, Rq(r.scratch) ; movq xmm15, r10);
+    emit_load_u64(ops, r.size, u64::from(p.pair_cell_bytes));
+    initialize(ops, context, p, r, placement, p.buffered_tag, slow);
+    emit_value(ops, r.scratch, left);
+    dynasm!(ops ; .arch x64
+        ; mov r10, [Rq(r.scratch) + p.cons_left_byte as i32]
+        ; mov [Rq(r.candidate) + p.cons_left_byte as i32], r10
+        ; shr r10, 32 ; shr Rq(r.scratch), 32 ; shl Rq(r.scratch), 32
+        ; add r10, Rq(r.scratch)
+        ; movzx Rd(r.scratch), BYTE [Rq(r.candidate) + p.tail_len_byte as i32]);
+    let data = p.string_body_size as i32;
+    if count == 0 {
+        emit_value(ops, r.buffer, right);
+        dynasm!(ops ; .arch x64
+            ; mov Rd(r.end), [Rq(r.buffer) + p.string_len_byte as i32]
+            ; sub Rd(r.scratch), Rd(r.end)
+            ; lea Rq(r.scratch), [r10 + Rq(r.scratch) + data]
+            ; add Rq(r.buffer), data
+            ; copy:
+            ; mov r11b, [Rq(r.buffer)] ; mov [Rq(r.scratch)], r11b
+            ; inc Rq(r.buffer) ; inc Rq(r.scratch)
+            ; dec Rd(r.end) ; jnz <copy);
+    } else {
+        dynasm!(ops ; .arch x64 ; sub Rd(r.scratch), i32::from(count));
+        emit_value(ops, 11, right);
+        match count {
+            1 => dynasm!(ops ; .arch x64 ; mov r11b, [r11 + data]
+                ; mov [r10 + Rq(r.scratch) + data], r11b),
+            2 => dynasm!(ops ; .arch x64 ; mov r11w, [r11 + data]
+                ; mov [r10 + Rq(r.scratch) + data], r11w),
+            3 => dynasm!(ops ; .arch x64 ; mov r11d, [r11 + data]
+                ; mov [r10 + Rq(r.scratch) + data], r11w
+                ; shr r11d, 16 ; mov [r10 + Rq(r.scratch) + (data + 2)], r11b),
+            4 => dynasm!(ops ; .arch x64 ; mov r11d, [r11 + data]
+                ; mov [r10 + Rq(r.scratch) + data], r11d),
+            _ => unreachable!("Latin-1 packet width"),
+        }
+    }
+    dynasm!(ops ; .arch x64
+        ; mov r11b, [Rq(r.candidate) + p.tail_len_byte as i32]
+        ; mov [r10 + p.tail_len_byte as i32], r11b);
+    if count == 0 {
+        publish(ops, context, r, placement);
+    } else {
+        publish_probed(ops, r, placement);
+    }
+}
+
+fn check_writable_tail(
+    ops: &mut Assembler,
+    p: JitStringLayout,
+    r: LabRegisters,
+    count: u8,
+    miss: DynamicLabel,
+) {
+    dynasm!(ops ; .arch x64 ; movzx r10d, BYTE [Rq(r.buffer) + p.tail_len_byte as i32]);
+    if count == 0 {
+        dynasm!(ops ; .arch x64
+            ; add r11d, r10d
+            ; cmp r11d, i32::from(p.latin1_tail_capacity) ; ja =>miss);
+    } else {
+        dynasm!(ops ; .arch x64 ; cmp r10d, i32::from(p.latin1_tail_capacity - count) ; ja =>miss);
+    }
+    dynasm!(ops ; .arch x64
+        ; mov Rd(r.candidate), [Rq(r.buffer) + p.cons_right_byte as i32]
+        ; mov r11, Rq(r.buffer) ; shr r11, 32 ; shl r11, 32
+        ; add Rq(r.candidate), r11
+        ; test BYTE [Rq(r.candidate) + JIT_HEADER_FLAGS_BYTE as i32], JIT_GC_YOUNG_FLAG as i8
+        ; jz =>miss
+        ; cmp r10b, [Rq(r.candidate) + p.tail_len_byte as i32] ; jne =>miss);
+}
+
+/// The optimizer proved the left wrapper private and the right input's
+/// nonempty short Latin-1 representation. Publish lengths after the bytes.
+pub(crate) fn emit_reuse_latin1_tail(
+    ops: &mut Assembler,
+    p: JitStringLayout,
+    [left, right]: [AllocationValue; 2],
+    count: u8,
+    r: LabRegisters,
+    miss: DynamicLabel,
+) {
+    emit_value(ops, r.buffer, left);
+    dynasm!(ops ; .arch x64
+        ; cmp BYTE [Rq(r.buffer) + p.string_repr_byte as i32], p.buffered_tag as i8
+        ; jne =>miss
+        ; test BYTE [Rq(r.buffer) + JIT_HEADER_FLAGS_BYTE as i32], JIT_GC_YOUNG_FLAG as i8
+        ; jz =>miss);
+    let data = p.string_body_size as i32;
+    if count == 0 {
+        emit_value(ops, 11, right);
+        dynasm!(ops ; .arch x64 ; mov r11d, [r11 + p.string_len_byte as i32]);
+        check_writable_tail(ops, p, r, count, miss);
+        emit_value(ops, r.end, right);
+        dynasm!(ops ; .arch x64
+            ; mov r11d, [Rq(r.end) + p.string_len_byte as i32]
+            ; mov Rd(r.scratch), [Rq(r.buffer) + p.string_len_byte as i32]
+            ; add Rd(r.scratch), r11d ; jc =>miss
+            ; lea r10, [Rq(r.candidate) + r10 + data]
+            ; shl r11, 32 ; or r11, Rq(r.scratch) ; movq xmm15, r11
+            ; add Rq(r.end), data ; shr r11, 32
+            ; copy:
+            ; mov Rb(r.scratch), [Rq(r.end)] ; mov [r10], Rb(r.scratch)
+            ; inc Rq(r.end) ; inc r10 ; dec r11d ; jnz <copy
+            ; movq r11, xmm15 ; mov r10, r11 ; shr r10, 32
+            ; add r10b, [Rq(r.buffer) + p.tail_len_byte as i32]
+            ; mov [Rq(r.candidate) + p.tail_len_byte as i32], r10b
+            ; mov [Rq(r.buffer) + p.tail_len_byte as i32], r10b
+            ; mov [Rq(r.buffer) + p.string_len_byte as i32], r11d);
+        return;
+    }
+    check_writable_tail(ops, p, r, count, miss);
+    dynasm!(ops ; .arch x64
+        ; mov Rd(r.scratch), [Rq(r.buffer) + p.string_len_byte as i32]
+        ; add Rd(r.scratch), i32::from(count) ; jc =>miss);
+    emit_value(ops, 11, right);
+    if count == 1 {
+        dynasm!(ops ; .arch x64
+            ; mov r11b, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11b);
+    } else {
+        dynasm!(ops ; .arch x64 ; mov r11d, [r11 + data]);
+        match count {
+            2 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11w),
+            3 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11w
+                ; shr r11d, 16 ; mov [Rq(r.candidate) + r10 + (data + 2)], r11b),
+            4 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11d),
+            _ => unreachable!("Latin-1 packet width"),
+        }
+    }
+    dynasm!(ops ; .arch x64
+        ; add r10d, i32::from(count)
+        ; mov [Rq(r.candidate) + p.tail_len_byte as i32], r10b
+        ; mov [Rq(r.buffer) + p.tail_len_byte as i32], r10b
+        ; mov [Rq(r.buffer) + p.string_len_byte as i32], Rd(r.scratch));
 }
 
 fn classify(
@@ -160,24 +363,31 @@ fn classify(
         ; jmp =>other);
 }
 
-fn emit_depth(
+/// Carve a sequential string from 2–4 packed bytes. Spare bytes in the
+/// last word were zeroed by the packer and count as initialized padding.
+pub(crate) fn emit_latin1_packet(
     ops: &mut Assembler,
+    context: u8,
     p: JitStringLayout,
-    input: AllocationValue,
-    dst: u8,
-    source: u8,
+    packed: AllocationValue,
+    count: u8,
+    r: LabRegisters,
+    slow: DynamicLabel,
 ) {
-    let done = ops.new_dynamic_label();
-    emit_value(ops, source, input);
-    dynasm!(ops ; .arch x64 ; xor Rd(dst),Rd(dst)
-        ; cmp BYTE [Rq(source)+p.string_repr_byte as i32],p.cons_tag as i8 ; jne =>done
-        ; movzx Rd(dst),BYTE [Rq(source)+p.cons_depth_byte as i32] ; =>done);
+    debug_assert!((2..=4).contains(&count));
+    let placement = ConcatPlacement::Site(otter_vm::jit::JitAllocationSite {
+        mode: JitSiteMode::Young,
+        ..Default::default()
+    });
+    let cell_bytes = (p.string_body_size + 4).next_multiple_of(otter_vm::jit::JIT_CELL_SIZE as u32);
+    emit_load_u64(ops, r.size, u64::from(cell_bytes));
+    dynasm!(ops ; .arch x64 ; mov r10d, i32::from(count) ; movq xmm15, r10);
+    initialize(ops, context, p, r, placement, p.seq_latin1_tag, slow);
+    emit_value(ops, 10, packed);
+    dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + p.string_body_size as i32], r10d);
+    publish_probed(ops, r, placement);
 }
 
-/// Carve a cell of `Rq(r.size)` bytes and write its fixed part: the sized
-/// header, the map and a zero atom, the summed length and a zero hash, and
-/// `kind` with a zero depth. The last word is zeroed first, so trailing
-/// padding is initialized before any payload byte lands.
 /// `Rd(count)` units of the sequential Latin-1 string `source` from unit
 /// `Rd(from)`, carved as a young sequential Latin-1 string: `Rq(r.candidate)`
 /// holds it. The caller proved the source's representation, the range and a
@@ -223,11 +433,12 @@ pub(crate) fn emit_substring_latin1(
     publish(ops, context, r, young);
 }
 
+/// Carve a cell with the length and depth saved in the low and high words
+/// of xmm15. Initialize its header and padding before publication.
 fn initialize(
     ops: &mut Assembler,
     context: u8,
     p: JitStringLayout,
-    inputs: [AllocationValue; 2],
     r: LabRegisters,
     placement: ConcatPlacement,
     kind: u8,
@@ -243,13 +454,15 @@ fn initialize(
     }
     emit_load_u64(ops, 10, p.map_atom_word);
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)+8],r10);
-    emit_value(ops, 10, inputs[0]);
-    dynasm!(ops ; .arch x64 ; mov Rd(r.scratch),[r10+p.string_len_byte as i32]);
-    emit_value(ops, 10, inputs[1]);
-    // The length's word also holds the zero hash.
-    dynasm!(ops ; .arch x64 ; add Rd(r.scratch),[r10+p.string_len_byte as i32]
-        ; mov [Rq(r.candidate)+p.string_len_byte as i32],Rq(r.scratch)
-        ; mov DWORD [Rq(r.candidate)+p.string_repr_byte as i32],i32::from(kind));
+    // The low word is the length. Its zero extension also initializes the hash.
+    dynasm!(ops ; .arch x64 ; movq r10,xmm15 ; mov Rd(r.scratch),r10d
+        ; mov [Rq(r.candidate)+p.string_len_byte as i32],Rq(r.scratch));
+    if kind == p.cons_tag || kind == p.buffered_tag {
+        dynasm!(ops ; .arch x64 ; shr r10,32 ; shl r10d,8 ; or r10d,i32::from(kind)
+            ; mov DWORD [Rq(r.candidate)+p.string_repr_byte as i32],r10d);
+    } else {
+        dynasm!(ops ; .arch x64 ; mov DWORD [Rq(r.candidate)+p.string_repr_byte as i32],i32::from(kind));
+    }
 }
 
 fn publish(ops: &mut Assembler, context: u8, r: LabRegisters, placement: ConcatPlacement) {
@@ -257,6 +470,10 @@ fn publish(ops: &mut Assembler, context: u8, r: LabRegisters, placement: ConcatP
     dynasm!(ops ; .arch x64 ; mov Rq(r.buffer),[Rq(context)+lab_offset(placement) as i32]
         ; mov r10d,[Rq(r.candidate)+otter_vm::jit::JIT_HEADER_SIZE_BYTE as i32]
         ; lea Rq(r.end),[Rq(r.candidate)+r10]);
+    publish_probed(ops, r, placement);
+}
+
+fn publish_probed(ops: &mut Assembler, r: LabRegisters, placement: ConcatPlacement) {
     emit_publish(ops, r);
     // A tracked birth counts toward the site's survival ratio.
     match placement {
@@ -283,7 +500,7 @@ fn emit_flat(
     ops: &mut Assembler,
     context: u8,
     p: JitStringLayout,
-    inputs: [AllocationValue; 2],
+    inputs: ConcatInputs,
     r: LabRegisters,
     placement: ConcatPlacement,
     latin: bool,
@@ -303,11 +520,24 @@ fn emit_flat(
     } else {
         p.seq_flat_tag
     };
-    initialize(ops, context, p, inputs, r, placement, tag, slow);
+    dynasm!(ops ; .arch x64 ; movq xmm15,Rq(r.scratch));
+    initialize(ops, context, p, r, placement, tag, slow);
     dynasm!(ops ; .arch x64 ; movq xmm15,Rq(r.candidate)
         ; lea Rq(r.buffer),[Rq(r.candidate)+p.string_body_size as i32]);
-    for input in inputs {
+    for (input, count) in inputs.values.into_iter().zip(inputs.latin1_lengths) {
         emit_value(ops, r.end, input);
+        if count != 0 {
+            for offset in 0..i32::from(count) {
+                dynasm!(ops ; .arch x64
+                    ; movzx r10d, BYTE [Rq(r.end) + p.string_body_size as i32 + offset]);
+                if latin {
+                    dynasm!(ops ; .arch x64 ; mov [Rq(r.buffer)], r10b ; inc Rq(r.buffer));
+                } else {
+                    dynasm!(ops ; .arch x64 ; mov [Rq(r.buffer)], r10w ; add Rq(r.buffer), 2);
+                }
+            }
+            continue;
+        }
         dynasm!(ops ; .arch x64
             ; mov Rd(r.size), [Rq(r.end) + p.string_len_byte as i32]);
         if latin {

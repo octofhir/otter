@@ -459,6 +459,7 @@ impl CodeBlock {
             array_layout: crate::jit::JitArrayLayout::default(),
             typed_array_length: crate::jit::JitTypedArrayLengthLayout::default(),
             element_accesses: rustc_hash::FxHashMap::default(),
+            string_element_sites: rustc_hash::FxHashSet::default(),
             keyed_names: rustc_hash::FxHashMap::default(),
             symbol_layout: crate::jit::JitSymbolLayout::current(),
             array_iteration: None,
@@ -639,6 +640,8 @@ impl CodeBlock {
             // live global declarative record. Raw snapshots carry no GC cell
             // identity.
             global_lexical_loads: rustc_hash::FxHashMap::default(),
+            array_buffer_detach_protected: false,
+            array_index_push_protected: false,
             // Baked by `Interpreter::bake_literal_cells`, which owns
             // the address-stable traced literal cells. Raw snapshots carry no
             // process-local cell identity.
@@ -659,9 +662,11 @@ impl CodeBlock {
             deferred_inline_sites: Default::default(),
             call_frequencies: rustc_hash::FxHashMap::default(),
             invokes: 0.0,
+            inline_frequency: None,
             guarded_method_calls: rustc_hash::FxHashMap::default(),
             function_prototype_calls: rustc_hash::FxHashMap::default(),
             instanceof_cells: rustc_hash::FxHashMap::default(),
+            array_instanceof: None,
             forward_apply_native_ref: None,
             property_programs: rustc_hash::FxHashMap::default(),
             proved_store_programs: rustc_hash::FxHashMap::default(),

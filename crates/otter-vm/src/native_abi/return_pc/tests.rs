@@ -95,12 +95,12 @@ fn exact_return_sites_refuse_wrong_offsets_and_keep_invalid_active_generation_me
     registry.invalidate_code_object(91);
     assert!(registry.return_pc_record(91, base + 12).is_some());
     assert_eq!(
-        registry.retire_unreferenced(),
+        registry.retire_unreferenced(&[]),
         0,
         "external activation owner keeps invalid mapping/records"
     );
     drop(code);
-    assert_eq!(registry.retire_unreferenced(), 1);
+    assert_eq!(registry.retire_unreferenced(&[]), 1);
     assert!(registry.return_pc_record(91, base + 12).is_none());
 }
 #[test]

@@ -1081,8 +1081,24 @@ impl<'g> Allocator<'g> {
         // Inputs whose last use is this node die before the result unless an
         // eager deopt of this node still reads them.
         let eager_values: &[NodeId] = data.eager.map_or(&[], |state| self.states.of(state));
+        // The indexed read's register operands feed its collecting miss
+        // even when neither the continuation nor the eager state reads them.
+        let slow_inputs: &[NodeId] = if matches!(
+            data.kind,
+            Kind::StringCharCodeAt { .. }
+                | Kind::StorePackedAppend { .. }
+                | Kind::AppendArrayCharCodes
+                | Kind::ArrayPushMany(_)
+        ) {
+            &data.inputs
+        } else {
+            &[]
+        };
         for &input in &data.inputs {
-            if !self.is_live_after(input, at) && !eager_values.contains(&input) {
+            if !self.is_live_after(input, at)
+                && !eager_values.contains(&input)
+                && !slow_inputs.contains(&input)
+            {
                 let float = self.is_float(input);
                 let mut registers = self.registers_of(input);
                 while registers != 0 {
@@ -1109,7 +1125,8 @@ impl<'g> Allocator<'g> {
                 for register in self.file(float).held() {
                     if let Some(value) = self.file(float).holder(register)
                         && (self.liveness.is_live_after(block, node, value)
-                            || (calls_out && eager_values.contains(&value)))
+                            || (calls_out && eager_values.contains(&value))
+                            || slow_inputs.contains(&value))
                     {
                         let location = Self::register_location(float, register);
                         live.push((location, graph.node(value).repr));
@@ -1354,6 +1371,7 @@ impl<'g> Allocator<'g> {
         state: super::ir::FrameStateId,
         registers: bool,
     ) -> (Vec<Location>, Vec<Move>) {
+        let registers = registers && !self.states.materializes(state);
         let mut locations = Vec::new();
         let mut spills = Vec::new();
         for &value in self.states.of(state) {

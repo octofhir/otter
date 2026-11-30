@@ -119,7 +119,7 @@ fn a_shape_read_after_field_only_arms_is_the_dominating_read() {
         caller: None,
     });
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 1);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 1);
     assert!(b.body(3).is_empty(), "the reload left its block");
     let control = b.graph.block(b.blocks[3]).control.unwrap();
     assert_eq!(b.graph.node(control).inputs.as_slice(), [shape]);
@@ -138,7 +138,7 @@ fn a_shape_changing_arm_keeps_the_reload() {
     };
     let (mut b, _, again, _) = diamond(store);
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 0);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 0);
     assert_eq!(b.body(3), [again]);
 }
 
@@ -169,7 +169,7 @@ fn field_loop(stored_atom: u32) -> (Builder, NodeId, NodeId) {
 fn a_loop_that_writes_the_field_keeps_its_reload() {
     let (mut b, _, inner) = field_loop(7);
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 0);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 0);
     assert_eq!(b.body(1)[0], inner);
 }
 
@@ -177,7 +177,7 @@ fn a_loop_that_writes_the_field_keeps_its_reload() {
 fn a_loop_that_writes_another_field_reads_the_entry_load() {
     let (mut b, first, inner) = field_loop(8);
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 1);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 1);
     assert!(!b.body(1).contains(&inner));
     let store = b.body(1)[0];
     assert_eq!(b.graph.node(store).inputs[1], first);
@@ -195,7 +195,7 @@ fn a_site_of_one_inlined_body_never_stands_for_another_bodys() {
     b.graph.node_mut(same_body).origin = 1;
     b.control(0, Kind::Return, &[second]);
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 1);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 1);
     assert_eq!(b.body(0), [first, second]);
 }
 
@@ -222,7 +222,7 @@ fn a_field_store_answers_the_next_reads_of_the_same_field() {
         caller: None,
     });
     let layout = b.blocks.clone();
-    assert_eq!(eliminate(&mut b.graph, &layout), 2);
+    assert_eq!(eliminate(&mut b.graph, &layout, None), 2);
     assert_eq!(b.body(1), [elsewhere], "another object's field still loads");
     let control = b.graph.block(b.blocks[1]).control.unwrap();
     assert_eq!(b.graph.node(control).inputs.as_slice(), [tagged]);

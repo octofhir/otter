@@ -107,12 +107,12 @@ fn callable_offsets_are_distinct_from_linkage_and_survive_only_the_retained_mapp
     assert!(!fallback[1].linked && !fallback[1].current_entry);
     assert_eq!(fallback[1].call_entry_offset, Some(16));
     assert_eq!(
-        registry.retire_unreferenced(),
+        registry.retire_unreferenced(&[]),
         0,
         "external owner retains the mapping"
     );
     drop(optimizing);
-    assert_eq!(registry.retire_unreferenced(), 1);
+    assert_eq!(registry.retire_unreferenced(&[]), 1);
     let retired = registry.generation_snapshot();
     assert_eq!(retired[1].lifecycle, CodeLifetimeState::Retired);
     assert_eq!(retired[1].call_entry_offset, None);

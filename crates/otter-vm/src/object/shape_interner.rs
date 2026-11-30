@@ -566,22 +566,13 @@ impl ShapeInterner {
 
     /// Reconstruct the one authority from admitted, relocated live pages without GC allocation.
     /// Derived source-to-state associations start empty; structural child identity does not.
-    pub(crate) fn rebuild_restored(heap: &mut GcHeap) {
-        let mut shapes = Vec::new();
-        let base = otter_gc::cage_base() as usize;
-        heap.for_each_live_payload::<ShapeBody, _>(|_space, body| {
-            if !body.is_dictionary() {
-                let header =
-                    body as *const ShapeBody as usize - std::mem::size_of::<otter_gc::GcHeader>();
-                // SAFETY: this live payload walk supplies the exact ShapeBody header.
-                let handle: ShapeHandle =
-                    unsafe { otter_gc::Gc::from_offset((header - base) as u32) };
-                shapes.push(handle);
-            }
-        });
+    pub(crate) fn rebuild_restored(heap: &mut GcHeap, shapes: Vec<ShapeHandle>) {
         let mut tables = WeakShapeTables::default();
         let mut keys = Vec::new();
         for shape in shapes {
+            if shape_body::is_dictionary_of(shape) {
+                continue;
+            }
             let (id, root, atom, key) = heap.read_payload(shape, |body| {
                 (
                     body.id(),
@@ -590,8 +581,9 @@ impl ShapeInterner {
                     body.transition_key(),
                 )
             });
-            tables.handles_by_id.insert(id, shape);
-            if !root {
+            if root {
+                tables.handles_by_id.insert(id, shape);
+            } else {
                 Self::register_child(heap, &mut tables, shape);
                 keys.push((atom, key));
             }

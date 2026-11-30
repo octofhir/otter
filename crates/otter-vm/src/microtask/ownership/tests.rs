@@ -338,7 +338,7 @@ fn direct_bound_and_proxy_native_jobs_use_creation_realm_and_disposed_jobs_do_no
     assert!(
         rows.iter()
             .all(|(source, id, marker, moved)| source.is_none()
-                && *id == realm.0
+                && *id == realm.index
                 && *marker == Some(317.0)
                 && *moved),
         "{rows:?}"
@@ -828,7 +828,7 @@ fn finalization_jobs_keep_creation_realm_async_and_held_aliases_through_actual_g
     assert_eq!(rows.len(), 1);
     let (source, id, aliases, marker, current_offset, child_moved) = rows[0];
     assert_eq!(source, None);
-    assert_eq!(id, realm.0);
+    assert_eq!(id, realm.index);
     assert!(aliases);
     assert_eq!(marker, Some(317.0));
     assert_ne!(current_offset, original_offset);

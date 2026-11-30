@@ -129,7 +129,7 @@ pub(crate) use intrinsic_calls::MethodHome;
 pub use intrinsic_calls::{IntrinsicCallKind, JitIntrinsicCallProof, JitNativeCall};
 
 mod native_callable;
-pub use native_callable::JitNativeCallLayout;
+pub use native_callable::{JitArrayInstanceof, JitNativeCallLayout};
 
 mod field_types;
 pub use field_types::{JitFieldType, JitFieldTypeGuard};
@@ -266,8 +266,8 @@ pub const JIT_MAX_INLINED_INSTRUCTIONS: u32 = 160;
 /// The longest small body in bytecode instructions: a body of a few
 /// instructions, which costs less inlined than its call does.
 pub const JIT_SMALL_INLINE_INSTRUCTIONS: u32 = 10;
-/// The most bytecode instructions one compilation inlines from bodies that
-/// are not small.
+/// Cumulative charge for non-small inline bodies. A repeatedly observed target
+/// can charge half its instructions here while paying its full absolute cost.
 pub const JIT_MAX_INLINED_INSTRUCTIONS_CUMULATIVE: u32 = 320;
 /// The most bytecode instructions one compilation inlines from any bodies.
 pub const JIT_MAX_INLINED_INSTRUCTIONS_ABSOLUTE: u32 = 1600;
@@ -778,6 +778,8 @@ pub struct JitCompileSnapshot {
     /// layout never reaches the emitter, so a second element-bearing family
     /// costs a declaration.
     pub element_accesses: rustc_hash::FxHashMap<u32, JitElementAccess>,
+    /// Primitive-string indexed read sites, by byte PC.
+    pub string_element_sites: rustc_hash::FxHashSet<u32>,
     /// Element sites whose cache serves one name key, by byte PC. Their
     /// named programs are in `property_programs`; a generated access proves
     /// the key is that name first.
@@ -899,6 +901,12 @@ pub struct JitCompileSnapshot {
     pub collection_layout: JitCollectionLayout,
     /// Complete native callable header and traced capture-slab offsets.
     pub native_call_layout: JitNativeCallLayout,
+    /// The isolate's fixed-buffer detach protector was intact at capture.
+    /// Installation revalidates the generation's dependency on epoch zero.
+    pub array_buffer_detach_protected: bool,
+    /// The array-index accessor protector was intact at capture. Native push
+    /// may use the code dependency on epoch zero instead of a per-call read.
+    pub array_index_push_protected: bool,
     /// Instruction overlays in canonical logical-PC order.
     pub instructions: Vec<JitInstructionMetadata>,
     /// Direct reads of permanent global-lexical cells keyed by the
@@ -956,6 +964,9 @@ pub struct JitCompileSnapshot {
     /// Calls per entry of this body that would stay calls where it is built
     /// in place; see [`JIT_MAX_INLINED_CALLEE_INVOKES`].
     pub invokes: f32,
+    /// Calls to this exact inline target per entry into its immediate caller.
+    /// None for a root snapshot or a site whose frequency is unknown.
+    pub inline_frequency: Option<f32>,
     /// Guarded method calls into a declared native entry, keyed by call byte PC.
     pub guarded_method_calls: rustc_hash::FxHashMap<u32, JitGuardedMethodCall>,
     /// `f.call(...)` sites keyed by byte PC: an `Op::CallMethodValue` named
@@ -966,6 +977,8 @@ pub struct JitCompileSnapshot {
     /// Address of each `instanceof` site's cell, keyed by byte PC: the last
     /// target the site proved and the prototype it searches for.
     pub instanceof_cells: rustc_hash::FxHashMap<u32, u64>,
+    /// A default Array constructor candidate and the source loads that use it.
+    pub array_instanceof: Option<JitArrayInstanceof>,
     /// External-reference index of `%Function.prototype.apply%` for a body
     /// that forwards its arguments (`Op::CallForwardArguments`): generated
     /// code proves a forwarding site's method is the intrinsic before it
@@ -1583,6 +1596,14 @@ pub enum JitCacheIrOp {
         /// CacheIR operand receiving the lookup start.
         result: u8,
     },
+    /// Prove a primitive Number and select its pinned active-realm prototype.
+    /// Number wrappers are ordinary object receivers and do not pass this proof.
+    LoadNumberPrototype {
+        /// Compressed offset of the pinned `%Number.prototype%`.
+        proto_offset: u32,
+        /// Realm whose Number prototype the projection reads.
+        active_realm: u32,
+    },
     /// Prove an exotic receiver and read its pinned canonical prototype.
     /// Subsequent ordinary guards validate the prototype's live data slot.
     LoadIntrinsicPrototype {
@@ -1824,6 +1845,36 @@ pub struct JitLiteralCell {
     /// The cell allocation is stable and outlives every code object in the
     /// isolate; artifacts retain only function/byte-PC identity.
     pub cell_addr: usize,
+    /// Up to sixteen Latin-1 code units copied from the immutable source.
+    pub short_string: Option<JitShortStringLiteral>,
+}
+
+/// Short Latin-1 literal content carried without any heap address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JitShortStringLiteral {
+    bytes: [u8; 16],
+    len: u8,
+}
+
+impl JitShortStringLiteral {
+    pub(crate) fn from_units(units: &[u16]) -> Option<Self> {
+        let mut bytes = [0; 16];
+        if units.len() > bytes.len() {
+            return None;
+        }
+        for (byte, &unit) in bytes.iter_mut().zip(units) {
+            *byte = u8::try_from(unit).ok()?;
+        }
+        Some(Self {
+            bytes,
+            len: units.len() as u8,
+        })
+    }
+
+    /// The exact units, with no trailing padding.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
 }
 
 impl std::fmt::Debug for JitLiteralCell {
@@ -2023,6 +2074,8 @@ pub enum JitElementRepr {
     Uint16,
     /// A raw signed 32-bit scalar, boxed on the way out.
     Int32,
+    /// Ordinary Array integer in a word-sized slot, with a zero high half.
+    PackedInt32,
     /// A raw unsigned 32-bit scalar. Values above `i32::MAX` box as doubles.
     Uint32,
     /// A raw IEEE-754 single, widened to a double and boxed on the way out.
@@ -2039,7 +2092,7 @@ impl JitElementRepr {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 0,
             Self::Int16 | Self::Uint16 => 1,
             Self::Int32 | Self::Uint32 | Self::Float32 => 2,
-            Self::Boxed | Self::Float64 => 3,
+            Self::Boxed | Self::Float64 | Self::PackedInt32 => 3,
         }
     }
 
@@ -2079,6 +2132,15 @@ impl JitElementRepr {
     }
 }
 
+/// Encoded bounded char-code span carried through one allocating Probe.
+pub const STRING_CHAR_SPAN_SHIFT: u32 = 7;
+/// Low operand bits encode the number of elements, including a scalar step.
+pub const STRING_CHAR_SPAN_MASK: u32 = (1 << STRING_CHAR_SPAN_SHIFT) - 1;
+/// A chunk never hides more than this many source-loop backedges.
+pub const STRING_CHAR_SPAN_MAX: u32 = 64;
+/// Limit guarded conversion to the ordinary dense reservation range.
+pub const STRING_CHAR_SPAN_MAX_INDEX: u32 = 1 << 20;
+
 /// An ordinary Array's dense storage as a generic keyed store reads it,
 /// whatever storage kind the array currently has. Offsets count from the
 /// Array's `GcHeader`.
@@ -2101,7 +2163,9 @@ pub struct JitArrayStorage {
     pub length_byte: u32,
     /// `u32` dense capacity of the current slab.
     pub capacity_byte: u32,
-    /// `u64` logical `length` property.
+    /// Maximum length a direct dense append may publish.
+    pub max_dense_len: u32,
+    /// `u32` logical `length` property.
     pub logical_length_byte: u32,
     /// Signed offset of the slab's own `u32` live length from the element base.
     pub slab_length_from_base: i32,
@@ -2127,6 +2191,8 @@ pub struct JitArrayStorage {
     pub base_byte: u32,
     /// Kind byte of tagged storage, whose holes are the hole sentinel.
     pub tagged_kind: u8,
+    /// Kind byte of a hole-free Int32 prefix.
+    pub packed_int32_kind: u8,
     /// Numeric storage: the cached kind byte, its kinds and hole bitmap.
     pub numeric: JitHoleBitmap,
 }
@@ -2143,6 +2209,7 @@ impl JitArrayStorage {
             exotic_byte: header + crate::array::ARRAY_BODY_EXOTIC_OFFSET as u32,
             length_byte: header + crate::array::ARRAY_BODY_DENSE_LEN_OFFSET as u32,
             capacity_byte: header + crate::array::ARRAY_BODY_DENSE_CAP_OFFSET as u32,
+            max_dense_len: crate::array::MAX_DENSE_INDEX as u32,
             logical_length_byte: header + crate::array::ARRAY_BODY_LENGTH_OFFSET as u32,
             slab_length_from_base: crate::array::elements::LENGTH_FROM_DATA_BYTE,
             slab_dirty_start_from_base: crate::array::elements::DIRTY_START_FROM_DATA_BYTE,
@@ -2156,6 +2223,7 @@ impl JitArrayStorage {
                 / 8) as u32,
             base_byte: header + crate::array::ARRAY_BODY_ELEMENTS_PTR_OFFSET as u32,
             tagged_kind: crate::array::DENSE_ELEMENT_KIND_TAGGED as u8,
+            packed_int32_kind: crate::array::DENSE_ELEMENT_KIND_PACKED_INT32 as u8,
             numeric: JitHoleBitmap {
                 capacity_byte: crate::array::elements::CAPACITY_FROM_DATA_BYTE,
                 hole_count_byte: crate::array::elements::HOLE_COUNT_FROM_DATA_BYTE,
@@ -2541,6 +2609,7 @@ impl JitCompileSnapshot {
             array_layout: JitArrayLayout::default(),
             typed_array_length: JitTypedArrayLengthLayout::default(),
             element_accesses: rustc_hash::FxHashMap::default(),
+            string_element_sites: rustc_hash::FxHashSet::default(),
             keyed_names: rustc_hash::FxHashMap::default(),
             symbol_layout: JitSymbolLayout::current(),
             array_iteration: None,
@@ -2576,6 +2645,8 @@ impl JitCompileSnapshot {
             unique_closure_context: None,
             collection_layout: JitCollectionLayout::default(),
             native_call_layout: JitNativeCallLayout::default(),
+            array_buffer_detach_protected: false,
+            array_index_push_protected: false,
             instructions,
             global_lexical_loads: rustc_hash::FxHashMap::default(),
             literal_cells: rustc_hash::FxHashMap::default(),
@@ -2588,9 +2659,11 @@ impl JitCompileSnapshot {
             deferred_inline_sites: Default::default(),
             call_frequencies: rustc_hash::FxHashMap::default(),
             invokes: 0.0,
+            inline_frequency: None,
             guarded_method_calls: rustc_hash::FxHashMap::default(),
             function_prototype_calls: rustc_hash::FxHashMap::default(),
             instanceof_cells: rustc_hash::FxHashMap::default(),
+            array_instanceof: None,
             forward_apply_native_ref: None,
             property_programs: rustc_hash::FxHashMap::default(),
             proved_store_programs: rustc_hash::FxHashMap::default(),
@@ -2762,6 +2835,8 @@ pub enum JitElementFamily {
     Unseen,
     /// Ordinary dense arrays whose slots contain boxed [`Value`] words.
     DenseTagged,
+    /// Ordinary dense arrays whose complete live prefix contains raw Int32s.
+    DenseInt32,
     /// Ordinary dense arrays whose complete live prefix contains raw `f64`s.
     DenseFloat64,
     /// Ordinary dense arrays of raw `f64`s, some of them with holes selected
@@ -2770,6 +2845,8 @@ pub enum JitElementFamily {
     /// Fixed-length typed views of exactly this element kind. BigInt and
     /// Float16 views are recorded as [`Self::Generic`].
     Typed(crate::binary::TypedArrayKind),
+    /// An indexed access to a primitive String.
+    String,
     /// More than one family, or one no instance describes.
     Generic,
 }

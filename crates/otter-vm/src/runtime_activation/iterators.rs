@@ -73,7 +73,7 @@ impl RuntimeCall<'_> {
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Alloc);
         let _roots = vm.scope_runtime_roots_guard();
         let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-        array::push_with_roots(array, &mut vm.gc_heap, value, &mut no_extra_roots)?;
+        array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut no_extra_roots)?;
         Ok(())
     }
 

@@ -71,6 +71,13 @@ impl NativeCallHeader {
     /// result, the way every built-in constructor specifies its own
     /// OrdinaryCreateFromConstructor step.
     pub(super) const ORDINARY_RECEIVER: u8 = 1 << 5;
+    /// An own `@@hasInstance` has been installed on this callable. A
+    /// generated default-handler proof must consult the full protocol.
+    pub(super) const INSTANCE_OVERRIDE: u8 = 1 << 6;
+
+    pub(super) fn note_instance_override(&mut self) {
+        self.flags |= Self::INSTANCE_OVERRIDE;
+    }
 
     pub(super) fn allocate(
         heap: &mut otter_gc::GcHeap,

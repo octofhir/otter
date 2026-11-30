@@ -279,6 +279,7 @@ const STATE_KEYED_BOUND: u32 = 1 << 13;
 const STATE_LENGTH_NON_ARRAY: u32 = 1 << 10;
 const STATE_LENGTH_NON_TYPED_ARRAY: u32 = 1 << 11;
 const STATE_LENGTH_NON_STRING: u32 = 1 << 12;
+const STATE_NUMBER_RECEIVER: u32 = 1 << 14;
 
 /// One `(receiver shape, handler)` pair, read by generated code.
 #[derive(Debug)]
@@ -1245,6 +1246,22 @@ impl PropertyIcSlot {
     #[must_use]
     pub(crate) fn attempted(&self) -> bool {
         self.state() & STATE_ATTEMPTED != 0
+    }
+
+    /// Whether a named read has observed a primitive Number receiver.
+    pub(crate) fn read_number_receiver(&self) -> bool {
+        self.state() & STATE_NUMBER_RECEIVER != 0
+    }
+
+    /// Mark the first primitive Number receiver at this site.
+    pub(crate) fn record_number_receiver(&self) -> bool {
+        let state = self.state();
+        if state & STATE_NUMBER_RECEIVER != 0 {
+            return false;
+        }
+        self.state
+            .store(state | STATE_NUMBER_RECEIVER, Ordering::Relaxed);
+        true
     }
 
     /// Whether this `length` site has read something other than an Array.

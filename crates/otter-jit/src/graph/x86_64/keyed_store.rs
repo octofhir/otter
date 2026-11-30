@@ -52,6 +52,15 @@ const PARKED_BYTES: u32 = 32;
 
 impl Codegen<'_> {
     pub(super) fn emit_keyed_store(&mut self, node: NodeId) -> Result<bool, Unsupported> {
+        if self.graph.node(node).kind == Kind::CheckPackedAppendEntry {
+            let inputs = &self.allocation.node(node).inputs;
+            self.emit_check_packed_append_entry(node, Self::gp(inputs[0]), Self::gp(inputs[1]));
+            return Ok(true);
+        }
+        if let Kind::StorePackedAppend { string_copy } = self.graph.node(node).kind {
+            self.emit_store_packed_append(node, string_copy)?;
+            return Ok(true);
+        }
         if !matches!(self.graph.node(node).kind, Kind::StoreKeyedCached { .. }) {
             return Ok(false);
         }
@@ -63,13 +72,22 @@ impl Codegen<'_> {
             assigned.gp_temps[1],
             assigned.gp_temps[2],
         );
+        let raw_index = self.keyed_int32_index(node);
+        let raw_value =
+            self.graph.node(self.graph.node(node).inputs[2]).repr == crate::graph::ir::Repr::Int32;
         let storage = JitArrayStorage::current();
         let numeric = storage.numeric;
         let other = self.ops.new_dynamic_label();
         let runtime = self.ops.new_dynamic_label();
+        let runtime_boxed = if raw_index || raw_value {
+            self.ops.new_dynamic_label()
+        } else {
+            runtime
+        };
         let done = self.ops.new_dynamic_label();
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
+        let store_int32 = self.ops.new_dynamic_label();
         let store_double = self.ops.new_dynamic_label();
         let store_tagged = self.ops.new_dynamic_label();
         let in_bounds = self.ops.new_dynamic_label();
@@ -78,11 +96,14 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch x64
             ; test Rq(receiver), r10 ; jnz =>other
             ; cmp BYTE [Rq(receiver)], storage.type_tag as i8 ; jne =>not_array
-            // A name key writes the array's named bag through the table.
-            ; test Rq(key), r10 ; jz =>other
+        );
+        if !raw_index {
+            dynasm!(self.ops ; .arch x64 ; test Rq(key), r10 ; jz =>other);
+        }
+        dynasm!(self.ops ; .arch x64
             ; cmp BYTE [Rq(receiver) + storage.own_guard_byte as i32], 0 ; jne =>runtime
         );
-        crate::x86_64::index::emit_number_index(&mut self.ops, key, index, 15, runtime);
+        self.emit_keyed_index(key, index, 15, raw_index, runtime);
         dynasm!(self.ops ; .arch x64
             ; mov Rd(length), [Rq(receiver) + storage.length_byte as i32]
             ; cmp Rd(length), Rd(index) ; ja =>in_bounds ; jne =>runtime
@@ -93,6 +114,7 @@ impl Codegen<'_> {
         self.emit_hole_store_permit(storage, receiver, runtime);
         let leaf = self.ops.new_dynamic_label();
         let append_tagged = self.ops.new_dynamic_label();
+        let append_int32 = self.ops.new_dynamic_label();
         let appended = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch x64
             ; cmp Rd(length), DWORD [Rq(receiver) + storage.logical_length_byte as i32]
@@ -102,21 +124,32 @@ impl Codegen<'_> {
             ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
             ; cmp BYTE [Rq(receiver) + numeric.kind_byte as i32], storage.tagged_kind as i8
             ; je =>append_tagged
+            ; cmp BYTE [Rq(receiver) + numeric.kind_byte as i32], storage.packed_int32_kind as i8 ; je =>append_int32
             ; cmp BYTE [Rq(receiver) + numeric.kind_byte as i32], numeric.packed_kind as i8
             ; jne =>leaf
         );
-        // Packed numeric storage takes a Number as its double; its new slot
-        // must read as present, as the VM's own write leaves it.
-        emit_tagged_number_to_float(&mut self.ops, value, 15, leaf);
-        self.emit_hole_bit(numeric, base, index);
+        // Packed storage has no set hole bits. The new slot becomes present
+        // when the packed prefix is published.
+        self.emit_store_numeric_value(value, raw_value, leaf);
         dynasm!(self.ops ; .arch x64
-            ; jc =>leaf
             ; mov r10d, Rd(index) ; movsd [Rq(base) + r10 * 8], xmm15
             ; jmp =>appended
-            ; =>append_tagged
-            ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], Rq(value)
+            ; =>append_int32
         );
-        self.emit_element_write_barrier(node, base, index, value, &[receiver, length, base]);
+        self.emit_store_int32_value([base, index, value], raw_value, leaf);
+        dynasm!(self.ops ; .arch x64 ; jmp =>appended ; =>append_tagged
+        );
+        let stored = if raw_value {
+            self.box_keyed_int32(value, 11);
+            11
+        } else {
+            value
+        };
+        dynasm!(self.ops ; .arch x64
+            ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], Rq(stored));
+        if !raw_value {
+            self.emit_element_write_barrier(node, base, index, value, &[receiver, length, base]);
+        }
         dynasm!(self.ops ; .arch x64
             ; =>appended
             ; lea r10d, [Rq(length) + 1]
@@ -126,22 +159,29 @@ impl Codegen<'_> {
             ; jmp =>done
             ; =>leaf
         );
+        let append_value = if raw_value {
+            self.box_keyed_int32(value, length);
+            length
+        } else {
+            value
+        };
         let grow = self.ops.new_dynamic_label();
-        self.emit_array_push_leaf(node, [receiver, key, value], grow, done);
+        self.emit_array_push_leaf(node, [receiver, key, append_value], grow, done);
         dynasm!(self.ops ; .arch x64 ; =>grow);
-        self.emit_array_push_grow(node, [receiver, key, value], runtime, done)?;
+        self.emit_array_push_grow(node, [receiver, key, append_value], runtime, done)?;
         dynasm!(self.ops ; .arch x64
             ; =>in_bounds
             ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
             ; movzx r10d, BYTE [Rq(receiver) + numeric.kind_byte as i32]
+            ; cmp r10d, i32::from(storage.packed_int32_kind) ; je =>store_int32
             ; cmp r10d, i32::from(storage.tagged_kind) ; je =>tagged
             ; cmp r10d, i32::from(numeric.holey_kind) ; je =>holey
             ; cmp r10d, i32::from(numeric.packed_kind) ; jne =>runtime
         );
         // Packed numeric storage has no hole below its length.
-        emit_tagged_number_to_float(&mut self.ops, value, 15, runtime);
+        self.emit_store_numeric_value(value, raw_value, runtime);
         dynasm!(self.ops ; .arch x64 ; jmp =>store_double ; =>holey);
-        emit_tagged_number_to_float(&mut self.ops, value, 15, runtime);
+        self.emit_store_numeric_value(value, raw_value, runtime);
         self.emit_hole_bit(numeric, base, index);
         dynasm!(self.ops ; .arch x64 ; jnc =>store_double);
         self.emit_hole_store_permit(storage, receiver, runtime);
@@ -151,7 +191,10 @@ impl Codegen<'_> {
             ; =>store_double
             ; mov r10d, Rd(index) ; movsd [Rq(base) + r10 * 8], xmm15
             ; jmp =>done
-            ; =>tagged
+            ; =>store_int32
+        );
+        self.emit_store_int32_value([base, index, value], raw_value, runtime);
+        dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>tagged
         );
         self.load_immediate(11, tag::VALUE_HOLE);
         dynasm!(self.ops ; .arch x64
@@ -160,26 +203,68 @@ impl Codegen<'_> {
         self.emit_hole_store_permit(storage, receiver, runtime);
         dynasm!(self.ops ; .arch x64
             ; =>store_tagged
-            ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], Rq(value)
         );
-        self.emit_element_write_barrier(node, base, index, value, &[]);
+        let stored = if raw_value {
+            self.box_keyed_int32(value, 11);
+            11
+        } else {
+            value
+        };
+        dynasm!(self.ops ; .arch x64
+            ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], Rq(stored));
+        if !raw_value {
+            self.emit_element_write_barrier(node, base, index, value, &[]);
+        }
         let typed_tag = JitTypedArrayStorage::current().type_tag;
         dynasm!(self.ops ; .arch x64
             ; jmp =>done
             ; =>not_array
             ; cmp BYTE [Rq(receiver)], typed_tag as i8 ; jne =>other
         );
-        self.emit_typed_view_store([receiver, key, value], [length, base, index], runtime, done);
+        self.emit_keyed_index(key, index, 15, raw_index, runtime);
+        self.emit_typed_view_store(
+            [receiver, value],
+            [length, base, index],
+            raw_value,
+            runtime,
+            done,
+        );
         dynasm!(self.ops ; .arch x64 ; =>other);
-        self.emit_keyed_table_store(node, [receiver, key, value], runtime, done);
+        let boxed_key = if raw_index {
+            self.box_keyed_int32(key, index);
+            index
+        } else {
+            key
+        };
+        let boxed_value = if raw_value {
+            self.box_keyed_int32(value, length);
+            length
+        } else {
+            value
+        };
+        self.emit_keyed_table_store(
+            node,
+            [receiver, boxed_key, boxed_value],
+            runtime_boxed,
+            done,
+        );
         dynasm!(self.ops ; .arch x64 ; =>runtime);
+        if raw_index {
+            self.box_keyed_int32(key, index);
+        }
+        if raw_value {
+            self.box_keyed_int32(value, length);
+        }
+        if raw_index || raw_value {
+            dynasm!(self.ops ; .arch x64 ; =>runtime_boxed);
+        }
         self.emit_committed_call(
             node,
             abi::STUB_JIT_STORE_ELEMENT,
             &[
                 CommittedArgument::Value(receiver),
-                CommittedArgument::Value(key),
-                CommittedArgument::Value(value),
+                CommittedArgument::Value(boxed_key),
+                CommittedArgument::Value(boxed_value),
             ],
             None,
         )?;
@@ -187,25 +272,201 @@ impl Codegen<'_> {
         Ok(true)
     }
 
-    /// Store the Number in `Rq(value)` at int32 `Rq(key)` of the typed view
-    /// in `Rq(receiver)`, converted to its element kind: to `stored` when it
-    /// stored, else to `refused` with nothing written. `kind` and `base` are
-    /// temporaries; r10, r11 and xmm15 are clobbered.
-    fn emit_typed_view_store(
+    fn emit_check_packed_append_entry(&mut self, node: NodeId, array: u8, index: u8) {
+        let storage = JitArrayStorage::current();
+        let exit = self.eager_exit(node, crate::graph::ir::DeoptReason::WrongShape);
+        self.emit_cell_guard(array, exit);
+        dynasm!(self.ops ; .arch x64
+            ; cmp BYTE [Rq(array)], storage.type_tag as i8 ; jne =>exit
+            ; cmp BYTE [Rq(array) + storage.own_guard_byte as i32], 0 ; jne =>exit);
+        self.emit_hole_store_permit(storage, array, exit);
+        dynasm!(self.ops ; .arch x64
+            ; cmp DWORD [Rq(array) + storage.length_byte as i32], Rd(index) ; jne =>exit
+            ; cmp DWORD [Rq(array) + storage.logical_length_byte as i32], Rd(index) ; jne =>exit
+            ; movzx r10d, BYTE [Rq(array) + storage.numeric.kind_byte as i32]
+            ; test r10d, r10d ; jz >kind
+            ; cmp r10d, i32::from(storage.packed_int32_kind) ; jne =>exit
+            ; kind:);
+    }
+
+    /// The sequential SSA proof supplies the current dense length as the
+    /// unboxed index. The collecting path grows that same packed array.
+    pub(super) fn emit_store_packed_append(
         &mut self,
-        [receiver, key, value]: [u8; 3],
+        node: NodeId,
+        string_copy: bool,
+    ) -> Result<(), Unsupported> {
+        let assigned = self.allocation.node(node);
+        let array = Self::gp(assigned.inputs[0]);
+        let index = Self::gp(assigned.inputs[1]);
+        let value = Self::gp(assigned.inputs[2]);
+        let base = assigned.gp_temps[0];
+        let bounded_copy = string_copy.then(|| {
+            (
+                Self::gp(assigned.inputs[3]),
+                Self::gp(assigned.inputs[4]),
+                [base, assigned.gp_temps[1], assigned.gp_temps[2]],
+                Self::gp(assigned.result.expect("string append step")),
+            )
+        });
+        let inputs = &self.graph.node(node).inputs;
+        let (receiver, stored, bound) = (inputs[0], inputs[2], inputs[3]);
+        let args = crate::graph::frame::probe_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            [receiver, stored, bound],
+            self.sp_delta,
+        );
+        let storage = JitArrayStorage::current();
+        let slow = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        if let Some((bound, source, temps, step)) = bounded_copy {
+            let scalar = self.ops.new_dynamic_label();
+            self.emit_string_append_batch([array, index, bound, source], temps, step, scalar, done);
+            dynasm!(self.ops ; .arch x64 ; =>scalar);
+        }
+        dynasm!(self.ops
+            ; .arch x64
+            ; cmp Rd(index), DWORD [Rq(array) + storage.capacity_byte as i32] ; jae =>slow
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
+            ; mov r11d, Rd(value) ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], r11
+            ; add r10d, 1
+            ; mov DWORD [Rq(base) + storage.slab_length_from_base], r10d
+            ; mov DWORD [Rq(array) + storage.length_byte as i32], r10d
+            ; mov DWORD [Rq(array) + storage.logical_length_byte as i32], r10d
+        );
+        if let Some((_, _, _, step)) = bounded_copy {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(step), 1);
+        }
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            codegen.emit_probe_allocation(node, abi::STUB_ARRAY_PUSH_ALLOC, args, None)?;
+            if let Some((_, _, _, step)) = bounded_copy {
+                dynasm!(codegen.ops ; .arch x64 ; mov Rd(step), 1);
+            }
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            Ok(())
+        });
+        Ok(())
+    }
+
+    /// Copy a bounded immutable source span before publishing its packed slots.
+    /// Every refusal precedes the budget debit and both destination writes.
+    fn emit_string_append_batch(
+        &mut self,
+        [array, index, bound, source]: [u8; 4],
+        [base, end, bytes]: [u8; 3],
+        step: u8,
+        scalar: DynamicLabel,
+        done: DynamicLabel,
+    ) {
+        let storage = JitArrayStorage::current();
+        let string = self.view.string_layout;
+        let maximum = i32::from(crate::graph::packed_append::MAX_STRING_COPY_STEP);
+        let ready = self.ops.new_dynamic_label();
+        let wide = self.ops.new_dynamic_label();
+        let publish = self.ops.new_dynamic_label();
+
+        dynasm!(self.ops ; .arch x64
+            ; mov Rd(end), Rd(bound) ; sub Rd(end), Rd(index)
+            ; mov r10d, maximum ; cmp Rd(end), r10d ; cmova Rd(end), r10d
+            ; cmp Rd(end), 1 ; jbe =>scalar
+            ; add Rd(end), Rd(index)
+            ; cmp Rd(end), DWORD [Rq(array) + storage.capacity_byte as i32] ; ja =>scalar
+            ; movzx Rd(bytes), BYTE [Rq(source) + string.string_repr_byte as i32]
+            ; cmp Rd(bytes), i32::from(string.seq_latin1_tag) ; je =>ready
+            ; cmp Rd(bytes), i32::from(string.seq_flat_tag) ; jne =>scalar
+            ; =>ready);
+
+        crate::x86_64::values::emit_load_backedge_fuel_cell(
+            &mut self.ops,
+            &mut self.relocations,
+            10,
+            self.view.backedge_fuel_cell,
+        );
+        dynasm!(self.ops ; .arch x64
+            ; mov r11, [r10] ; sub r11, Rq(end)
+            ; mov Rd(base), Rd(index) ; add r11, Rq(base) ; js =>scalar
+            // The original back edge still charges the final step.
+            ; add r11, 1 ; mov [r10], r11
+            ; cmp Rd(bytes), i32::from(string.seq_flat_tag)
+            ; lea Rq(bytes), [Rq(source) + string.string_body_size as i32]
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
+            ; mov r10d, Rd(index)
+            ; je =>wide
+            ; byte_copy:
+            ; movzx r11d, BYTE [Rq(bytes) + r10]
+            ; mov [Rq(base) + r10 * 8], r11
+            ; add r10d, 1 ; cmp r10d, Rd(end) ; jb <byte_copy
+            ; jmp =>publish
+            ; =>wide
+            ; wide_copy:
+            ; movzx r11d, WORD [Rq(bytes) + r10 * 2]
+            ; mov [Rq(base) + r10 * 8], r11
+            ; add r10d, 1 ; cmp r10d, Rd(end) ; jb <wide_copy
+            ; =>publish
+            ; mov [Rq(base) + storage.slab_length_from_base], Rd(end)
+            ; mov [Rq(array) + storage.length_byte as i32], Rd(end)
+            ; mov [Rq(array) + storage.logical_length_byte as i32], Rd(end)
+            ; mov r10d, Rd(end) ; sub r10d, Rd(index)
+            ; mov Rd(step), r10d ; jmp =>done);
+    }
+
+    fn emit_store_int32_value(
+        &mut self,
+        [base, index, value]: [u8; 3],
+        raw: bool,
+        refused: DynamicLabel,
+    ) {
+        if !raw {
+            dynasm!(self.ops ; .arch x64 ; mov r11, Rq(value) ; sar r11, 49 ; cmp r11, -1 ; jne =>refused);
+        }
+        dynasm!(self.ops ; .arch x64 ; mov r11d, Rd(value) ; mov r10d, Rd(index) ; mov [Rq(base) + r10 * 8], r11);
+    }
+
+    fn emit_store_numeric_value(&mut self, value: u8, raw: bool, refused: DynamicLabel) {
+        if raw {
+            dynasm!(self.ops ; .arch x64 ; cvtsi2sd xmm15, Rd(value));
+        } else {
+            emit_tagged_number_to_float(&mut self.ops, value, 15, refused);
+        }
+    }
+
+    pub(super) fn keyed_int32_index(&self, node: NodeId) -> bool {
+        let key = self.graph.node(node).inputs[1];
+        self.graph.node(key).repr == crate::graph::ir::Repr::Int32
+    }
+
+    pub(super) fn emit_keyed_index(
+        &mut self,
+        key: u8,
+        index: u8,
+        fp: u8,
+        raw_index: bool,
+        miss: DynamicLabel,
+    ) {
+        if raw_index {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(index), Rd(key) ; test Rd(index), Rd(index) ; js =>miss);
+        } else {
+            crate::x86_64::index::emit_number_index(&mut self.ops, key, index, fp, miss);
+        }
+    }
+
+    pub(super) fn box_keyed_int32(&mut self, key: u8, index: u8) {
+        crate::x86_64::values::emit_box_int32(&mut self.ops, key, index, 10);
+    }
+
+    /// Prove an in-bounds access at the projected index under the detach
+    /// protector. Leave the cached fixed-location base and view kind.
+    pub(super) fn emit_fixed_typed_base(
+        &mut self,
+        receiver: u8,
         [kind, base, index]: [u8; 3],
         refused: DynamicLabel,
-        stored: DynamicLabel,
     ) {
         let view = JitTypedArrayStorage::current();
-        let code = |kind: TypedArrayKind| kind as i32;
-        let double = self.ops.new_dynamic_label();
-        let widen = self.ops.new_dynamic_label();
-        let clamped = self.ops.new_dynamic_label();
-        let integer = self.ops.new_dynamic_label();
-        let float = self.ops.new_dynamic_label();
-        crate::x86_64::index::emit_number_index(&mut self.ops, key, index, 15, refused);
         dynasm!(self.ops ; .arch x64
             // The cached base stands for the buffer's liveness and extent
             // only while no buffer was ever detached.
@@ -218,7 +479,33 @@ impl Codegen<'_> {
             ; mov r10d, Rd(index)
             ; cmp QWORD [Rq(receiver) + view.length_byte as i32], r10 ; jbe =>refused
             ; mov Rd(kind), [Rq(receiver) + view.kind_byte as i32]
-            ; mov r11, Rq(value) ; sar r11, 49 ; cmp r11, -1 ; jne =>double
+        );
+    }
+
+    /// Store the Number in `Rq(value)` at `Rd(index)` of the typed view
+    /// in `Rq(receiver)`, converted to its element kind: to `stored` when it
+    /// stored, else to `refused` with nothing written. `kind` and `base` are
+    /// temporaries; r10, r11 and xmm15 are clobbered.
+    fn emit_typed_view_store(
+        &mut self,
+        [receiver, value]: [u8; 2],
+        [kind, base, index]: [u8; 3],
+        raw_value: bool,
+        refused: DynamicLabel,
+        stored: DynamicLabel,
+    ) {
+        let code = |kind: TypedArrayKind| kind as i32;
+        let double = self.ops.new_dynamic_label();
+        let widen = self.ops.new_dynamic_label();
+        let clamped = self.ops.new_dynamic_label();
+        let integer = self.ops.new_dynamic_label();
+        let float = self.ops.new_dynamic_label();
+        self.emit_fixed_typed_base(receiver, [kind, base, index], refused);
+        if !raw_value {
+            dynasm!(self.ops ; .arch x64
+                ; mov r11, Rq(value) ; sar r11, 49 ; cmp r11, -1 ; jne =>double);
+        }
+        dynasm!(self.ops ; .arch x64
             // An int32: an integer element keeps its low bits.
             ; mov r11d, Rd(value)
             ; cmp Rd(kind), code(TypedArrayKind::Uint32) ; ja =>widen
@@ -228,18 +515,22 @@ impl Codegen<'_> {
             ; mov r11d, 255 ; jmp =>clamped
             ; negative: ; xor r11d, r11d ; jmp =>clamped
             ; =>widen ; cvtsi2sd xmm15, Rd(value) ; jmp =>float
-            ; =>double
         );
-        self.load_immediate(11, tag::NUMBER_TAG);
-        dynasm!(self.ops ; .arch x64 ; test Rq(value), r11 ; jz =>refused);
-        self.load_immediate(11, tag::DOUBLE_ENCODE_OFFSET);
-        dynasm!(self.ops ; .arch x64
+        if !raw_value {
+            dynasm!(self.ops ; .arch x64 ; =>double);
+            self.load_immediate(11, tag::NUMBER_TAG);
+            dynasm!(self.ops ; .arch x64 ; test Rq(value), r11 ; jz =>refused);
+            self.load_immediate(11, tag::DOUBLE_ENCODE_OFFSET);
+            dynasm!(self.ops ; .arch x64
             ; neg r11 ; add r11, Rq(value) ; movq xmm15, r11
             ; cmp Rd(kind), code(TypedArrayKind::Uint32) ; ja =>float
             ; cmp Rd(kind), code(TypedArrayKind::Uint8Clamped) ; je =>refused
             // ToInt32 keeps the low bits of the truncated value; NaN, the
             // infinities and magnitudes past 2^63 read the one sentinel.
             ; cvttsd2si r11, xmm15 ; cmp r11, 1 ; jo =>refused
+            );
+        }
+        dynasm!(self.ops ; .arch x64
             // r11d holds the int32 whose low bits the element keeps.
             ; =>integer
             ; cmp Rd(kind), code(TypedArrayKind::Uint8) ; ja >half

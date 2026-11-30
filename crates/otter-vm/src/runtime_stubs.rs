@@ -9,7 +9,7 @@
 //! - Leaf/no-allocation collection probes for `Map.get`, `Map.has`, and
 //!   `Set.has`.
 //! - Guarded boxed-value leaves for numeric bootstrap natives, including the
-//!   exact-int32 `parseInt` identity case.
+//!   primitive `parseInt` decimal parsing and int32 identity.
 //! - Unboxed binary64 math and scalar-conversion leaves for typed numeric
 //!   machine code.
 //! - Allocating collection, string-concat, and length-array entries.
@@ -49,11 +49,11 @@ use crate::native_abi::{
     STUB_MATH_MIN_LEAF, STUB_MATH_POW_LEAF, STUB_MATH_ROUND_LEAF, STUB_MATH_SIN_LEAF,
     STUB_MATH_SQRT_LEAF, STUB_MATH_TAN_LEAF, STUB_MATH_TRUNC_LEAF, STUB_NUMBER_POW_F64_LEAF,
     STUB_NUMBER_REM_F64_LEAF, STUB_NUMBER_REM_LEAF, STUB_NUMBER_TO_INT32_F64_LEAF,
-    STUB_PARSE_INT_I32_LEAF, STUB_REST_ARRAY_ALLOC, STUB_STRICT_EQ_LEAF,
-    STUB_STRING_CHAR_CODE_AT_LEAF, STUB_STRING_CODE_POINT_AT_LEAF, STUB_STRING_CONCAT_ALLOC,
-    STUB_STRING_ENDS_WITH_LEAF, STUB_STRING_INCLUDES_LEAF, STUB_STRING_INDEX_OF_LEAF,
-    STUB_STRING_KEY_ATOM_LEAF, STUB_STRING_STARTS_WITH_LEAF, STUB_TO_BOOLEAN_LEAF,
-    STUB_TYPEOF_TEST_LEAF, SafepointId, SafepointRecord, validate_stub_descriptor,
+    STUB_PARSE_INT_LEAF, STUB_REST_ARRAY_ALLOC, STUB_STRICT_EQ_LEAF, STUB_STRING_CHAR_CODE_AT_LEAF,
+    STUB_STRING_CODE_POINT_AT_LEAF, STUB_STRING_CONCAT_ALLOC, STUB_STRING_ENDS_WITH_LEAF,
+    STUB_STRING_INCLUDES_LEAF, STUB_STRING_INDEX_OF_LEAF, STUB_STRING_KEY_ATOM_LEAF,
+    STUB_STRING_STARTS_WITH_LEAF, STUB_TO_BOOLEAN_LEAF, STUB_TYPEOF_TEST_LEAF, SafepointId,
+    SafepointRecord, validate_stub_descriptor,
 };
 use crate::{Interpreter, Value, collections};
 use std::cell::UnsafeCell;
@@ -304,6 +304,9 @@ pub const fn isolate_leaf_stub2_by_id(id: RuntimeStubId) -> Option<IsolateLeafSt
     }
     if id == crate::native_abi::STUB_REGEXP_TEST_LEAF.id {
         return Some(REGEXP_TEST_LEAF);
+    }
+    if id == STUB_INSTANCEOF_LEAF.id {
+        return Some(INSTANCEOF_LEAF);
     }
     None
 }
@@ -944,10 +947,10 @@ pub const MATH_POW_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: math_pow_leaf,
 };
 
-/// Callable ABI entry for exact-one-argument `parseInt(Int32)`.
-pub const PARSE_INT_I32_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
-    descriptor: STUB_PARSE_INT_I32_LEAF,
-    entry: parse_int_i32_leaf,
+/// Callable ABI entry for `parseInt` of an Int32 or decimal primitive string.
+pub const PARSE_INT_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+    descriptor: STUB_PARSE_INT_LEAF,
+    entry: parse_int_leaf,
 };
 
 /// Callable ABI entry for `String.prototype.charCodeAt`.
@@ -992,8 +995,8 @@ pub const STRICT_EQ_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: strict_eq_leaf,
 };
 
-/// Callable ABI entry for the native-target `instanceof` probe.
-pub const INSTANCEOF_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+/// Callable ABI entry for the isolate-aware `instanceof` probe.
+pub const INSTANCEOF_LEAF: IsolateLeafStub2 = IsolateLeafStub2 {
     descriptor: STUB_INSTANCEOF_LEAF,
     entry: instanceof_leaf,
 };
@@ -1128,6 +1131,24 @@ pub const STRING_SLICE_ALLOC: AllocValueStub = AllocValueStub {
 pub const STRING_SUBSTRING_ALLOC: AllocValueStub = AllocValueStub {
     descriptor: crate::native_abi::STUB_STRING_SUBSTRING_ALLOC,
     entry: Some(string_substring_alloc),
+};
+
+/// ABI descriptor for code-unit and code-point reads that can flatten a rope.
+pub const STRING_CODE_AT_ALLOC: AllocValueStub = AllocValueStub {
+    descriptor: crate::native_abi::STUB_STRING_CODE_AT_ALLOC,
+    entry: Some(string::string_code_at_alloc),
+};
+
+/// Collecting miss of a packed Latin-1 string allocation.
+pub const STRING_LATIN1_PACKET_ALLOC: AllocValueStub = AllocValueStub {
+    descriptor: crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC,
+    entry: Some(string::string_latin1_packet_alloc),
+};
+
+/// ABI descriptor for concatenating ordinary packed Array code units.
+pub const STRING_ARRAY_SPAN_ALLOC: AllocValueStub = AllocValueStub {
+    descriptor: crate::native_abi::STUB_STRING_ARRAY_SPAN_ALLOC,
+    entry: Some(string::string_array_span_alloc),
 };
 
 /// ABI descriptor for guarded `Array(length)` allocation.
@@ -1344,11 +1365,10 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         id if id == crate::native_abi::STUB_NUMBER_CALL_LEAF.id => Some(NUMBER_CALL_LEAF),
         id if id == STUB_MATH_ATAN2_LEAF.id => Some(MATH_ATAN2_LEAF),
         id if id == STUB_MATH_POW_LEAF.id => Some(MATH_POW_LEAF),
-        id if id == STUB_PARSE_INT_I32_LEAF.id => Some(PARSE_INT_I32_LEAF),
+        id if id == STUB_PARSE_INT_LEAF.id => Some(PARSE_INT_LEAF),
         id if id == STUB_COLLECTION_MAP_HAS_LEAF.id => Some(COLLECTION_MAP_HAS_LEAF),
         id if id == STUB_COLLECTION_SET_HAS_LEAF.id => Some(COLLECTION_SET_HAS_LEAF),
         id if id == STUB_STRICT_EQ_LEAF.id => Some(STRICT_EQ_LEAF),
-        id if id == STUB_INSTANCEOF_LEAF.id => Some(INSTANCEOF_LEAF),
         id if id == STUB_STRING_KEY_ATOM_LEAF.id => Some(STRING_KEY_ATOM_LEAF),
         id if id == STUB_KEYED_NAMED_LOAD_LEAF.id => Some(KEYED_NAMED_LOAD_LEAF),
         id if id == STUB_TO_BOOLEAN_LEAF.id => Some(TO_BOOLEAN_LEAF),
@@ -1417,6 +1437,14 @@ pub const fn alloc_value_stub_by_id(id: RuntimeStubId) -> Option<AllocValueStub>
         id if id == crate::native_abi::STUB_STRING_SUBSTRING_ALLOC.id => {
             Some(STRING_SUBSTRING_ALLOC)
         }
+        id if id == crate::native_abi::STUB_STRING_CODE_AT_ALLOC.id => Some(STRING_CODE_AT_ALLOC),
+        id if id == crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC.id => {
+            Some(STRING_LATIN1_PACKET_ALLOC)
+        }
+        id if id == crate::native_abi::STUB_STRING_ARRAY_SPAN_ALLOC.id => {
+            Some(STRING_ARRAY_SPAN_ALLOC)
+        }
+
         id if id == crate::native_abi::STUB_ALLOC_GROUP_ENSURE.id => Some(ALLOC_GROUP_ENSURE),
         id if id == STUB_ARRAY_CONSTRUCT_ALLOC.id => Some(ARRAY_CONSTRUCT_ALLOC),
         id if id == STUB_REST_ARRAY_ALLOC.id => Some(REST_ARRAY_ALLOC),
@@ -2182,7 +2210,7 @@ pub extern "C" fn string_char_at_leaf(
     })
 }
 
-/// `String.fromCharCode` of one int32 code: ToUint16 of it, whose one-unit
+/// `String.fromCharCode` of one Number: ToUint16 of it, whose one-unit
 /// string is the heap's shared body when the unit is Latin-1. Any other
 /// code misses.
 #[must_use]
@@ -2195,13 +2223,17 @@ pub extern "C" fn string_from_char_code_leaf(
     let Some(heap) = heap_ref(heap) else {
         return NativeResultPair::miss();
     };
-    let Some(code) = Value::from_abi_bits(code_bits).as_i32() else {
+    let Some(code) = Value::from_abi_bits(code_bits).as_number() else {
         return NativeResultPair::miss();
     };
-    crate::JsString::shared_unit_string(1, Some(code as u16), heap)
-        .map_or_else(NativeResultPair::miss, |shared| {
-            NativeResultPair::success(Value::string(shared))
-        })
+    crate::JsString::shared_unit_string(
+        1,
+        Some(crate::string::statics::number_code_unit(code)),
+        heap,
+    )
+    .map_or_else(NativeResultPair::miss, |shared| {
+        NativeResultPair::success(Value::string(shared))
+    })
 }
 
 /// Resolve two operand words to a string receiver and a string argument, the
@@ -2240,16 +2272,8 @@ pub extern "C" fn string_code_point_at_leaf(
         return NativeResultPair::miss();
     }
     let index = index as u32;
-    let Some(first) = string.char_code_at(index, heap) else {
+    let Some(code_point) = string.code_point_at(index, heap) else {
         return NativeResultPair::miss();
-    };
-    // §22.1.3.4 CodePointAt: a leading surrogate followed by a trailing one
-    // yields the combined scalar value; anything else yields the unit itself.
-    let code_point = match string.char_code_at(index + 1, heap) {
-        Some(second) if (0xD800..0xDC00).contains(&first) && (0xDC00..0xE000).contains(&second) => {
-            0x1_0000 + ((u32::from(first) - 0xD800) << 10) + (u32::from(second) - 0xDC00)
-        }
-        _ => u32::from(first),
     };
     NativeResultPair::success(Value::number(crate::NumberValue::from_i32(
         code_point as i32,
@@ -2359,154 +2383,58 @@ pub extern "C" fn strict_eq_leaf(
     NativeResultPair::success(Value::boolean(eq))
 }
 
-/// §13.10.2 InstanceofOperator for a native-function or closure target
-/// without running JavaScript. Its `@@hasInstance` is `%Function.prototype%`'s,
-/// which is non-writable and non-configurable, when no function on its
-/// `[[Prototype]]` chain owns one: closures, classes and natives re-parented
-/// onto each other down to an ordinary one; then a primitive is no instance, and an
-/// ordinary object, or a typed array with a subclass prototype, is one when
-/// its chain of ordinary objects reaches the target's own data `prototype`,
-/// any object. A proxy or other exotic link before it, an accessor or a
-/// non-object `prototype` misses.
+/// §13.10.2 InstanceofOperator without running JavaScript. Use the
+/// interpreter's default-handler proof and read the live Array prototype
+/// even when its owner is an exotic object. A Proxy or any unresolved link
+/// leaves the whole operation to the committed caller.
 #[must_use]
 pub extern "C" fn instanceof_leaf(
-    heap: *const otter_gc::GcHeap,
+    thread: *const crate::native_abi::VmThread,
     value_bits: u64,
     target_bits: u64,
 ) -> NativeResultPair {
-    let _guard = LeafNoAllocGuard::new(heap);
-    let Some(heap) = heap_ref(heap) else {
+    let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
+    let heap = &vm.gc_heap;
+    let _guard = LeafNoAllocGuard::new(heap);
     let value = Value::from_abi_bits(value_bits);
     let target = Value::from_abi_bits(target_bits);
-    let Some(prototype) = default_has_instance_prototype(heap, target) else {
-        return NativeResultPair::miss();
-    };
     if !value.is_object_type() {
-        return NativeResultPair::success(Value::boolean(false));
-    }
-    // `Array.prototype` and its kin are exotic objects: the target's
-    // prototype is compared by identity, whatever object it is.
-    if !prototype.is_object_type() {
-        return NativeResultPair::miss();
-    }
-    // A typed array with a subclass prototype (a Buffer) enters the chain
-    // through that prototype; its realm default stays unknown here.
-    let mut current = match value.as_object() {
-        Some(object) => object,
-        None => {
-            let Some(next) = value
-                .as_typed_array(heap)
-                .and_then(|array| array.custom_proto(heap))
-            else {
-                return NativeResultPair::miss();
-            };
-            if next == prototype {
-                return NativeResultPair::success(Value::boolean(true));
-            }
-            let Some(next) = next.as_object() else {
-                return NativeResultPair::miss();
-            };
-            next
-        }
-    };
-    for _ in 0..crate::object::PROTO_CHAIN_HARD_CAP {
-        let Some(next) = crate::object::prototype_value(current, heap) else {
-            return NativeResultPair::success(Value::boolean(false));
+        return if vm.inherits_default_has_instance(&target) {
+            NativeResultPair::success(Value::boolean(false))
+        } else {
+            NativeResultPair::miss()
         };
-        if next == prototype {
-            return NativeResultPair::success(Value::boolean(true));
-        }
-        let Some(next) = next.as_object() else {
+    }
+    let Some(prototype) = vm.fixed_has_instance_prototype(&target) else {
+        return NativeResultPair::miss();
+    };
+    let mut current = value;
+    for _ in 0..crate::object::PROTO_CHAIN_HARD_CAP {
+        let next = if let Some(array) = current.as_array() {
+            vm.array_prototype_value(array)
+        } else if let Some(object) = current.as_object() {
+            // A legacy callable object may resolve a separate function
+            // prototype in the full object protocol.
+            if crate::object_has_construct_slot(&current, heap) {
+                return NativeResultPair::miss();
+            }
+            crate::object::prototype_value(object, heap).unwrap_or_else(Value::null)
+        } else if let Some(next) = current
+            .as_typed_array(heap)
+            .and_then(|array| array.custom_proto(heap))
+        {
+            next
+        } else {
             return NativeResultPair::miss();
         };
+        if next == prototype || next.is_null() {
+            return NativeResultPair::success(Value::boolean(next == prototype));
+        }
         current = next;
     }
     NativeResultPair::miss()
-}
-
-/// The `prototype` an `instanceof` with the function `target` searches for,
-/// when its `@@hasInstance` is the default: no closure, class or native on
-/// the function chain owns one, and the chain ends at a function whose
-/// [[Prototype]] is the ordinary `%Function.prototype%`, whose `@@hasInstance`
-/// is non-writable and non-configurable. A class's own properties live on
-/// its statics and its link in `ctor_proto`; a builtin constructor's in its
-/// override chain. Any other
-/// link is `None` and completes in the runtime.
-fn default_has_instance_prototype(heap: &otter_gc::GcHeap, target: Value) -> Option<Value> {
-    let prototype = if let Some(closure) = target.as_closure(heap) {
-        closure.prototype_slot(heap)?.0
-    } else if let Some(class) = target.as_class_constructor() {
-        // A class's `prototype` is non-writable and non-configurable.
-        Value::object(class.prototype(heap))
-    } else {
-        let native = target.as_native_function()?;
-        let bag = native.own_properties_bag(heap);
-        if bag.is_null() {
-            return None;
-        }
-        let crate::object::PropertyLookup::Data { value, .. } =
-            crate::object::lookup_own(bag, heap, "prototype")
-        else {
-            return None;
-        };
-        value
-    };
-    let mut current = target;
-    for _ in 0..crate::object::PROTO_CHAIN_HARD_CAP {
-        let next = if let Some(closure) = current.as_closure(heap) {
-            if let Some(bag) = closure.own_props(heap)
-                && crate::object::has_own_well_known_symbol(
-                    bag,
-                    heap,
-                    crate::symbol::WellKnown::HasInstance,
-                )
-            {
-                return None;
-            }
-            match closure.proto_override(heap) {
-                Some(next) => next,
-                None => {
-                    let ordinary =
-                        closure.named_lookup(heap) & crate::closure::CLOSURE_LOOKUP_ORDINARY;
-                    return (ordinary != 0).then_some(prototype);
-                }
-            }
-        } else if let Some(class) = current.as_class_constructor() {
-            if crate::object::has_own_well_known_symbol(
-                class.statics(heap),
-                heap,
-                crate::symbol::WellKnown::HasInstance,
-            ) {
-                return None;
-            }
-            // A base class's [[Prototype]] is `%Function.prototype%`.
-            let next = class.ctor_proto(heap);
-            if next.is_undefined() {
-                return Some(prototype);
-            }
-            next
-        } else {
-            let native = current.as_native_function()?;
-            let bag = native.own_properties_bag(heap);
-            if bag.is_null()
-                || crate::object::has_own_well_known_symbol(
-                    bag,
-                    heap,
-                    crate::symbol::WellKnown::HasInstance,
-                )
-            {
-                return None;
-            }
-            match native.prototype_override(heap) {
-                Some(next) => next,
-                None => return Some(prototype),
-            }
-        };
-        current = next;
-    }
-    None
 }
 
 /// One numeric unary builtin, reached through the declared leaf ABI.
@@ -2746,24 +2674,37 @@ pub extern "C" fn math_pow_leaf(
     )
 }
 
-/// Leaf ABI entry for exact-one-argument `parseInt(Int32)`.
-///
-/// Int32-to-decimal-string-to-integer is the identity over the full int32
-/// domain. Every other boxed representation misses before coercion so the
-/// ordinary native performs the canonical observable `ToString` and radix
-/// handling.
-pub extern "C" fn parse_int_i32_leaf(
+/// Leaf `parseInt` of an Int32 or a primitive string with a numeric radix.
+/// A string's invalid spelling is a completed NaN. Wide magnitudes and
+/// conversions that can reenter miss before effects.
+pub extern "C" fn parse_int_leaf(
     heap: *const otter_gc::GcHeap,
     arg_bits: u64,
-    _unused: u64,
+    radix_bits: u64,
 ) -> NativeResultPair {
     let _guard = LeafNoAllocGuard::new(heap);
-    let value = Value::from_abi_bits(arg_bits);
-    if value.is_int32() {
-        NativeResultPair::success_bits(arg_bits)
+    let radix = Value::from_abi_bits(radix_bits);
+    let radix = if radix.is_undefined() {
+        0
+    } else if let Some(radix) = radix.as_number() {
+        crate::number::bitwise::to_int32(radix)
     } else {
-        NativeResultPair::miss()
+        return NativeResultPair::miss();
+    };
+    let value = Value::from_abi_bits(arg_bits);
+    if matches!(radix, 0 | 10) && value.is_int32() {
+        return NativeResultPair::success_bits(arg_bits);
     }
+    let Some(heap) = heap_ref(heap) else {
+        return NativeResultPair::miss();
+    };
+    let Some(string) = value.as_string(heap) else {
+        return NativeResultPair::miss();
+    };
+    crate::number::parse::parse_int_string_exact(string, heap, radix)
+        .map_or_else(NativeResultPair::miss, |number| {
+            NativeResultPair::success(Value::number(number))
+        })
 }
 
 /// Leaf `Number.isNaN`.
@@ -3839,18 +3780,19 @@ fn array_unshift_alloc_inner(
 }
 
 /// Allocating `Array.prototype.push` over a dense array: the push the leaf
-/// refused because the dense storage was full, growing it.
+/// refused because the dense storage was full, growing it. A private
+/// sequential writer may pass its expected final length as a reserve hint.
 #[must_use]
 pub extern "C" fn array_push_alloc(
     ctx: *mut RuntimeStubAllocContext,
     safepoint: SafepointId,
     recv_bits: u64,
     value_bits: u64,
-    unused_bits: u64,
+    reserve_bits: u64,
 ) -> NativeResultPair {
     record_alloc_value_stub_result(
         ctx,
-        array_push_alloc_inner(ctx, safepoint, recv_bits, value_bits, unused_bits),
+        array_push_alloc_inner(ctx, safepoint, recv_bits, value_bits, reserve_bits),
     )
 }
 
@@ -3859,7 +3801,7 @@ fn array_push_alloc_inner(
     safepoint: SafepointId,
     recv_bits: u64,
     value_bits: u64,
-    unused_bits: u64,
+    reserve_bits: u64,
 ) -> NativeResultPair {
     let Some(ctx) = alloc_context_mut(ctx) else {
         return NativeResultPair::miss();
@@ -3881,7 +3823,7 @@ fn array_push_alloc_inner(
             [
                 Value::from_abi_bits(recv_bits),
                 Value::from_abi_bits(value_bits),
-                Value::from_abi_bits(unused_bits),
+                Value::from_abi_bits(reserve_bits),
             ],
         )
     }) else {
@@ -3902,7 +3844,12 @@ fn array_push_alloc_inner(
         roots.value(0).trace_value_slots(visitor);
         value.trace_value_slots(visitor);
     };
-    match crate::array::push_with_roots(arr, &mut interp.gc_heap, value, &mut visit) {
+    let reserve = if len == 0 && value.is_int32() {
+        roots.value(2).as_i32().unwrap_or(0).clamp(0, 32 * 1024) as usize
+    } else {
+        0
+    };
+    match crate::array::push_with_roots(arr, &mut interp.gc_heap, value, reserve, &mut visit) {
         Ok(new_len) => {
             NativeResultPair::success(Value::number(crate::NumberValue::from_f64(new_len as f64)))
         }
@@ -4111,7 +4058,7 @@ mod tests {
         assert!(NUMBER_REM_F64_LEAF.is_valid());
         assert!(NUMBER_POW_F64_LEAF.is_valid());
         assert!(NUMBER_TO_INT32_F64_LEAF.is_valid());
-        assert!(PARSE_INT_I32_LEAF.is_valid());
+        assert!(PARSE_INT_LEAF.is_valid());
         assert_eq!(
             leaf_no_alloc_stub2_by_id(STUB_COLLECTION_MAP_GET_LEAF.id).map(|stub| stub.descriptor),
             Some(STUB_COLLECTION_MAP_GET_LEAF)
@@ -4153,7 +4100,7 @@ mod tests {
     fn parse_int_leaf_is_exact_int32_identity_and_misses_other_tags() {
         for value in [i32::MIN, -1, 0, 1, i32::MAX] {
             let boxed = Value::number_i32(value).to_abi_bits();
-            let pair = parse_int_i32_leaf(std::ptr::null(), boxed, 0);
+            let pair = parse_int_leaf(std::ptr::null(), boxed, Value::undefined().to_abi_bits());
             assert_eq!(probe_status(pair), NativeResultStatus::Success);
             assert_eq!(pair.payload_bits(), boxed);
         }
@@ -4163,7 +4110,11 @@ mod tests {
             Value::undefined(),
             Value::boolean(true),
         ] {
-            let pair = parse_int_i32_leaf(std::ptr::null(), value.to_abi_bits(), 0);
+            let pair = parse_int_leaf(
+                std::ptr::null(),
+                value.to_abi_bits(),
+                Value::undefined().to_abi_bits(),
+            );
             assert_eq!(probe_status(pair), NativeResultStatus::SideExit);
         }
     }
@@ -4533,7 +4484,7 @@ mod tests {
         for stride in 1..=16 {
             let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
             let realm = interp.create_host_realm().expect("source realm");
-            interp.function_realm_ids_mut().insert(0, realm.0);
+            interp.function_realm_ids_mut().insert(0, realm.index);
             let source = crate::ExecutionContext::from_module(
                 crate::test_support::minimal_bytecode_module("source-array-length-probe.js"),
                 crate::source_registry::SourceRegistry::default(),

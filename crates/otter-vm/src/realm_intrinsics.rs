@@ -20,6 +20,7 @@
 //!   plus a named accessor for each. Native-function-shaped constructors
 //!   that are not on hot object-dispatch paths still resolve through
 //!   `NativeFunction::own_property_descriptor`.
+//! - Original Array and RegExp species getters and the RegExp constructor.
 //! - Actual default-array prototype lookup through the retained realm owner.
 //!
 //! # Invariants
@@ -73,6 +74,28 @@ fn resolve_prototype(
             })
     } else {
         None
+    }
+}
+
+/// Read an own species getter without invoking JavaScript. Bootstrap records
+/// its callable identity and runtime guards compare the current descriptor.
+pub(crate) fn own_species_getter(
+    constructor: crate::native_function::NativeFunction,
+    heap: &otter_gc::GcHeap,
+) -> Option<crate::native_function::NativeFunction> {
+    if constructor.raw().is_null() {
+        return None;
+    }
+    let bag = constructor.own_properties_bag(heap);
+    if bag.is_null() {
+        return None;
+    }
+    match object::lookup_own_well_known_symbol(bag, heap, crate::symbol::WellKnown::Species) {
+        object::PropertyLookup::Accessor {
+            getter: Some(getter),
+            ..
+        } => getter.as_native_function(),
+        _ => None,
     }
 }
 
@@ -291,6 +314,10 @@ pub(crate) struct RealmIntrinsics {
     callables: [crate::native_function::NativeFunction; crate::IntrinsicCallKind::COUNT],
     /// `%Int8Array%` … `%Float16Array%`, by [`crate::binary::TypedArrayKind`].
     typed_array_constructors: [crate::native_function::NativeFunction; TYPED_ARRAY_KINDS],
+    /// Realm-owned callables used to prove ArraySpeciesCreate and RegExp split.
+    pub(crate) array_species: crate::native_function::NativeFunction,
+    pub(crate) regexp_species: crate::native_function::NativeFunction,
+    pub(crate) regexp_constructor: crate::native_function::NativeFunction,
     /// The original `get %TypedArray%[@@species]`.
     typed_array_species: crate::native_function::NativeFunction,
     /// The accessor pair of every unmapped arguments object's `callee`:
@@ -323,6 +350,11 @@ impl Default for RealmIntrinsics {
             typed_array_constructors: [crate::native_function::NativeFunction::from_gc(
                 otter_gc::Gc::null(),
             ); TYPED_ARRAY_KINDS],
+            array_species: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
+            regexp_species: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
+            regexp_constructor: crate::native_function::NativeFunction::from_gc(
+                otter_gc::Gc::null(),
+            ),
             typed_array_species: crate::native_function::NativeFunction::from_gc(
                 otter_gc::Gc::null(),
             ),
@@ -478,38 +510,28 @@ impl RealmIntrinsics {
         let (regexp_prototype, string_prototype) =
             (self.regexp_prototype(), self.string_prototype());
         let reflect = object::get(global, heap, "Reflect").and_then(|value| value.as_object());
+        let array_prototype = self.array_prototype();
         for (index, constructor) in self.typed_array_constructors.iter_mut().enumerate() {
             if let Some(kind) = crate::binary::TypedArrayKind::from_u32(index as u32) {
                 *constructor = callable(heap, kind.name());
             }
         }
+        let null_native = || crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null());
+        self.regexp_constructor = callable(heap, "RegExp");
+        self.regexp_species =
+            own_species_getter(self.regexp_constructor, heap).unwrap_or_else(null_native);
         self.typed_array_species = self
             .typed_array_constructor(crate::binary::TypedArrayKind::Uint8)
             .and_then(|uint8| uint8.prototype_override(heap))
             .and_then(|parent| parent.as_native_function())
-            .map(|parent| parent.own_properties_bag(heap))
-            .filter(|bag| !bag.is_null())
-            .and_then(|bag| {
-                match object::lookup_own_well_known_symbol(
-                    bag,
-                    heap,
-                    crate::symbol::WellKnown::Species,
-                ) {
-                    object::PropertyLookup::Accessor {
-                        getter: Some(getter),
-                        ..
-                    } => getter.as_native_function(),
-                    _ => None,
-                }
-            })
-            .unwrap_or_else(|| {
-                crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
-            });
+            .and_then(|parent| own_species_getter(parent, heap))
+            .unwrap_or_else(null_native);
         for kind in crate::IntrinsicCallKind::ALL {
             self.callables[kind as usize] = match kind.method_home() {
                 None => callable(heap, kind_constructor_name(kind)),
                 Some((home, name)) => {
                     let prototype = match home {
+                        crate::jit::MethodHome::ArrayPrototype => array_prototype,
                         crate::jit::MethodHome::RegExpPrototype => regexp_prototype,
                         crate::jit::MethodHome::StringPrototype => string_prototype,
                         crate::jit::MethodHome::Reflect => reflect,
@@ -523,6 +545,10 @@ impl RealmIntrinsics {
                 }
             };
         }
+        self.array_species = self
+            .callable(crate::IntrinsicCallKind::Array)
+            .and_then(|array| own_species_getter(array, heap))
+            .unwrap_or_else(null_native);
     }
 
     /// Visit every slot address, filled or not.
@@ -546,6 +572,9 @@ impl RealmIntrinsics {
             constructor.trace_gc_roots(visitor);
         }
         self.typed_array_species.trace_gc_roots(visitor);
+        self.array_species.trace_gc_roots(visitor);
+        self.regexp_species.trace_gc_roots(visitor);
+        self.regexp_constructor.trace_gc_roots(visitor);
         visitor(
             std::ptr::from_ref(&self.restricted_callee)
                 .cast_mut()
@@ -571,11 +600,12 @@ impl RealmIntrinsics {
                 slot.trace_gc_roots(visitor);
             }
         }
-        for native in self
-            .typed_array_constructors
-            .iter()
-            .chain(std::iter::once(&self.typed_array_species))
-        {
+        for native in self.typed_array_constructors.iter().chain([
+            &self.typed_array_species,
+            &self.array_species,
+            &self.regexp_species,
+            &self.regexp_constructor,
+        ]) {
             if !native.raw().is_null() {
                 native.trace_gc_roots(visitor);
             }
@@ -674,6 +704,39 @@ mod tests {
     }
 
     #[test]
+    fn species_guards_use_the_original_getter_object_after_collection() {
+        let mut vm = Interpreter::new().unwrap();
+        collect_minor_with_runtime_roots(&mut vm);
+        assert!(vm.regexp_species_is_builtin());
+        let original = vm.realm_intrinsics.regexp_species;
+        let other = vm.realm_intrinsics.array_species;
+        assert!(!other.raw().is_null());
+        assert!(!original.ptr_eq(&other));
+        for restore_original in [false, true] {
+            let regexp = vm.realm_intrinsics.regexp_constructor;
+            let species = vm.well_known_symbols.get(crate::symbol::WellKnown::Species);
+            let getter = if restore_original {
+                vm.realm_intrinsics.regexp_species
+            } else {
+                vm.realm_intrinsics.array_species
+            };
+            assert!(
+                regexp
+                    .define_own_symbol_property(
+                        &mut vm.gc_heap,
+                        species,
+                        crate::object::PartialPropertyDescriptor {
+                            get: Some(crate::Value::native_function(getter)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+            );
+            assert_eq!(vm.regexp_species_is_builtin(), restore_original);
+        }
+    }
+
+    #[test]
     fn every_slot_is_visited_even_when_empty() {
         let empty = RealmIntrinsics::default();
         let mut visited = 0usize;
@@ -684,7 +747,7 @@ mod tests {
                 + 3
                 + crate::IntrinsicCallKind::ALL.len()
                 + empty.typed_array_constructors.len()
-                + 2,
+                + 5,
             "a fixed-shape walk must not depend on which slots are filled"
         );
         let mut traced = 0usize;
@@ -779,7 +842,7 @@ mod tests {
         let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
         vm.gc_heap.set_gc_stress(0, false);
         vm.with_runtime_roots(|vm| {
-            for (kind, name) in crate::IntrinsicCallKind::ALL.into_iter().zip([
+            let names: [&str; crate::IntrinsicCallKind::COUNT] = [
                 "array-root",
                 "boolean-root",
                 "number-root",
@@ -791,7 +854,10 @@ mod tests {
                 "string-match-root",
                 "string-search-root",
                 "reflect-apply-root",
-            ]) {
+                "array-splice-root",
+                "array-slice-root",
+            ];
+            for (kind, name) in crate::IntrinsicCallKind::ALL.into_iter().zip(names) {
                 let callable = crate::native_function::NativeFunction::new_static(
                     &mut vm.gc_heap,
                     name,

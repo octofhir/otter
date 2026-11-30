@@ -42,6 +42,8 @@
 //! - The capture cage base is carried in the one current image format.
 //!   Full-address rebasing accepts only that prefix, only during the trace
 //!   walks. Ordinary GC and mutator pointer validation stay unchanged.
+//! - An in-process capture owns its page bytes. A decoded executable image
+//!   borrows its static section until restore copies each page into the cage.
 //! - Restored pages are old-generation and unmarked. The image carries no
 //!   mark state; a restore starts a fresh collection cycle.
 //! - An image never crosses an executable or type-layout boundary. It
@@ -59,6 +61,8 @@
 //!
 //! - [`crate::census`] — what a runtime actually leaves in old space.
 //! - [`crate::external_refs`] — how bodies name non-GC addresses.
+
+use std::borrow::Cow;
 
 use crate::compressed::RawGc;
 use crate::header::FREE_TAG;
@@ -182,7 +186,7 @@ struct PageImage {
     span_pages: u32,
     /// Bytes `[0, bump_cursor)` of the region — its header followed by
     /// every object it had bump-allocated.
-    bytes: Vec<u8>,
+    bytes: Cow<'static, [u8]>,
 }
 
 /// A captured old generation.
@@ -241,7 +245,7 @@ impl HeapImage {
     /// # Safety
     /// The bytes must be an image this same executable encoded: restoring
     /// them trusts every page byte as a body this build laid out.
-    pub unsafe fn decode(input: &mut crate::image_codec::ImageReader<'_>) -> Option<Self> {
+    pub unsafe fn decode(input: &mut crate::image_codec::ImageReader<'static>) -> Option<Self> {
         let source_cage_base = input.u64()?;
         if source_cage_base == 0 || source_cage_base & u64::from(u32::MAX) != 0 {
             return None;
@@ -260,7 +264,7 @@ impl HeapImage {
             pages.push(PageImage {
                 cage_offset,
                 span_pages,
-                bytes: bytes.to_vec(),
+                bytes: Cow::Borrowed(bytes),
             });
         }
         Some(Self {
@@ -365,7 +369,7 @@ impl GcHeap {
             pages.push(PageImage {
                 cage_offset: page.cage_offset(),
                 span_pages: header.span_pages,
-                bytes,
+                bytes: Cow::Owned(bytes),
             });
         }
         pages.sort_by_key(|p| p.cage_offset);

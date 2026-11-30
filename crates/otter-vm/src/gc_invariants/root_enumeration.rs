@@ -361,7 +361,7 @@ fn packed_array_widening_traces_new_object_element() {
         .expect("push numeric element");
     assert_eq!(
         crate::array::dense_element_kind(arr, interp.gc_heap()),
-        crate::array::DenseElementKind::PackedDouble
+        crate::array::DenseElementKind::PackedInt32
     );
 
     let mut global_this = *interp.global_this();

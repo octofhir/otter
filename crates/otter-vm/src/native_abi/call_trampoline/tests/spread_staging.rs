@@ -82,7 +82,8 @@ fn spread_staging_preserves_dense_representation_bits_and_capacity() {
                         assert_eq!(
                             body.dense_kind(),
                             match kind {
-                                0 | 1 => array::DenseElementKind::PackedDouble,
+                                0 => array::DenseElementKind::PackedInt32,
+                                1 => array::DenseElementKind::PackedDouble,
                                 2 => array::DenseElementKind::HoleyDouble,
                                 _ => array::DenseElementKind::Tagged,
                             }

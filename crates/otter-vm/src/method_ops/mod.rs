@@ -1446,6 +1446,18 @@ impl Interpreter {
         name: &str,
         args: ValueWindow<'_>,
     ) -> Option<Result<Value, CommittedValueError>> {
+        let (tag, _) = self.array_method_target(site, recv, name)?;
+        Some(self.dispatch_array_builtin_rooted(stack, context, tag, recv, args))
+    }
+
+    /// Resolve a canonical Array method and seed the same call-site IC for
+    /// interpreter dispatch and a generated resolver that will call it later.
+    pub(crate) fn array_method_target(
+        &mut self,
+        site: usize,
+        recv: Value,
+        name: &str,
+    ) -> Option<(crate::array_prototype::ArrayMethodTag, Value)> {
         let arr = recv.as_array()?;
         if !crate::array::is_ordinary_dense(arr, &self.gc_heap) {
             return None;
@@ -1476,7 +1488,7 @@ impl Interpreter {
                 }),
             );
         }
-        Some(self.dispatch_array_builtin_rooted(stack, context, tag, recv, args))
+        Some((tag, method))
     }
 
     /// Fast `arr.method(args)` dispatch through the call-site method IC.
@@ -1496,6 +1508,15 @@ impl Interpreter {
         recv: Value,
         args: ValueWindow<'_>,
     ) -> Option<Result<Value, CommittedValueError>> {
+        let (tag, _) = self.array_method_ic_target(site, recv)?;
+        Some(self.dispatch_array_builtin_rooted(stack, context, tag, recv, args))
+    }
+
+    pub(crate) fn array_method_ic_target(
+        &mut self,
+        site: usize,
+        recv: Value,
+    ) -> Option<(crate::array_prototype::ArrayMethodTag, Value)> {
         let ic = match self.method_feedback().method_ic(site)? {
             MethodCallIc::Array(ic) => ic,
             MethodCallIc::Collection(_) => return None,
@@ -1522,7 +1543,7 @@ impl Interpreter {
         if !ic.tag.matches_builtin(method, &self.gc_heap) {
             return None;
         }
-        Some(self.dispatch_array_builtin_rooted(stack, context, ic.tag, recv, args))
+        Some((ic.tag, method))
     }
 
     /// Fast Map/Set builtin dispatch through the call-site method IC.

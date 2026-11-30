@@ -44,6 +44,8 @@ use otter_bytecode::method_id::MathMethod;
 pub enum JitBuiltinReduction {
     /// No graph form: the site calls the declared leaf.
     Leaf,
+    /// A leaf whose final argument can be omitted and is then `undefined`.
+    OptionalArgumentLeaf,
     /// The `Math` method on float64 operands; `min` / `max` of any
     /// non-zero count fold pairwise.
     Math(MathMethod),
@@ -53,6 +55,8 @@ pub enum JitBuiltinReduction {
     NumberTest(JitNumberTest),
     /// `Array.isArray`: an Array body answers `true`, a Proxy leaves.
     IsArray,
+    /// A Latin-1 character from one numeric UTF-16 code unit.
+    StringFromCharCode,
     /// `String.prototype.charCodeAt` of a flat string at an index inside it.
     StringCharCodeAt,
     /// `String.prototype.codePointAt` at a unit that is no lead surrogate.
@@ -61,7 +65,11 @@ pub enum JitBuiltinReduction {
     /// `AllocValue3` probe) on `this` and the arguments, absent ones
     /// `undefined`, at a safepoint; a miss resumes the call. No tier calls it
     /// frame-free as a leaf.
-    AllocatingEntry,
+    AllocatingEntry {
+        /// Whether absent trailing JavaScript arguments are `undefined`
+        /// operands of this entry; false requires the declared exact count.
+        optional_arguments: bool,
+    },
 }
 
 impl JitBuiltinReduction {
@@ -71,7 +79,14 @@ impl JitBuiltinReduction {
     pub const fn admits(self, declared: u8, argument_count: usize) -> bool {
         match self {
             Self::Math(MathMethod::Min | MathMethod::Max) => argument_count >= 1,
-            Self::AllocatingEntry => argument_count <= declared as usize,
+            Self::OptionalArgumentLeaf => {
+                argument_count >= 1 && argument_count <= declared as usize
+            }
+            Self::StringFromCharCode => argument_count >= 1 && argument_count <= 4,
+            Self::AllocatingEntry { optional_arguments } => {
+                argument_count == declared as usize
+                    || optional_arguments && argument_count < declared as usize
+            }
             _ => argument_count == declared as usize,
         }
     }
@@ -116,6 +131,15 @@ impl JitLeafBuiltin {
     #[must_use]
     pub fn operand_words(&self) -> usize {
         usize::from(self.this_operand) + usize::from(self.argument_count)
+    }
+
+    /// Whether the leaf accepts this actual count, with absent trailing words
+    /// supplied as `undefined` only when the declaration authorizes them.
+    #[must_use]
+    pub const fn leaf_admits(&self, count: usize) -> bool {
+        count == self.argument_count as usize
+            || matches!(self.reduction, JitBuiltinReduction::OptionalArgumentLeaf)
+                && self.reduction.admits(self.argument_count, count)
     }
 
     /// This row with `reduction` as its graph operation.
@@ -175,6 +199,13 @@ const JIT_LEAF_BUILTINS: &[JitLeafBuiltin] = {
     use crate::native_abi as abi;
     use crate::string::prototype as string;
     &[
+        receiver_leaf(
+            crate::array_prototype::native_push,
+            abi::STUB_ARRAY_PUSH_ALLOC.id,
+        )
+        .reducing(JitBuiltinReduction::AllocatingEntry {
+            optional_arguments: false,
+        }),
         argument_leaf(crate::math::native_abs, abi::STUB_MATH_ABS_LEAF.id, 1)
             .reducing(JitBuiltinReduction::Math(MathMethod::Abs)),
         argument_leaf(crate::math::native_floor, abi::STUB_MATH_FLOOR_LEAF.id, 1)
@@ -209,9 +240,10 @@ const JIT_LEAF_BUILTINS: &[JitLeafBuiltin] = {
             .reducing(JitBuiltinReduction::Math(MathMethod::Pow)),
         argument_leaf(
             crate::intrinsics::number::number_parse_int_native,
-            abi::STUB_PARSE_INT_I32_LEAF.id,
-            1,
-        ),
+            abi::STUB_PARSE_INT_LEAF.id,
+            2,
+        )
+        .reducing(JitBuiltinReduction::OptionalArgumentLeaf),
         argument_leaf(
             crate::intrinsics::number::number_is_nan_native,
             abi::STUB_NUMBER_IS_NAN_LEAF.id,
@@ -268,19 +300,25 @@ const JIT_LEAF_BUILTINS: &[JitLeafBuiltin] = {
             crate::string::statics::string_from_char_code,
             abi::STUB_STRING_FROM_CHAR_CODE_LEAF.id,
             1,
-        ),
+        )
+        .reducing(JitBuiltinReduction::StringFromCharCode),
         receiver_leaf(
             string::bridge_code_point_at,
             abi::STUB_STRING_CODE_POINT_AT_LEAF.id,
         )
         .reducing(JitBuiltinReduction::StringCodePointAt),
-        receiver_leaf2(string::bridge_slice, abi::STUB_STRING_SLICE_ALLOC.id)
-            .reducing(JitBuiltinReduction::AllocatingEntry),
+        receiver_leaf2(string::bridge_slice, abi::STUB_STRING_SLICE_ALLOC.id).reducing(
+            JitBuiltinReduction::AllocatingEntry {
+                optional_arguments: true,
+            },
+        ),
         receiver_leaf2(
             string::bridge_substring,
             abi::STUB_STRING_SUBSTRING_ALLOC.id,
         )
-        .reducing(JitBuiltinReduction::AllocatingEntry),
+        .reducing(JitBuiltinReduction::AllocatingEntry {
+            optional_arguments: true,
+        }),
         receiver_leaf(string::bridge_index_of, abi::STUB_STRING_INDEX_OF_LEAF.id),
         receiver_leaf(string::bridge_includes, abi::STUB_STRING_INCLUDES_LEAF.id),
         receiver_leaf(
@@ -387,7 +425,7 @@ mod tests {
     fn every_declaration_resolves_a_leaf_that_fits_its_operand_words() {
         let interpreter = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         for row in JIT_LEAF_BUILTINS {
-            if row.reduction == JitBuiltinReduction::AllocatingEntry {
+            if matches!(row.reduction, JitBuiltinReduction::AllocatingEntry { .. }) {
                 // The graph's allocating probe calls it on three words.
                 let stub = crate::runtime_stubs::alloc_value_stub_by_id(row.leaf_stub_id);
                 assert!(

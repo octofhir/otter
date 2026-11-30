@@ -3,6 +3,7 @@
 //! # Contents
 //! - [`admit`] joins existing feedback and callable declarations to one leaf.
 //! - [`entry`] resolves the VM-owned two-value entry for target encoders.
+//! - [`select_decimal_parse`] retains short radix-ten reads in generated code.
 //!
 //! # Invariants
 //! Exact JavaScript arity, or one the row's reduction admits, and the
@@ -17,7 +18,32 @@
 //! - `otter_vm::jit_static_native` owns callable identity and operand selection.
 //! - `super::ir::Kind::NativeLeaf` owns canonical homes and eager recovery.
 
+use super::ir::{BlockId, Graph, Kind};
 use otter_vm::{JitCompileSnapshot, JitStaticNativeCall, native_abi as abi};
+
+/// The existing native identity proof stays in place. Only a fixed radix of
+/// ten selects the bounded decimal parser, which owns the same cold leaf.
+pub(super) fn select_decimal_parse(graph: &mut Graph, layout: &[BlockId]) {
+    for &block in layout {
+        for node in graph.block(block).body.clone() {
+            let call = graph.node(node);
+            if call.kind != Kind::NativeLeaf(abi::STUB_PARSE_INT_LEAF.id) {
+                continue;
+            }
+            let [_, radix] = call.inputs[..] else {
+                continue;
+            };
+            if graph.node(radix).kind
+                != Kind::ConstTagged(otter_vm::Value::number_i32(10).to_bits())
+            {
+                continue;
+            }
+            let call = graph.node_mut(node);
+            call.kind = Kind::ParseDecimalInt;
+            call.inputs.pop();
+        }
+    }
+}
 
 /// Exact passive entry behind an existing VM descriptor.
 pub(super) fn entry(
@@ -49,7 +75,10 @@ pub(super) fn admit(
     argument_count: usize,
 ) -> Option<&'static otter_vm::jit_static_native::JitLeafBuiltin> {
     let declaration = otter_vm::jit_static_native::jit_leaf_builtin(target.leaf_stub_id)?;
-    if declaration.reduction == otter_vm::jit_static_native::JitBuiltinReduction::AllocatingEntry {
+    if matches!(
+        declaration.reduction,
+        otter_vm::jit_static_native::JitBuiltinReduction::AllocatingEntry { .. }
+    ) {
         // The graph's allocating probe owns the call: three operand words.
         let stub = otter_vm::runtime_stubs::alloc_value_stub_by_id(target.leaf_stub_id)?;
         return (view.native_call_layout.identity_byte != 0

@@ -197,7 +197,9 @@ impl Interpreter {
             array_index_accessor_protector: false,
             array_buffer_detach_protector: false,
             typed_array_length_protector: false,
-            array_species_default: std::cell::Cell::new(None),
+            array_species_default: std::cell::Cell::new(
+                crate::array_prototype::ArraySpeciesState::Unknown,
+            ),
             preparing_stack_trace: false,
             array_index_accessor_protector_epoch: 0,
             interrupt: {
@@ -1118,7 +1120,7 @@ impl Interpreter {
         let id = self.create_host_realm()?;
         self.extra_realms
             .iter()
-            .find(|realm| realm.id == id.0)
+            .find(|realm| realm.id == id.index)
             .map(|realm| realm.global_this)
             .ok_or(VmError::InvalidOperand)
     }
@@ -1132,7 +1134,10 @@ impl Interpreter {
             .checked_add(1)
             .ok_or(VmError::InvalidOperand)?;
         self.build_realm_state(id)?;
-        Ok(crate::HostRealmId(id))
+        Ok(crate::HostRealmId {
+            owner: self.persistent_roots.owner,
+            index: id,
+        })
     }
 
     /// Run `body` with an opaque host realm active.
@@ -1142,7 +1147,10 @@ impl Interpreter {
         realm: crate::HostRealmId,
         body: impl FnOnce(&mut Self) -> Result<R, VmError>,
     ) -> Result<R, VmError> {
-        self.with_host_realm_id(realm.0, body)
+        if !self.owns_host_realm(realm) {
+            return Err(VmError::InvalidOperand);
+        }
+        self.with_host_realm_id(realm.index, body)
     }
 
     /// Run `body` in the realm that owns a pending dynamic-import token.
@@ -1158,11 +1166,21 @@ impl Interpreter {
         self.with_host_realm_id(realm_id, body).map(Some)
     }
 
+    /// Whether the given identity was issued by this isolate, even if disposed.
+    #[must_use]
+    pub fn owns_host_realm(&self, realm: crate::HostRealmId) -> bool {
+        realm.owner == self.persistent_roots.owner
+    }
+
     /// Whether an additional host realm is still live in this interpreter.
     #[doc(hidden)]
     #[must_use]
     pub fn has_host_realm(&self, realm: crate::HostRealmId) -> bool {
-        self.extra_realms.iter().any(|state| state.id == realm.0)
+        self.owns_host_realm(realm) && self.is_live_realm_index(realm.index)
+    }
+
+    pub(crate) fn is_live_realm_index(&self, index: u32) -> bool {
+        self.active_realm_id == index || self.extra_realms.iter().any(|state| state.id == index)
     }
 
     /// Stop tracing an additional host realm and invalidate its opaque id.
@@ -1172,10 +1190,13 @@ impl Interpreter {
     /// disposed realm as an execution target.
     #[doc(hidden)]
     pub fn dispose_host_realm(&mut self, realm: crate::HostRealmId) -> bool {
+        if !self.owns_host_realm(realm) {
+            return false;
+        }
         let Some(index) = self
             .extra_realms
             .iter()
-            .position(|state| state.id == realm.0)
+            .position(|state| state.id == realm.index)
         else {
             return false;
         };

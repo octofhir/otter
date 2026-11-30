@@ -96,6 +96,8 @@ const ELEMENT_GENERIC: u8 = 3;
 /// (`Int8` = 0 … `Float64` = 8).
 const ELEMENT_TYPED_BASE: u8 = 4;
 const ELEMENT_DENSE_HOLEY_FLOAT64: u8 = 13;
+const ELEMENT_STRING: u8 = 14;
+const ELEMENT_DENSE_INT32: u8 = 15;
 const ELEMENT_MASK: u8 = 0b0000_1111;
 
 // ConstructorLayoutBody's checked identity allocator never issues u64::MAX.
@@ -471,10 +473,14 @@ impl<'a> PropertyFeedbackSlot<'a> {
         self.slot.attempted()
     }
 
-    /// Record the read of `key` from `receiver`: a `length` read of anything
+    /// Record a primitive Number read, and the read of `key` from `receiver`:
+    /// a `length` read of anything
     /// but an Array, one of anything but a typed array and one of anything
     /// but a primitive string each mark the site, once.
     pub(crate) fn record_length_receiver(self, key: &str, receiver: crate::Value) {
+        if receiver.is_number() && self.slot.record_number_receiver() {
+            self.vector.bump_epoch();
+        }
         if key != "length" {
             return;
         }
@@ -792,6 +798,12 @@ impl ArithFeedback {
         self.0 & ARITH_STRING != 0 && self.0 & (ARITH_BIGINT | ARITH_OTHER) == 0
     }
 
+    /// Every recorded operand was a primitive String.
+    #[must_use]
+    pub const fn is_string_only(self) -> bool {
+        self.0 == ARITH_STRING
+    }
+
     /// `true` when every operand this site saw was a BigInt.
     #[must_use]
     pub const fn is_bigint_only(self) -> bool {
@@ -929,12 +941,14 @@ impl InstructionFeedback {
             // epoch change.
             Family::Unseen => None,
             Family::DenseTagged => Some(ELEMENT_DENSE_TAGGED),
+            Family::DenseInt32 => Some(ELEMENT_DENSE_INT32),
             Family::DenseFloat64 => Some(ELEMENT_DENSE_FLOAT64),
             Family::DenseHoleyFloat64 => Some(ELEMENT_DENSE_HOLEY_FLOAT64),
             Family::Typed(kind) => Some(match crate::jit::JitElementRepr::for_typed_kind(kind) {
                 Some(_) => ELEMENT_TYPED_BASE + kind as u8,
                 None => ELEMENT_GENERIC,
             }),
+            Family::String => Some(ELEMENT_STRING),
             Family::Generic => Some(ELEMENT_GENERIC),
         };
         let mut states = self.states.load(Ordering::Relaxed);
@@ -988,8 +1002,10 @@ impl InstructionFeedback {
         use crate::jit::JitElementFamily as Family;
         match self.states.load(Ordering::Relaxed) & ELEMENT_MASK {
             ELEMENT_DENSE_TAGGED => Family::DenseTagged,
+            ELEMENT_DENSE_INT32 => Family::DenseInt32,
             ELEMENT_DENSE_FLOAT64 => Family::DenseFloat64,
             ELEMENT_DENSE_HOLEY_FLOAT64 => Family::DenseHoleyFloat64,
+            ELEMENT_STRING => Family::String,
             ELEMENT_GENERIC => Family::Generic,
             code if (ELEMENT_TYPED_BASE..=ELEMENT_TYPED_BASE + 8).contains(&code) => {
                 crate::binary::TypedArrayKind::from_u32(u32::from(code - ELEMENT_TYPED_BASE))

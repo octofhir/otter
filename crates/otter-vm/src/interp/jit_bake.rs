@@ -546,7 +546,7 @@ impl Baker<'_> {
         );
         self.bake_unique_closure_context(&mut snapshot);
         self.bake_guarded_method_calls(&mut snapshot, context, fid);
-        self.bake_instanceof_cells(&mut snapshot);
+        self.bake_instanceof_cells(&mut snapshot, context, fid);
         self.bake_forward_apply(&mut snapshot);
         self.bake_element_accesses(&mut snapshot);
         self.bake_keyed_name_sites(&mut snapshot);
@@ -634,13 +634,45 @@ impl Baker<'_> {
     }
 
     /// Bake one `instanceof` cell for every `instanceof` site of `view`.
-    fn bake_instanceof_cells(&mut self, view: &mut jit::JitCompileSnapshot) {
+    fn bake_instanceof_cells(
+        &mut self,
+        view: &mut jit::JitCompileSnapshot,
+        context: &ExecutionContext,
+        fid: u32,
+    ) {
         let sites: Vec<u32> = view
             .instructions
             .iter()
             .filter(|instruction| instruction.op(&view.code_block) == Op::Instanceof)
             .map(|instruction| instruction.byte_pc)
             .collect();
+        if !sites.is_empty()
+            && self.env.array_instanceof_fixed_prototype
+            && self.env.function_realm_id(fid) == 0
+            && let Some(array) = self.env.callable(jit::IntrinsicCallKind::Array)
+        {
+            use otter_bytecode::opcode_schema::{BindingRead, BindingSemantics, opcode_schema};
+            let global_reads = view
+                .instructions
+                .iter()
+                .filter_map(|site| {
+                    let BindingSemantics::Read(BindingRead::Global { name, .. }) =
+                        opcode_schema(site.op(&view.code_block)).binding?
+                    else {
+                        return None;
+                    };
+                    let name = site.const_index(&view.code_block, usize::from(name))?;
+                    (context.string_constant_str_for_function(fid, name)? == "Array")
+                        .then_some(site.byte_pc)
+                })
+                .collect::<Box<[_]>>();
+            if !global_reads.is_empty() {
+                view.array_instanceof = Some(jit::JitArrayInstanceof {
+                    constructor_cell: self.bake_held_identity_cell(Value::native_function(array)),
+                    global_reads,
+                });
+            }
+        }
         for byte_pc in sites {
             view.instanceof_cells
                 .insert(byte_pc, self.bake_instanceof_cell());
@@ -1047,12 +1079,19 @@ impl Baker<'_> {
             let Some(slot) = slot else {
                 continue;
             };
+            // Only observed primitive Numbers participate in this site's
+            // program bank. Unseen primitive families must not weaken an
+            // ordinary receiver's single-shape own-field proof.
+            let number_program = (op == Op::LoadProperty && slot.native().read_number_receiver())
+                .then(|| self.number_property_program(key))
+                .flatten();
             if shared {
                 // A megamorphic site still reads an intrinsic receiver's
                 // prototype directly ahead of the shared table, which never
                 // holds a non-ordinary receiver.
                 if op != Op::StoreProperty {
-                    let programs = self.intrinsic_property_programs(key);
+                    let mut programs = self.intrinsic_property_programs(key);
+                    programs.extend(number_program);
                     if !programs.is_empty() {
                         view.property_programs.insert(byte_pc, programs);
                     }
@@ -1072,6 +1111,7 @@ impl Baker<'_> {
                 }
                 Op::LoadProperty => {
                     programs.extend(self.intrinsic_property_programs(key));
+                    programs.extend(number_program);
                     programs.extend(super::jit_intrinsic_properties::body_slot_program(
                         key, false,
                     ));
@@ -1159,6 +1199,8 @@ impl Baker<'_> {
     /// representation, because coercing it could run user code. A site that
     /// reached past its receiver's dense elements is listed as such.
     pub(crate) fn bake_element_accesses(&mut self, view: &mut jit::JitCompileSnapshot) {
+        view.array_buffer_detach_protected = self.env.array_buffer_detach_protected;
+        view.array_index_push_protected = self.env.array_index_push_protected;
         self.bake_array_iteration(view);
         let sites: Vec<_> = view
             .instructions
@@ -1199,6 +1241,11 @@ impl Baker<'_> {
                     crate::array::DENSE_ELEMENT_KIND_TAGGED,
                     write,
                 ),
+                jit::JitElementFamily::DenseInt32 => Self::dense_element_access(
+                    jit::JitElementRepr::PackedInt32,
+                    crate::array::DENSE_ELEMENT_KIND_PACKED_INT32,
+                    write,
+                ),
                 jit::JitElementFamily::DenseFloat64 => Self::dense_element_access(
                     jit::JitElementRepr::Float64,
                     crate::array::DENSE_ELEMENT_KIND_PACKED_DOUBLE,
@@ -1209,6 +1256,12 @@ impl Baker<'_> {
                 }
                 jit::JitElementFamily::Unseen => {
                     view.unseen_element_sites.insert(byte_pc);
+                    continue;
+                }
+                jit::JitElementFamily::String => {
+                    if !write && !view.out_of_bounds_element_sites.contains(&byte_pc) {
+                        view.string_element_sites.insert(byte_pc);
+                    }
                     continue;
                 }
                 jit::JitElementFamily::Generic => continue,
@@ -1487,6 +1540,29 @@ impl Baker<'_> {
             })
             .collect();
         for (byte_pc, site, name_index) in sites {
+            // A call slot can stay empty when Template resolves the method
+            // from its property cache. Private slice checks the loaded
+            // callable even without target feedback.
+            if self.env.function_realm_id(fid) == 0
+                && self.env.active_realm_id == 0
+                && site.is_some()
+                && matches!(
+                    view.native_calls.get(&byte_pc),
+                    None | Some(jit::JitNativeCall::Native)
+                )
+                && name_index.and_then(|name| context.string_constant_str_for_function(fid, name))
+                    == Some("slice")
+                && let Some(slice) = self.env.callable(jit::IntrinsicCallKind::ArraySlice)
+            {
+                view.native_calls.insert(
+                    byte_pc,
+                    jit::JitNativeCall::Intrinsic(jit::JitIntrinsicCallProof {
+                        kind: jit::IntrinsicCallKind::ArraySlice,
+                        identity_cell: self.bake_held_identity_cell(Value::native_function(slice)),
+                        realm_id: 0,
+                    }),
+                );
+            }
             let alloc_safepoint_id = view.safepoints.len() as native_abi::SafepointId;
             // An exotic receiver — a collection body, a dense array or a
             // primitive — reaches its builtin through a pinned realm prototype
@@ -1828,6 +1904,13 @@ impl Baker<'_> {
                 instruction.byte_pc,
                 jit::JitLiteralCell {
                     cell_addr: std::ptr::from_ref::<Value>(cell) as usize,
+                    short_string: if op == Op::LoadString {
+                        owner
+                            .string_constant_units(constant)
+                            .and_then(jit::JitShortStringLiteral::from_units)
+                    } else {
+                        None
+                    },
                 },
             );
         }
@@ -1872,6 +1955,7 @@ impl Baker<'_> {
                 return None;
             }
             let mut body = context.jit_compile_snapshot(fid)?;
+            body.inline_frequency = site_frequency;
             if tier == jit_debug::JitDebugTier::Template {
                 // Template's inline emitter accepts only straight-line leaves.
                 // It reads the instruction stream and the method target's own
@@ -1892,7 +1976,7 @@ impl Baker<'_> {
                 self.bake_receiver_methods(&mut body, context, receiver, tier, budget);
             }
             self.bake_guarded_method_calls(&mut body, context, fid);
-            self.bake_instanceof_cells(&mut body);
+            self.bake_instanceof_cells(&mut body, context, fid);
             self.bake_forward_apply(&mut body);
             self.bake_element_accesses(&mut body);
             self.bake_keyed_name_sites(&mut body);
@@ -2551,7 +2635,13 @@ impl Baker<'_> {
                 || view.code_block.admits_graph_splice_at(snap.instruction_pc);
             let mut method_targets = Vec::with_capacity(snap.targets.len());
             let target_count = u32::try_from(snap.targets.len()).unwrap_or(u32::MAX);
-            for (target_index, target) in snap.targets.iter().enumerate() {
+            let frequencies = inline_snapshot_budget::method_frequencies(
+                &snap.targets,
+                view.call_frequencies.get(&snap.call_byte_pc).copied(),
+            );
+            for (target_index, (target, frequency)) in
+                snap.targets.iter().zip(frequencies).enumerate()
+            {
                 let (callee_function_id, outcome) = match self.bake_one_method_target(
                     context,
                     target,
@@ -2560,7 +2650,7 @@ impl Baker<'_> {
                     tier,
                     budget,
                     Some(snap.call_byte_pc),
-                    view.call_frequencies.get(&snap.call_byte_pc).copied(),
+                    frequency,
                     snap.accessor_byte,
                     allow_body,
                 ) {

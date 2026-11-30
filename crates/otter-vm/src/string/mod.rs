@@ -151,6 +151,11 @@ impl JsString {
         self.handle
     }
 
+    /// Stream the string's exact UTF-16 units without flattening.
+    pub(crate) fn code_units(self, heap: &GcHeap) -> impl Iterator<Item = u16> + '_ {
+        code_units::CodeUnits::new(heap, self.handle)
+    }
+
     /// Trace this wrapper's body handle as a GC slot so a moving collector
     /// rewrites it in place. `cached_len` is content-derived
     /// and never change under a move, so only the handle needs updating. Used
@@ -771,6 +776,20 @@ impl JsString {
         }
     }
 
+    /// Code point starting at a UTF-16 index, preserving lone surrogates.
+    pub(crate) fn code_point_at(self, index: u32, heap: &GcHeap) -> Option<u32> {
+        let first = self.char_code_at(index, heap)?;
+        if (0xd800..0xdc00).contains(&first)
+            && let Some(second) = self.char_code_at(index + 1, heap)
+            && (0xdc00..0xe000).contains(&second)
+        {
+            return Some(
+                0x1_0000 + ((u32::from(first) - 0xd800) << 10) + (u32::from(second) - 0xdc00),
+            );
+        }
+        Some(u32::from(first))
+    }
+
     /// Value equality on code units. Fast-paths handle identity and
     /// cached-length mismatch before delegating to
     /// [`gc_body::equals_string_bodies`].
@@ -1383,6 +1402,33 @@ mod tests {
         let len = acc.len();
         let flat = acc.flatten(&mut heap).unwrap();
         assert_eq!(flat.len(), len);
+    }
+
+    #[test]
+    fn joining_two_saturated_ropes_preserves_the_depth_bound() {
+        let mut heap = h();
+        let mut leaf =
+            JsString::from_str("longer than the short concat cutoff", &mut heap).unwrap();
+        let mut chain = leaf;
+        let mut roots = otter_gc::RootScope::new(&mut heap);
+        // SAFETY: these named slots remain stationary until the scope drops.
+        unsafe {
+            root_string(&mut roots, &mut leaf);
+            root_string(&mut roots, &mut chain);
+        }
+        for _ in 0..MAX_ROPE_DEPTH {
+            chain = JsString::concat(chain, leaf, &mut heap).unwrap();
+        }
+        let depth = |heap: &GcHeap, text: JsString| {
+            heap.read_payload(text.handle(), |body| usize::from(body.depth()))
+        };
+        assert_eq!(depth(&heap, chain), MAX_ROPE_DEPTH);
+        let joined = JsString::concat(chain, chain, &mut heap).unwrap();
+        assert!(depth(&heap, joined) <= MAX_ROPE_DEPTH);
+        assert_eq!(
+            joined.to_utf16_vec(&heap),
+            chain.to_utf16_vec(&heap).repeat(2)
+        );
     }
 
     #[test]

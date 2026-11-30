@@ -46,7 +46,7 @@ pub(crate) fn supports_site(
     // lowered only by the explicit-receiver probe.
     view.native_call_layout.identity_byte != 0
         && !declaration.this_operand
-        && argument_count == usize::from(declaration.argument_count)
+        && declaration.leaf_admits(argument_count)
         && target.argument_count == declaration.argument_count
         && otter_vm::runtime_stubs::leaf_no_alloc_stub2_by_id(target.leaf_stub_id)
             .is_some_and(|stub| stub.is_valid())

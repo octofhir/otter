@@ -1,4 +1,4 @@
-//! Back-edge countdowns carried in a register through leaf loops.
+//! Back-edge countdowns carried in a register through non-reentrant loops.
 //!
 //! Every loop back edge polls for interrupts and charges the work budget by
 //! counting down the isolate's shared countdown cell. A load, decrement and
@@ -11,19 +11,18 @@
 //! - [`carry_in_registers`] — rewrite every eligible loop.
 //!
 //! # Invariants
-//! - Only an innermost loop whose nodes cannot call, collect, throw or leave
-//!   through a lazy exit carries its countdown: nothing inside it reads or
-//!   writes the cell, so the register is the countdown for as long as the
-//!   loop runs. An eager exit leaves without writing it back, which can only
-//!   undercount the batch the next poll charges.
+//! - An innermost loop may carry its countdown across non-reentrant probes
+//!   which cannot inspect or change shared fuel. Collecting probes save the
+//!   counter in an untagged home. An eager exit can undercount the current
+//!   batch, as it can for an ordinary speculative loop.
 //! - Every entry into the loop (the OSR entry included) reads the cell; the
 //!   header's phi merges those reads with the decremented back-edge values.
 //!   A loop entered somewhere other than its header keeps the shared cell.
 //! - The poll tests the decremented count; after the poll re-armed the cell,
 //!   the register reloads it. An interrupt zeroes the cell, so it is seen at
 //!   the latest when the register's batch runs out.
-//! - Every edge out of the loop writes the header's count back, on a block of
-//!   its own when its target is also entered from outside the loop.
+//! - A normal edge out publishes the header count without overwriting an
+//!   interrupt's zero.
 //!
 //! # See also
 //! - [`super::licm::loop_body`] — the blocks of a loop.
@@ -62,6 +61,32 @@ struct Plan {
     exits: SmallVec<[(BlockId, BlockId); 4]>,
 }
 
+fn uses_shared_fuel(kind: &Kind) -> bool {
+    let properties = kind.properties();
+    if properties.runs_js || properties.can_throw || properties.lazy_deopt {
+        return true;
+    }
+    if matches!(kind, Kind::NativeLeaf(_)) {
+        // The admitted leaf cannot poll or execute into another JS frame.
+        return false;
+    }
+    if properties.may_collect {
+        return !matches!(
+            kind,
+            Kind::PrimitiveAdd { .. }
+                | Kind::StringCharCodeAt { .. }
+                | Kind::StringFromLatin1Packet(_)
+                | Kind::StorePackedAppend { string_copy: false }
+                | Kind::ArrayPush(_)
+        );
+    }
+    properties.call
+        || matches!(
+            kind,
+            Kind::ArrayCharCodeSpan | Kind::LoadBackedgeFuel | Kind::StoreBackedgeFuel
+        )
+}
+
 fn plan(graph: &Graph, header: BlockId, body: &FxHashSet<BlockId>) -> Option<Plan> {
     let mut latches = SmallVec::new();
     let mut exits = SmallVec::new();
@@ -76,11 +101,8 @@ fn plan(graph: &Graph, header: BlockId, body: &FxHashSet<BlockId>) -> Option<Pla
             return None;
         }
         for &node in &data.body {
-            let properties = graph.node(node).kind.properties();
-            if properties.call || properties.may_collect || properties.can_throw {
-                return None;
-            }
-            if properties.lazy_deopt || graph.node(node).lazy.is_some() {
+            let data = graph.node(node);
+            if uses_shared_fuel(&data.kind) || data.lazy.is_some() {
                 return None;
             }
         }

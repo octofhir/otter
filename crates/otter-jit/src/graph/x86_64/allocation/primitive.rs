@@ -4,6 +4,7 @@
 //! - Native string LAB fits and Number addition on one source operation,
 //!   placed by the `+` instruction's allocation site.
 //! - A Number's decimal string read from the isolate's cache.
+//! - Inline indexed string reads with a collecting rope path.
 //! - BigInt binary operators through their allocating Probe.
 //! - Typed UTF-16/numeric ordering through the VM's NoAlloc boundary.
 //!
@@ -36,8 +37,18 @@ impl Codegen<'_> {
         &self,
         node: NodeId,
     ) -> Result<[AllocationValue; N], crate::Unsupported> {
-        let mut values = Vec::new();
-        for &location in &self.allocation.node(node).inputs {
+        let assigned = self.allocation.node(node);
+        let inputs = if N == 2
+            && matches!(
+                self.graph.node(node).kind,
+                Kind::PrimitiveAdd { .. } | Kind::AppendArrayCharCodes
+            ) {
+            &assigned.inputs[..2]
+        } else {
+            assigned.inputs.as_slice()
+        };
+        let mut values = Vec::with_capacity(N);
+        for &location in inputs {
             values.push(match location {
                 Location::TaggedSlot(_) => {
                     AllocationValue::StackByte(self.slots.offset(location) + self.sp_delta)
@@ -62,9 +73,58 @@ impl Codegen<'_> {
             .map_err(|_| crate::Unsupported::OperandShape("primitive add arity"))
     }
 
-    /// `ToString` of a Number: a small integer's string by value, any other
-    /// Number's by its bits' entry; an empty or other entry reaches the
-    /// collecting Probe, which converts and fills it.
+    /// Read an in-range UTF-16 unit inline. The rope and surrogate paths
+    /// use the original operands from canonical homes.
+    pub(in crate::graph::x86_64) fn emit_string_code_at(
+        &mut self,
+        node: NodeId,
+        code_point: bool,
+        string_proved: bool,
+    ) -> Result<(), crate::Unsupported> {
+        let [string, key] = crate::graph::frame::probe_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            self.graph
+                .node(node)
+                .inputs
+                .as_slice()
+                .try_into()
+                .expect("string and index"),
+            self.sp_delta,
+        );
+        let assigned = self.allocation.node(node);
+        let destination = Self::gp(assigned.result.expect("code unit result"));
+        let (receiver, index) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let base = assigned.gp_temps[0];
+        let slow = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        let read_result = if code_point { base } else { destination };
+        self.emit_string_char_code_at([receiver, index, base], read_result, slow, string_proved);
+        if code_point {
+            dynasm!(self.ops ; .arch x64
+                ; mov r10d, Rd(base) ; and r10d, 0xfc00
+                ; cmp r10d, 0xd800 ; je =>slow);
+        }
+        if code_point {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(destination), Rd(base));
+        }
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        let form = AllocationValue::Constant(otter_vm::Value::boolean(code_point).to_bits());
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            codegen.emit_probe_allocation(
+                node,
+                abi::STUB_STRING_CODE_AT_ALLOC,
+                [string, key, form],
+                Some(destination),
+            )?;
+            dynasm!(codegen.ops ; .arch x64 ; mov Rd(destination), Rd(destination) ; jmp =>done);
+            Ok(())
+        });
+        Ok(())
+    }
+
     /// A registry builtin's allocating entry on the node's three operand
     /// words; a miss resumes the call it reduced. `slice` and `substring`
     /// of a sequential Latin-1 string with Int32 or absent bounds and a short
@@ -190,6 +250,9 @@ impl Codegen<'_> {
         Ok(())
     }
 
+    /// `ToString` of a Number: a small integer's string by value, any other
+    /// Number's by its bits' entry; an empty or other entry reaches the
+    /// collecting Probe, which converts and fills it.
     pub(in crate::graph::x86_64) fn emit_number_to_string(
         &mut self,
         node: NodeId,
@@ -255,6 +318,47 @@ impl Codegen<'_> {
         Ok(())
     }
 
+    pub(in crate::graph::x86_64) fn emit_string_latin1_packet(
+        &mut self,
+        node: NodeId,
+        count: u8,
+    ) -> Result<(), crate::Unsupported> {
+        let [packed] = self.primitive_operands(node)?;
+        let assigned = self.allocation.node(node);
+        let destination = Self::gp(assigned.result.expect("short Latin-1 string"));
+        let regs = LabRegisters {
+            buffer: assigned.gp_temps[0],
+            candidate: assigned.gp_temps[1],
+            end: assigned.gp_temps[2],
+            scratch: assigned.gp_temps[3],
+            size: 11,
+        };
+        let slow = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        crate::x86_64::allocation::emit_latin1_packet(
+            &mut self.ops,
+            15,
+            self.view.string_layout,
+            packed,
+            count,
+            regs,
+            slow,
+        );
+        dynasm!(self.ops ; .arch x64 ; mov Rq(destination), Rq(regs.candidate) ; jmp =>done ; =>slow);
+        self.emit_probe_allocation(
+            node,
+            abi::STUB_STRING_LATIN1_PACKET_ALLOC,
+            [
+                packed,
+                AllocationValue::Constant(otter_vm::Value::number_i32(i32::from(count)).to_bits()),
+                AllocationValue::Constant(otter_vm::value::tag::VALUE_UNDEFINED),
+            ],
+            Some(destination),
+        )?;
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        Ok(())
+    }
+
     pub(in crate::graph::x86_64) fn emit_primitive_add(
         &mut self,
         node: NodeId,
@@ -262,6 +366,7 @@ impl Codegen<'_> {
     ) -> Result<(), crate::Unsupported> {
         let values = self.primitive_inputs(node)?;
         let a = self.allocation.node(node);
+        let local_tail = a.inputs.get(2).copied().map(Self::gp);
         let destination = Self::gp(a.result.expect("primitive result"));
         let regs = LabRegisters {
             buffer: a.gp_temps[0],
@@ -272,6 +377,27 @@ impl Codegen<'_> {
         };
         let slow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
+        if self.graph.node(node).kind == crate::graph::ir::Kind::AppendArrayCharCodes {
+            let span = Self::gp(a.inputs[4]);
+            let inputs = &self.graph.node(node).inputs;
+            let args = crate::graph::frame::probe_operands(
+                self.graph,
+                self.allocation,
+                self.slots,
+                [inputs[0], inputs[3], inputs[4]],
+                self.sp_delta,
+            );
+            let scalar = self.ops.new_dynamic_label();
+            dynasm!(self.ops ; .arch x64 ; cmp Rd(span), 1 ; je =>scalar);
+            self.emit_probe_allocation(
+                node,
+                abi::STUB_STRING_ARRAY_SPAN_ALLOC,
+                args,
+                Some(destination),
+            )?;
+            self.emit_array_char_code_span_charge(span, regs.scratch);
+            dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>scalar);
+        }
         // If a proven String participates, this source add cannot be numeric.
         if !input_strings[0] && !input_strings[1] {
             let float = a.fp_temps[0];
@@ -295,7 +421,15 @@ impl Codegen<'_> {
             dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>strings);
         }
 
-        let cacheable = input_strings != [false; 2];
+        let latin1_lengths = [0, 1].map(|index| {
+            crate::graph::string_values::fixed_latin1_width(
+                self.graph,
+                self.graph.node(node).inputs[index],
+            )
+        });
+        let cacheable = crate::graph::string_values::cacheable_concat(self.graph, node)
+            && latin1_lengths == [0; 2]
+            && local_tail.is_none();
         let initialized = if cacheable {
             self.ops.new_dynamic_label()
         } else {
@@ -320,6 +454,29 @@ impl Codegen<'_> {
                 ; cmp BYTE [r10 + JIT_SITE_DECISION_OFFSET as i32], JIT_SITE_TENURE as i8
                 ; je =>exit);
         }
+        if let Some(proof) = local_tail {
+            if latin1_lengths[1] == 0 {
+                // Do not publish an ownership proof for a borrowed identity.
+                let exit = self.eager_exit(node, DeoptReason::WrongType);
+                crate::x86_64::allocation::emit_value(&mut self.ops, regs.end, values[1]);
+                dynasm!(self.ops ; .arch x64
+                    ; cmp BYTE [Rq(regs.end) + layout.string_repr_byte as i32], layout.seq_latin1_tag as i8
+                    ; jne =>exit
+                    ; mov r10d, [Rq(regs.end) + layout.string_len_byte as i32]
+                    ; dec r10d ; cmp r10d, 3 ; ja =>exit);
+            }
+            let ordinary = self.ops.new_dynamic_label();
+            dynasm!(self.ops ; .arch x64 ; test Rd(proof), Rd(proof) ; jz =>ordinary);
+            crate::x86_64::allocation::emit_reuse_latin1_tail(
+                &mut self.ops,
+                layout,
+                values,
+                latin1_lengths[1],
+                regs,
+                ordinary,
+            );
+            dynasm!(self.ops ; .arch x64 ; mov Rq(destination), Rq(regs.buffer) ; jmp =>done ; =>ordinary);
+        }
         let old_cons = crate::x86_64::allocation::emit_concat(
             &mut self.ops,
             15,
@@ -327,6 +484,10 @@ impl Codegen<'_> {
             crate::allocation::ConcatInputs {
                 values,
                 input_strings,
+                latin1_lengths,
+                buffer_short_suffix: local_tail.is_some()
+                    || input_strings == [true, true]
+                        && crate::graph::string_values::buffer_short_suffix(self.graph, node),
             },
             regs,
             ConcatPlacement::Site(site),
@@ -356,7 +517,11 @@ impl Codegen<'_> {
             [
                 values[0],
                 values[1],
-                AllocationValue::Constant(ConcatPlacement::stub_operand(site)),
+                AllocationValue::Constant(if cacheable {
+                    ConcatPlacement::stub_operand(site)
+                } else {
+                    ConcatPlacement::uncached_stub_operand(site)
+                }),
             ],
             Some(destination),
         )?;
@@ -433,6 +598,70 @@ impl Codegen<'_> {
         node: NodeId,
         condition: Condition,
     ) -> Result<(), crate::Unsupported> {
+        let literal =
+            crate::graph::string_values::ordered_unit_literal(self.graph, node, |operand| {
+                self.view_of(operand)
+            });
+        if let Some((literal_index, unit)) = literal {
+            let loc = self.allocation.node(node);
+            let receiver = Self::gp(loc.inputs[1 - literal_index]);
+            let destination = Self::gp(loc.result.expect("primitive order result"));
+            let order = if literal_index == 0 {
+                condition.reverse_operands()
+            } else {
+                condition
+            };
+            let p = self.view_of(node).string_layout;
+            let cold = self.ops.new_dynamic_label();
+            let empty = self.ops.new_dynamic_label();
+            let done = self.ops.new_dynamic_label();
+            self.emit_cell_guard(receiver, cold);
+            dynasm!(self.ops ; .arch x64
+                ; cmp BYTE [Rq(receiver)], p.string_type_tag as i8 ; jne =>cold
+                ; mov r11d, [Rq(receiver) + p.string_len_byte as i32] ; test r11d, r11d ; jz =>empty
+                ; movzx r10d, BYTE [Rq(receiver) + p.string_repr_byte as i32]
+                ; cmp r10d, i32::from(p.seq_latin1_tag) ; jne >wide
+                ; movzx r10d, BYTE [Rq(receiver) + p.string_body_size as i32] ; jmp >compare
+                ; wide:
+                ; cmp r10d, i32::from(p.seq_flat_tag) ; jne =>cold
+                ; movzx r10d, WORD [Rq(receiver) + p.string_body_size as i32]
+                ; compare:
+                ; cmp r10d, i32::from(unit) ; jne >decided
+                ; cmp r11d, 1
+                ; decided:);
+            match order {
+                Condition::Equal => dynasm!(self.ops ; .arch x64 ; sete r11b),
+                Condition::NotEqual => dynasm!(self.ops ; .arch x64 ; setne r11b),
+                Condition::Less => dynasm!(self.ops ; .arch x64 ; setb r11b),
+                Condition::LessEqual => dynasm!(self.ops ; .arch x64 ; setbe r11b),
+                Condition::Greater => dynasm!(self.ops ; .arch x64 ; seta r11b),
+                Condition::GreaterEqual => dynasm!(self.ops ; .arch x64 ; setae r11b),
+            }
+            dynasm!(self.ops ; .arch x64
+                ; movzx Rd(destination), r11b ; or Rq(destination), crate::entry::VALUE_FALSE as i32
+                ; jmp =>done ; =>empty);
+            let empty_is_true = matches!(
+                order,
+                Condition::NotEqual | Condition::Less | Condition::LessEqual
+            );
+            self.load_immediate(
+                destination,
+                crate::entry::VALUE_FALSE | u64::from(empty_is_true),
+            );
+            dynasm!(self.ops ; .arch x64 ; =>done);
+            self.defer(move |codegen| {
+                dynasm!(codegen.ops ; .arch x64 ; =>cold);
+                codegen.emit_primitive_order_leaf(node, condition);
+                dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+                Ok(())
+            });
+        } else {
+            self.emit_primitive_order_leaf(node, condition);
+        }
+        Ok(())
+    }
+
+    fn emit_primitive_order_leaf(&mut self, node: NodeId, condition: Condition) {
         let loc = self.allocation.node(node);
         let a = Self::gp(loc.inputs[0]);
         let b = Self::gp(loc.inputs[1]);
@@ -462,6 +691,5 @@ impl Codegen<'_> {
             Condition::GreaterEqual => dynasm!(self.ops ; .arch x64 ; cmp r10d,1 ; setbe r11b),
         }
         dynasm!(self.ops ; .arch x64 ; movzx Rd(destination),r11b ; or Rq(destination),crate::entry::VALUE_FALSE as i32);
-        Ok(())
     }
 }

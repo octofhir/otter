@@ -32,23 +32,8 @@ use crate::{
     RuntimeCapabilityEvaluator, RuntimeConfig, RuntimeHooks, RuntimeNativeCall,
     RuntimeNativeFastFn, RuntimeTaskSpawner, SourceInput,
 };
+pub use otter_vm::HostRealmId as RuntimeRealmId;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_REALM_OWNER_ID: AtomicU64 = AtomicU64::new(1);
-
-pub(crate) fn next_realm_owner_id() -> u64 {
-    NEXT_REALM_OWNER_ID
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .expect("runtime realm owner id space exhausted")
-}
-
-/// Opaque identity for one additional realm owned by a runtime isolate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RuntimeRealmId {
-    owner_id: u64,
-    realm: otter_vm::HostRealmId,
-}
 
 /// Owned primitive that can be installed without exposing VM values.
 #[derive(Debug, Clone, PartialEq)]
@@ -510,10 +495,7 @@ impl crate::Runtime {
             let _ = self.interp.dispose_host_realm(realm);
             return Err(error);
         }
-        Ok(RuntimeRealmId {
-            owner_id: self.realm_owner_id,
-            realm,
-        })
+        Ok(realm)
     }
 
     /// Dispose an additional realm and invalidate its opaque identity.
@@ -524,12 +506,12 @@ impl crate::Runtime {
         self.validate_realm(realm)?;
         let realm_id = self
             .interp
-            .with_host_realm(realm.realm, |interp| Ok(interp.active_host_realm_id()))
+            .with_host_realm(realm, |interp| Ok(interp.active_host_realm_id()))
             .map_err(map_realm_vm_error)?;
         let _ = self.interp.remove_dynamic_imports_for_realm(realm_id);
         let _ = self.interp.cancel_timers_for_realm(realm_id);
         self.module_records.dispose_realm(realm_id);
-        let removed = self.interp.dispose_host_realm(realm.realm);
+        let removed = self.interp.dispose_host_realm(realm);
         debug_assert!(removed, "validated realm disappeared on one isolate thread");
         Ok(())
     }
@@ -562,7 +544,7 @@ impl crate::Runtime {
         let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
         let result = self
             .interp
-            .with_host_realm(realm.realm, |interp| {
+            .with_host_realm(realm, |interp| {
                 let context = match interp.link_module(module, sources) {
                     Ok(context) => context,
                     Err(error) => return Ok(Err(OtterError::from(error))),
@@ -689,7 +671,7 @@ impl crate::Runtime {
         let started = std::time::Instant::now();
         let result = self
             .interp
-            .with_host_realm(realm.realm, |interp| {
+            .with_host_realm(realm, |interp| {
                 Ok(execute_linked_module_in_active_realm(
                     interp, records, &config, &commonjs, linked, started,
                 ))
@@ -703,12 +685,12 @@ impl crate::Runtime {
     }
 
     fn validate_realm(&self, realm: RuntimeRealmId) -> Result<(), OtterError> {
-        if realm.owner_id != self.realm_owner_id {
+        if !self.interp.owns_host_realm(realm) {
             return Err(OtterError::Realm {
                 reason: RealmError::WrongRuntime,
             });
         }
-        if !self.interp.has_host_realm(realm.realm) {
+        if !self.interp.has_host_realm(realm) {
             return Err(OtterError::Realm {
                 reason: RealmError::UnknownOrDisposed,
             });

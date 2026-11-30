@@ -48,6 +48,7 @@ pub(crate) const ARM_NODES: usize = 4;
 fn condition_operands(graph: &Graph, kind: BranchKind, inputs: &[NodeId]) -> Option<usize> {
     match kind {
         BranchKind::Int32(_)
+        | BranchKind::Int32BitSet(_)
         | BranchKind::Float64(_)
         | BranchKind::TaggedEqual
         | BranchKind::WordEqual(_) => Some(kind.operands()),
@@ -72,7 +73,7 @@ fn loads_stored_value(kind: &Kind) -> bool {
             | Kind::LoadArrayExpando(_)
             | Kind::LoadFunctionBag
             | Kind::LoadFunctionBagCell(_)
-            | Kind::LoadPresentElement
+            | Kind::LoadPresentElement { .. }
             | Kind::LoadElementOrUndefined
             | Kind::LoadElement(_)
             | Kind::LoadElementUint32ToFloat64

@@ -81,7 +81,7 @@ pub(crate) fn allocation_exit_reason(kind: &Kind) -> ExitReason {
         Kind::NewReceiver(_) => ExitReason::ReceiverAllocationMiss,
         // An operand the builtin's entry does not take: the recompile calls
         // the native instead of reducing again.
-        Kind::NativeAllocLeaf(_) => ExitReason::TypeMismatch,
+        Kind::NativeAllocLeaf(_) | Kind::StringCharCodeAt { .. } => ExitReason::TypeMismatch,
         _ => ExitReason::AllocationMiss,
     }
 }
@@ -157,6 +157,33 @@ impl SlotLayout {
     }
 }
 
+/// Load an operation's collecting Probe operands from canonical homes.
+/// Int32 arguments stay unboxed until the ABI call.
+pub(crate) fn probe_operands<const N: usize>(
+    graph: &Graph,
+    allocation: &Allocation,
+    slots: SlotLayout,
+    inputs: [NodeId; N],
+    sp_delta: u32,
+) -> [crate::allocation::AllocationValue; N] {
+    use crate::allocation::AllocationValue;
+    inputs.map(|value| {
+        let node = graph.node(value);
+        let byte = || slots.offset(allocation.spill[&value]) + sp_delta;
+        match node.kind {
+            Kind::ConstTagged(bits) => AllocationValue::Constant(bits),
+            Kind::ConstInt32(value) => {
+                AllocationValue::Constant(otter_vm::Value::number_i32(value).to_bits())
+            }
+            _ => match node.repr {
+                Repr::Int32 => AllocationValue::StackInt32(byte()),
+                Repr::Tagged => AllocationValue::StackByte(byte()),
+                _ => unreachable!("value ABI operand"),
+            },
+        }
+    })
+}
+
 /// Lower the complete inline chain, outermost first, with values in
 /// [`Graph::state_values`] order.
 pub(crate) fn deopt_frames(
@@ -229,25 +256,15 @@ fn recipe_slot(
     locations: &mut impl Iterator<Item = Location>,
     virtual_objects: &mut Vec<(NodeId, VirtualObject<DeoptSlot>)>,
 ) -> DeoptSlot {
-    if let Kind::VirtualRestArray(skip) = graph.node(value).kind {
-        if let Some((_, object)) = virtual_objects.iter().find(|(node, _)| *node == value) {
-            return DeoptSlot::virtual_object(object.id);
+    let kind = match graph.node(value).kind {
+        Kind::VirtualArray => VirtualObjectKind::FixedArray,
+        Kind::VirtualRestArray(skip) => VirtualObjectKind::RestArray { skip },
+        Kind::VirtualObject { shape } => VirtualObjectKind::Shaped { shape },
+        Kind::VirtualClosure { function_id, pc } => VirtualObjectKind::Closure { function_id, pc },
+        _ => {
+            let location = locations.next().expect("a location per state value");
+            return deopt_slot(graph, slots, value, location);
         }
-        // Its elements are the activation's own actuals past `skip`.
-        let id = VirtualObjectId(virtual_objects.len() as u32);
-        virtual_objects.push((
-            value,
-            VirtualObject {
-                id,
-                kind: VirtualObjectKind::RestArray { skip },
-                fields: Box::default(),
-            },
-        ));
-        return DeoptSlot::virtual_object(id);
-    }
-    let Kind::VirtualObject { shape } = graph.node(value).kind else {
-        let location = locations.next().expect("a location per state value");
-        return deopt_slot(graph, slots, value, location);
     };
     if let Some((_, object)) = virtual_objects.iter().find(|(node, _)| *node == value) {
         return DeoptSlot::virtual_object(object.id);
@@ -259,14 +276,7 @@ fn recipe_slot(
         .map(|&field| recipe_slot(graph, slots, field, locations, virtual_objects))
         .collect();
     let id = VirtualObjectId(virtual_objects.len() as u32);
-    virtual_objects.push((
-        value,
-        VirtualObject {
-            id,
-            kind: VirtualObjectKind::Shaped { shape },
-            fields,
-        },
-    ));
+    virtual_objects.push((value, VirtualObject { id, kind, fields }));
     DeoptSlot::virtual_object(id)
 }
 

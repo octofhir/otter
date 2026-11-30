@@ -68,12 +68,17 @@
 mod allocation_groups;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod arm64;
+mod array_char_codes;
+mod array_literals;
+mod array_mutation;
 mod backedge_fuel;
 mod branch_fold;
 mod branch_thread;
 pub(crate) mod builder;
 pub(crate) mod bytecode;
 pub(crate) mod call;
+mod checked_element_load;
+mod closure_sinking;
 mod dead_values;
 mod dependency_checks;
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -83,19 +88,25 @@ mod dump;
 pub(crate) mod effects;
 pub(crate) mod emission;
 pub(crate) mod escape;
+mod exact_integer_arithmetic;
 pub(crate) mod feedback;
+mod field_bits;
 mod field_joins;
 mod field_store_selection;
 mod fold;
 pub(crate) mod frame;
 mod inline_plan;
 pub(crate) mod ir;
-pub(crate) mod licm;
+pub(crate) mod keyed_indices;
+mod licm;
 pub(crate) mod liveness;
+mod loop_string_append;
 pub(crate) mod metadata;
 pub(crate) mod moves;
 mod named_store;
 mod native_leaf;
+mod osr_phi_types;
+mod packed_append;
 pub(crate) mod phi_repr;
 mod range;
 mod redundancy;
@@ -104,7 +115,12 @@ pub(crate) mod registers;
 pub(crate) mod rest_lists;
 mod select;
 mod straighten;
+mod string_dispatch;
+mod string_values;
 pub(crate) mod truncation;
+mod typed_copy_loop;
+mod typed_views;
+mod write_barriers;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_64;
 
@@ -191,6 +207,7 @@ pub(crate) fn compile(
         .map(|header| header.state)
         .collect();
     rest_lists::elide_rest_lists(&mut built.graph, &built.layout);
+    array_literals::elide(&mut built.graph, &built.layout);
     escape::eliminate_allocations(
         &mut built.graph,
         &built.layout,
@@ -201,6 +218,15 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     escape::fold_conversions(&mut built.graph, &built.layout);
     check_cancellation(cancellation)?;
+    field_joins::forward_context_slots(&mut built.graph, &built.layout, built.osr_entry);
+    string_values::remove_proved_checks(&mut built.graph, &built.layout);
+    string_values::lower_unit_comparisons(
+        &mut built.graph,
+        &built.layout,
+        view,
+        &built.inline_views,
+    );
+    string_values::lower_short_equality(&mut built.graph, &built.layout, view, &built.inline_views);
     dead_values::remove(&mut built.graph, &built.layout);
     check_cancellation(cancellation)?;
     phi_repr::untag_phis(&mut built.graph, &built.layout, &built.loop_headers);
@@ -218,12 +244,17 @@ pub(crate) fn compile(
     range::narrow_checked_arithmetic(&mut built.graph, &built.layout, &zero_insensitive);
     check_cancellation(cancellation)?;
     truncation::wrap_truncated_arithmetic(&mut built.graph, &built.layout);
+    exact_integer_arithmetic::lower(&mut built.graph, &built.layout, built.osr_entry);
     check_cancellation(cancellation)?;
     licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
     check_cancellation(cancellation)?;
-    redundancy::eliminate(&mut built.graph, &built.layout);
+    redundancy::eliminate(
+        &mut built.graph,
+        &built.layout,
+        Some((view, &built.inline_views)),
+    );
     check_cancellation(cancellation)?;
-    field_joins::forward(&mut built.graph, &built.layout, built.osr_entry);
+    field_joins::forward_own_fields(&mut built.graph, &built.layout, built.osr_entry);
     check_cancellation(cancellation)?;
     // A forwarded store leaves its value's conversions to fold again.
     escape::fold_conversions(&mut built.graph, &built.layout);
@@ -233,15 +264,14 @@ pub(crate) fn compile(
     branch_fold::fold_branch_negations(&mut built.graph);
     check_cancellation(cancellation)?;
     branch_thread::thread_boolean_phis(&mut built.graph, &mut built.layout);
+    let folded_bits = branch_fold::fold_bit_tests(&mut built.graph, &built.layout);
     check_cancellation(cancellation)?;
     let osr_entry = built.osr_entry;
     straighten::merge(&mut built.graph, &mut built.layout, osr_entry.as_slice());
     check_cancellation(cancellation)?;
-    select::convert(&mut built.graph, &mut built.layout);
-    check_cancellation(cancellation)?;
-    straighten::merge(&mut built.graph, &mut built.layout, osr_entry.as_slice());
-    check_cancellation(cancellation)?;
-    if named_store::refine(&mut built.graph, &built.layout, view, &built.inline_views) {
+    let refined_stores =
+        named_store::refine(&mut built.graph, &built.layout, view, &built.inline_views);
+    if folded_bits || refined_stores {
         dead_values::remove(&mut built.graph, &built.layout);
     }
     check_cancellation(cancellation)?;
@@ -251,7 +281,75 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     let dependencies = dependency_checks::place(&mut built.graph, view, &built.inline_views);
     check_cancellation(cancellation)?;
+    // Inlined accessors can leave equivalent dependency checks in both arms.
+    // Once the dominating test owns them, the remaining loads can form a select.
+    select::convert(&mut built.graph, &mut built.layout);
+    check_cancellation(cancellation)?;
+    straighten::merge(&mut built.graph, &mut built.layout, osr_entry.as_slice());
+    check_cancellation(cancellation)?;
+    field_bits::preserve_tags(&mut built.graph, &built.layout);
+    dead_values::remove(&mut built.graph, &built.layout);
+    let narrowed_loads =
+        checked_element_load::fuse(&mut built.graph, &built.layout, view, &built.inline_views);
+    let packed_appends = packed_append::specialize(
+        &mut built.graph,
+        &built.layout,
+        &built.loop_headers,
+        built.osr_entry,
+    );
+    if packed_appends || narrowed_loads {
+        licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
+        redundancy::eliminate(
+            &mut built.graph,
+            &built.layout,
+            Some((view, &built.inline_views)),
+        );
+        dead_values::remove(&mut built.graph, &built.layout);
+    }
+    packed_append::batch_string_copies(&mut built.graph, &built.loop_headers);
+    packed_append::batch_string_pushes(&mut built.graph, &built.loop_headers);
+    packed_append::classify_reads(&mut built.graph, &built.layout, &built.loop_headers);
+    keyed_indices::keep_int32(&mut built.graph, &built.layout);
+    loop_string_append::select(
+        &mut built.graph,
+        &built.layout,
+        &built.loop_headers,
+        view,
+        &built.inline_views,
+    );
+    array_char_codes::batch(&mut built.graph, &built.loop_headers);
+    check_cancellation(cancellation)?;
     backedge_fuel::carry_in_registers(&mut built.graph, &mut built.layout, &built.loop_headers);
+    typed_copy_loop::batch(&mut built.graph, &built.loop_headers);
+    closure_sinking::sink(&mut built.graph, &built.layout, view);
+    string_dispatch::group(
+        &mut built.graph,
+        &mut built.layout,
+        view,
+        &built.inline_views,
+    );
+    string_values::reuse_character_guards(&mut built.graph, &built.layout);
+    branch_fold::fold_branch_negations(&mut built.graph);
+    branch_fold::fold_boolean_phis(&mut built.graph, &built.layout);
+    osr_phi_types::narrow(
+        &mut built.graph,
+        &built.layout,
+        &built.loop_headers,
+        built.osr_entry,
+    );
+    typed_views::reuse_types(&mut built.graph, &built.layout);
+    native_leaf::select_decimal_parse(&mut built.graph, &built.layout);
+    array_mutation::specialize(&mut built.graph, &built.layout);
+    array_mutation::private_slices(
+        &mut built.graph,
+        &mut built.layout,
+        view,
+        &built.inline_views,
+    );
+    write_barriers::elide_immediates(&mut built.graph, &built.layout);
+    if !dependencies.is_empty() {
+        dependency_checks::place_on_incoming_paths(&mut built.graph, &built.layout);
+    }
     check_cancellation(cancellation)?;
     #[cfg(target_arch = "aarch64")]
     let registers = registers::AARCH64;
@@ -731,8 +829,10 @@ fn static_native_diagnostics(
     emitted
         .filter_map(|node| {
             let data = built.graph.node(node);
-            let ir::Kind::NativeLeaf(stub) = data.kind else {
-                return None;
+            let stub = match data.kind {
+                ir::Kind::NativeLeaf(stub) => stub,
+                ir::Kind::ParseDecimalInt => otter_vm::native_abi::STUB_PARSE_INT_LEAF.id,
+                _ => return None,
             };
             (data.origin == 0).then(
                 || otter_vm::JitCompilerDiagnostic::StaticNativeCallLowered {

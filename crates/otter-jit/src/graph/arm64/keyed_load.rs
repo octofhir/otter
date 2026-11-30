@@ -1,21 +1,19 @@
 //! Generic element loads for a site the optimizer does not specialize.
 //!
 //! # Contents
-//! - [`Codegen::emit_load_keyed_cached`] reads an Array's dense storage of
-//!   any kind inline, a string's Latin-1 unit as its shared one-unit string,
-//!   a name key through the keyed table probe and, when it
-//!   declines, the code object's keyed table routine, and every other load
-//!   in the runtime.
+//! - [`Codegen::emit_load_keyed_cached`] reads dense arrays, fixed local byte
+//!   views and Latin-1 string units inline. A named key probes the keyed
+//!   table before entering the runtime.
 //!
 //! # Invariants
+//! - A byte view must pass the same cached-base, detach and bounds guards as a store.
 //! - Inline paths read only: an element present in dense storage is an own
 //!   data property while the array's own-state guard byte reads zero.
 //! - A hole or an index past the dense length reads `undefined` inline
 //!   only while the realm's array-index protector holds and the array has
 //!   no sidecar: no index key then exists on the default prototype chain.
-//!   Otherwise it, a non-Array receiver with a non-string key, and a table
-//!   miss complete in the runtime, which walks the prototype chain, runs
-//!   accessors and records the site's feedback.
+//!   Unresolved loads complete in the runtime, which walks the prototype
+//!   chain, runs accessors and records the site's feedback.
 //! - Both operands stay intact until the result is written; the keyed table
 //!   routine neither allocates nor collects.
 //!
@@ -30,12 +28,125 @@ use super::{
 use crate::Unsupported;
 use crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET;
 use dynasmrt::{DynasmApi, DynasmLabelApi, dynasm};
-use otter_vm::jit::JitArrayStorage;
+use otter_vm::binary::TypedArrayKind;
+use otter_vm::jit::{JitArrayStorage, JitTypedArrayStorage};
 
 /// Bytes the table path parks the two operands in.
 const PARKED_BYTES: u32 = 16;
 
 impl Codegen<'_> {
+    /// Read only scalar layout facts. The later loop load rereads the base.
+    pub(super) fn emit_dense_int32_read_mode(&mut self, node: NodeId) {
+        let assigned = self.allocation.node(node);
+        let (array, bound) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let destination = Self::gp(assigned.result.expect("dense read mode"));
+        let storage = JitArrayStorage::current();
+        let fallback = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        self.emit_cell_receiver(array, fallback);
+        dynasm!(self.ops ; .arch aarch64
+            ; ldrb w16, [X(array)] ; cmp w16, u32::from(storage.type_tag) ; b.ne =>fallback
+            ; ldrb w16, [X(array), storage.own_guard_byte]
+            ; tbnz w16, storage.own_exotic_bit, =>fallback
+            ; ldr w16, [X(array), storage.length_byte]
+            ; cmp W(bound), w16 ; b.hi =>fallback
+            ; ldrb w16, [X(array), storage.numeric.kind_byte]
+            ; cmp w16, u32::from(storage.packed_int32_kind) ; b.eq >direct
+            ; cmp w16, u32::from(storage.tagged_kind) ; b.ne =>fallback
+            ; direct: ; mov W(destination), w16 ; b =>done
+            ; =>fallback ; mov W(destination), wzr ; =>done);
+    }
+
+    /// The guarded read returns an exact Int32 without materializing a
+    /// tagged Number. Every miss still owns the original computed read.
+    pub(super) fn emit_load_own_int32_element(&mut self, node: NodeId) {
+        let assigned = self.allocation.node(node);
+        let Some(&mode) = assigned.inputs.get(2) else {
+            return self.emit_general_int32_read(node);
+        };
+        let (array, index) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let destination = Self::gp(assigned.result.expect("int32 element"));
+        let mode = Self::gp(mode);
+        let storage = JitArrayStorage::current();
+        let fallback = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        dynasm!(self.ops ; .arch aarch64
+            ; cbz W(mode), =>fallback
+            ; ldr x16, [X(array), storage.base_byte]
+            ; ldr x17, [x16, W(index), uxtw #3]
+            ; cmp WSP(mode), u32::from(storage.tagged_kind) ; b.ne >integer
+            ; asr x16, x17, #49 ; cmn x16, #1 ; b.ne =>fallback
+            ; integer: ; mov W(destination), w17 ; =>done);
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch aarch64 ; =>fallback);
+            codegen.emit_general_int32_read(node);
+            dynasm!(codegen.ops ; .arch aarch64 ; b =>done);
+            Ok(())
+        });
+    }
+
+    fn emit_general_int32_read(&mut self, node: NodeId) {
+        let assigned = self.allocation.node(node);
+        let (array, index) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let (base, word) = (assigned.gp_temps[0], assigned.gp_temps[1]);
+        let exact = assigned.fp_temps[0];
+        let destination = Self::gp(assigned.result.expect("int32 element"));
+        let storage = JitArrayStorage::current();
+        let numeric = storage.numeric;
+        let typed = self.ops.new_dynamic_label();
+        let tagged = self.ops.new_dynamic_label();
+        let packed = self.ops.new_dynamic_label();
+        let packed_int = self.ops.new_dynamic_label();
+        let narrow = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        let exit = self.eager_exit(node, super::DeoptReason::WrongType);
+        self.emit_cell_receiver(array, exit);
+        dynasm!(self.ops ; .arch aarch64
+            ; ldrb w17, [X(array)] ; cmp w17, u32::from(storage.type_tag)
+            ; b.ne =>typed
+            ; ldrb w17, [X(array), storage.own_guard_byte]
+            ; tbnz w17, storage.own_exotic_bit, =>exit
+            ; ldr w16, [X(array), storage.length_byte]
+            ; cmp w16, W(index) ; b.ls =>exit
+            ; ldr X(base), [X(array), storage.base_byte]
+            ; ldrb w17, [X(array), numeric.kind_byte]
+            ; cmp w17, u32::from(storage.packed_int32_kind) ; b.eq =>packed_int
+            ; cmp w17, u32::from(numeric.packed_kind) ; b.eq =>packed
+            ; cmp w17, u32::from(storage.tagged_kind) ; b.eq =>tagged
+            ; cmp w17, u32::from(numeric.holey_kind) ; b.ne =>exit);
+        self.emit_hole_bit(numeric, base, index);
+        dynasm!(self.ops ; .arch aarch64
+            ; b.ne =>exit
+            ; =>packed
+            ; ldr d31, [X(base), W(index), uxtw #3] ; b =>narrow
+            ; =>tagged
+            ; ldr X(word), [X(base), W(index), uxtw #3]
+            ; asr x16, X(word), #49 ; cmn x16, #1 ; b.ne >boxed_double
+            ; mov W(destination), W(word) ; b =>done
+            ; boxed_double:);
+        self.emit_tagged_to_float(word, 31, exit);
+        dynasm!(self.ops ; .arch aarch64
+            ; =>narrow
+            // A bit-exact round trip also rejects -0, NaN and saturation.
+            ; fcvtzs W(word), d31
+            ; scvtf D(exact), W(word)
+            ; fmov x16, d31 ; fmov x17, D(exact)
+            ; cmp x16, x17 ; b.ne =>exit
+            ; mov W(destination), W(word) ; b =>done
+            ; =>typed
+            ; cmp w17, u32::from(JitTypedArrayStorage::current().type_tag) ; b.ne =>exit);
+        self.emit_fixed_typed_base(array, [word, base, index], exit);
+        dynasm!(self.ops ; .arch aarch64
+            ; cmp WSP(word), TypedArrayKind::Uint8Clamped as u32 ; b.hi =>exit
+            ; ldrb W(destination), [X(base), W(index), uxtw]
+            ; cbnz W(word), =>done
+            ; sxtb W(destination), W(destination)
+            ; b =>done
+            ; =>packed_int
+            ; ldr X(destination), [X(base), W(index), uxtw #3]
+            ; =>done);
+    }
+
     /// `X(destination)` = `X(receiver)[X(key)]`; `length` and `base` are
     /// temporaries, `double` a floating temporary.
     pub(super) fn emit_load_keyed_cached(
@@ -46,13 +157,21 @@ impl Codegen<'_> {
         double: u8,
         destination: u8,
     ) -> Result<(), Unsupported> {
+        let raw_index = self.keyed_int32_index(node);
         let storage = JitArrayStorage::current();
         let numeric = storage.numeric;
+        let not_array = self.ops.new_dynamic_label();
         let other = self.ops.new_dynamic_label();
         let runtime = self.ops.new_dynamic_label();
+        let runtime_boxed = if raw_index {
+            self.ops.new_dynamic_label()
+        } else {
+            runtime
+        };
         let done = self.ops.new_dynamic_label();
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
+        let packed_int = self.ops.new_dynamic_label();
         let boxed = self.ops.new_dynamic_label();
         let absent = self.ops.new_dynamic_label();
         dynasm!(self.ops
@@ -61,14 +180,17 @@ impl Codegen<'_> {
             ; b.ne =>other
             ; ldrb w17, [X(receiver)]
             ; cmp w17, u32::from(storage.type_tag)
-            ; b.ne =>other
-            // A name key reads the array's named bag through the table.
-            ; tst X(key), #0xfffe_0000_0000_0007
-            ; b.eq =>other
+            ; b.ne =>not_array
+        );
+        if !raw_index {
+            dynasm!(self.ops ; .arch aarch64
+                ; tst X(key), #0xfffe_0000_0000_0007 ; b.eq =>other);
+        }
+        dynasm!(self.ops ; .arch aarch64
             ; ldrb w17, [X(receiver), storage.own_guard_byte]
             ; tbnz w17, storage.own_exotic_bit, =>runtime
         );
-        crate::arm64::index::emit_number_index(&mut self.ops, key, index, double, runtime);
+        self.emit_keyed_index(key, index, double, raw_index, runtime);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr W(length), [X(receiver), storage.length_byte]
@@ -76,6 +198,7 @@ impl Codegen<'_> {
             ; b.ls =>absent
             ; ldr X(base), [X(receiver), storage.base_byte]
             ; ldrb w17, [X(receiver), numeric.kind_byte]
+            ; cmp w17, u32::from(storage.packed_int32_kind) ; b.eq =>packed_int
             ; cmp w17, u32::from(storage.tagged_kind)
             ; b.eq =>tagged
             ; cmp w17, u32::from(numeric.holey_kind)
@@ -97,6 +220,11 @@ impl Codegen<'_> {
         self.emit_box_float64(double, destination);
         dynasm!(self.ops
             ; .arch aarch64
+            ; b =>done
+            ; =>packed_int
+            ; ldr X(destination), [X(base), W(index), uxtw #3]);
+        crate::template::arm64::values::emit_box_int32(&mut self.ops, destination, 16);
+        dynasm!(self.ops ; .arch aarch64
             ; b =>done
             ; =>tagged
             ; ldr x16, [X(base), W(index), uxtw #3]
@@ -123,8 +251,22 @@ impl Codegen<'_> {
         dynasm!(self.ops
             ; .arch aarch64
             ; b =>done
-            ; =>other
+            ; =>not_array
+            ; cmp w17, u32::from(JitTypedArrayStorage::current().type_tag)
+            ; b.ne =>other
         );
+        self.emit_keyed_index(key, index, double, raw_index, other);
+        self.emit_fixed_typed_base(receiver, [length, base, index], other);
+        dynasm!(self.ops ; .arch aarch64
+            ; cmp WSP(length), TypedArrayKind::Uint8Clamped as u32
+            ; b.hi =>other
+            ; ldrb W(destination), [X(base), W(index), uxtw]
+            ; cbnz W(length), >boxed_byte
+            ; sxtb W(destination), W(destination)
+            ; boxed_byte:
+        );
+        crate::template::arm64::values::emit_box_int32(&mut self.ops, destination, 16);
+        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>other);
         // A string's Latin-1 unit at an Int32 index is its shared one-unit
         // string.
         let not_string = self.ops.new_dynamic_label();
@@ -133,18 +275,36 @@ impl Codegen<'_> {
             self.view,
             [receiver, key],
             [index, base],
+            raw_index,
             destination,
             not_string,
         );
         dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>not_string);
-        self.emit_keyed_table_load(node, [receiver, key], destination, runtime, done);
+        let boxed_key = if raw_index {
+            self.box_keyed_int32(key, index);
+            index
+        } else {
+            key
+        };
+        self.emit_keyed_table_load(
+            node,
+            [receiver, boxed_key],
+            destination,
+            runtime_boxed,
+            done,
+            !raw_index,
+        );
         dynasm!(self.ops ; .arch aarch64 ; =>runtime);
+        if raw_index {
+            self.box_keyed_int32(key, index);
+            dynasm!(self.ops ; .arch aarch64 ; =>runtime_boxed);
+        }
         self.emit_committed_call(
             node,
             abi::STUB_JIT_LOAD_ELEMENT,
             &[
                 CommittedArgument::Value(receiver),
-                CommittedArgument::Value(key),
+                CommittedArgument::Value(boxed_key),
             ],
             Some(destination),
         )?;
@@ -163,6 +323,7 @@ impl Codegen<'_> {
         destination: u8,
         missed: DynamicLabel,
         loaded: DynamicLabel,
+        fixed_probe_inputs: bool,
     ) {
         use crate::template::arm64::shared_property::{KEYED_LOAD_KEY, KEYED_LOAD_RECEIVER};
         let string_tag = self.view.string_layout.string_type_tag;
@@ -186,7 +347,7 @@ impl Codegen<'_> {
             ; b.ne =>missed
             ; =>name
         );
-        {
+        if fixed_probe_inputs {
             let probe = super::super::registers::AARCH64.keyed_load_probe;
             use crate::template::arm64::shared_property::{
                 PROBE_KEYED_LOAD_CLOBBERS, PROBE_KEYED_RESULT,

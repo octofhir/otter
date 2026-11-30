@@ -973,11 +973,10 @@ runtime_stubs! {
         Reentrant, ExecutionEntry0, 0, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
-    /// Leaf `parseInt(value)` for one exact int32-tagged argument.
-    ///
-    /// Other argument representations and all non-one-argument JavaScript call
-    /// shapes retain the canonical coercing parser before any observable effect.
-    STUB_PARSE_INT_I32_LEAF = 75 => "parse_int_i32_leaf",
+    /// Leaf `parseInt(value, radix)` for Int32s or short decimal primitive
+    /// strings, with an omitted/undefined, zero or ten radix. Unsupported
+    /// inputs miss before coercion or any observable effect.
+    STUB_PARSE_INT_LEAF = 75 => "parse_int_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -1144,13 +1143,11 @@ runtime_stubs! {
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
-    /// Leaf §13.10.2 InstanceofOperator for a native-function target, over two
-    /// raw operand words. Answers only what needs no JavaScript: a target whose
-    /// `@@hasInstance` is `%Function.prototype%`'s immutable one and whose own
-    /// `prototype` is an object, against a primitive or an ordinary object
-    /// whose chain holds only ordinary objects. Everything else misses.
+    /// Leaf §13.10.2 InstanceofOperator with the isolate's realm prototypes.
+    /// A target must inherit the immutable default `@@hasInstance` and have
+    /// an own object-valued data `prototype`. Opaque prototype links miss.
     STUB_INSTANCEOF_LEAF = 98 => "instanceof_leaf",
-        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
+        LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `TryInternalizeString` for a keyed access: the interned atom of a
@@ -1413,6 +1410,36 @@ runtime_stubs! {
     STUB_STRING_SUBSTRING_ALLOC = 141 => "string_substring_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
+
+    /// The canonical Array splice with an unused result, from `[receiver, args…]`.
+    /// Dense/default-species hits omit the unobservable removed array; all other
+    /// receivers finish the complete native call once, preserving its effects.
+    STUB_JIT_ARRAY_SPLICE_DISCARD = 142 => "jit_array_splice_discard",
+        Reentrant, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
+        Status, NativePair, Committed;
+
+    /// In-range integral code-unit or code-point read from a primitive string.
+    /// A rope may allocate its sequential storage before the read.
+    STUB_STRING_CODE_AT_ALLOC = 143 => "string_code_at_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
+        Status, NativePair, Probe;
+
+    /// Two to four Latin-1 code units packed into the low bytes of an Int32.
+    STUB_STRING_LATIN1_PACKET_ALLOC = 144 => "string_latin1_packet_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
+        Status, NativePair, Probe;
+
+    /// Concatenate an ordinary String and an already validated span of
+    /// own packed Int32 Array elements converted by FromCharCode.
+    STUB_STRING_ARRAY_SPAN_ALLOC = 145 => "string_array_span_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
+        Status, NativePair, Probe;
+
+    /// Complete a proved dense Array push from [receiver, arguments…].
+    STUB_JIT_ARRAY_PUSH_MANY = 146 => "jit_array_push_many",
+        Alloc, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
+        Status, NativePair, Committed;
+
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

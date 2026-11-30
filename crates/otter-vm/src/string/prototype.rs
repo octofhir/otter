@@ -2936,6 +2936,8 @@ fn native_string_method(
                     .is_pristine_regexp(separator_value)
                 && scope.context().interp_mut().regexp_species_is_builtin()
             {
+                // Taking the prototype proof can allocate and move both inputs.
+                let (this_value, separator_value) = (scope.raw(this), scope.raw(separator));
                 let result =
                     crate::regexp_fast::split(scope.context(), separator_value, this_value, limit)?;
                 let result = scope.value(result);

@@ -81,6 +81,7 @@ pub(crate) fn element_family(array: JsArray, heap: &otter_gc::GcHeap) -> JitElem
             return JitElementFamily::Generic;
         }
         match body.dense_kind() {
+            DenseElementKind::PackedInt32 => JitElementFamily::DenseInt32,
             DenseElementKind::PackedDouble => JitElementFamily::DenseFloat64,
             DenseElementKind::Tagged => JitElementFamily::DenseTagged,
             DenseElementKind::HoleyDouble if body.exotic.is_null() => {

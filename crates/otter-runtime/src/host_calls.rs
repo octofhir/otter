@@ -4,6 +4,7 @@
 //! Native globals, rooted callable handles and reentrant host calls.
 //!
 //! # Invariants
+//! A kept function resolves in its issuing isolate before JavaScript runs.
 //! Host calls enter the runtime execution and rooting boundary.
 //!
 //! # See also
@@ -257,8 +258,9 @@ impl Runtime {
     }
 
     /// Stop keeping a function [`Self::global_function`] returned.
-    pub fn release_function(&mut self, function: RuntimeFunction) {
-        self.interp.persistent_root_remove(function.root);
+    /// Returns whether this runtime still held the function.
+    pub fn release_function(&mut self, function: RuntimeFunction) -> bool {
+        self.interp.persistent_root_remove(function.root).is_some()
     }
 
     /// Call a kept function with `this` undefined and `arguments`, as one
@@ -270,7 +272,8 @@ impl Runtime {
     /// or linking anything.
     ///
     /// # Errors
-    /// An uncaught exception, a microtask that failed, or an interrupt.
+    /// A foreign or released function yields [`OtterError::Usage`].
+    /// Other failures include an uncaught exception, a microtask that failed, or an interrupt.
     pub fn call(
         &mut self,
         function: RuntimeFunction,
@@ -293,12 +296,8 @@ impl Runtime {
                 otter_vm::NativeCallInfo::call(global),
                 context.as_ref(),
                 |ctx| {
-                    let target = ctx.persistent_root_get(function.root).ok_or_else(|| {
-                        otter_vm::NativeError::Error {
-                            message: "the kept function was released".into(),
-                        }
-                    })?;
-                    ctx.scope(|mut scope| {
+                    let target = ctx.persistent_root_get(function.root)?;
+                    Some(ctx.scope(|mut scope| {
                         let target = scope.value(target);
                         let receiver = scope.undefined();
                         let mut locals = Vec::with_capacity(arguments.len());
@@ -313,9 +312,12 @@ impl Runtime {
                         }
                         let result = scope.call(target, receiver, &locals)?;
                         Ok(scope.persistent_root_insert(result))
-                    })
+                    }))
                 },
-            );
+            )
+            .ok_or_else(|| OtterError::Usage {
+                message: "function handle is not live in this runtime".into(),
+            })?;
         let completion_root = match called {
             Ok(root) => Some(root),
             Err(error) if error.exit_code().is_some() => {

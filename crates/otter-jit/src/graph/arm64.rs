@@ -95,7 +95,9 @@ use crate::field_store::FieldStoreOwner;
 use crate::template::arm64::values::{emit_load_symbol_u64, emit_load_u64};
 
 mod allocation;
+mod array_char_codes;
 mod array_method;
+mod array_mutation;
 mod binding;
 mod builtin_predicates;
 mod committed_call;
@@ -108,6 +110,7 @@ mod nullish;
 mod own_fields;
 mod tail_call;
 pub(crate) mod truthy;
+mod typed_copy_loop;
 
 const NUMBER_TAG: u64 = tag::NUMBER_TAG;
 const NOT_CELL_MASK: u64 = tag::NOT_CELL_MASK;
@@ -498,6 +501,33 @@ impl<'a> Codegen<'a> {
 
     /// Run `access(ops, base, offset)` against `sp + offset`, materializing
     /// the address in `x17` when the offset does not encode.
+    fn emit_literal_cell(
+        &mut self,
+        source_node: NodeId,
+        byte_pc: u32,
+        destination: u8,
+    ) -> Result<(), Unsupported> {
+        let cell = self
+            .view_of(source_node)
+            .literal_cells
+            .get(&byte_pc)
+            .ok_or(Unsupported::OperandShape("graph LoadString cell"))?
+            .cell_addr;
+        let function_id = self.view_of(source_node).code_block.id;
+        emit_load_symbol_u64(
+            &mut self.ops,
+            &mut self.relocations,
+            destination,
+            cell as u64,
+            RelocationTarget::LiteralCell {
+                function_id,
+                byte_pc,
+            },
+        );
+        dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(destination)]);
+        Ok(())
+    }
+
     fn emit_sp_access(&mut self, offset: u32, access: impl FnOnce(&mut Assembler, u8, u32)) {
         let offset = offset + self.sp_delta;
         if offset <= 32760 && offset.is_multiple_of(8) {
@@ -1140,26 +1170,7 @@ impl<'a> Codegen<'a> {
                 self.emit_global_this(node, destination);
             }
             Kind::LoadLiteral { byte_pc, .. } => {
-                let destination = Self::gp(result.expect("a result"));
-                let byte_pc = *byte_pc;
-                let cell = self
-                    .view_of(node)
-                    .literal_cells
-                    .get(&byte_pc)
-                    .ok_or(Unsupported::OperandShape("graph LoadString cell"))?
-                    .cell_addr;
-                let function_id = self.view_of(node).code_block.id;
-                emit_load_symbol_u64(
-                    &mut self.ops,
-                    &mut self.relocations,
-                    destination,
-                    cell as u64,
-                    RelocationTarget::LiteralCell {
-                        function_id,
-                        byte_pc,
-                    },
-                );
-                dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(destination)]);
+                self.emit_literal_cell(node, *byte_pc, Self::gp(result.expect("literal result")))?;
             }
             Kind::TestTypeOf { test } => {
                 let value = Self::gp(input(0));
@@ -1282,7 +1293,7 @@ impl<'a> Codegen<'a> {
                     ; mov W(destination), w16
                 );
             }
-            Kind::Int32MulExact => {
+            Kind::Int32MulWrapping => {
                 let (a, b) = (Self::gp(input(0)), Self::gp(input(1)));
                 let destination = Self::gp(result.expect("a result"));
                 dynasm!(self.ops ; .arch aarch64 ; mul W(destination), W(a), W(b));
@@ -1456,6 +1467,16 @@ impl<'a> Codegen<'a> {
                     dynasm!(self.ops ; .arch aarch64 ; lsl W(destination), W(a), count);
                 } else {
                     dynasm!(self.ops ; .arch aarch64 ; asr W(destination), W(a), count);
+                }
+            }
+            Kind::TaggedInt32Bit { bit, set } => {
+                let src = Self::gp(input(0));
+                let dst = Self::gp(result.expect("a tagged result"));
+                let mask = 1u64 << bit;
+                if *set {
+                    dynasm!(self.ops ; .arch aarch64 ; orr XSP(dst), X(src), mask);
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; and XSP(dst), X(src), !mask);
                 }
             }
             Kind::Int32BitAnd | Kind::Int32BitOr | Kind::Int32BitXor
@@ -1709,7 +1730,19 @@ impl<'a> Codegen<'a> {
                 if crate::arm64::has_javascript_conversion() {
                     crate::arm64::emit_fjcvtzs(&mut self.ops, a, destination);
                 } else {
-                    return Err(Unsupported::OperandShape("ToInt32 without FJCVTZS"));
+                    let live = self.allocation.node(node).live_registers.clone();
+                    let saved = self.emit_save_registers(&live);
+                    dynasm!(self.ops ; .arch aarch64 ; fmov d0,D(a));
+                    emit_load_symbol_u64(
+                        &mut self.ops,
+                        &mut self.relocations,
+                        16,
+                        otter_vm::runtime_stubs::NUMBER_TO_INT32_F64_LEAF.entry_addr() as u64,
+                        RelocationTarget::runtime_stub(abi::STUB_NUMBER_TO_INT32_F64_LEAF),
+                    );
+                    dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov w16,w0);
+                    self.emit_restore_registers(&live, saved);
+                    dynasm!(self.ops ; .arch aarch64 ; mov W(destination),w16);
                 }
             }
             Kind::CheckedFloat64ToInt32 => {
@@ -1805,6 +1838,11 @@ impl<'a> Codegen<'a> {
                     ; mov W(destination), w16
                 );
             }
+            Kind::StringEqualsLiteral { .. } => self.emit_string_literal_equality(node),
+            Kind::StringLengthOrSentinel => self.emit_string_length_or_sentinel(
+                Self::gp(input(0)),
+                Self::gp(result.expect("string length")),
+            ),
             Kind::StrictEqual { negate, same_value } => {
                 let same_value = *same_value;
                 let (a, b) = (Self::gp(input(0)), Self::gp(input(1)));
@@ -1897,6 +1935,20 @@ impl<'a> Codegen<'a> {
                     ; b.ls =>exit
                 );
             }
+            Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
+                let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                let offset = if data.kind == Kind::CheckArrayIndexProtector {
+                    crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET
+                } else {
+                    DETACH_PROTECTOR
+                };
+                dynasm!(self.ops ; .arch aarch64
+                    ; ldr x16, [x20, THREAD_OFFSET]
+                    ; ldr x16, [x16, offset]
+                    ; cbz x16, =>exit
+                    ; ldrb w16, [x16]
+                    ; cbnz w16, =>exit);
+            }
             Kind::CheckElements {
                 type_tag,
                 guards,
@@ -1919,17 +1971,13 @@ impl<'a> Codegen<'a> {
                     self.emit_body_guard(receiver, *guard, exit);
                 }
                 if let Some(cached) = cached_base {
-                    // The cached base stands for the buffer's liveness and
-                    // extent only while no buffer was ever detached.
+                    let destination = Self::gp(result.expect("checked typed element base"));
+                    // The protector check already established backing liveness.
                     dynasm!(self.ops
                         ; .arch aarch64
                         ; ldr x16, [X(receiver), cached]
                         ; cbz x16, =>exit
-                        ; ldr x17, [x20, THREAD_OFFSET]
-                        ; ldr x17, [x17, DETACH_PROTECTOR]
-                        ; cbz x17, =>exit
-                        ; ldrb w17, [x17]
-                        ; cbnz w17, =>exit
+                        ; mov X(destination), x16
                     );
                 }
                 if let Some(holes) = holes {
@@ -1947,19 +1995,30 @@ impl<'a> Codegen<'a> {
                 let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
                 dynasm!(self.ops ; .arch aarch64 ; ldr x16, [X(base), W(index), uxtw #3]);
-                self.load_immediate(17, VALUE_HOLE);
-                dynasm!(self.ops ; .arch aarch64 ; cmp x16, x17 ; b.eq =>exit);
+                dynasm!(self.ops ; .arch aarch64 ; cmp x16, VALUE_HOLE as u32 ; b.eq =>exit);
             }
-            Kind::LoadPresentElement => {
+            Kind::LoadPresentElement { exact_int32 } => {
                 let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
                 let destination = Self::gp(result.expect("a result"));
-                let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+                let exact_int32 = *exact_int32;
+                let exit = self.eager_exit(
+                    node,
+                    if exact_int32 {
+                        DeoptReason::WrongType
+                    } else {
+                        DeoptReason::OutOfBounds
+                    },
+                );
                 // The result lands only after the check: the exit may still
                 // read either input's register.
                 dynasm!(self.ops ; .arch aarch64 ; ldr x16, [X(base), W(index), uxtw #3]);
-                self.load_immediate(17, VALUE_HOLE);
-                dynasm!(self.ops ; .arch aarch64 ; cmp x16, x17 ; b.eq =>exit
-                    ; mov X(destination), x16);
+                if exact_int32 {
+                    dynasm!(self.ops ; .arch aarch64 ; asr x17, x16, #49
+                        ; cmn x17, #1 ; b.ne =>exit ; mov W(destination), w16);
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; cmp x16, VALUE_HOLE as u32 ; b.eq =>exit
+                        ; mov X(destination), x16);
+                }
             }
             Kind::LoadElementOrUndefined => {
                 let (base, index, length) =
@@ -1976,10 +2035,9 @@ impl<'a> Codegen<'a> {
                     ; b.hs =>absent
                     ; ldr x16, [X(base), W(index), uxtw #3]
                 );
-                self.load_immediate(17, VALUE_HOLE);
                 dynasm!(self.ops
                     ; .arch aarch64
-                    ; cmp x16, x17
+                    ; cmp x16, VALUE_HOLE as u32
                     ; b.eq =>absent
                     ; mov X(destination), x16
                     ; =>done
@@ -2015,11 +2073,20 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            Kind::LoadElementsBase { byte, .. } => {
+            Kind::LoadElementsBase {
+                byte,
+                check_nonnull,
+            } => {
                 let receiver = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
                 let byte = *byte;
-                dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(receiver), byte]);
+                if *check_nonnull {
+                    let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                    dynasm!(self.ops ; .arch aarch64 ; ldr x16, [X(receiver), byte]
+                        ; cbz x16, =>exit ; mov X(destination), x16);
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(receiver), byte]);
+                }
             }
             Kind::LoadElement(element) => {
                 let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
@@ -2055,6 +2122,7 @@ impl<'a> Codegen<'a> {
                 let element = *element;
                 self.emit_store_element(element, base, index, input(2))?;
             }
+            Kind::CopyUint8Step { within } => self.emit_copy_uint8_step(node, *within),
             Kind::LoadOwnField { field, .. } => {
                 let field = *field;
                 let object = Self::gp(input(0));
@@ -2163,7 +2231,7 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            Kind::LoadTaggedField(offset) => {
+            Kind::LoadTaggedField(offset) | Kind::LoadContextSlot(offset) => {
                 let base = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
                 let offset = *offset;
@@ -2174,7 +2242,7 @@ impl<'a> Codegen<'a> {
                     dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(base), x16]);
                 }
             }
-            Kind::StoreTaggedField(offset) => {
+            Kind::StoreContextSlot(offset) => {
                 let (base, value) = (Self::gp(input(0)), Self::gp(input(1)));
                 let offset = *offset;
                 if (0..=32760).contains(&offset) && offset % 8 == 0 {
@@ -2227,26 +2295,48 @@ impl<'a> Codegen<'a> {
                     ; ldr W(destination), [X(receiver), p.string_len_byte]
                 );
             }
-            Kind::StringCharCodeAt { code_point } => {
-                let code_point = *code_point;
+            Kind::StringFromCharCode => {
+                let code = Self::gp(input(0));
+                let dst = Self::gp(result.expect("unit string result"));
                 let exit = self.eager_exit(node, DeoptReason::WrongType);
-                let destination = Self::gp(result.expect("code unit result"));
-                self.emit_string_char_code_at(
-                    [
-                        Self::gp(input(0)),
-                        Self::gp(input(1)),
-                        allocation.gp_temps[0],
-                    ],
+                dynasm!(self.ops ; .arch aarch64
+                    ; and w16,W(code),#0xffff ; cmp w16,#255 ; b.hi =>exit
+                    ; ldr x17,[x20,THREAD_OFFSET]
+                    ; ldr x17,[x17,crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET]
+                    ; cbz x17,=>exit ; ldr X(dst),[x17,x16,lsl #3]);
+            }
+            Kind::StringFromLatin1Packet(count) => self.emit_string_latin1_packet(node, *count)?,
+            Kind::StringUnitOrSentinel => {
+                let receiver = Self::gp(input(0));
+                let destination = Self::gp(result.expect("first unit"));
+                let [index, base] = [allocation.gp_temps[0], allocation.gp_temps[1]];
+                let miss = self.ops.new_dynamic_label();
+                let wide_or_slice = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                let p = self.view.string_layout;
+                self.emit_cell_receiver(receiver, miss);
+                dynasm!(self.ops ; .arch aarch64
+                    ; ldrb w16, [X(receiver)] ; cmp w16, u32::from(p.string_type_tag) ; b.ne =>miss
+                    ; ldr w16, [X(receiver), p.string_len_byte] ; cmp w16, #1 ; b.ne =>miss
+                    ; ldrb w16, [X(receiver), p.string_repr_byte]
+                    ; cmp w16, u32::from(p.seq_latin1_tag) ; b.ne =>wide_or_slice
+                    ; ldrb W(destination), [X(receiver), p.string_body_size] ; b =>done
+                    ; =>wide_or_slice ; mov W(index), wzr);
+                crate::arm64::string_unit::emit_in_bounds_code_unit(
+                    &mut self.ops,
+                    self.view,
+                    [receiver, index, base],
                     destination,
-                    exit,
+                    miss,
                 );
-                if code_point {
-                    dynasm!(self.ops ; .arch aarch64
-                        ; and w16, W(destination), #0xfc00
-                        ; mov w17, #0xd800
-                        ; cmp w16, w17
-                        ; b.eq =>exit);
-                }
+                dynasm!(self.ops ; .arch aarch64
+                    ; b =>done ; =>miss ; movn W(destination), #0 ; =>done);
+            }
+            Kind::StringCharCodeAt {
+                code_point,
+                string_proved,
+            } => {
+                self.emit_string_code_at(node, *code_point, *string_proved)?;
             }
             Kind::LoadFunctionBagCell(cell) => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
@@ -2366,6 +2456,12 @@ impl<'a> Codegen<'a> {
                 let (receiver, value) = (Self::gp(input(0)), Self::gp(input(1)));
                 self.emit_property_routine_store(node, *pc, [receiver, value])?;
             }
+            Kind::CheckPackedAppendEntry => {
+                self.emit_check_packed_append_entry(node, Self::gp(input(0)), Self::gp(input(1)))
+            }
+            Kind::StorePackedAppend { string_copy } => {
+                self.emit_store_packed_append(node, *string_copy)?
+            }
             Kind::StoreKeyedCached { .. } => {
                 let (receiver, key, value) =
                     (Self::gp(input(0)), Self::gp(input(1)), Self::gp(input(2)));
@@ -2378,6 +2474,22 @@ impl<'a> Codegen<'a> {
             }
             Kind::BuiltinMethod(form) => {
                 let destination = Self::gp(result.expect("a result"));
+                if let crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard {
+                    inline_delete: Some(delete),
+                    ..
+                } = *form
+                {
+                    return self.emit_array_splice(node, delete);
+                }
+                if matches!(
+                    form,
+                    crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard { .. }
+                ) {
+                    let values: smallvec::SmallVec<[Location; 6]> =
+                        (0..=form.arity()).map(input).collect();
+                    self.emit_committed_span_call(node, form.stub(), &values, destination)?;
+                    return Ok(());
+                }
                 let mut arguments: smallvec::SmallVec<[CommittedArgument; 4]> = (0..=form.arity())
                     .map(|index| CommittedArgument::Value(Self::gp(input(index))))
                     .collect();
@@ -2406,6 +2518,10 @@ impl<'a> Codegen<'a> {
                 self.emit_committed_call(node, stub, &arguments, Some(destination))?;
                 dynasm!(self.ops ; .arch aarch64 ; =>done);
             }
+            Kind::LoadOwnInt32Element => self.emit_load_own_int32_element(node),
+            Kind::DenseInt32ReadMode => self.emit_dense_int32_read_mode(node),
+            Kind::PrivateArraySlice => self.emit_private_array_slice(node),
+            Kind::CanReuseArraySlice(cell) => self.emit_slice_fit(node, *cell),
             Kind::LoadKeyedCached { .. } => {
                 let (receiver, key) = (Self::gp(input(0)), Self::gp(input(1)));
                 let destination = Self::gp(result.expect("a result"));
@@ -2452,17 +2568,29 @@ impl<'a> Codegen<'a> {
             }
             Kind::DecrementBackedgeFuel => {
                 let (fuel, destination) = (Self::gp(input(0)), Self::gp(result.expect("a result")));
-                dynasm!(self.ops ; .arch aarch64 ; sub XSP(destination), XSP(fuel), #1);
+                if allocation.inputs.len() == 2 {
+                    let step = Self::gp(input(1));
+                    dynasm!(self.ops ; .arch aarch64 ; sub XSP(destination), XSP(fuel), W(step), uxtw);
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; sub XSP(destination), XSP(fuel), #1);
+                }
             }
             Kind::StoreBackedgeFuel => {
                 let fuel = Self::gp(input(0));
+                let status = allocation.gp_temps[0];
                 crate::arm64::emit_load_backedge_fuel_cell(
                     &mut self.ops,
                     &mut self.relocations,
                     16,
                     self.view.backedge_fuel_cell,
                 );
-                dynasm!(self.ops ; .arch aarch64 ; str X(fuel), [x16]);
+                // The interrupt thread can zero the counter while the loop
+                // holds a private value. Publish only while it is nonzero.
+                dynasm!(self.ops ; .arch aarch64
+                    ; retry: ; ldxr x17, [x16] ; cbz x17, >tripped
+                    ; stxr W(status), X(fuel), [x16] ; cbnz W(status), <retry ; b >done
+                    ; tripped: ; clrex
+                    ; done:);
             }
             Kind::LoadTypedArrayLength => {
                 let receiver = Self::gp(input(0));
@@ -2562,6 +2690,7 @@ impl<'a> Codegen<'a> {
                 self.emit_call_apply_array(node, temps)?;
             }
             Kind::NativeLeaf(stub) => self.emit_native_leaf(node, *stub)?,
+            Kind::ParseDecimalInt => self.emit_parse_decimal_int(node),
             Kind::CheckNative(native_ref, reason) => {
                 let value = Self::gp(input(0));
                 let (native_ref, reason) = (*native_ref, *reason);
@@ -2674,6 +2803,8 @@ impl<'a> Codegen<'a> {
             }
             Kind::AllocationGroup(index) => self.emit_allocation_group(node, *index)?,
             Kind::AllocationProjection(byte) => self.emit_allocation_projection(node, *byte),
+            Kind::ArrayCharCodeSpan => self.emit_array_char_code_span(node),
+            Kind::AppendArrayCharCodes => self.emit_primitive_add(node, [true, true])?,
             Kind::PrimitiveAdd { input_strings } => {
                 self.emit_primitive_add(node, *input_strings)?
             }
@@ -2695,11 +2826,23 @@ impl<'a> Codegen<'a> {
             }
             Kind::NewReceiver(plan) => self.emit_new_receiver(node, *plan)?,
             Kind::CheckReceiverPlan(plan) => self.emit_check_receiver_plan(node, *plan),
+            Kind::CheckFloat64Bits(bits) => {
+                let value = Self::fp(input(0));
+                let exit = self.eager_exit(node, DeoptReason::WrongValue);
+                self.load_immediate(17, *bits);
+                dynasm!(self.ops ; .arch aarch64 ; fmov x16, D(value) ; cmp x16, x17 ; b.ne =>exit);
+            }
             Kind::CheckTaggedBits(bits) => {
                 let value = Self::gp(input(0));
                 let exit = self.eager_exit(node, DeoptReason::WrongValue);
                 self.load_immediate(16, *bits);
                 dynasm!(self.ops ; .arch aarch64 ; cmp X(value), x16 ; b.ne =>exit);
+            }
+            Kind::CheckBoolean => {
+                let value = Self::gp(input(0));
+                let exit = self.eager_exit(node, DeoptReason::WrongType);
+                dynasm!(self.ops ; .arch aarch64
+                    ; and x16, X(value), !1u64 ; cmp x16, tag::VALUE_FALSE as u32 ; b.ne =>exit);
             }
             Kind::CheckSymbolAtom(atom) => {
                 let value = Self::gp(input(0));
@@ -2749,6 +2892,8 @@ impl<'a> Codegen<'a> {
                     .expect("six append temporaries");
                 self.emit_array_push(node, *byte_pc, [receiver, value], temps, destination)?;
             }
+            Kind::ArrayPushMany(byte_pc) => self.emit_array_push_many(node, *byte_pc)?,
+            Kind::ArrayPushStringSpan => self.emit_array_push_string_span(node)?,
             Kind::ArrayPop(byte_pc) => {
                 let receiver = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
@@ -2830,15 +2975,19 @@ impl<'a> Codegen<'a> {
                 // Every compared shape is baked, so neither dictionary nor
                 // opaque, and a shape's state never changes: the map word
                 // alone selects the arm, and no other cell's word matches.
-                self.emit_cell_receiver(receiver, other);
-                dynasm!(self.ops
-                    ; .arch aarch64
+                let miss = self.cond_target(other);
+                self.emit_cell_receiver(receiver, miss);
+                dynasm!(self.ops ; .arch aarch64
                     ; ldr W(destination), [X(receiver), JIT_MAP_WORD_BYTE]
-                    ; b =>done
-                    ; =>other
-                    ; mov X(destination), xzr
                     ; =>done
                 );
+                self.deferred.push(Box::new(move |codegen| {
+                    dynasm!(codegen.ops ; .arch aarch64
+                        ; =>other
+                        ; mov X(destination), xzr
+                        ; b =>done
+                    );
+                }));
             }
             other => {
                 return Err(Unsupported::OperandShape(node_name(other)));
@@ -3683,12 +3832,15 @@ impl<'a> Codegen<'a> {
         [receiver, index, base]: [u8; 3],
         destination: u8,
         miss: DynamicLabel,
+        string_proved: bool,
     ) {
-        let map = self.view.string_layout.map_atom_word as u32;
-        self.emit_cell_receiver(receiver, miss);
-        dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(receiver), JIT_MAP_WORD_BYTE]);
-        self.emit_compare_w16(map);
-        dynasm!(self.ops ; .arch aarch64 ; b.ne =>miss);
+        if !string_proved {
+            let map = self.view.string_layout.map_atom_word as u32;
+            self.emit_cell_receiver(receiver, miss);
+            dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(receiver), JIT_MAP_WORD_BYTE]);
+            self.emit_compare_w16(map);
+            dynasm!(self.ops ; .arch aarch64 ; b.ne =>miss);
+        }
         crate::arm64::string_unit::emit_code_unit(
             &mut self.ops,
             self.view,
@@ -4060,6 +4212,38 @@ impl<'a> Codegen<'a> {
                 )
             })
         });
+        if let Some(constructor) =
+            metadata::array_instanceof_cell(self.view, self.inline_views, self.graph, node)
+        {
+            let other = self.ops.new_dynamic_label();
+            let array = otter_vm::jit::JitArrayStorage::current();
+            let native = view.native_call_layout;
+            let string = view.string_layout;
+            let relocation = RelocationTarget::CalleeIdentityCell {
+                function_id: view.code_block.id,
+                call_pc: pc,
+            };
+            emit_load_symbol_u64(
+                &mut self.ops,
+                &mut self.relocations,
+                16,
+                constructor,
+                relocation,
+            );
+            dynasm!(self.ops ; .arch aarch64
+                ; ldr x16, [x16] ; cmp X(target), x16 ; b.ne =>other
+                ; ldrb w16, [X(target), native.flags_byte]
+                ; mov w17, u32::from(native.nondefault_instanceof_flags)
+                ; tst w16, w17 ; b.ne =>other
+                ; asr x16, X(value), #49 ; cmn x16, #1 ; b.eq =>no);
+            self.emit_cell_receiver(value, other);
+            dynasm!(self.ops ; .arch aarch64
+                ; ldrb w16, [X(value)]
+                ; cmp w16, u32::from(string.string_type_tag) ; b.eq =>no
+                ; cmp w16, u32::from(array.type_tag) ; b.ne =>other
+                ; ldr w16, [X(value), array.exotic_byte] ; cbz w16, =>yes
+                ; =>other);
+        }
         const _: () = assert!(
             otter_vm::jit::JIT_INSTANCEOF_CELL_PROTOTYPE_OFFSET
                 == otter_vm::jit::JIT_INSTANCEOF_CELL_TARGET_OFFSET + 8
@@ -4095,7 +4279,6 @@ impl<'a> Codegen<'a> {
             ; mov x16, X(value)
             ; mov x17, X(target)
             ; ldr x0, [x20, THREAD_OFFSET]
-            ; ldr x0, [x0, VM_THREAD_GC_HEAP_OFFSET]
             ; mov x1, x16
             ; mov x2, x17
         );
@@ -4269,6 +4452,43 @@ impl<'a> Codegen<'a> {
                             holder,
                             next,
                         );
+                    }
+                    Op::LoadNumberPrototype {
+                        proto_offset,
+                        active_realm,
+                    } => {
+                        // Every primitive Number has a high number-tag bit;
+                        // no other value class does. Do not dereference it.
+                        dynasm!(self.ops ; .arch aarch64
+                            ; tst X(receiver), #0xfffe_0000_0000_0000
+                            ; b.eq =>next
+                            ; ldr x16, [x20, THREAD_OFFSET]
+                            ; ldr x16, [x16, crate::entry::VM_THREAD_ACTIVE_REALM_CELL_OFFSET]
+                            ; cbz x16, =>next
+                            ; ldr w16, [x16]
+                        );
+                        self.load_immediate(17, u64::from(active_realm));
+                        dynasm!(self.ops ; .arch aarch64 ; cmp w16, w17 ; b.ne =>next);
+                        emit_load_symbol_u64(
+                            &mut self.ops,
+                            &mut self.relocations,
+                            holder,
+                            u64::from(proto_offset),
+                            RelocationTarget::GuardedHeapReference {
+                                component:
+                                    crate::artifact::relocation::GuardedHeapComponent::Prototype,
+                                byte_pc,
+                                runtime_stub_id: abi::STUB_JIT_LOAD_PROPERTY.id,
+                            },
+                        );
+                        emit_load_symbol_u64(
+                            &mut self.ops,
+                            &mut self.relocations,
+                            16,
+                            self.view.cage_base as u64,
+                            RelocationTarget::GcCageBase,
+                        );
+                        dynasm!(self.ops ; .arch aarch64 ; add X(holder), X(holder), x16);
                     }
                     Op::LoadIntrinsicPrototype { target, .. } => {
                         dynasm!(self.ops
@@ -4801,6 +5021,10 @@ impl<'a> Codegen<'a> {
                 let destination = Self::gp(result);
                 dynasm!(self.ops ; .arch aarch64 ; ldr W(destination), [X(base), W(index), uxtw #2]);
             }
+            E::PackedInt32 => {
+                let destination = Self::gp(result);
+                dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(base), W(index), uxtw #3]);
+            }
             E::Uint32 => {
                 let destination = Self::gp(result);
                 let exit = self.eager_exit(node, DeoptReason::LostPrecision);
@@ -4850,6 +5074,8 @@ impl<'a> Codegen<'a> {
             (E::Int32 | E::Uint32, Location::Gp(value)) => {
                 dynasm!(self.ops ; .arch aarch64 ; str W(value), [X(base), W(index), uxtw #2]);
             }
+            (E::PackedInt32, Location::Gp(value)) => dynasm!(self.ops ; .arch aarch64
+                ; mov w16, W(value) ; str x16, [X(base), W(index), uxtw #3]),
             (E::Uint8Clamped, Location::Gp(value)) => dynasm!(self.ops
                 ; .arch aarch64
                 ; cmp WSP(value), #0
@@ -4977,6 +5203,7 @@ impl<'a> Codegen<'a> {
         let flags_byte = self.view.gc_barrier.header_flags_byte;
         let young = self.view.gc_barrier.young_flag;
         let settled = young | self.view.gc_barrier.remembered_flag;
+        let old_child = self.ops.new_dynamic_label();
         let slow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         crate::template::arm64::values::emit_cell_test(
@@ -4985,22 +5212,34 @@ impl<'a> Codegen<'a> {
             crate::template::arm64::values::CellTest::IsNotCell,
             done,
         );
-        crate::arm64::gc_barrier::emit_young_edge(
-            &mut self.ops,
-            self.view.gc_barrier,
-            [20, value, 16],
-            [done, slow],
-        );
+        // Keep nursery stores on the fallthrough path. The parent was just
+        // written, and its flag load is independent of the child's load.
         dynasm!(self.ops ; .arch aarch64
-            ; ldrb w16, [X(object), flags_byte]
-            ; movz w17, u32::from(settled)
-            ; tst w16, w17
-            ; b.eq =>slow
-            ; =>done
+            ; ldrb w16, [X(value), flags_byte]
+            ; tbz w16, young.trailing_zeros(), =>old_child
+            ; ldrb w17, [X(object), flags_byte]
         );
+        // Only a byte was loaded. Repeating its mask can make two
+        // nonadjacent bits encodable as one ARM logical immediate.
+        let repeated = u32::from(settled) * 0x0101_0101;
+        if logical_immediate32(repeated) {
+            dynasm!(self.ops ; .arch aarch64 ; tst w17, repeated);
+        } else {
+            dynasm!(self.ops ; .arch aarch64 ; movz w16, u32::from(settled) ; tst w17, w16);
+        }
+        dynasm!(self.ops ; .arch aarch64 ; b.eq =>slow ; =>done);
         let live = self.slow_path_registers(node, keep);
         self.deferred
             .push(Box::new(move |codegen: &mut Codegen<'a>| {
+                dynasm!(codegen.ops ; .arch aarch64 ; =>old_child);
+                crate::arm64::gc_barrier::emit_old_edge(
+                    &mut codegen.ops,
+                    codegen.view.gc_barrier,
+                    20,
+                    16,
+                    done,
+                    slow,
+                );
                 dynasm!(codegen.ops ; .arch aarch64 ; =>slow);
                 let saved = codegen.emit_save_registers(&live);
                 // The operands may sit in any argument register: park them
@@ -5858,6 +6097,27 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Branch on a single bit, using the same fallthrough and veneer layout
+    /// as other boolean branches. An out-of-range near branch retries far emission.
+    fn emit_bit_branch(&mut self, input: u8, bit: u8, set_is_true: bool, sink: BooleanSink) {
+        let condition = if set_is_true {
+            Condition::NotEqual
+        } else {
+            Condition::Equal
+        };
+        let (condition, target, otherwise) = sink.conditional(condition);
+        let target = self.cond_target(target);
+        let bit = u32::from(bit);
+        if condition == Condition::NotEqual {
+            dynasm!(self.ops ; .arch aarch64 ; tbnz W(input), bit, =>target);
+        } else {
+            dynasm!(self.ops ; .arch aarch64 ; tbz W(input), bit, =>target);
+        }
+        if let Some(otherwise) = otherwise {
+            dynasm!(self.ops ; .arch aarch64 ; b =>otherwise);
+        }
+    }
+
     /// Test flags for a fused two-way predicate, preserving layout fallthrough.
     fn emit_sink_condition(&mut self, condition: Condition) {
         let Some(sink) = self.sink else { return };
@@ -5938,6 +6198,11 @@ impl<'a> Codegen<'a> {
                 let true_label = self.labels[&if_true];
                 let true_target = self.cond_target(true_label);
                 match kind {
+                    BranchKind::Int32BitSet(bit) => {
+                        let sink = self.branch_sink(control, next);
+                        self.emit_bit_branch(Self::gp(allocation.inputs[0]), bit, true, sink);
+                        return Ok(());
+                    }
                     BranchKind::Int32(condition) if next == Some(if_true) => {
                         // The true successor follows: leave for the false one.
                         let a = Self::gp(allocation.inputs[0]);
@@ -6069,6 +6334,11 @@ impl<'a> Codegen<'a> {
         operands: &[Location],
     ) -> Result<SelectCondition, Unsupported> {
         Ok(match kind {
+            BranchKind::Int32BitSet(bit) => {
+                let input = Self::gp(operands[0]);
+                dynasm!(self.ops ; .arch aarch64 ; tst W(input), 1u32 << bit);
+                SelectCondition::Ne
+            }
             BranchKind::Int32(condition) => {
                 let a = Self::gp(operands[0]);
                 let operand = self.int32_operand(operands[1]);

@@ -230,6 +230,7 @@ impl Codegen<'_> {
         self.sp_delta += bytes;
         let values = values.map(|value| match value {
             AllocationValue::StackByte(byte) => AllocationValue::StackByte(byte + bytes),
+            AllocationValue::StackInt32(byte) => AllocationValue::StackInt32(byte + bytes),
             value => value,
         });
         self.load_word32(1, safepoint);

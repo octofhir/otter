@@ -22,7 +22,7 @@
 //! - The registry is heap-boxed once at interpreter construction; its view and
 //!   map addresses never move, so the published view survives interpreter
 //!   moves.
-//! - Registration happens only between VM turns (at compile install), never
+//! - Registration happens on the mutator at compile installation, never
 //!   while the resolver can run inside a native call; the single-threaded
 //!   isolate contract keeps reads and writes disjoint in time.
 //! - A registered object is retained by the registry `Arc`, keeping every
@@ -39,11 +39,9 @@
 //!   selection require `expected == current`; invalidation marks Installed
 //!   code only when `expected < current` for the same `(kind, identity)`.
 //! - Invalid code remains available to safepoint resolution until its last
-//!   external anchor drops and the interpreter reaches a native-activation
-//!   retirement epoch before [`JitCodeRegistry::retire_unreferenced`] removes
-//!   it. A published frame's code id cannot stand in for that epoch: a frame
-//!   resumed in the interpreter after a deopt clears its id while its
-//!   generated machine frame still unwinds through the exit path.
+//!   external anchor drops and its function has no published activation. A
+//!   physical frame retains its function identity through deopt and tier
+//!   transfer even when its currently executing generation changes or clears.
 //!   Safepoint resolution therefore does not apply the entry check.
 //! - Cold generation snapshots derive callable-entry offsets from the one
 //!   retained code mapping and current selection from the permanent function
@@ -468,12 +466,10 @@ impl JitCodeRegistry {
         let retained = self.retained_generated_bytes();
         let isolate_available =
             crate::tier_policy::JIT_CODE_RESOURCE_LIMIT_BYTES.saturating_sub(retained);
-        let snapshot = self.account.snapshot();
-        let account = snapshot.get(otter_resource::ResourceClass::GeneratedCodeBytes);
-        let host_available = account
-            .limit()
-            .map_or(u64::MAX, |limit| limit.saturating_sub(account.current()));
-        isolate_available.min(host_available)
+        isolate_available.min(
+            self.account
+                .available(otter_resource::ResourceClass::GeneratedCodeBytes),
+        )
     }
 
     fn register_inner(
@@ -844,8 +840,9 @@ impl JitCodeRegistry {
         self.invalidate_code_objects([code_object_id])
     }
 
-    /// Publish `current_epoch` and invalidate Installed code whose matching
-    /// dependency is stale.
+    /// Publish `current_epoch` and invalidate installed code whose matching
+    /// dependency is stale. Retained active frames also see the generation
+    /// flag set at their next dependency check, even if already unlinked.
     ///
     /// Epochs never move backwards. A redundant publication is a no-op; a
     /// lower publication is rejected by a debug assertion and ignored in
@@ -871,13 +868,17 @@ impl JitCodeRegistry {
             .codes
             .iter()
             .filter_map(|(&code_object_id, registered)| {
-                (registered.state == CodeLifetimeState::Installed
-                    && registered.dependencies.iter().any(|dependency| {
-                        dependency.kind == kind
-                            && dependency.identity == identity
-                            && dependency.expected < current_epoch
-                    }))
-                .then_some(code_object_id)
+                if !registered.dependencies.iter().any(|dependency| {
+                    dependency.kind == kind
+                        && dependency.identity == identity
+                        && dependency.expected < current_epoch
+                }) {
+                    return None;
+                }
+                if let Some(flag) = &registered.dependency_flag {
+                    flag.set();
+                }
+                (registered.state == CodeLifetimeState::Installed).then_some(code_object_id)
             })
             .collect::<Vec<_>>();
         self.invalidate_code_objects(seeds)
@@ -958,13 +959,13 @@ impl JitCodeRegistry {
         }
     }
 
-    /// Remove invalid generations no owner still needs: no `Arc` beyond the
-    /// registry's and no entry cell with a live lease. Callers run this only
-    /// at a native-activation retirement epoch, when no published frame can
-    /// still return into or enter an unleased generation.
-    ///
-    /// Returns how many objects retired.
-    pub(crate) fn retire_unreferenced(&mut self) -> usize {
+    pub(crate) fn has_invalid_generations(&self) -> bool {
+        !self.invalid_generations.is_empty()
+    }
+
+    /// Release unlinked bodies with neither a physical activation of their
+    /// function nor an external code owner or entry lease.
+    pub(crate) fn retire_unreferenced(&mut self, active_functions: &[u32]) -> usize {
         if self.invalid_generations.is_empty() {
             return 0;
         }
@@ -979,7 +980,8 @@ impl JitCodeRegistry {
             let Some(registered) = codes.get(code_object_id) else {
                 return false;
             };
-            let keep = Arc::strong_count(&registered.code) > 1
+            let keep = active_functions.contains(&registered.code.metadata().code_block_id)
+                || Arc::strong_count(&registered.code) > 1
                 || entry_cells
                     .get(code_object_id)
                     .is_some_and(|entry| !entry.cell.can_retire());
@@ -1691,12 +1693,12 @@ mod tests {
         drop(code);
         // An explicit external owner keeps invalid code registered and
         // resolvable independently of native entry-cell leases.
-        assert_eq!(registry.retire_unreferenced(), 0);
+        assert_eq!(registry.retire_unreferenced(&[]), 0);
         let view = unsafe { *(registry.view_addr() as *const CodeRegistryView) };
         assert!(unsafe { view.resolve(11, 1) }.is_some());
 
         drop(anchor);
-        assert_eq!(registry.retire_unreferenced(), 1);
+        assert_eq!(registry.retire_unreferenced(&[]), 1);
         assert!(unsafe { view.resolve(11, 1) }.is_none());
     }
 
@@ -1730,7 +1732,7 @@ mod tests {
         assert!(cell.try_acquire().is_none(), "invalidation unlinks first");
         assert!(cell.can_retire());
         drop(code);
-        assert_eq!(registry.retire_unreferenced(), 1);
+        assert_eq!(registry.retire_unreferenced(&[]), 1);
         assert_eq!(registry.entry_cell_addr(13), Some(cell_addr));
         // SAFETY: retirement deliberately retains the tombstone cell.
         let tombstone = unsafe { &*(cell_addr as *const CodeEntryCell) };
@@ -2037,7 +2039,7 @@ mod tests {
             103
         );
         assert_eq!(registry.invalidate_function(7), vec![7]);
-        registry.retire_unreferenced();
+        registry.retire_unreferenced(&[]);
         let (function, destination) = registry.published_function_entry(7).unwrap();
         assert_eq!(std::ptr::from_ref(function) as u64, stable_addr);
         assert_eq!(destination.code_object_id, 0);
@@ -2180,7 +2182,7 @@ mod tests {
         );
         drop(old);
         assert_eq!(
-            registry.retire_unreferenced(),
+            registry.retire_unreferenced(&[]),
             0,
             "active code retains exact roots"
         );
@@ -2197,7 +2199,7 @@ mod tests {
         );
         assert!(registry.is_current_generation(601));
         drop(lease);
-        assert_eq!(registry.retire_unreferenced(), 2);
+        assert_eq!(registry.retire_unreferenced(&[]), 2);
         assert!(registry.safepoint_record(602, 9).is_none());
         assert_eq!(
             registry
@@ -2317,12 +2319,12 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(
-            registry.retire_unreferenced(),
+            registry.retire_unreferenced(&[]),
             0,
             "active lease retains the mapping"
         );
         drop(active);
-        assert_eq!(registry.retire_unreferenced(), 1);
+        assert_eq!(registry.retire_unreferenced(&[]), 1);
         assert_eq!(
             registry.available_code_bytes(),
             cap - entry_bytes,
@@ -2366,7 +2368,7 @@ mod tests {
             4 + entry_bytes
         );
         drop(code);
-        assert_eq!(limited.retire_unreferenced(), 1);
+        assert_eq!(limited.retire_unreferenced(&[]), 1);
         assert_eq!(limited.available_code_bytes(), 12);
     }
 
@@ -2467,7 +2469,7 @@ mod tests {
 
         // Physical retirement releases the charge with the object.
         interp.jit_code_registry.invalidate_code_object(61);
-        interp.jit_code_registry.retire_unreferenced();
+        interp.jit_code_registry.retire_unreferenced(&[]);
         assert!(!interp.jit_code_registry.codes.contains_key(&61));
         let entry = *account
             .snapshot()

@@ -43,12 +43,23 @@ impl Codegen<'_> {
                 byte,
                 width,
             ),
-            Kind::LoadElementsBase { byte, .. } => self.emit_body_load(
-                Self::gp(input(0)),
-                Self::gp(assigned.result.expect("element base")),
+            Kind::LoadElementsBase {
                 byte,
-                otter_vm::jit::JitGuardWidth::Word64,
-            ),
+                check_nonnull,
+            } => {
+                let receiver = Self::gp(input(0));
+                let destination = Self::gp(assigned.result.expect("element base"));
+                self.emit_body_load(
+                    receiver,
+                    if check_nonnull { 10 } else { destination },
+                    byte,
+                    otter_vm::jit::JitGuardWidth::Word64,
+                );
+                if check_nonnull {
+                    let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                    dynasm!(self.ops ; .arch x64 ; test r10, r10 ; jz =>exit ; mov Rq(destination), r10);
+                }
+            }
             Kind::LoadElement(element) => self.emit_load_element(
                 node,
                 element,
@@ -115,6 +126,7 @@ impl Codegen<'_> {
             Kind::StoreElement(element) => {
                 self.emit_store_element(element, Self::gp(input(0)), Self::gp(input(1)), input(2))?
             }
+            Kind::CopyUint8Step { within } => self.emit_copy_uint8_step(node, within),
             _ => return Ok(false),
         }
         Ok(true)
@@ -174,6 +186,9 @@ impl Codegen<'_> {
             E::Int32 => {
                 dynasm!(self.ops ; .arch x64 ; mov Rd(Self::gp(result)), [Rq(base) + r10 * 4])
             }
+            E::PackedInt32 => {
+                dynasm!(self.ops ; .arch x64 ; mov Rd(Self::gp(result)), [Rq(base) + r10 * 8])
+            }
             E::Uint32 => {
                 let exit = self.eager_exit(node, DeoptReason::LostPrecision);
                 dynasm!(self.ops ; .arch x64
@@ -210,6 +225,8 @@ impl Codegen<'_> {
             (E::Int32 | E::Uint32, Location::Gp(value)) => {
                 dynasm!(self.ops ; .arch x64 ; mov [Rq(base) + r10 * 4], Rd(value))
             }
+            (E::PackedInt32, Location::Gp(value)) => dynasm!(self.ops ; .arch x64
+                ; mov r11d, Rd(value) ; mov [Rq(base) + r10 * 8], r11),
             (E::Float32, Location::Fp(value)) => {
                 dynasm!(self.ops ; .arch x64 ; cvtsd2ss xmm15, Rx(value) ; movss [Rq(base) + r10 * 4], xmm15)
             }

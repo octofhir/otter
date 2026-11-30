@@ -131,6 +131,12 @@ canonical-URL module map persists across entry graphs and remains independent
 from every other realm. Realm ids are isolate-bound, never reused, and
 stale/foreign ids return a typed `RealmError`.
 
+A direct runtime can retain a JavaScript function with `Runtime::global_function`.
+Pass the returned handle to `Runtime::call` on the same runtime.
+A call with a foreign or released handle returns `OtterError::Usage` before
+JavaScript executes. `Runtime::release_function` returns `true` when it releases
+a live handle owned by that runtime.
+
 ## What works where
 
 | Surface | Direct mode (`RuntimeBuilder::build`) | Handle mode (`Otter::builder`) |

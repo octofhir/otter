@@ -90,7 +90,7 @@ fn identifies_zeros(graph: &Graph, user: NodeId, index: usize) -> Option<bool> {
         | Kind::LoadHoleyFloat64Element(_)
         | Kind::LoadElementUint32ToFloat64
         | Kind::CheckElementPresent
-        | Kind::LoadPresentElement
+        | Kind::LoadPresentElement { .. }
         | Kind::LoadElementOrUndefined
         | Kind::CheckHoleyElementPresent(_)
         | Kind::StoreElement(_)
@@ -104,7 +104,7 @@ fn identifies_zeros(graph: &Graph, user: NodeId, index: usize) -> Option<bool> {
         | Kind::Int32AddWrapping
         | Kind::Int32SubWrapping
         | Kind::Int32Mul
-        | Kind::Int32MulExact
+        | Kind::Int32MulWrapping
         | Kind::Int32MulIdentifyZeros
         | Kind::Int32Negate
         | Kind::Phi => None,

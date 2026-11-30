@@ -44,6 +44,8 @@
 //!   dense slot and always records the generational write barrier.
 //! - Native own-element hits admit a prototype-only sidecar after proving the
 //!   slot present; descriptor/accessor/sparse baggage invalidates eligibility.
+//! - Dense splice mutates its slab through the heap owner so relocated edges
+//!   are re-scanned during marking; only inserted edges need insertion barriers.
 //!
 //! # See also
 //!
@@ -56,7 +58,10 @@ mod dense_push;
 pub(crate) mod elements;
 mod expando;
 mod indexed_snapshot;
+mod splice;
 
+#[cfg(test)]
+mod splice_tests;
 #[cfg(test)]
 mod tracing_tests;
 
@@ -67,6 +72,7 @@ pub(crate) use dense_push::try_push_spare;
 pub(crate) use elements::DenseElementKind;
 pub(crate) use expando::{ArrayPropertyKey, classify_property_key, expando_object, own_indices};
 pub(crate) use indexed_snapshot::ArrayIndexedSnapshot;
+pub(crate) use splice::DenseSplice;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -402,16 +408,8 @@ fn body_elements_insert(body: &mut ArrayBody, index: usize, value: Value) {
     if index > len || len >= body.dense_capacity() {
         return;
     }
-    // A non-number makes tagged storage terminal. Widen before shifting so
-    // the newly initialized tail slot participates in tagged representation;
-    // converting after the shift would only visit the old live prefix.
-    if body.dense_kind().is_numeric() && !value.is_number() && !value.is_hole() {
-        body.slab_body_mut()
-            .expect("dense insert without a slab")
-            .convert_to_tagged();
-        body.refresh_element_cache();
-    }
     let slab = body.slab_body_mut().expect("dense insert without a slab");
+    slab.widen_for(dense_kind_for_value(value));
     slab.move_within(index, index + 1, len - index);
     slab.set(index, value);
     body.set_dense_len(len + 1);
@@ -457,6 +455,7 @@ const _: () = {
     assert!(std::mem::size_of::<ArrayExoticHandle>() == 4);
     assert!(std::mem::size_of::<crate::object::JsObject>() == 4);
     assert!(ARRAY_BODY_EXPANDO_OFFSET == ARRAY_BODY_EXOTIC_OFFSET + 4);
+    assert!(ARRAY_BODY_DENSE_OWN_GUARD_OFFSET == ARRAY_BODY_DENSE_KIND_OFFSET + 1);
     assert!((otter_gc::header::HEADER_SIZE + ARRAY_BODY_EXOTIC_OFFSET).is_multiple_of(8));
     assert!(std::mem::align_of::<ArrayBody>() == 8);
     assert!(std::mem::size_of::<ArrayBody>() == 40);
@@ -465,6 +464,8 @@ const _: () = {
 /// Native guard literal for terminal tagged dense storage.
 pub(crate) const DENSE_ELEMENT_KIND_TAGGED: u32 = DenseElementKind::Tagged as u32;
 
+/// Native guard literal for a hole-free Int32 dense prefix.
+pub(crate) const DENSE_ELEMENT_KIND_PACKED_INT32: u32 = DenseElementKind::PackedInt32 as u32;
 /// Native guard literal for a hole-free unboxed-double dense prefix.
 pub(crate) const DENSE_ELEMENT_KIND_PACKED_DOUBLE: u32 = DenseElementKind::PackedDouble as u32;
 /// JIT-visible discriminant of numeric dense storage with holes.
@@ -935,10 +936,10 @@ pub(crate) fn slice_plain_dense(
         if slab.has_hole_in(start, end) {
             return None;
         }
-        let kind = if slab.kind() == DenseElementKind::Tagged {
-            DenseElementKind::Tagged
-        } else {
+        let kind = if slab.kind() == DenseElementKind::HoleyDouble {
             DenseElementKind::PackedDouble
+        } else {
+            slab.kind()
         };
         Some((start, end - start, kind))
     })?;
@@ -1099,24 +1100,21 @@ pub(crate) fn boilerplate_kind(values: &[Value]) -> DenseElementKind {
 }
 
 fn initial_dense_kind(values: &[Value]) -> DenseElementKind {
-    let mut saw_hole = false;
-    for value in values {
-        if value.is_hole() {
-            saw_hole = true;
-        } else if !value.is_number() {
-            return DenseElementKind::Tagged;
+    let mut kind = DenseElementKind::PackedInt32;
+    for &value in values {
+        kind = kind.max(dense_kind_for_value(value));
+        if kind == DenseElementKind::Tagged {
+            break;
         }
     }
-    if saw_hole {
-        DenseElementKind::HoleyDouble
-    } else {
-        DenseElementKind::PackedDouble
-    }
+    kind
 }
 
 #[inline]
 fn dense_kind_for_value(value: Value) -> DenseElementKind {
-    if value.is_hole() {
+    if value.is_int32() {
+        DenseElementKind::PackedInt32
+    } else if value.is_hole() {
         DenseElementKind::HoleyDouble
     } else if value.is_number() {
         DenseElementKind::PackedDouble
@@ -1599,6 +1597,8 @@ pub(crate) fn set_with_roots(
     set_index_value(arr, heap, idx, value, true, external_visit)
 }
 
+pub(crate) const MAX_DENSE_INDEX: usize = 1 << 20;
+
 /// Return whether a dense bulk fill can bypass generic `[[Set]]`.
 ///
 /// Callers must still prove the prototype chain has no indexed
@@ -1616,7 +1616,6 @@ pub(crate) fn can_fast_fill_dense_range(
     if start >= end {
         return true;
     }
-    const MAX_DENSE_INDEX: usize = 1 << 20;
     heap.read_payload(arr, |body| {
         if !body.extensible() || body.prototype_override().is_some() || end > MAX_DENSE_INDEX {
             return false;
@@ -1701,7 +1700,7 @@ pub fn push(
     heap: &mut otter_gc::GcHeap,
     value: Value,
 ) -> Result<usize, otter_gc::OutOfMemory> {
-    push_with_roots(arr, heap, value, &mut |_| {})
+    push_with_roots(arr, heap, value, 0, &mut |_| {})
 }
 
 /// Push to the tail while exposing caller-owned roots during any
@@ -1715,6 +1714,7 @@ pub(crate) fn push_with_roots(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
     value: Value,
+    reserve_hint: usize,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<usize, otter_gc::OutOfMemory> {
     let target_len = len(arr, heap).saturating_add(1);
@@ -1726,7 +1726,7 @@ pub(crate) fn push_with_roots(
         reserve_dense_capacity(
             &mut arr,
             heap,
-            target_len,
+            target_len.max(reserve_hint),
             dense_kind_for_value(value),
             &mut reserve_roots,
         )?;
@@ -2120,102 +2120,6 @@ pub(crate) fn dense_unshift_with_roots(
     Ok(new_len)
 }
 
-/// Replace the `delete` elements at `start` of a fully dense array with
-/// `items`, sliding the tail once, and return the removed values in order.
-///
-/// Callers must have established what makes this the specification's
-/// `splice` loop with nothing observable: the array is fully dense
-/// ([`is_fully_dense`]), its `length` writable, the written range fast-fillable
-/// ([`can_fast_fill_dense_range`]) and no prototype indexed accessor exists.
-/// Growing the storage may collect: `items` and the array are traced through
-/// the reservation, and the removed values are read only after it.
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] if growing dense storage would exceed the
-/// configured heap cap.
-pub(crate) fn dense_splice_with_roots(
-    mut arr: JsArray,
-    heap: &mut otter_gc::GcHeap,
-    start: usize,
-    delete: usize,
-    items: &mut [Value],
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<(JsArray, SmallVec<[Value; 8]>), otter_gc::OutOfMemory> {
-    let len = len(arr, heap);
-    debug_assert!(start + delete <= len);
-    if len == 0 && items.is_empty() {
-        // Nothing to remove or insert: no storage to touch.
-        return Ok((arr, SmallVec::new()));
-    }
-    let new_len = len - delete + items.len();
-    let kind = items
-        .iter()
-        .map(|item| dense_kind_for_value(*item))
-        .find(|kind| *kind == DenseElementKind::Tagged)
-        .or_else(|| items.first().map(|item| dense_kind_for_value(*item)))
-        .unwrap_or(DenseElementKind::Empty);
-    // Room for the result, and a private slab: a shared literal slab reports
-    // no capacity, so even a shrinking splice copies it first.
-    {
-        let items_ptr = std::ptr::from_mut(items);
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            // SAFETY: the caller's slice outlives this reservation and
-            // nothing else borrows it meanwhile.
-            for item in unsafe { (*items_ptr).iter_mut() } {
-                item.trace_value_slot_mut(visitor);
-            }
-        };
-        reserve_dense_capacity(&mut arr, heap, new_len.max(len), kind, &mut reserve_roots)?;
-    }
-    let removed = heap.with_payload(arr, |body| {
-        debug_assert!(body.exotic.is_null(), "dense splice over an exotic array");
-        let removed: SmallVec<[Value; 8]> = (start..start + delete)
-            .map(|index| body.dense_value(index).expect("live dense slot"))
-            .collect();
-        let slab = body.slab_body_mut().expect("dense splice without a slab");
-        // A non-number makes tagged storage terminal; widen before moving so
-        // every moved and written word shares one representation.
-        if slab.kind().is_numeric() && kind == DenseElementKind::Tagged {
-            slab.convert_to_tagged();
-        }
-        let tail = start + delete;
-        slab.move_within(tail, start + items.len(), len - tail);
-        for (offset, item) in items.iter().enumerate() {
-            slab.set(start + offset, *item);
-        }
-        // The body's cached dense length is what generated code reads and
-        // appends past: publish the new one through it.
-        if new_len < len {
-            body.truncate_dense(new_len);
-        } else {
-            body.set_dense_len(new_len);
-        }
-        body.set_length(new_len);
-        body.refresh_element_cache();
-        removed
-    });
-    // Every word from `start` on moved or was written: remember the young
-    // ones and shade the white ones, as a store of each would.
-    let slab = heap.read_payload(arr, |body| body.slab);
-    if !slab.is_null() && elements::kind_of(slab) == DenseElementKind::Tagged {
-        let body = elements::body_of(slab).expect("live element slab");
-        heap.record_bulk_writes(
-            slab,
-            (start..new_len).map(|index| {
-                // SAFETY: `index < new_len`, the tagged prefix just written;
-                // the barrier neither allocates nor moves the slab.
-                unsafe { (*body).get(index).expect("live tagged slot") }
-            }),
-        );
-    }
-    for item in items.iter() {
-        heap.record_write(arr, item);
-    }
-    Ok((arr, removed))
-}
-
 /// `true` when the array is dense over its whole logical length with no hole
 /// sentinel — the precondition that makes [`dense_shift`] /
 /// [`dense_unshift_with_roots`] observationally identical to the spec loop.
@@ -2229,11 +2133,12 @@ pub(crate) fn is_fully_dense(arr: JsArray, heap: &otter_gc::GcHeap) -> bool {
         body.exotic.is_null()
             && body.length() == body.dense_len()
             && match body.dense_kind() {
-                DenseElementKind::Empty | DenseElementKind::PackedDouble => true,
+                DenseElementKind::Empty
+                | DenseElementKind::PackedInt32
+                | DenseElementKind::PackedDouble => true,
                 DenseElementKind::HoleyDouble => false,
                 DenseElementKind::Tagged => elements::body_of(body.slab).is_none_or(|slab| {
-                    // SAFETY: the array body keeps the slab reachable for
-                    // this read-only borrow.
+                    // SAFETY: the array body keeps the slab reachable for this borrow.
                     unsafe { (*slab).tagged_slice() }
                         .is_none_or(|values| !values.iter().any(|value| value.is_hole()))
                 }),
@@ -2524,6 +2429,22 @@ fn can_delete_index_property(arr: JsArray, heap: &otter_gc::GcHeap, key: u32) ->
     })
 }
 
+/// Read code units from an ordinary live packed Int32 range without allocating.
+pub(crate) fn copy_packed_code_units(
+    array: JsArray,
+    heap: &otter_gc::GcHeap,
+    first: usize,
+    output: &mut [u16],
+) -> bool {
+    heap.read_payload(array, |body| {
+        body.dense_own_guard.get() & DENSE_OWN_GUARD_EXOTIC == 0
+            && elements::body_of(body.slab).is_some_and(|slab| {
+                // SAFETY: the array keeps the slab live for this borrow.
+                unsafe { (*slab).copy_packed_code_units(first, output) }
+            })
+    })
+}
+
 /// Read-only access to dense elements for call sites that need to
 /// derive an aggregate result without exposing the body borrow.
 pub fn with_elements<R>(arr: JsArray, heap: &otter_gc::GcHeap, f: impl FnOnce(&[Value]) -> R) -> R {
@@ -2586,9 +2507,10 @@ pub(crate) fn with_plain_dense_range<R>(
             }
             return Some(f(&mut values.iter().copied()));
         }
-        if range
-            .clone()
-            .any(|index| slab.get(index).is_none_or(Value::is_hole))
+        if slab.kind() == DenseElementKind::HoleyDouble
+            && range
+                .clone()
+                .any(|index| slab.get(index).is_none_or(Value::is_hole))
         {
             return None;
         }
@@ -2870,6 +2792,12 @@ fn record_slab_contents(heap: &mut GcHeap, slab: elements::ElementSlabHandle, le
     );
 }
 
+/// Reserve some space beyond the requested size so consecutive inserts
+/// pay for reallocation logarithmically.
+fn dense_growth_capacity(current: usize, target: usize) -> usize {
+    target.max(current.saturating_add(current / 2).saturating_add(16))
+}
+
 /// Make room for `target_len` dense elements, growing the slab if the
 /// current one is too small.
 ///
@@ -2894,19 +2822,8 @@ fn reserve_dense_capacity(
     if target_len <= current_capacity {
         return Ok(());
     }
-    // A shared slab reports no capacity, but its whole live prefix moves.
-    // Growth adds half the capacity plus sixteen, so a run of appends grows
-    // a few times and a small array's first growth already leaves room.
-    let grown = target_len.max(live_len).max(
-        current_capacity
-            .saturating_add(current_capacity / 2)
-            .saturating_add(16),
-    );
-    let target_kind = match (current_kind, preferred_kind) {
-        (DenseElementKind::Tagged, _) | (_, DenseElementKind::Tagged) => DenseElementKind::Tagged,
-        (DenseElementKind::Empty, preferred) => preferred,
-        (current, _) => current,
-    };
+    let grown = dense_growth_capacity(current_capacity, target_len.max(live_len));
+    let target_kind = current_kind.max(preferred_kind);
     debug_assert_ne!(target_kind, DenseElementKind::Empty);
 
     // The array roots the outgoing slab, and the slab roots every value in
@@ -3073,7 +2990,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(len(a, &heap), 6);
-        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::PackedDouble);
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::PackedInt32);
         assert_eq!(get(a, &heap, 0).as_f64(), Some(0.0));
         assert_eq!(get(a, &heap, 5).as_f64(), Some(5.0));
 
@@ -3086,7 +3003,7 @@ mod tests {
         assert_eq!(len(sliced, &heap), 3);
         assert_eq!(
             dense_element_kind(sliced, &heap),
-            DenseElementKind::PackedDouble
+            DenseElementKind::PackedInt32
         );
         assert_eq!(get(sliced, &heap, 0).as_f64(), Some(2.0));
         assert_eq!(get(sliced, &heap, 2).as_f64(), Some(4.0));

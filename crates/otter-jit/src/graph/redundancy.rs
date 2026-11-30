@@ -17,7 +17,7 @@
 //! # Invariants
 //! - A node whose payload names a site of the body it was built for (a
 //!   byte pc into that body's feedback and proofs) matches only nodes of
-//!   the same body.
+//!   the same body, unless the two sites prove the same realm and read.
 //! - Only nodes that write nothing, cannot call, collect, throw or deopt
 //!   lazily, and are values or guards take part. A guard that passed with
 //!   the same inputs over the same memory passes again; a load over the same
@@ -41,6 +41,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use std::sync::Arc;
+
+use otter_vm::{JitCompileSnapshot, jit::BindingHitProof};
 
 use super::dominators::Dominators;
 use super::effects::{self, AbstractHeap, HeapSet};
@@ -67,7 +70,7 @@ fn origin_free(kind: &Kind) -> bool {
             | Kind::Int32AddWrapping
             | Kind::Int32SubWrapping
             | Kind::Int32Mul
-            | Kind::Int32MulExact
+            | Kind::Int32MulWrapping
             | Kind::Int32MulIdentifyZeros
             | Kind::Int32Div
             | Kind::Int32Mod
@@ -98,34 +101,37 @@ fn origin_free(kind: &Kind) -> bool {
             | Kind::CheckedFloat64ToIndex
             | Kind::BooleanToInt32
             | Kind::CheckBounds
+            | Kind::CheckArrayBufferProtector
+            | Kind::CheckArrayIndexProtector
             | Kind::CheckNumber
             | Kind::CheckString
+            | Kind::StringUnitOrSentinel
             | Kind::CheckNotHole
             | Kind::LoadReceiverShape
             | Kind::CheckShapes { .. }
             | Kind::CheckElements { .. }
             | Kind::CheckElementPresent
-            | Kind::LoadPresentElement
+            | Kind::LoadPresentElement { .. }
             | Kind::LoadElementOrUndefined
             | Kind::LoadShapedProperty { .. }
             | Kind::LoadOwnField { .. }
             | Kind::LoadNumberOwnField { .. }
             | Kind::LoadTaggedField(_)
+            | Kind::LoadContextSlot(_)
             | Kind::LoadContextParent
             | Kind::LoadClosureContext
             | Kind::LoadArrayLength { .. }
             | Kind::LoadElementsLength { .. }
             | Kind::LoadElementsBase { .. }
             | Kind::LoadElement(_)
-            | Kind::StringCharCodeAt { .. }
             | Kind::LoadStringLength
     )
 }
 
 /// The table key of `node`.
-fn key(graph: &Graph, node: NodeId) -> Key {
+fn key(graph: &Graph, node: NodeId, semantic: Option<SourceRead>) -> Key {
     let data = graph.node(node);
-    let origin = if origin_free(&data.kind) {
+    let origin = if semantic.is_some() || origin_free(&data.kind) {
         0
     } else {
         data.origin
@@ -138,12 +144,47 @@ fn key(graph: &Graph, node: NodeId) -> Key {
     )
 }
 
+/// Source-independent meaning of a previously successful read. Its
+/// original site still owns guards and reconstruction until that read can
+/// be replaced by an earlier execution of the same operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceRead {
+    Binding { realm: u32, proof: BindingHitProof },
+    Named { realm: u32, atom: u32 },
+}
+
+fn source_read(
+    graph: &Graph,
+    node: NodeId,
+    (view, inlined): (&JitCompileSnapshot, &[Arc<JitCompileSnapshot>]),
+) -> Option<SourceRead> {
+    let lookup = || super::metadata::source_view(view, inlined, graph, node);
+    match graph.node(node).kind {
+        Kind::LoadGlobalBinding(pc) => {
+            let view = lookup();
+            Some(SourceRead::Binding {
+                realm: view.literal_allocations.realm_id,
+                proof: *view.binding_hit_proofs.get(&pc)?,
+            })
+        }
+        Kind::LoadNamedProperty { byte_pc, .. } => {
+            let view = lookup();
+            Some(SourceRead::Named {
+                realm: view.literal_allocations.realm_id,
+                atom: view.property_accesses.get(&byte_pc)?.atom,
+            })
+        }
+        _ => None,
+    }
+}
+
 struct Entry {
     /// The node that stands for later matches.
     node: NodeId,
     /// The operation and table key a later node matches: the node's own,
     /// or for a value a store made available, the load that reads it.
     kind: Kind,
+    semantic: Option<SourceRead>,
     key: Key,
     reads: SmallVec<[AbstractHeap; 2]>,
     live: bool,
@@ -184,10 +225,10 @@ fn forwarded(graph: &Graph, node: NodeId) -> SmallVec<[(Kind, NodeId, Repr, Node
                 out.push((load, object, Repr::Int32, stored.inputs[0]));
             }
         }
-        Kind::StoreTaggedField(offset) => {
+        Kind::StoreContextSlot(offset) => {
             let (base, value) = (data.inputs[0], data.inputs[1]);
             if graph.node(value).repr == Repr::Tagged {
-                out.push((Kind::LoadTaggedField(offset), base, Repr::Tagged, value));
+                out.push((Kind::LoadContextSlot(offset), base, Repr::Tagged, value));
             }
         }
         _ => {}
@@ -207,6 +248,7 @@ fn reusable(graph: &Graph, node: NodeId) -> bool {
         | Kind::StoreBackedgeFuel
         | Kind::Generic { .. }
         | Kind::VirtualObject { .. }
+        | Kind::VirtualClosure { .. }
         | Kind::AllocationProjection(_)
         | Kind::NativeLeaf(_)
         | Kind::CheckDependencies
@@ -281,7 +323,11 @@ fn entry_kills(
 
 /// Replace every node of `layout` a dominating equivalent makes redundant.
 /// Returns how many nodes left the graph.
-pub(crate) fn eliminate(graph: &mut Graph, layout: &[BlockId]) -> usize {
+pub(crate) fn eliminate(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    sources: Option<(&JitCompileSnapshot, &[Arc<JitCompileSnapshot>])>,
+) -> usize {
     let dominators = Dominators::compute(graph, layout);
     let mut children: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
     let mut roots = Vec::new();
@@ -356,13 +402,19 @@ pub(crate) fn eliminate(graph: &mut Graph, layout: &[BlockId]) -> usize {
                     let effects = effects::clobberize(&graph.node(node).kind);
                     if reusable(graph, node) {
                         let data = graph.node(node);
-                        let key = key(graph, node);
+                        let semantic =
+                            sources.and_then(|sources| source_read(graph, node, sources));
+                        let key = key(graph, node, semantic);
                         let found = index.get(&key).and_then(|slots| {
                             slots
                                 .iter()
                                 .rev()
                                 .map(|&slot| &entries[slot])
-                                .find(|entry| entry.live && entry.kind == data.kind)
+                                .find(|entry| {
+                                    entry.live
+                                        && entry.semantic == semantic
+                                        && (semantic.is_some() || entry.kind == data.kind)
+                                })
                         });
                         if let Some(entry) = found {
                             replaced.insert(node, entry.node);
@@ -373,6 +425,7 @@ pub(crate) fn eliminate(graph: &mut Graph, layout: &[BlockId]) -> usize {
                         entries.push(Entry {
                             node,
                             kind,
+                            semantic,
                             key,
                             reads: effects.reads.clone(),
                             live: true,
@@ -397,6 +450,7 @@ pub(crate) fn eliminate(graph: &mut Graph, layout: &[BlockId]) -> usize {
                             entries.push(Entry {
                                 node: value,
                                 kind: load,
+                                semantic: None,
                                 key,
                                 reads,
                                 live: true,
@@ -464,7 +518,7 @@ pub(super) fn rewrite_uses(
         state.for_each_value_mut(|value| *value = resolve(*value));
     }
     for node in &mut graph.nodes {
-        if let Kind::VirtualObject { .. } = node.kind {
+        if node.kind.is_virtual_recipe() {
             for input in &mut node.inputs {
                 *input = resolve(*input);
             }

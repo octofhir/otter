@@ -50,6 +50,11 @@ impl Codegen<'_> {
             Kind::TruncateFloat64ToInt32 => {
                 let a = Self::fp(self.loc(node).inputs[0]);
                 let dst = Self::gp(self.loc(node).result.unwrap());
+                // SSE2 returns INT_MIN for overflow and NaN. Recheck that
+                // sentinel in the VM, including the legitimate INT_MIN input.
+                let converted = self.ops.new_dynamic_label();
+                dynasm!(self.ops ; .arch x64 ; cvttsd2si r10d,Rx(a)
+                    ; cmp r10d,i32::MIN ; jne =>converted);
                 let live = self.loc(node).live_registers.clone();
                 let saved = self.emit_save_registers(&live);
                 dynasm!(self.ops ; .arch x64 ; movsd xmm0, Rx(a));
@@ -60,7 +65,7 @@ impl Codegen<'_> {
                 // Park before restoring a live original RAX.
                 dynasm!(self.ops ; .arch x64 ; mov r10, rax);
                 self.emit_restore_registers(&live, saved);
-                dynasm!(self.ops ; .arch x64 ; mov Rd(dst), r10d);
+                dynasm!(self.ops ; .arch x64 ; =>converted ; mov Rd(dst), r10d);
             }
             Kind::CheckedFloat64ToInt32 => {
                 let a = Self::fp(self.loc(node).inputs[0]);

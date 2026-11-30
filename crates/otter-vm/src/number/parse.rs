@@ -13,6 +13,8 @@
 //! - [`to_number_value`] — §7.1.4 Value → Number coercion (used by
 //!   global `isNaN` / `isFinite` after their ToNumber step).
 //! - [`parse_int`] — §19.2.5 ParseInt(string, radix).
+//! - [`parse_int_string_exact`] — parse the integer prefix without staging
+//!   bytes or code units, with a direct Latin-1 decimal scan.
 //! - [`parse_float`] — §19.2.4 ParseFloat(string).
 //! - [`is_nan`] — §21.1.2.3 `Number.isNaN` (strict, no coercion).
 //! - [`is_finite`] — §21.1.2.2 `Number.isFinite`.
@@ -70,6 +72,9 @@ pub(crate) fn is_str_whitespace(c: char) -> bool {
 /// (`+/-`, integer/fraction/exponent). Unparseable strings → `NaN`.
 #[must_use]
 pub fn to_number_from_string(text: &str) -> NumberValue {
+    if let Some(number) = short_decimal_integer(text.as_bytes()) {
+        return number;
+    }
     let trimmed = text.trim_matches(is_str_whitespace);
     if trimmed.is_empty() {
         return NumberValue::Smi(0);
@@ -120,6 +125,33 @@ pub fn to_number_from_string(text: &str) -> NumberValue {
         Ok(d) => NumberValue::Double(d).canonicalize(),
         Err(_) => NumberValue::Double(f64::NAN),
     }
+}
+
+/// At most nine decimal digits always fit in the narrow representation.
+/// Handle the sign here so the generic float parser only sees wider or more
+/// complex input and negative zero retains its observable sign.
+fn short_decimal_integer(bytes: &[u8]) -> Option<NumberValue> {
+    let (negative, digits) = match bytes {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] => (false, digits),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() || digits.len() > 9 {
+        return None;
+    }
+    let mut number = 0i32;
+    for &byte in digits {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        number = number * 10 + i32::from(digit);
+    }
+    Some(if negative && number == 0 {
+        NumberValue::Double(-0.0)
+    } else {
+        NumberValue::Smi(if negative { -number } else { number })
+    })
 }
 
 /// §7.1.4 ToNumber over a JavaScript string. An all-ASCII Latin-1 body is
@@ -238,69 +270,129 @@ pub fn to_integer_or_infinity_strict(value: &Value, heap: &otter_gc::GcHeap) -> 
 /// # See also
 /// - <https://tc39.es/ecma262/#sec-parseint-string-radix>
 #[must_use]
-pub fn parse_int(input: &str, mut radix: i32) -> NumberValue {
-    let s = input.trim_start_matches(is_str_whitespace);
-    let mut chars = s.chars().peekable();
-    let mut negative = false;
-    match chars.peek().copied() {
-        Some('+') => {
-            chars.next();
-        }
-        Some('-') => {
-            chars.next();
-            negative = true;
-        }
-        _ => {}
+pub fn parse_int(input: &str, radix: i32) -> NumberValue {
+    if let Some(integer) = parse_int_exact(input.chars(), radix) {
+        return integer;
     }
-    let rest: String = chars.clone().collect();
-    let mut strip_prefix = false;
-    if (radix == 0 || radix == 16) && (rest.starts_with("0x") || rest.starts_with("0X")) {
-        strip_prefix = true;
-        radix = 16;
-    } else if radix == 0 {
+    let (negative, radix, chars) = parse_int_prefix(input.chars(), radix);
+    let chars = chars.take_while(|c| c.to_digit(radix).is_some());
+    let n = if radix == 10 {
+        // Only an overflowing decimal run needs a buffer for correctly
+        // rounded binary64 conversion. Skip leading zeros in that buffer.
+        chars
+            .skip_while(|&c| c == '0')
+            .collect::<String>()
+            .parse::<f64>()
+            .unwrap_or(f64::NAN)
+    } else {
+        chars.fold(0.0, |acc, c| {
+            acc * f64::from(radix) + f64::from(c.to_digit(radix).expect("checked digit"))
+        })
+    };
+    NumberValue::from_f64(if negative { -n } else { n })
+}
+
+/// Parse a JS string with no allocation when the magnitude fits signed
+/// 64-bit. A rope is traversed only as far as the first nondigit.
+pub(crate) fn parse_int_string_exact(
+    string: crate::JsString,
+    heap: &otter_gc::GcHeap,
+    radix: i32,
+) -> Option<NumberValue> {
+    if let Some(result) = string.with_latin1(heap, |bytes| {
+        if radix == 10 {
+            return parse_decimal_prefix_latin1(bytes);
+        }
+        parse_int_exact(bytes.iter().copied().map(char::from), radix)
+    }) {
+        return result;
+    }
+    parse_int_exact(
+        string.code_units(heap).map(|unit| {
+            // A surrogate always ends the ASCII digit run and is never
+            // ECMAScript whitespace.
+            char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
+        }),
+        radix,
+    )
+}
+
+/// The Latin-1 subset of ECMAScript whitespace followed by the first
+/// decimal digit run. Longer magnitudes retain the full parser's rounding.
+fn parse_decimal_prefix_latin1(bytes: &[u8]) -> Option<NumberValue> {
+    let Some(first) = bytes
+        .iter()
+        .position(|&byte| !matches!(byte, b'\t'..=b'\r' | b' ' | 0xa0))
+    else {
+        return Some(NumberValue::Double(f64::NAN));
+    };
+    let (negative, digits) = match &bytes[first..] {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        digits => (false, digits),
+    };
+    let mut digits = digits.iter().map_while(|&byte| {
+        let digit = byte.wrapping_sub(b'0');
+        (digit <= 9).then_some(i64::from(digit))
+    });
+    let Some(mut value) = digits.next() else {
+        return Some(NumberValue::Double(f64::NAN));
+    };
+    for digit in digits {
+        value = value.checked_mul(10)?.checked_add(digit)?;
+    }
+    let number = value as f64;
+    Some(NumberValue::from_f64(if negative {
+        -number
+    } else {
+        number
+    }))
+}
+
+/// The numeric part of ParseInt after coercion. Invalid spellings are a
+/// completed NaN. Only overflow requires the general rounding path.
+fn parse_int_exact(chars: impl Iterator<Item = char>, radix: i32) -> Option<NumberValue> {
+    let (negative, radix, mut digits) = parse_int_prefix(chars, radix);
+    if !(2..=36).contains(&radix) {
+        return Some(NumberValue::Double(f64::NAN));
+    }
+    let Some(first) = digits.next().and_then(|c| c.to_digit(radix)) else {
+        return Some(NumberValue::Double(f64::NAN));
+    };
+    let mut value = i64::from(first);
+    for digit in digits.map_while(|c| c.to_digit(radix)) {
+        value = value
+            .checked_mul(i64::from(radix))?
+            .checked_add(i64::from(digit))?;
+    }
+    let value = value as f64;
+    Some(NumberValue::from_f64(if negative { -value } else { value }))
+}
+
+fn parse_int_prefix(
+    chars: impl Iterator<Item = char>,
+    radix: i32,
+) -> (bool, u32, impl Iterator<Item = char>) {
+    let mut chars = chars.skip_while(|&c| is_str_whitespace(c)).peekable();
+    let negative = matches!(chars.peek(), Some('-'));
+    if matches!(chars.peek(), Some('+' | '-')) {
+        chars.next();
+    }
+    let mut first = None;
+    let mut radix = radix;
+    if (radix == 0 || radix == 16) && chars.peek() == Some(&'0') {
+        let zero = chars.next();
+        if matches!(chars.peek(), Some('x' | 'X')) {
+            chars.next();
+            radix = 16;
+        } else {
+            first = zero;
+        }
+    }
+    if radix == 0 {
         radix = 10;
     }
-    if !(2..=36).contains(&radix) {
-        return NumberValue::Double(f64::NAN);
-    }
-    let body: String = if strip_prefix {
-        rest.chars().skip(2).collect()
-    } else {
-        rest
-    };
-    let mut digits = String::new();
-    for c in body.chars() {
-        let v = match c {
-            '0'..='9' => c as u32 - '0' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 10,
-            'A'..='Z' => c as u32 - 'A' as u32 + 10,
-            _ => break,
-        };
-        if v as i32 >= radix {
-            break;
-        }
-        digits.push(c);
-    }
-    if digits.is_empty() {
-        return NumberValue::Double(f64::NAN);
-    }
-    let n = match i64::from_str_radix(&digits, radix as u32) {
-        Ok(v) => v as f64,
-        // Past `i64`, a decimal digit run is the correctly rounded double
-        // its spelling names.
-        Err(_) if radix == 10 => digits.parse::<f64>().unwrap_or(f64::NAN),
-        Err(_) => {
-            // Overflow — manual reconstruction.
-            let mut acc = 0.0f64;
-            for c in digits.chars() {
-                let v = c.to_digit(radix as u32).unwrap_or(0) as f64;
-                acc = acc * radix as f64 + v;
-            }
-            acc
-        }
-    };
-    let signed = if negative { -n } else { n };
-    NumberValue::from_f64(signed)
+    (negative, radix as u32, first.into_iter().chain(chars))
 }
 
 /// §19.2.4 ParseFloat(string).

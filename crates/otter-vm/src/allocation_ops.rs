@@ -998,6 +998,7 @@ impl Interpreter {
     /// scope keeps every earlier allocation current across moving collection.
     pub(crate) fn materialize_virtual_objects(
         &mut self,
+        context: &ExecutionContext,
         recipes: &[crate::deopt::VirtualObject<crate::deopt::VirtualMaterializationValue>],
     ) -> Result<Vec<Value>, VmError> {
         self.with_handle_scope(|interp, scope| {
@@ -1049,6 +1050,33 @@ impl Interpreter {
                     }
                     crate::deopt::VirtualObjectKind::Shaped { shape } => {
                         interp.materialize_shaped_object(shape, fields)?
+                    }
+                    crate::deopt::VirtualObjectKind::Closure { function_id, pc } => {
+                        let owner = context
+                            .for_function(function_id)
+                            .map_err(|_| VmError::InvalidOperand)?;
+                        let function = owner
+                            .exec_function(function_id)
+                            .ok_or(VmError::InvalidOperand)?;
+                        let instruction = function
+                            .instr_at_index(pc as usize)
+                            .ok_or(VmError::InvalidOperand)?;
+                        if function.op(instruction) != otter_bytecode::Op::MakeClosure {
+                            return Err(VmError::InvalidOperand);
+                        }
+                        let constant = function
+                            .const_index(instruction, 1)
+                            .ok_or(VmError::InvalidOperand)?;
+                        let [captured, lexical_this, lexical_new_target] = fields.as_slice() else {
+                            return Err(VmError::InvalidOperand);
+                        };
+                        interp.make_closure_value(
+                            &owner,
+                            constant,
+                            *captured,
+                            *lexical_this,
+                            *lexical_new_target,
+                        )?
                     }
                     // The deopt that owns the activation's actuals expands a
                     // rest list into its elements first.
@@ -1234,7 +1262,7 @@ impl Interpreter {
                 visitor(slot);
             }
         };
-        crate::array::push_with_roots(array, &mut self.gc_heap, value, &mut external_visit)?;
+        crate::array::push_with_roots(array, &mut self.gc_heap, value, 0, &mut external_visit)?;
         let frame = &mut stack[top_idx];
         frame.advance_pc()?;
         Ok(())

@@ -1,14 +1,14 @@
-//! Guarded static-native `parseInt(Int32)` leaf coverage.
+//! Guarded primitive `parseInt(value, radix)` leaf coverage.
 //!
 //! # Contents
 //! - Exact int32 identity plus string, double, and object coercion misses.
 //! - Bootstrap identity sharing and observable global replacement.
 //! - Template static-native lowering diagnostics and artifact structure,
-//!   including an exact-arity rejection for an explicit radix.
+//!   including optional decimal radix and excess-argument rejection.
 //!
 //! # Invariants
-//! - Only the exact bootstrap callable with exactly one int32-tagged argument
-//!   completes through the no-allocation leaf.
+//! - Only the exact bootstrap callable with an Int32 or short decimal string
+//!   and an omitted/undefined, zero or ten radix completes through the leaf.
 //! - Every guard miss precedes coercion or user code and resumes the canonical
 //!   `parseInt` native exactly once.
 //! - Generated code names the one shared runtime-stub declaration rather than
@@ -121,14 +121,20 @@ for (let warm = 0; warm < 5000; warm++) {
   parseIntLeafHot((warm & 1023) - 512);
 }
 
-// Enter the Template caller (50 calls) so arity rejection is observable.
+function parseIntExtraArgument(value, radix, ignored) {
+  let result = parseInt(value, radix, ignored);
+  for (let index = 0; index < 16; index++) result += 0;
+  return result;
+}
 for (let warm = 0; warm < 64; warm++) {
-  parseIntExplicitRadix(17, 16);
+  parseIntExplicitRadix("17", 10);
+  parseIntExtraArgument(17, 16, 0);
 }
 
 JSON.stringify([
   parseIntLeafHot(41),
-  parseIntExplicitRadix(17, 16)
+  parseIntExplicitRadix("17", 10),
+  parseIntExtraArgument(17, 16, 0)
 ]);
 "#;
 
@@ -162,7 +168,7 @@ fn bundle_has_parse_int_leaf(bundle: &JitArtifactBundle) -> bool {
     let has_region = code_map["regions"].as_array().is_some_and(|regions| {
         regions.iter().any(|region| {
             region["kind"] == "nativeLeafCall"
-                && region["nativeLeafCall"] == "parse_int_i32_leaf"
+                && region["nativeLeafCall"] == "parse_int_leaf"
                 && region["bytePc"].is_u64()
         })
     });
@@ -179,7 +185,7 @@ fn bundle_has_parse_int_leaf(bundle: &JitArtifactBundle) -> bool {
         .is_some_and(|relocations| {
             relocations.iter().any(|relocation| {
                 relocation["target"]["kind"] == "runtimeStub"
-                    && relocation["target"]["name"] == "parse_int_i32_leaf"
+                    && relocation["target"]["name"] == "parse_int_leaf"
             })
         });
 
@@ -219,7 +225,35 @@ fn exact_bootstrap_identity_guards_observable_global_replacement() {
 }
 
 #[test]
-fn artifacts_and_events_expose_one_leaf_and_reject_explicit_radix() {
+fn decimal_strings_optional_radices_and_coercion_order_match_interpreter() {
+    let source = r#"
+function decimal(value, radix) { return parseInt(value, radix); }
+function implicit(value) { return parseInt(value); }
+for (let i = 0; i < 6000; ++i) {
+  decimal("123tail", 10);
+  implicit("-123");
+}
+let effects = "";
+const input = { toString() { effects += "s"; return "31"; } };
+const radix = { valueOf() { effects += "r"; return 10; } };
+JSON.stringify([
+  decimal("123tail", 10), decimal("+17x", 0), implicit("-12"),
+  1 / decimal("-0", 10), decimal("0x2a", undefined),
+  decimal("0x2a", 10), decimal("   42x", 10),
+  decimal("123456789012345678901", 10), decimal("17", 8),
+  decimal(input, radix), effects,
+  decimal("19", 10.9), decimal("19", 4294967306)
+]);
+"#;
+    let (oracle, _) = run(source, JitSelection::InterpreterOnly);
+    for selection in [JitSelection::Template, JitSelection::ProductionTiered] {
+        let (compiled, _) = run(source, selection);
+        assert_eq!(compiled, oracle);
+    }
+}
+
+#[test]
+fn artifacts_and_events_expose_optional_radix_and_reject_excess_arguments() {
     // The leaf call region is a Template lowering; the optimizing tier keeps
     // the call as the baseline operation and reports no lowering of its own.
     let mut runtime = Runtime::builder()
@@ -235,14 +269,14 @@ fn artifacts_and_events_expose_one_leaf_and_reject_explicit_radix() {
         )
         .expect("parseInt artifact fixture");
 
-    assert_eq!(result.completion_string(), "[41,23]");
+    assert_eq!(result.completion_string(), "[41,17,23]");
     let report = result.jit_debug_report().expect("enabled JIT events");
     assert!(
         report.events().iter().any(|event| matches!(
             event,
             JitDebugEvent::StaticNativeCallLowered {
                 tier: JitDebugTier::Template,
-                target: "parse_int_i32_leaf",
+                target: "parse_int_leaf",
                 outcome: JitStaticNativeCallLoweringOutcome::Generated,
                 ..
             }
@@ -254,14 +288,14 @@ fn artifacts_and_events_expose_one_leaf_and_reject_explicit_radix() {
         report.events().iter().any(|event| matches!(
             event,
             JitDebugEvent::StaticNativeCallLowered {
-                target: "parse_int_i32_leaf",
+                target: "parse_int_leaf",
                 outcome: JitStaticNativeCallLoweringOutcome::Rejected {
                     reason: JitStaticNativeCallLoweringRejectionReason::ArityUnsupported,
                 },
                 ..
             }
         )),
-        "explicit radix must stay on the exact-arity canonical call path: {:?}",
+        "excess arguments must stay on the canonical call path: {:?}",
         report.events()
     );
 

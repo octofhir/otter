@@ -227,22 +227,31 @@ impl Interpreter {
         }
     }
 
-    /// Whether any native frame is published. Executable retirement waits
-    /// until none is, because published frames may return into old code.
+    /// Whether any native frame is published.
     #[inline]
     #[must_use]
     pub(crate) fn jit_has_native_frames(&self) -> bool {
         !self.jit_innermost_native_frame().is_null()
     }
 
-    /// Retire every invalid generation no `Arc` or entry lease still needs,
-    /// at a native-activation retirement epoch: generated callers take no
-    /// per-call executable lease, so any published frame pins the epoch.
+    /// At a VM boundary every generated extent that can reenter has
+    /// published its physical function. Pin all generations of that function:
+    /// a deopt clears the logical code id and OSR can replace it again while
+    /// the original machine return address is still live. A pending classified
+    /// target is published before receiver preparation can reenter.
     pub(crate) fn retire_unreferenced_jit_code(&mut self) -> usize {
-        if self.jit_has_native_frames() {
+        if !self.jit_code_registry.has_invalid_generations() {
             return 0;
         }
-        self.jit_code_registry.retire_unreferenced()
+        let active: smallvec::SmallVec<[u32; 16]> = self
+            .jit_native_frames()
+            .map(|frame| {
+                // SAFETY: the mutator is stopped in this walk, and the frame
+                // retains its physical function identity until unpublication.
+                unsafe { (*frame).header.function_id }
+            })
+            .collect();
+        self.jit_code_registry.retire_unreferenced(&active)
     }
 
     /// Published native frames from the innermost outward.

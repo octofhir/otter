@@ -41,7 +41,26 @@ impl Codegen<'_> {
         let input = |index| allocation.inputs[index];
         let output = || Self::gp(allocation.result.expect("memory result"));
         match self.graph.node(node).kind.clone() {
+            Kind::PrivateArraySlice => self.emit_private_array_slice(node),
+            Kind::CanReuseArraySlice(cell) => self.emit_slice_fit(node, cell),
             Kind::BuiltinMethod(form) => {
+                if let crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard {
+                    inline_delete: Some(delete),
+                    ..
+                } = form
+                {
+                    self.emit_array_splice(node, delete)?;
+                    return Ok(true);
+                }
+                if matches!(
+                    form,
+                    crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard { .. }
+                ) {
+                    let values: smallvec::SmallVec<[crate::graph::regalloc::Location; 6]> =
+                        (0..=form.arity()).map(input).collect();
+                    self.emit_committed_span_call(node, form.stub(), &values, output())?;
+                    return Ok(true);
+                }
                 let mut arguments: smallvec::SmallVec<[CommittedArgument; 4]> = (0..=form.arity())
                     .map(|index| CommittedArgument::Value(Self::gp(input(index))))
                     .collect();
@@ -200,11 +219,11 @@ impl Codegen<'_> {
                 }
                 dynasm!(self.ops ; .arch x64 ; mov Rq(destination), r10);
             }
-            Kind::LoadTaggedField(offset) => {
+            Kind::LoadTaggedField(offset) | Kind::LoadContextSlot(offset) => {
                 let (base, destination) = (Self::gp(input(0)), output());
                 dynasm!(self.ops ; .arch x64 ; mov Rq(destination), [Rq(base) + offset]);
             }
-            Kind::StoreTaggedField(offset) => {
+            Kind::StoreContextSlot(offset) => {
                 let (base, value) = (Self::gp(input(0)), Self::gp(input(1)));
                 dynasm!(self.ops ; .arch x64 ; mov [Rq(base) + offset], Rq(value));
             }
@@ -279,17 +298,35 @@ impl Codegen<'_> {
             }
             Kind::DecrementBackedgeFuel => {
                 let (fuel, destination) = (Self::gp(input(0)), output());
-                dynasm!(self.ops ; .arch x64 ; lea Rq(destination), [Rq(fuel) - 1]);
+                if self.allocation.node(node).inputs.len() == 2 {
+                    let step = Self::gp(input(1));
+                    dynasm!(self.ops ; .arch x64
+                        ; mov r10d, Rd(step) ; mov Rq(destination), Rq(fuel)
+                        ; sub Rq(destination), r10);
+                } else {
+                    dynasm!(self.ops ; .arch x64 ; lea Rq(destination), [Rq(fuel) - 1]);
+                }
             }
             Kind::StoreBackedgeFuel => {
                 let fuel = Self::gp(input(0));
+                let saved = self.allocation.node(node).gp_temps[0];
                 crate::x86_64::values::emit_load_backedge_fuel_cell(
                     &mut self.ops,
                     &mut self.relocations,
                     10,
                     self.view.backedge_fuel_cell,
                 );
-                dynasm!(self.ops ; .arch x64 ; mov [r10], Rq(fuel));
+                if saved != 0 {
+                    dynasm!(self.ops ; .arch x64 ; mov Rq(saved), rax);
+                }
+                dynasm!(self.ops ; .arch x64
+                    ; mov r11, Rq(fuel) ; mov rax, [r10]
+                    ; retry: ; test rax, rax ; jz >done
+                    ; lock cmpxchg [r10], r11 ; jne <retry
+                    ; done:);
+                if saved != 0 {
+                    dynasm!(self.ops ; .arch x64 ; mov rax, Rq(saved));
+                }
             }
             Kind::LoadTypedArrayLength => {
                 let (receiver, destination) = (Self::gp(input(0)), output());

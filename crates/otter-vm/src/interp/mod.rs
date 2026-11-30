@@ -22,6 +22,7 @@ mod jit_compile_facts;
 mod jit_inline_admission;
 pub(crate) mod jit_intrinsic_properties;
 mod jit_method_feedback;
+mod jit_number_properties;
 mod jit_retraining;
 mod logical_frames;
 mod modules;

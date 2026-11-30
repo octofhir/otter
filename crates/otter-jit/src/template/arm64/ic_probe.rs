@@ -733,7 +733,7 @@ pub(crate) fn emit_element_read(ops: &mut Assembler, element: JitElementRepr, mi
                 ; b.eq =>miss
             );
         }
-        JitElementRepr::Int32 => {
+        JitElementRepr::Int32 | JitElementRepr::PackedInt32 => {
             // `ldr w` zero-extends, which is what the int32 box wants: the
             // payload is the low 32 bits and the tag occupies the top.
             dynasm!(ops ; .arch aarch64 ; ldr w9, [x16]);
@@ -809,6 +809,7 @@ pub(crate) fn emit_element_write_guard(
         | JitElementRepr::Int16
         | JitElementRepr::Uint16
         | JitElementRepr::Int32
+        | JitElementRepr::PackedInt32
         | JitElementRepr::Uint32 => {
             // Only a value already boxed as an int32 stores exactly: its low
             // bits are the modular `ToInt8`…`ToUint32` result (and the clamp
@@ -867,6 +868,7 @@ pub(crate) fn emit_element_write_proven(ops: &mut Assembler, element: JitElement
         JitElementRepr::Int16 | JitElementRepr::Uint16 => {
             dynasm!(ops ; .arch aarch64 ; strh w9, [x16]);
         }
+        JitElementRepr::PackedInt32 => dynasm!(ops ; .arch aarch64 ; mov w11, w9 ; str x11, [x16]),
         JitElementRepr::Int32 | JitElementRepr::Uint32 => {
             dynasm!(ops ; .arch aarch64 ; str w9, [x16]);
         }
@@ -920,7 +922,7 @@ pub(crate) fn native_leaf_call_is_supported(
     };
     view.native_call_layout.identity_byte != 0
         && !declaration.this_operand
-        && argc == usize::from(declaration.argument_count)
+        && declaration.leaf_admits(argc)
         && leaf_no_alloc_stub2_by_id(stub_id).is_some()
 }
 
@@ -970,6 +972,7 @@ pub(crate) fn emit_native_leaf_call<F>(
     builtin_native_ref: u32,
     callee_x: u8,
     context_x: u8,
+    argument_count: u8,
     load_argument: F,
     bail: DynamicLabel,
 ) -> Result<(), Unsupported>
@@ -978,15 +981,15 @@ where
 {
     emit_native_leaf_guard(ops, view, builtin_native_ref, callee_x, bail)?;
 
-    let Some(declaration) = otter_vm::jit_static_native::jit_leaf_builtin(stub_id) else {
+    if otter_vm::jit_static_native::jit_leaf_builtin(stub_id).is_none() {
         return Err(Unsupported::OperandShape("native leaf entry"));
-    };
+    }
     emit_native_entry_call(
         ops,
         relocations,
         stub_id,
         AllocRoots::Window.packet(NO_SAFEPOINT),
-        declaration.argument_count,
+        argument_count,
         context_x,
         load_argument,
         bail,

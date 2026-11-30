@@ -195,6 +195,7 @@ fn reserve_slot_scoped(
         capture_array(interp.escape_scoped(values)),
         interp.gc_heap_mut(),
         Value::hole(),
+        0,
         &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;
@@ -216,6 +217,7 @@ fn reserve_keyed_slot_scoped(
         capture_array(interp.escape_scoped(keys)),
         interp.gc_heap_mut(),
         key,
+        0,
         &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;
@@ -223,6 +225,7 @@ fn reserve_keyed_slot_scoped(
         capture_array(interp.escape_scoped(values)),
         interp.gc_heap_mut(),
         Value::hole(),
+        0,
         &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;

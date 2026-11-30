@@ -701,8 +701,6 @@ pub struct Runtime {
     /// Whether this runtime came from a snapshot restore rather than a
     /// bootstrap — observable for tests and startup diagnostics.
     restored_from_snapshot: bool,
-    /// Process-unique scalar used to reject realm ids from another isolate.
-    realm_owner_id: u64,
     config: RuntimeConfig,
     /// Direct runtimes own a watchdog; Layer B enforces deadlines around its
     /// command future and interrupt channel instead.

@@ -176,6 +176,7 @@ mod compile_shared;
 mod conversion_protocol;
 mod forward_arguments;
 mod heap_read;
+mod host_identity;
 pub mod host_services;
 pub(crate) mod iteration_protocol;
 mod jit_call_admission;
@@ -217,7 +218,7 @@ mod object_layout_cache;
 pub mod object_statics;
 mod operand_decode;
 pub mod pelt;
-pub mod persistent_roots;
+mod persistent_roots;
 mod prepared_call;
 pub mod promise;
 pub mod promise_dispatch;
@@ -323,6 +324,7 @@ pub use dynamic_import::{
 };
 pub use error_classes::{ErrorClassRegistry, ErrorKind};
 pub use handles::{HandleArena, Local, ObjectLayout, PendingValue, PendingValues};
+pub use host_identity::HostRealmId;
 pub use host_strings::{HostAtom, HostAtomId, HostAtomInterner};
 pub use intl::{IntlKind, IntlPayload, JsIntl};
 pub use jit::{
@@ -364,7 +366,7 @@ pub use native_function::{
 };
 pub use number::{NumberValue, NumericOrdering};
 pub use object::JsObject;
-pub use persistent_roots::{PersistentRootId, PersistentRoots};
+pub use persistent_roots::PersistentRootId;
 pub(crate) use prepared_call::PreparedCall;
 pub use promise::{
     JsPromise, JsPromiseHandle, PromiseCapability, PromiseReaction, PromiseSettleJobs,
@@ -383,14 +385,6 @@ pub use weak_refs::{JsFinalizationRegistry, JsWeakRef};
 
 // Eight-byte tagged value. Canonical `Value` export.
 pub use value::{Value, ValueKind};
-
-/// Opaque stable identity for an additional interpreter realm.
-///
-/// The id contains no GC pointer and is safe to retain across collections.
-/// Realm globals and intrinsics remain traced inside the interpreter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[doc(hidden)]
-pub struct HostRealmId(u32);
 
 /// Complete active-realm state switched together for cross-realm calls.
 ///
@@ -755,7 +749,7 @@ pub(crate) struct PolyMethodTarget {
     pub(crate) prototype: MethodLookupProof,
     pub(crate) method_field: object::FieldLocation,
     /// Observations that resolved to exactly this target. Used only to order
-    /// the emitted guard chain; not a correctness input.
+    /// the emitted guards and weight each inline candidate; never a correctness input.
     pub(crate) hits: HitCount,
 }
 
@@ -952,7 +946,7 @@ pub struct Interpreter {
     /// `@@species` is the original getter); `None` until computed and after
     /// any store, definition or deletion of a realm's
     /// `%Array.prototype%.constructor` or symbol key of `%Array%`.
-    array_species_default: std::cell::Cell<Option<bool>>,
+    array_species_default: std::cell::Cell<array_prototype::ArraySpeciesState>,
     /// `true` while `Error.prepareStackTrace` runs: a stack read inside it
     /// formats with the default renderer instead of re-entering the hook.
     preparing_stack_trace: bool,

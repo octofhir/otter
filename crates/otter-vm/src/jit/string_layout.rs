@@ -48,6 +48,8 @@ pub struct JitStringLayout {
     pub cons_right_byte: u32,
     /// Bounded rope depth byte, beside the tag.
     pub cons_depth_byte: u32,
+    /// Right range length for a buffered cons and written length for its tail.
+    pub tail_len_byte: u32,
     /// A slice's compressed parent, a flat string.
     pub sliced_parent_byte: u32,
     /// A slice's first code unit within its parent, a `u32`.
@@ -64,11 +66,26 @@ pub struct JitStringLayout {
     pub seq_latin1_tag: u8,
     /// Compressed-children rope tag.
     pub cons_tag: u8,
-    /// Collapsed slice view tag.
-    pub sliced_tag: u8,
+    /// Collapsed slice over sequential UTF-16 data.
+    pub sliced_flat_tag: u8,
+    /// Collapsed slice over sequential Latin-1 data.
+    pub sliced_latin1_tag: u8,
+    /// Compressed rope with a bounded right prefix.
+    pub buffered_tag: u8,
+    /// Physical Latin-1 tail allocation capacity, in code units.
+    pub latin1_tail_capacity: u8,
+    /// Minimum depth at which a fresh append spine starts using tail storage.
+    pub latin1_tail_depth: u8,
 }
 
 impl JitStringLayout {
+    /// Set for sequential storage and slices of that storage.
+    pub const DIRECT_REPR_BIT: u32 = 0;
+    /// Set for Latin-1 in a direct representation.
+    pub const LATIN1_REPR_BIT: u32 = 1;
+    /// Set for a compressed parent view in a direct representation.
+    pub const SLICE_REPR_BIT: u32 = 2;
+
     /// The complete young header word of a cell of `bytes` bytes.
     #[must_use]
     pub const fn young_header(&self, bytes: u32) -> u64 {
@@ -105,6 +122,7 @@ mod tests {
             (p.hash_byte, 4),
             (p.string_repr_byte, 1),
             (p.cons_depth_byte, 1),
+            (p.tail_len_byte, 1),
             (p.cons_left_byte, 4),
             (p.cons_right_byte, 4),
         ];

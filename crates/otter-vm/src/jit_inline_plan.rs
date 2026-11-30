@@ -32,9 +32,10 @@
 //! - Other bodies are admitted in decreasing frequency per instruction of
 //!   their size while the cumulative budget,
 //!   [`crate::jit::JIT_MAX_INLINED_INSTRUCTIONS_CUMULATIVE`], holds their
-//!   size with a fifth more in reserve for the small bodies they expose. An
-//!   admitted body charges its own instructions; the bodies below it charge
-//!   theirs when admitted. A body that does not fit is skipped and smaller
+//!   charge with a fifth more in reserve. For a target observed at least twice
+//!   per root entry, the cumulative charge is half its size, rounded up.
+//!   The absolute code-growth limit charges every body in full, and the
+//!   bodies below an admitted one still compete for their own space. A body that does not fit is skipped and smaller
 //!   ones are still tried.
 //! - A body that is not small, runs at most once per run of the compiled
 //!   function and itself makes more than
@@ -138,7 +139,7 @@ struct Chooser<'t, T: InlineTree> {
     admitted: FxHashSet<T::Key>,
     /// Instructions of every admitted body.
     total: u32,
-    /// Instructions of the admitted bodies that are not small.
+    /// Frequency-adjusted charge of the admitted non-small bodies.
     cumulative: u32,
     order: u32,
 }
@@ -195,14 +196,21 @@ impl<T: InlineTree> Chooser<'_, T> {
     fn run(mut self) -> FxHashSet<T::Key> {
         self.offer_candidates(None, Some(1.0));
         while let Some(queued) = self.queue.pop() {
-            let reserved = queued.size.saturating_add(queued.size / 5);
+            // Repeated calls save the entry and exit on each trip. Cap the
+            // discount at half size and count every instruction in total.
+            let charge = if queued.frequency.is_some_and(|frequency| frequency >= 2.0) {
+                queued.size.div_ceil(2)
+            } else {
+                queued.size
+            };
+            let reserved = charge.saturating_add(charge / 5);
             if self.cumulative.saturating_add(reserved) > JIT_MAX_INLINED_INSTRUCTIONS_CUMULATIVE
                 || self.total + queued.candidate.instructions
                     > JIT_MAX_INLINED_INSTRUCTIONS_ABSOLUTE
             {
                 continue;
             }
-            self.cumulative += queued.candidate.instructions;
+            self.cumulative += charge;
             self.admit(queued.candidate, queued.frequency);
         }
         self.admitted
@@ -279,6 +287,23 @@ mod tests {
         // body is always taken.
         assert!(chosen.contains("loop") && chosen.contains("hot") && chosen.contains("tiny"));
         assert!(!chosen.contains("cold") && !chosen.contains("rare"));
+    }
+
+    #[test]
+    fn repeatedly_called_targets_can_admit_more_bodies_within_the_growth_limit() {
+        let arms = |frequency| {
+            Fixture(vec![(
+                None,
+                ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
+                    .map(|key| candidate(key, frequency, 150))
+                    .to_vec(),
+            )])
+        };
+        let cold = choose_inlined(&mut arms(1.0));
+        let hot = choose_inlined(&mut arms(4.0));
+        assert!(hot.len() > cold.len());
+        assert!(hot.len() * 150 <= JIT_MAX_INLINED_INSTRUCTIONS_ABSOLUTE as usize);
+        assert!(hot.len() < 12);
     }
 
     #[test]

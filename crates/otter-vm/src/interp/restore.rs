@@ -23,6 +23,7 @@
 //!   slide, and the image names no dynamic closure. In process, admitted
 //!   bytecode is shared by `Arc` and dynamic closures are Arc-clones at
 //!   their captured host-ref indices.
+//! - One walk dispatches VM-specific repairs after keyed state is installed.
 //! - Weak collections, `WeakRef`s and `FinalizationRegistry`s rejoin the
 //!   collector's weak registries before anything can collect.
 //! - Host payloads are severed; the host's run services give the declared
@@ -41,6 +42,8 @@
 //! - `crate::snapshot` — the capture half.
 //! - `otter-gc/src/heap_image.rs` — the unsafe low-level page operation whose
 //!   capture provenance this safe wrapper establishes.
+
+mod bodies;
 
 use crate::snapshot::IsolateSnapshot;
 use crate::{Interpreter, object, symbol::SymbolRegistry};
@@ -92,16 +95,10 @@ impl Interpreter {
     ) -> Result<Self, otter_gc::ImageError> {
         // Admit code before touching heap pages or the process-wide shape floor.
         // No externally visible owner is published if any fresh table refuses.
-        let mut names = crate::property_atom::NameInterner::default();
-        for (expected, name) in snapshot.atom_names.iter().enumerate() {
-            let minted = names.intern(name);
-            debug_assert_eq!(
-                minted.raw() as usize,
-                expected,
-                "atom replay must re-mint identical ids"
-            );
-        }
-        names.restore_symbol_atoms(snapshot.symbol_atoms);
+        let mut names = crate::property_atom::NameInterner::from_snapshot(
+            &snapshot.atom_names,
+            snapshot.symbol_atoms,
+        );
         let code_space = snapshot.code_space.restore(&mut names, account)?;
         let mut gc_heap = otter_gc::GcHeap::with_max_heap_bytes(max_heap_bytes)?;
         gc_heap.set_external_bytes_account(account)?;
@@ -113,10 +110,6 @@ impl Interpreter {
         // The trace/sever registrations above are the same registrations used
         // by the source interpreter.
         let relocation = unsafe { gc_heap.restore_old_space(&snapshot.image) }?;
-        // The collector reaches weak bodies through its registries, never
-        // through the pages; each restored one joins them as its allocation
-        // did, before anything can collect.
-        crate::weak_refs::register_restored_weak_bodies(&mut gc_heap);
         let iterator_prototype_roots =
             relocate_object_roots(&relocation, &snapshot.iterator_prototype_roots)?;
         let function_kind_prototypes =
@@ -132,7 +125,7 @@ impl Interpreter {
         // read in another process already moved them by the image slide.
         gc_heap.restore_external_refs(snapshot.external_ref_addrs.iter().copied());
 
-        // Keyed side state uses the admitted directory's atom replay.
+        // Keyed side state uses the same atom ids as the admitted directory.
         let shape_runtime = object::ShapeRuntime::restored_shell(&mut gc_heap, names);
 
         let jit_code_registry = crate::jit_registry::JitCodeRegistry::new_boxed();
@@ -155,7 +148,9 @@ impl Interpreter {
             array_index_accessor_protector: false,
             array_buffer_detach_protector: false,
             typed_array_length_protector: false,
-            array_species_default: std::cell::Cell::new(None),
+            array_species_default: std::cell::Cell::new(
+                crate::array_prototype::ArraySpeciesState::Unknown,
+            ),
             preparing_stack_trace: false,
             array_index_accessor_protector_epoch: 0,
             interrupt: {
@@ -370,12 +365,6 @@ impl Interpreter {
         for (index, payload) in &snapshot.dynamic_natives {
             crate::native_function::install_dynamic_native(&mut interp.gc_heap, *index, payload);
         }
-        // A startup image written by another process of this executable
-        // recorded static entry points where its program image loaded.
-        if snapshot.image_slide != 0 {
-            crate::native_function::slide_static_entries(&interp.gc_heap, snapshot.image_slide);
-        }
-
         // Rebuild the one payload the page image cannot carry: every
         // regexp's compiled matcher and pattern text, from the
         // snapshot's own records. Host-data boxes and array sidecars
@@ -407,19 +396,12 @@ impl Interpreter {
                     unsafe { otter_gc::Gc::from_offset(sidecar.0) };
                 heap.with_payload(sidecar, |sidecar| sidecar.restore_indexed_snapshot(record));
             }
-            heap.for_each_live_payload::<crate::array::ArrayBody, _>(|_space, body| {
-                body.refresh_dense_own_guard();
-            });
         }
 
-        // The admitted pages contain the canonical lineage graph. Rebuild
-        // ids, transitions, provisional descendants and canonical key cells
-        // together before any mutator can allocate against this heap.
-        object::shape_interner::ShapeInterner::rebuild_restored(&mut interp.gc_heap);
+        let families = bodies::finish_restored_heap(&mut interp.gc_heap, snapshot.image_slide);
         std::sync::Arc::get_mut(&mut interp.compile_shared)
             .expect("no compiler thread shares a restoring isolate")
-            .constructor_families =
-            crate::constructor_layout::ConstructorFamilies::restored(&interp.gc_heap);
+            .constructor_families = families;
 
         interp.gc_heap.set_tenure_all(false);
         Ok(interp)

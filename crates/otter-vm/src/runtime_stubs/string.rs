@@ -3,9 +3,11 @@
 //! # Contents
 //! - Scoped collecting concatenation over explicit Number/String operands,
 //!   placed for the calling instruction's allocation site.
+//! - Concatenation with UTF-16 units read from a guarded packed Int32 span.
 //! - A Number's decimal string through the isolate's cache.
 //! - `String.prototype.slice` / `substring` of a primitive string with
 //!   Int32 or absent bounds.
+//! - In-range code-unit and code-point reads, flattening their rope on demand.
 //! - Pure UTF-16 or numeric primitive ordering using canonical VM algorithms.
 //!
 //! # Invariants
@@ -16,8 +18,8 @@
 //! the heap forgets the observation before a later collection.
 //! Ordering never allocates in the managed heap, flattens a body or fills caches;
 //! the existing general numeric parser may use temporary Rust text storage.
-//! The third concat operand is `undefined` or the Int32 id of the site whose
-//! current decision places every string the concatenation creates.
+//! The third concat operand is `undefined`, an Int32 site id, or the
+//! complemented id when the result must stay private to generated code.
 //! Rejected tags and logical length overflow are pre-effect Misses; canonical
 //! arithmetic owns coercion order and catchable errors after eager resumption.
 //!
@@ -27,6 +29,213 @@
 
 use super::*;
 use crate::native_abi::NativeResultStatus;
+
+/// Allocate an exact, pre-coerced short Latin-1 string.
+pub(super) extern "C" fn string_latin1_packet_alloc(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    packed: u64,
+    count: u64,
+    unused: u64,
+) -> NativeResultPair {
+    let result = latin1_packet(ctx, safepoint, [packed, count, unused]);
+    record_alloc_value_stub_result(ctx, result)
+}
+
+fn latin1_packet(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    bits: [u64; 3],
+) -> NativeResultPair {
+    let Some(ctx) = alloc_context_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let Some(vm) = alloc_interpreter_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let values = bits.map(Value::from_abi_bits);
+    let (Some(packed), Some(count @ 2..=4)) = (values[0].as_i32(), values[1].as_i32()) else {
+        return NativeResultPair::miss();
+    };
+    // SAFETY: the generated caller has published these operands and the
+    // current safepoint. They stay live through the initialized allocation.
+    let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
+        return NativeResultPair::miss();
+    };
+    let _roots = vm
+        .gc_heap
+        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
+    match crate::JsString::from_latin1(&packed.to_le_bytes()[..count as usize], &mut vm.gc_heap) {
+        Ok(string) => NativeResultPair::success(Value::string(string)),
+        Err(_) => NativeResultPair::out_of_memory(),
+    }
+}
+
+/// Append a packed own-element span, preserving every UTF-16 code unit.
+pub(super) extern "C" fn string_array_span_alloc(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    left: u64,
+    array: u64,
+    span: u64,
+) -> NativeResultPair {
+    record_alloc_value_stub_result(ctx, array_span(ctx, safepoint, [left, array, span]))
+}
+
+fn array_span(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    bits: [u64; 3],
+) -> NativeResultPair {
+    use crate::jit::{
+        STRING_CHAR_SPAN_MASK, STRING_CHAR_SPAN_MAX, STRING_CHAR_SPAN_MAX_INDEX,
+        STRING_CHAR_SPAN_SHIFT,
+    };
+
+    let Some(ctx) = alloc_context_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let Some(vm) = alloc_interpreter_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let values = bits.map(Value::from_abi_bits);
+    let Some(span) = values[2].as_i32().and_then(|span| u32::try_from(span).ok()) else {
+        return NativeResultPair::miss();
+    };
+    let count = span & STRING_CHAR_SPAN_MASK;
+    let first = span >> STRING_CHAR_SPAN_SHIFT;
+    if !(2..=STRING_CHAR_SPAN_MAX).contains(&count) || first >= STRING_CHAR_SPAN_MAX_INDEX {
+        return NativeResultPair::miss();
+    }
+    let Some(array) = values[1].as_array() else {
+        return NativeResultPair::miss();
+    };
+    let Some(prefix) = values[0].as_string_gc() else {
+        return NativeResultPair::miss();
+    };
+    let mut units = [0u16; STRING_CHAR_SPAN_MAX as usize];
+    let units = &mut units[..count as usize];
+    if !crate::array::copy_packed_code_units(array, &vm.gc_heap, first as usize, units) {
+        return NativeResultPair::miss();
+    }
+
+    // SAFETY: the active generated frame owns the operand and safepoint
+    // packet for the complete span operation.
+    let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
+        return NativeResultPair::miss();
+    };
+    let _roots = vm
+        .gc_heap
+        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
+    if units.len() >= 16 && units.iter().all(|&unit| unit <= 0xff) {
+        let mut bytes = [0; STRING_CHAR_SPAN_MAX as usize];
+        for (byte, &unit) in bytes.iter_mut().zip(units.iter()) {
+            *byte = unit as u8;
+        }
+        return match crate::string::gc_body::append_latin1_span(
+            &mut vm.gc_heap,
+            prefix,
+            &bytes[..units.len()],
+            &mut |_| {},
+        ) {
+            Ok(string) => NativeResultPair::success(Value::string_gc(string)),
+            Err(crate::string::StringConcatError::StringTooLong { .. }) => NativeResultPair::miss(),
+            Err(crate::string::StringConcatError::OutOfMemory(_)) => {
+                NativeResultPair::out_of_memory()
+            }
+        };
+    }
+    vm.with_handle_scope(|vm, scope| {
+        let left = vm.scoped_value(scope, roots.value(0));
+        let Ok(suffix) = crate::JsString::from_utf16_units(units, &mut vm.gc_heap) else {
+            return NativeResultPair::out_of_memory();
+        };
+        let right = vm.scoped_value(scope, Value::string(suffix));
+        // These reads take place after suffix allocation and before concat's
+        // own rooted allocation path. Neither raw value crosses another call.
+        let lhs = vm
+            .escape_scoped(left)
+            .as_string(&vm.gc_heap)
+            .expect("scoped String");
+        let rhs = vm
+            .escape_scoped(right)
+            .as_string(&vm.gc_heap)
+            .expect("scoped String");
+        match crate::JsString::concat_at(
+            lhs,
+            rhs,
+            &mut vm.gc_heap,
+            otter_gc::SitePlacement::Young(0),
+        ) {
+            Ok(string) => NativeResultPair::success(Value::string(string)),
+            Err(crate::string::StringConcatError::StringTooLong { .. }) => NativeResultPair::miss(),
+            Err(crate::string::StringConcatError::OutOfMemory(_)) => {
+                NativeResultPair::out_of_memory()
+            }
+        }
+    })
+}
+
+/// Complete the typed code-unit read for a rope or a UTF-16 surrogate pair.
+#[must_use]
+pub(super) extern "C" fn string_code_at_alloc(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    receiver: u64,
+    index: u64,
+    code_point: u64,
+) -> NativeResultPair {
+    record_alloc_value_stub_result(ctx, code_at(ctx, safepoint, [receiver, index, code_point]))
+}
+
+fn code_at(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    bits: [u64; 3],
+) -> NativeResultPair {
+    let Some(ctx) = alloc_context_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let Some(vm) = alloc_interpreter_mut(ctx) else {
+        return NativeResultPair::miss();
+    };
+    let values = bits.map(Value::from_abi_bits);
+    let (Some(string), Some(index), Some(code_point)) = (
+        values[0].as_string(&vm.gc_heap),
+        values[1]
+            .as_i32()
+            .and_then(|index| u32::try_from(index).ok()),
+        values[2].as_boolean(),
+    ) else {
+        return NativeResultPair::miss();
+    };
+    if index >= string.len() {
+        return NativeResultPair::miss();
+    }
+    // SAFETY: the caller published this node's collecting safepoint and
+    // retains the call packet until the rope has been materialized.
+    let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
+        return NativeResultPair::miss();
+    };
+    let _roots = vm
+        .gc_heap
+        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
+    if string.flatten_in_place(&mut vm.gc_heap).is_err() {
+        return NativeResultPair::out_of_memory();
+    }
+    let string = roots
+        .value(0)
+        .as_string(&vm.gc_heap)
+        .expect("rooted string");
+    let result = if code_point {
+        string.code_point_at(index, &vm.gc_heap)
+    } else {
+        string.char_code_at(index, &vm.gc_heap).map(u32::from)
+    };
+    NativeResultPair::success(Value::number_i32(
+        result.expect("validated string index") as i32
+    ))
+}
 
 /// Concatenate explicit admitted primitives using current typed safepoint roots.
 /// `site` is `undefined` or the Int32 id of the instruction's allocation site.
@@ -200,7 +409,7 @@ fn substring(
 /// Placement of one concatenation at the site `value` names.
 fn site_placement(heap: &otter_gc::GcHeap, value: Value) -> Option<otter_gc::SitePlacement> {
     use otter_gc::pretenuring::PretenureDecision;
-    if value.is_undefined() {
+    if value.is_undefined() || value.as_i32() == Some(0) {
         return Some(otter_gc::SitePlacement::Young(0));
     }
     let site = u16::try_from(value.as_i32()?).ok()?;
@@ -228,7 +437,9 @@ fn concat(
         return NativeResultPair::miss();
     };
     let values = bits.map(Value::from_abi_bits);
-    let Some(placement) = site_placement(&vm.gc_heap, values[2]) else {
+    let private = values[2].as_i32().filter(|site| *site < 0);
+    let site = private.map_or(values[2], |site| Value::number_i32(!site));
+    let Some(placement) = site_placement(&vm.gc_heap, site) else {
         return NativeResultPair::miss();
     };
     let admitted = |value: Value| value.is_number() || value.as_string(&vm.gc_heap).is_some();
@@ -299,7 +510,8 @@ fn concat(
                 }
             })
         };
-    if result.validate(NativeResultDomain::Probe) == Some(NativeResultStatus::Success)
+    if private.is_none()
+        && result.validate(NativeResultDomain::Probe) == Some(NativeResultStatus::Success)
         && !vm.gc_heap.marking().is_marking()
         && let Some(data) = crate::isolate_names::IsolateNames::get(&vm.gc_heap)
     {

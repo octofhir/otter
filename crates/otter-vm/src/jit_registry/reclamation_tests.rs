@@ -132,7 +132,7 @@ fn reclamation_retires_candidate_tiers_and_splices_but_preserves_caller_entries(
         assert_eq!(registry.codes[&id].state, CodeLifetimeState::Invalid);
         assert!(!registry.is_current_generation(id));
     }
-    assert_eq!(registry.retire_unreferenced(), 4);
+    assert_eq!(registry.retire_unreferenced(&[]), 4);
     assert!(
         registry
             .invalidate_for_code_reclamation(&[candidate()])
@@ -169,6 +169,54 @@ fn reclamation_retires_candidate_tiers_and_splices_but_preserves_caller_entries(
         destination.native_frame_header.kind,
         NativeFrameKind::Interpreter
     );
+}
+
+#[test]
+fn active_deoptimized_function_pins_its_generations_but_releases_other_functions() {
+    use crate::native_abi::{Frame, VmFrameHeader};
+    let mut vm = crate::Interpreter::new().unwrap();
+    for (id, fid) in [(501, 7), (502, 7), (503, 8)] {
+        vm.jit_code_registry
+            .register_generation(
+                id,
+                code(id, fid, NativeFrameKind::Optimizing, &[]),
+                0,
+                0,
+                None,
+                Box::new([]),
+            )
+            .unwrap();
+    }
+    let mut outer = Frame::new(
+        VmFrameHeader::interpreter(7, 0),
+        0,
+        Value::function(7),
+        Value::UNDEFINED,
+    );
+    outer.enter_compiled(NativeFrameKind::Optimizing);
+    outer.code_object_id = 501;
+    // SAFETY: both zero-window records live until their matching pop.
+    unsafe { vm.jit_push_native_frame(&mut outer) }.unwrap();
+    assert!(outer.enter_interpreter());
+    assert_eq!(outer.code_object_id, 0);
+    let mut child = Frame::new(
+        VmFrameHeader::interpreter(9, 0),
+        0,
+        Value::function(9),
+        Value::UNDEFINED,
+    );
+    unsafe { vm.jit_push_native_frame(&mut child) }.unwrap();
+    vm.jit_code_registry.invalidate_function(7);
+    vm.jit_code_registry.invalidate_function(8);
+    assert_eq!(vm.retire_unreferenced_jit_code(), 1);
+    assert!(!vm.jit_code_registry.codes.contains_key(&503));
+    for id in [501, 502] {
+        assert!(vm.jit_code_registry.codes.contains_key(&id));
+    }
+    vm.jit_pop_native_frame();
+    assert_eq!(vm.retire_unreferenced_jit_code(), 0);
+    vm.jit_pop_native_frame();
+    assert_eq!(vm.retire_unreferenced_jit_code(), 2);
 }
 
 struct RegistryRoots<'a>(&'a JitCodeRegistry);
@@ -232,7 +280,7 @@ fn reclamation_keeps_invalid_generation_constants_until_physical_retirement() {
         "invalidation must not empty a strong cell"
     );
     assert_eq!(
-        registry.retire_unreferenced(),
+        registry.retire_unreferenced(&[]),
         0,
         "an executable owner remains"
     );
@@ -253,7 +301,7 @@ fn reclamation_keeps_invalid_generation_constants_until_physical_retirement() {
     );
     assert_eq!(Arc::strong_count(&held), 2);
     drop(owner);
-    assert_eq!(registry.retire_unreferenced(), 1);
+    assert_eq!(registry.retire_unreferenced(&[]), 1);
     assert_eq!(
         Arc::strong_count(&held),
         1,

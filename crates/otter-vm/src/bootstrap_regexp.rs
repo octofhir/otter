@@ -807,12 +807,15 @@ fn regexp_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
         let new_target_value = scope.context().new_target().copied();
         let new_target_is_realm_regexp = match new_target_value {
             None => true,
-            Some(new_target) => {
-                let new_target = scope.value(new_target);
-                scope
-                    .global("RegExp")
-                    .is_some_and(|intrinsic| scope.strict_equals(intrinsic, new_target))
-            }
+            Some(new_target) => new_target.as_native_function().is_some_and(|target| {
+                target.ptr_eq(
+                    &scope
+                        .context()
+                        .interp_mut()
+                        .realm_intrinsics
+                        .regexp_constructor,
+                )
+            }),
         };
         let new_target_prototype =
             crate::bootstrap::native_new_target_prototype(scope.context(), "RegExp")?

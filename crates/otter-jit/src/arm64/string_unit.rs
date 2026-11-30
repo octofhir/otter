@@ -19,7 +19,7 @@
 //! - `crate::graph::arm64` lowers `charCodeAt` through [`emit_code_unit`].
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
-use otter_vm::JitCompileSnapshot;
+use otter_vm::{JitCompileSnapshot, jit::JitStringLayout};
 
 /// `W(destination)` = the code unit of the string `X(receiver)` at the Int32
 /// index `W(index)`, unsigned-compared against its length. The receiver must
@@ -34,36 +34,50 @@ pub(crate) fn emit_code_unit(
     miss: DynamicLabel,
 ) {
     let p = view.string_layout;
-    let flat = ops.new_dynamic_label();
-    let seq_latin1 = ops.new_dynamic_label();
-    let done = ops.new_dynamic_label();
     dynasm!(ops ; .arch aarch64
         ; ldr w17, [X(receiver), p.string_len_byte]
         ; cmp W(index), w17
         ; b.hs =>miss
-        ; mov X(base), X(receiver)
-        ; mov w17, W(index)
+    );
+    emit_in_bounds_code_unit(ops, view, [receiver, index, base], destination, miss);
+}
+
+/// Read a code unit after the caller has proved this index in bounds.
+pub(crate) fn emit_in_bounds_code_unit(
+    ops: &mut Assembler,
+    view: &JitCompileSnapshot,
+    [receiver, index, base]: [u8; 3],
+    destination: u8,
+    miss: DynamicLabel,
+) {
+    let p = view.string_layout;
+    let seq_wide = ops.new_dynamic_label();
+    let slice_wide = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
+    let other = ops.new_dynamic_label();
+    dynasm!(ops ; .arch aarch64
         ; ldrb w16, [X(receiver), p.string_repr_byte]
-        ; cmp w16, u32::from(p.sliced_tag)
-        ; b.ne =>flat
-        // A slice views its flat parent from a start offset.
-        ; ldr w16, [X(receiver), p.sliced_parent_byte]
-        ; ldr w17, [X(receiver), p.sliced_start_byte]
+        ; cmp w16, u32::from(p.seq_latin1_tag) ; b.ne =>other
+        ; add x16, XSP(receiver), p.string_body_size
+        ; ldrb W(destination), [x16, W(index), uxtw] ; b =>done
+        ; =>other
+        ; tst w16, 1u32 << JitStringLayout::DIRECT_REPR_BIT ; b.eq =>miss
+        ; tbz w16, JitStringLayout::SLICE_REPR_BIT, =>seq_wide
+        // Preserve width in flags while resolving the view's current parent.
+        ; tst w16, 1u32 << JitStringLayout::LATIN1_REPR_BIT
+        ; ldp w16, w17, [X(receiver), p.sliced_parent_byte as i32]
         ; add w17, w17, W(index)
         ; and XSP(base), X(receiver), #0xffff_ffff_0000_0000
         ; add X(base), X(base), x16
-        ; ldrb w16, [X(base), p.string_repr_byte]
-        ; =>flat
-        ; cmp w16, u32::from(p.seq_latin1_tag) ; b.eq =>seq_latin1
-        ; cmp w16, u32::from(p.seq_flat_tag) ; b.ne =>miss
         ; add x16, XSP(base), p.string_body_size
-        ; ldrh W(destination), [x16, w17, uxtw #1]
-        ; b =>done
-        ; =>seq_latin1
-        ; add x16, XSP(base), p.string_body_size
-        ; ldrb W(destination), [x16, w17, uxtw]
-        ; =>done
-    );
+        ; b.eq =>slice_wide
+        ; ldrb W(destination), [x16, w17, uxtw] ; b =>done
+        ; =>slice_wide
+        ; ldrh W(destination), [x16, w17, uxtw #1] ; b =>done
+        ; =>seq_wide
+        ; add x16, XSP(receiver), p.string_body_size
+        ; ldrh W(destination), [x16, W(index), uxtw #1]
+        ; =>done);
 }
 
 /// `X(destination)` = `X(receiver)[X(key)]` for a string receiver and a
@@ -77,6 +91,7 @@ pub(crate) fn emit_unit_string_load(
     view: &JitCompileSnapshot,
     [receiver, key]: [u8; 2],
     [index, base]: [u8; 2],
+    raw_index: bool,
     destination: u8,
     miss: DynamicLabel,
 ) {
@@ -85,7 +100,12 @@ pub(crate) fn emit_unit_string_load(
         ; tst X(receiver), #0xfffe_0000_0000_0007 ; b.ne =>miss ; cbz X(receiver), =>miss
         ; ldrb w16, [X(receiver)]
         ; cmp w16, u32::from(view.string_layout.string_type_tag) ; b.ne =>miss
-        ; asr x16, X(key), #49 ; cmn x16, #1 ; b.ne =>miss
+    );
+    if !raw_index {
+        dynasm!(ops ; .arch aarch64
+            ; asr x16, X(key), #49 ; cmn x16, #1 ; b.ne =>miss);
+    }
+    dynasm!(ops ; .arch aarch64
         ; mov W(index), W(key)
     );
     // A negative key compares above every length.

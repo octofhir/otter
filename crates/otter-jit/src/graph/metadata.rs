@@ -3,6 +3,7 @@
 //! # Contents
 //! - Baseline operation indexing.
 //! - Source-body lookup and complete inline frame chains at collecting sites.
+//! - The exact intrinsic selected by a source Array global in `instanceof`.
 //! - Shared validation that baseline Generic nodes own a physical window.
 //! - [`SitePlan`]: exact per-boundary root records, interned by content.
 //! - [`recipe_record`]: one record per deduplicated deopt recipe.
@@ -40,6 +41,25 @@ use crate::template::TemplatePlan;
 
 /// The entry record and first descending id of this code object's own sites.
 pub(crate) const FIRST_SITE_SAFEPOINT: abi::SafepointId = abi::NO_SAFEPOINT - 1;
+
+pub(super) fn array_instanceof_cell(
+    view: &JitCompileSnapshot,
+    inlined: &[Arc<JitCompileSnapshot>],
+    graph: &Graph,
+    node: NodeId,
+) -> Option<u64> {
+    let target = graph.node(node).inputs[1];
+    let Kind::LoadGlobalBinding(byte_pc) = graph.node(target).kind else {
+        return None;
+    };
+    let proof = source_view(view, inlined, graph, target)
+        .array_instanceof
+        .as_ref()?;
+    proof
+        .global_reads
+        .contains(&byte_pc)
+        .then_some(proof.constructor_cell)
+}
 
 /// Reject an invalid baseline-window recipe before either encoder creates or
 /// publishes executable code. An inline source needs its own activation,

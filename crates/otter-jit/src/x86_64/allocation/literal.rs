@@ -59,6 +59,7 @@ fn emit_load_input(ops: &mut Assembler, input: AllocationValue) {
             let byte = i32::try_from(byte).expect("validated canonical tagged-home offset");
             dynasm!(ops ; .arch x64 ; mov r10, [rsp + byte]);
         }
+        AllocationValue::StackInt32(_) => unreachable!("literal inputs are already boxed"),
     }
 }
 

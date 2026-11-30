@@ -83,6 +83,19 @@ impl Codegen<'_> {
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
                 dynasm!(self.ops ; .arch x64 ; movsxd r10, Rd(input(0)) ; cmp r10, Rq(input(1)) ; jae =>exit);
             }
+            Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
+                let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                let offset = if self.graph.node(node).kind == Kind::CheckArrayIndexProtector {
+                    crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET
+                } else {
+                    crate::entry::VM_THREAD_ARRAY_BUFFER_DETACH_PROTECTOR_CELL_OFFSET
+                };
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                    ; mov r10, [r10 + offset as i32]
+                    ; test r10, r10 ; jz =>exit
+                    ; cmp BYTE [r10], 0 ; jne =>exit);
+            }
             Kind::CheckElements {
                 type_tag,
                 guards,
@@ -97,13 +110,11 @@ impl Codegen<'_> {
                     self.emit_body_guard(receiver, guard, exit);
                 }
                 if let Some(byte) = cached_base {
+                    let destination = Self::gp(self.loc(node).result.expect("checked typed base"));
                     self.emit_body_load(receiver, 10, byte, JitGuardWidth::Word64);
                     dynasm!(self.ops ; .arch x64
                         ; test r10, r10 ; jz =>exit
-                        ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
-                        ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_BUFFER_DETACH_PROTECTOR_CELL_OFFSET as i32]
-                        ; test r10, r10 ; jz =>exit
-                        ; cmp BYTE [r10], 0 ; jne =>exit);
+                        ; mov Rq(destination), r10);
                 }
                 if let Some(holes) = holes {
                     let matched = self.ops.new_dynamic_label();
@@ -118,16 +129,28 @@ impl Codegen<'_> {
                 self.load_immediate(11, tag::VALUE_HOLE);
                 dynasm!(self.ops ; .arch x64 ; mov r10d, Rd(input(1)) ; cmp [Rq(input(0)) + r10 * 8], r11 ; je =>exit);
             }
-            Kind::LoadPresentElement => {
-                let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+            Kind::LoadPresentElement { exact_int32 } => {
+                let exit = self.eager_exit(
+                    node,
+                    if exact_int32 {
+                        DeoptReason::WrongType
+                    } else {
+                        DeoptReason::OutOfBounds
+                    },
+                );
                 let destination = Self::gp(self.loc(node).result.expect("a result"));
-                self.load_immediate(11, tag::VALUE_HOLE);
                 // The result lands only after the check: the exit may still
                 // read either input's register.
                 dynasm!(self.ops ; .arch x64
-                    ; mov r10d, Rd(input(1)) ; mov r10, [Rq(input(0)) + r10 * 8]
-                    ; cmp r10, r11 ; je =>exit
-                    ; mov Rq(destination), r10);
+                    ; mov r10d, Rd(input(1)) ; mov r10, [Rq(input(0)) + r10 * 8]);
+                if exact_int32 {
+                    dynasm!(self.ops ; .arch x64 ; mov r11, r10 ; sar r11, 49
+                        ; cmp r11, -1 ; jne =>exit ; mov Rd(destination), r10d);
+                } else {
+                    self.load_immediate(11, tag::VALUE_HOLE);
+                    dynasm!(self.ops ; .arch x64 ; cmp r10, r11 ; je =>exit
+                        ; mov Rq(destination), r10);
+                }
             }
             Kind::CheckHoleyElementPresent(holes) => {
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
@@ -194,10 +217,21 @@ impl Codegen<'_> {
                     ; cmp BYTE [Rq(input(0))], class.type_tag as i8 ; jne =>exit
                     ; mov Rq(destination), [Rq(input(0)) + class.ctor_byte as i32]);
             }
+            Kind::CheckFloat64Bits(bits) => {
+                let value = Self::fp(self.loc(node).inputs[0]);
+                let exit = self.eager_exit(node, DeoptReason::WrongValue);
+                self.load_immediate(11, bits);
+                dynasm!(self.ops ; .arch x64 ; movq r10, Rx(value) ; cmp r10, r11 ; jne =>exit);
+            }
             Kind::CheckTaggedBits(bits) => {
                 let exit = self.eager_exit(node, DeoptReason::WrongValue);
                 self.load_immediate(11, bits);
                 dynasm!(self.ops ; .arch x64 ; cmp Rq(input(0)), r11 ; jne =>exit);
+            }
+            Kind::CheckBoolean => {
+                let exit = self.eager_exit(node, DeoptReason::WrongType);
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10, Rq(input(0)) ; and r10, -2 ; cmp r10, tag::VALUE_FALSE as i32 ; jne =>exit);
             }
             Kind::CheckSymbolAtom(atom) => {
                 let exit = self.eager_exit(node, DeoptReason::WrongValue);

@@ -250,6 +250,8 @@ pub(crate) struct Known {
     /// unmarked, and a store into it owes no barrier. Any call, collection
     /// point or poll forgets them.
     fresh: FxHashSet<NodeId>,
+    /// Array literals whose own elements still equal their source inputs.
+    pristine_arrays: FxHashSet<NodeId>,
     /// Shape proofs an operation that may run code has since overtaken, of
     /// nodes whose every proved shape was stable when the generation
     /// compiled: still true for as long as those shapes stay stable, which
@@ -352,6 +354,8 @@ impl Known {
             self.this = None;
         }
         self.fresh.retain(|cell| other.fresh.contains(cell));
+        self.pristine_arrays
+            .retain(|array| other.pristine_arrays.contains(array));
         self.stale_shapes = stale;
         self.stable_checked
             .retain(|shape| other.stable_checked.contains(shape));
@@ -392,6 +396,7 @@ impl Known {
         self.fields.clear();
         self.elements_read.clear();
         self.fresh.clear();
+        self.pristine_arrays.clear();
         self.checked_field_types.clear();
     }
 
@@ -606,10 +611,6 @@ struct Builder<'a> {
     /// The strict tail call being lowered as an ordinary call: a fallback
     /// to the baseline operation runs it, not the call it was rewritten to.
     tail_call: Option<Instruction>,
-    /// Rest lists of spliced bodies, built from known values, with the node
-    /// count after each was built: one nothing has written since still holds
-    /// those values.
-    pristine_lists: Vec<(NodeId, usize)>,
     graph: Graph,
     function_id: u32,
     register_count: u16,
@@ -806,7 +807,6 @@ fn build_once(
         analysis: analysis.clone(),
         baseline,
         tail_call: None,
-        pristine_lists: Vec::new(),
         graph,
         function_id: code.id,
         register_count,
@@ -1628,6 +1628,8 @@ impl<'a> Builder<'a> {
         }
         if is_loop {
             known.collect();
+            // A later trip can execute writes the forward edge has yet to see.
+            known.pristine_arrays.clear();
             known.checked_field_types.clear();
             known.stable_checked.clear();
             // The body reaches only the values its registers and `this`
@@ -1925,6 +1927,9 @@ impl<'a> Builder<'a> {
             let state = self.eager_state();
             self.graph.node_mut(node).eager = Some(state);
         }
+        if properties.writes || properties.call || properties.runs_js {
+            self.known.pristine_arrays.clear();
+        }
         // Only a call, or a slow path that runs JavaScript, can change an
         // object's shape or prototype state; a slot store keeps every shape.
         // A collection only moves cells: it forgets raw storage words and
@@ -1973,14 +1978,12 @@ impl<'a> Builder<'a> {
                 .any(|node| node.inputs.contains(&target))
     }
 
-    /// The values a rest list built from known values still holds: no node
-    /// added since it was built writes the heap.
+    /// Elements that still hold the inputs of a literal or inlined rest list.
     pub(super) fn pristine_list_values(&self, list: NodeId) -> Option<SmallVec<[NodeId; 8]>> {
-        let &(_, built) = self.pristine_lists.iter().find(|(node, _)| *node == list)?;
-        let untouched = self.graph.nodes[built..]
-            .iter()
-            .all(|node| !node.kind.properties().writes);
-        untouched.then(|| self.graph.node(list).inputs.iter().copied().collect())
+        self.known
+            .pristine_arrays
+            .contains(&list)
+            .then(|| self.graph.node(list).inputs.iter().copied().collect())
     }
 
     fn constant_tagged(&mut self, bits: u64) -> NodeId {
@@ -2262,7 +2265,7 @@ impl<'a> Builder<'a> {
                     .collect();
                 let value = self.add(Kind::NewArrayLiteral, &values, Repr::Tagged);
                 self.prove_array_body(value);
-                self.pristine_lists.push((value, self.graph.nodes.len()));
+                self.known.pristine_arrays.insert(value);
                 self.write(instruction.writes[0], value);
             }
             Op::NewArray if instruction.const_index(1) == Some(0) => {
@@ -2301,6 +2304,9 @@ impl<'a> Builder<'a> {
                     self.prove_ordinary_object(value);
                 } else {
                     self.prove_array_body(value);
+                    if op == Op::NewArray {
+                        self.known.pristine_arrays.insert(value);
+                    }
                 }
                 if tenured && object {
                     // A tenured object is born old: each young input it holds
@@ -2819,15 +2825,18 @@ impl<'a> Builder<'a> {
             let input_strings = if numbers[0] != numbers[1] {
                 // The number was converted after checking the other input.
                 [true, true]
-            } else {
-                operands.map(|node| match self.graph.node(node).kind {
-                    Kind::LoadLiteral {
-                        is_string: true, ..
+            } else if numbers == [false; 2]
+                && feedback.is_string_only()
+                && !self.exited_for(ExitReason::TypeMismatch)
+            {
+                for operand in operands {
+                    if !self.produces_string(operand) {
+                        self.add(Kind::CheckString, &[operand], Repr::None);
                     }
-                    | Kind::NumberToString => true,
-                    Kind::PrimitiveAdd { input_strings } => input_strings[0] || input_strings[1],
-                    _ => false,
-                })
+                }
+                [true, true]
+            } else {
+                operands.map(|node| self.produces_string(node))
             };
             let result = self.add(
                 Kind::PrimitiveAdd { input_strings },
@@ -2980,6 +2989,11 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Whether this value is a string on every successful execution.
+    fn produces_string(&self, value: NodeId) -> bool {
+        super::string_values::produces_string(&self.graph.node(value).kind)
+    }
+
     fn condition_of(op: Op) -> Option<Condition> {
         Some(match op {
             Op::LessThan | Op::LessThanImm => Condition::Less,
@@ -3019,6 +3033,25 @@ impl<'a> Builder<'a> {
                 let other = self.tagged(other);
                 let value = self.field_nullish_equal(other, instruction.op == Op::LooseNotEqual);
                 self.write(instruction.writes[0], value);
+                return;
+            }
+            // With a known string on one side, at most one guard is needed
+            // for content equality. Two dynamic operands keep the primitive
+            // comparison that also covers string/number pairs in this generation.
+            let values = [lhs, rhs];
+            let strings = values.map(|value| self.produces_string(value));
+            if strings == [true; 2]
+                || (strings.contains(&true)
+                    && feedback.is_string_only()
+                    && !self.exited_for(ExitReason::TypeMismatch))
+            {
+                for (value, known) in values.into_iter().zip(strings) {
+                    if !known {
+                        let tagged = self.tagged(value);
+                        self.add(Kind::CheckString, &[tagged], Repr::None);
+                    }
+                }
+                self.visit_strict_equal(instruction, lhs, rhs, condition);
                 return;
             }
             // Two booleans compare loosely as they compare strictly: no
@@ -4335,6 +4368,14 @@ impl<'a> Builder<'a> {
                 self.view.literal_allocations.realm_id,
                 arguments.len(),
             )
+            && (!matches!(
+                form,
+                crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard { .. }
+            ) || destination.is_none_or(|destination| {
+                let next = self.pc + 1;
+                next as usize >= self.analysis.instructions.len()
+                    || !self.analysis.live_at(next).contains(destination)
+            }))
         {
             self.add(
                 Kind::CheckCellValue(proof.identity_cell),
@@ -4583,7 +4624,7 @@ impl<'a> Builder<'a> {
                     let context = self.read(reg);
                     let context = self.tagged(context);
                     let offset = slots_byte + i32::from(slot) * 8;
-                    self.add(Kind::LoadTaggedField(offset), &[context], Repr::Tagged)
+                    self.add(Kind::LoadContextSlot(offset), &[context], Repr::Tagged)
                 }
             };
             inputs.push(value);
@@ -4650,7 +4691,7 @@ impl<'a> Builder<'a> {
                     let context = self.read(reg);
                     let context = self.tagged(context);
                     let offset = slots_byte + i32::from(slot) * 8;
-                    self.add(Kind::LoadTaggedField(offset), &[context], Repr::Tagged)
+                    self.add(Kind::LoadContextSlot(offset), &[context], Repr::Tagged)
                 }
             };
         }
@@ -4847,9 +4888,11 @@ impl<'a> Builder<'a> {
         }
         // A reduction admitting a count its leaf does not take, or an
         // allocating entry, refused here, calls the proved native.
-        if arguments.len() != usize::from(declaration.argument_count)
-            || declaration.reduction
-                == otter_vm::jit_static_native::JitBuiltinReduction::AllocatingEntry
+        if !declaration.leaf_admits(arguments.len())
+            || matches!(
+                declaration.reduction,
+                otter_vm::jit_static_native::JitBuiltinReduction::AllocatingEntry { .. }
+            )
         {
             return self.emit_receiver_call(
                 instruction,
@@ -4888,7 +4931,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         match declaration.reduction {
-            R::Leaf => None,
+            R::Leaf | R::OptionalArgumentLeaf => None,
             // A `Math` method of Numbers is the float64 arithmetic itself;
             // `min` / `max` fold pairwise. An operand not proved a Number is
             // checked once; after such a check failed, the leaf runs.
@@ -4957,9 +5000,56 @@ impl<'a> Builder<'a> {
                 let value = self.tagged(arguments[0]);
                 Some(self.add(Kind::IsArray, &[value], Repr::Tagged))
             }
-            // A flat string at an index inside it reads the code unit inline;
-            // anything else, and for `codePointAt` a lead surrogate, leaves,
-            // and the recompile calls the leaf.
+            R::StringFromCharCode => {
+                if arguments.len() == 1 {
+                    let value = self.truncated_int32(arguments[0], false);
+                    return Some(self.add(Kind::StringFromCharCode, &[value], Repr::Tagged));
+                }
+                let units: SmallVec<[NodeId; 4]> = arguments
+                    .iter()
+                    .map(|&id| {
+                        let data = self.graph.node(id);
+                        if data.kind == Kind::Int32ToTagged {
+                            data.inputs[0]
+                        } else {
+                            id
+                        }
+                    })
+                    .collect();
+                let byte_constant = |id: NodeId| {
+                    let value = match self.graph.node(id).kind {
+                        Kind::ConstInt32(value) => Some(value),
+                        Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits)
+                            .as_number()
+                            .and_then(|number| number.as_exact_i32()),
+                        _ => None,
+                    };
+                    value.is_some_and(|value| u8::try_from(value).is_ok())
+                };
+                if !units.iter().all(|&id| {
+                    let node = self.graph.node(id);
+                    byte_constant(id)
+                        || matches!(node.kind, Kind::Int32BitAnd)
+                            && node.inputs.iter().copied().any(byte_constant)
+                }) {
+                    return None;
+                }
+                let mut packed = self.int32(units[0]);
+                for (index, &argument) in units.iter().enumerate().skip(1) {
+                    let unit = self.int32(argument);
+                    let shift = self.constant_int32(8 * index as i32);
+                    let shifted = self.add(Kind::Int32ShiftLeft, &[unit, shift], Repr::Int32);
+                    packed = self.add(Kind::Int32BitOr, &[packed, shifted], Repr::Int32);
+                }
+                let packed = self.add(Kind::Int32ToTagged, &[packed], Repr::Tagged);
+                Some(self.add(
+                    Kind::StringFromLatin1Packet(arguments.len() as u8),
+                    &[packed],
+                    Repr::Tagged,
+                ))
+            }
+            // Sequential bodies read inline. A rope or lead surrogate uses
+            // the collecting probe without leaving optimized code.
             R::StringCharCodeAt | R::StringCodePointAt => {
                 if !declaration.this_operand
                     || self.exited_for(ExitReason::TypeMismatch)
@@ -4970,16 +5060,25 @@ impl<'a> Builder<'a> {
                 let index = self.int32(arguments[0]);
                 let code_point = declaration.reduction == R::StringCodePointAt;
                 Some(self.add(
-                    Kind::StringCharCodeAt { code_point },
+                    Kind::StringCharCodeAt {
+                        code_point,
+                        string_proved: false,
+                    },
                     &[this, index],
                     Repr::Int32,
                 ))
             }
             // The entry allocates its result at a safepoint; operands it
             // does not take miss before any effect and resume the call.
-            R::AllocatingEntry => {
+            R::AllocatingEntry { .. } => {
                 if !declaration.this_operand {
                     return None;
+                }
+                if declaration.leaf_stub_id == otter_vm::native_abi::STUB_ARRAY_PUSH_ALLOC.id {
+                    let [value] = *arguments else { return None };
+                    let receiver = self.tagged(this);
+                    let value = self.tagged(value);
+                    return Some(self.add(Kind::ArrayPush(None), &[receiver, value], Repr::Tagged));
                 }
                 let mut inputs: SmallVec<[NodeId; 3]> = smallvec::smallvec![self.tagged(this)];
                 for &argument in arguments {
@@ -5212,30 +5311,17 @@ impl<'a> Builder<'a> {
             );
             return self.emit_function_prototype_call(instruction, receiver, &arguments, plan);
         }
-        if let Some((target, method, callee_plan)) = monomorphic {
-            let plan = callee_plan.plan;
-            // A receiver this path already proved to have the guard's shape
-            // needs no second proof.
+        if let Some(target @ (_, method, _)) = monomorphic {
             let receiver_proved = self
                 .known_shapes(receiver)
                 .is_some_and(|shapes| shapes.as_slice() == [method.guard.recv_shape]);
-            let callee = self.guarded_method(byte_pc, target, receiver_proved, method, receiver);
-            self.prove_receiver_shape(receiver, method.guard.recv_shape);
-            let body = method.body.as_ref();
-            // The guard proved an object receiver, which a non-arrow method
-            // binds as `this`.
-            if let Some(body) = body
-                && (!body.code_block.observes_this() || !body.code_block.is_arrow())
-                && self.inline_call(instruction, body, plan, callee, receiver, &arguments)
-            {
-                return;
-            }
-            return self.emit_call_with_receiver(
+            return self.emit_method_target(
                 instruction,
-                callee,
                 receiver,
                 &arguments,
-                Some(plan),
+                target,
+                receiver_proved,
+                true,
             );
         }
         if let Some(methods) = polymorphic {
@@ -5249,6 +5335,36 @@ impl<'a> Builder<'a> {
         }
         let callee = self.named_lookup(byte_pc, receiver);
         self.emit_call_with_receiver(instruction, callee, receiver, &arguments, None);
+    }
+
+    /// Read the selected method under its holder and identity guards, then
+    /// inline or call it with the proven object bound as the receiver.
+    fn emit_method_target(
+        &mut self,
+        instruction: &Instruction,
+        receiver: NodeId,
+        arguments: &[NodeId],
+        (index, method, target): GraphMethodTarget<'a>,
+        receiver_proved: bool,
+        splice: bool,
+    ) {
+        let callee = self.guarded_method(
+            instruction.byte_pc,
+            index,
+            receiver_proved,
+            method,
+            receiver,
+        );
+        self.prove_receiver_shape(receiver, method.guard.recv_shape);
+        let plan = target.plan;
+        if splice
+            && let Some(body) = &method.body
+            && (!body.code_block.observes_this() || !body.code_block.is_arrow())
+            && self.inline_call(instruction, body, plan, callee, receiver, arguments)
+        {
+            return;
+        }
+        self.emit_call_with_receiver(instruction, callee, receiver, arguments, Some(plan));
     }
 
     /// A method call whose receivers had several observed shapes: the
@@ -5266,7 +5382,19 @@ impl<'a> Builder<'a> {
         methods: &'a [otter_vm::jit::JitMethodTarget],
         splice: bool,
     ) {
-        let byte_pc = instruction.byte_pc;
+        // Keep the canonical feedback index even when an earlier guard has
+        // excluded some targets. Prototype and method identity guards still
+        // belong to the selected arm.
+        let mut remaining = self.known_shapes(receiver);
+        let mut targets = graph_method_targets(methods);
+        if let Some([shape]) = remaining.as_deref() {
+            if let Some(target) = targets.find(|(_, method, _)| method.guard.recv_shape == *shape) {
+                self.emit_method_target(instruction, receiver, arguments, target, true, splice);
+            } else {
+                self.deopt(DeoptReason::WrongShape);
+            }
+            return;
+        }
         let destination = instruction.writes[0];
         let before = self.frame[usize::from(destination)];
         let owner = self.current_slot;
@@ -5274,65 +5402,51 @@ impl<'a> Builder<'a> {
         let join = self.graph.new_block();
         let entry_known = self.known.clone();
         let mut arms: Vec<(BlockId, NodeId, Known)> = Vec::new();
-        let finish_arm = |builder: &mut Self, arms: &mut Vec<(BlockId, NodeId, Known)>| {
-            if let Some(end) = builder.current {
-                let value = builder.frame[usize::from(destination)];
-                arms.push((end, value, builder.known.clone()));
-                builder.terminate(Kind::Jump(join), &[]);
+        for target @ (_, method, _) in targets {
+            let expected = method.guard.recv_shape;
+            let mut exhaustive = false;
+            if let Some(remaining) = &mut remaining {
+                if !remaining.contains(&expected) {
+                    continue;
+                }
+                remaining.retain(|&mut shape| shape != expected);
+                exhaustive = remaining.is_empty();
             }
-        };
-        // Enumerate the canonical vector before skipping Template-only
-        // targets: LoadGuardedMethod names that original vector position.
-        for (index, method) in methods.iter().enumerate() {
-            let Some(target) = method.callee.as_ref() else {
-                continue;
-            };
-            let Some(current) = self.current else {
-                break;
-            };
-            let matched = self.graph.new_block();
-            let next = self.graph.new_block();
-            self.terminate(
-                Kind::Branch {
-                    kind: BranchKind::WordEqual(method.guard.recv_shape),
-                    if_true: matched,
-                    if_false: next,
-                },
-                &[shape],
-            );
-            self.graph.block_mut(matched).predecessors.push(current);
-            self.graph.block_mut(next).predecessors.push(current);
-            self.trailing[owner].push(matched);
-            self.current = Some(matched);
-            self.known = entry_known.clone();
-            self.frame[usize::from(destination)] = before;
-            let callee = self.guarded_method(byte_pc, index as u8, true, method, receiver);
-            self.prove_receiver_shape(receiver, method.guard.recv_shape);
-            let plan = target.plan;
-            let inlined = splice
-                && method.body.as_ref().is_some_and(|body| {
-                    (!body.code_block.observes_this() || !body.code_block.is_arrow())
-                        && self.inline_call(instruction, body, plan, callee, receiver, arguments)
-                });
-            if !inlined {
-                self.emit_call_with_receiver(
-                    instruction,
-                    callee,
-                    receiver,
-                    arguments,
-                    Some(target.plan),
+            let current = self.current.expect("live dispatch edge");
+            let next = if exhaustive {
+                None
+            } else {
+                let matched = self.graph.new_block();
+                let next = self.graph.new_block();
+                self.terminate(
+                    Kind::Branch {
+                        kind: BranchKind::WordEqual(expected),
+                        if_true: matched,
+                        if_false: next,
+                    },
+                    &[shape],
                 );
+                self.graph.block_mut(matched).predecessors.push(current);
+                self.graph.block_mut(next).predecessors.push(current);
+                self.trailing[owner].push(matched);
+                self.current = Some(matched);
+                Some(next)
+            };
+            self.emit_method_target(instruction, receiver, arguments, target, true, splice);
+            if let Some(end) = self.current {
+                let value = self.frame[usize::from(destination)];
+                arms.push((end, value, self.known.clone()));
+                self.terminate(Kind::Jump(join), &[]);
             }
-            finish_arm(self, &mut arms);
+            let Some(next) = next else { break };
             self.trailing[owner].push(next);
             self.current = Some(next);
+            self.known = entry_known.clone();
+            self.frame[usize::from(destination)] = before;
         }
-        self.known = entry_known;
-        self.frame[usize::from(destination)] = before;
-        // The site's feedback names every receiver shape it saw: one it did
-        // not leaves, like the monomorphic guard, and the recompile after
-        // such an exit reads the method like a named load.
-        self.deopt(DeoptReason::WrongShape);
+        if self.current.is_some() {
+            self.deopt(DeoptReason::WrongShape);
+        }
         if arms.is_empty() {
             // Every arm left: nothing reaches the join.
             return;
@@ -5443,64 +5557,74 @@ impl<'a> Builder<'a> {
         if proved && let Some(&storage) = self.known.storage.get(&receiver) {
             return storage;
         }
-        // A weaker proof of the same addressing keeps its storage words;
-        // only the stronger guards still need checking.
-        if let Some(known) = known
-            && known.addresses_like(&access)
-            && access.implies(&known)
-            && let Some(&storage) = self.known.storage.get(&receiver)
+        let base = if let JitElementBase::ThroughLocalBuffer {
+            cached_data_byte, ..
+        } = access.base
         {
-            if !self.strengthen_element_check(receiver, &known, &access) {
+            // The cached address exists only for fixed-length local backing.
+            // Length-tracking views never publish it.
+            self.add(Kind::CheckArrayBufferProtector, &[], Repr::None);
+            self.add(
+                Kind::CheckElements {
+                    type_tag: access.type_tag,
+                    guards: [access.guards[0], None],
+                    holes: None,
+                    cached_base: Some(cached_data_byte),
+                },
+                &[receiver],
+                Repr::Word,
+            )
+        } else {
+            let JitElementBase::InBody { byte } = access.base else {
+                unreachable!("an element access names its base");
+            };
+            // A weaker proof of the same addressing keeps its storage words;
+            // only the stronger guards still need checking.
+            if let Some(known) = known
+                && known.addresses_like(&access)
+                && access.implies(&known)
+                && let Some(&storage) = self.known.storage.get(&receiver)
+            {
+                if !self.strengthen_element_check(receiver, &known, &access) {
+                    self.add(
+                        Kind::CheckElements {
+                            type_tag: access.type_tag,
+                            guards: access.guards,
+                            holes: access.holes,
+                            cached_base: None,
+                        },
+                        &[receiver],
+                        Repr::None,
+                    );
+                }
+                self.known.layout_entry(receiver).elements = Some(access);
+                return storage;
+            }
+            if !proved {
                 self.add(
                     Kind::CheckElements {
                         type_tag: access.type_tag,
                         guards: access.guards,
                         holes: access.holes,
-                        cached_base: match access.base {
-                            JitElementBase::ThroughLocalBuffer {
-                                cached_data_byte, ..
-                            } => Some(cached_data_byte),
-                            _ => None,
-                        },
+                        cached_base: None,
                     },
                     &[receiver],
                     Repr::None,
                 );
             }
-            self.known.layout_entry(receiver).elements = Some(access);
-            return storage;
-        }
-        let (base_byte, cached_base) = match access.base {
-            JitElementBase::InBody { byte } => (byte, None),
-            JitElementBase::ThroughLocalBuffer {
-                cached_data_byte, ..
-            } => (cached_data_byte, Some(cached_data_byte)),
-            JitElementBase::None => unreachable!("an element access names its base"),
-        };
-        if !proved {
             self.add(
-                Kind::CheckElements {
-                    type_tag: access.type_tag,
-                    guards: access.guards,
-                    holes: access.holes,
-                    cached_base,
+                Kind::LoadElementsBase {
+                    byte,
+                    check_nonnull: false,
                 },
                 &[receiver],
-                Repr::None,
-            );
-        }
+                Repr::Word,
+            )
+        };
         let length = self.add(
             Kind::LoadElementsLength {
                 byte: access.length_byte,
                 width: access.length_width,
-            },
-            &[receiver],
-            Repr::Word,
-        );
-        let base = self.add(
-            Kind::LoadElementsBase {
-                byte: base_byte,
-                off_heap: cached_base.is_some(),
             },
             &[receiver],
             Repr::Word,
@@ -5617,7 +5741,45 @@ impl<'a> Builder<'a> {
     }
 
     fn visit_load_element(&mut self, instruction: &Instruction) {
+        let array = self.read(instruction.reads[0]);
+        let key = self.read(instruction.reads[1]);
+        if self.known.pristine_arrays.contains(&array)
+            && let Some(index) = match self.graph.node(key).kind {
+                Kind::ConstInt32(index) => Some(index),
+                Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_i32(),
+                _ => None,
+            }
+            && let Ok(index) = usize::try_from(index)
+            && let Some(&value) = self.graph.node(array).inputs.get(index)
+            && self.graph.node(value).kind != Kind::ConstTagged(tag::VALUE_HOLE)
+        {
+            self.write(instruction.writes[0], value);
+            return;
+        }
         if self.keyed_name_load(instruction) {
+            return;
+        }
+        if self
+            .view
+            .string_element_sites
+            .contains(&instruction.byte_pc)
+            && !self.exited_for(ExitReason::TypeMismatch)
+            && !self.exited_for(ExitReason::InvalidElementIndex)
+        {
+            let receiver = self.read(instruction.reads[0]);
+            let receiver = self.tagged(receiver);
+            let index = self.read(instruction.reads[1]);
+            let index = self.element_index(index);
+            let code_unit = self.add(
+                Kind::StringCharCodeAt {
+                    code_point: false,
+                    string_proved: false,
+                },
+                &[receiver, index],
+                Repr::Int32,
+            );
+            let result = self.add(Kind::StringFromCharCode, &[code_unit], Repr::Tagged);
+            self.write(instruction.writes[0], result);
             return;
         }
         let access = match self.element_access(instruction) {
@@ -5635,7 +5797,7 @@ impl<'a> Builder<'a> {
         // a prototype-only sidecar, so a hole must use committed prototype
         // lookup.
         let kind = match access.element {
-            JitElementRepr::Boxed => Kind::LoadPresentElement,
+            JitElementRepr::Boxed => Kind::LoadPresentElement { exact_int32: false },
             JitElementRepr::Float64 if let Some(holes) = access.holes => {
                 Kind::LoadHoleyFloat64Element(holes)
             }
@@ -5658,9 +5820,11 @@ impl<'a> Builder<'a> {
                 &[fact.base, index],
                 Repr::Tagged,
             ),
-            JitElementRepr::Boxed => {
-                self.add(Kind::LoadPresentElement, &[fact.base, index], Repr::Tagged)
-            }
+            JitElementRepr::Boxed => self.add(
+                Kind::LoadPresentElement { exact_int32: false },
+                &[fact.base, index],
+                Repr::Tagged,
+            ),
             JitElementRepr::Float32 | JitElementRepr::Float64 => self.add(
                 Kind::LoadElement(access.element),
                 &[fact.base, index],
@@ -5736,6 +5900,7 @@ impl<'a> Builder<'a> {
         // conversion's deopt resumes with nothing written.
         let stored = match element {
             JitElementRepr::Boxed => self.tagged(value),
+            JitElementRepr::PackedInt32 => self.int32(value),
             JitElementRepr::Float32 | JitElementRepr::Float64 => self.float64(value),
             JitElementRepr::Uint8Clamped => {
                 if self.graph.node(value).repr == Repr::Float64 || !self.int32_value(value) {
@@ -6045,7 +6210,7 @@ impl<'a> Builder<'a> {
             self.write(instruction.writes[0], value);
             return;
         }
-        let value = self.add(Kind::LoadTaggedField(offset), &[context], Repr::Tagged);
+        let value = self.add(Kind::LoadContextSlot(offset), &[context], Repr::Tagged);
         if checked {
             self.add(Kind::CheckNotHole, &[value], Repr::None);
         }
@@ -6065,7 +6230,7 @@ impl<'a> Builder<'a> {
         let context = self.context_at_depth(context, coord.depth);
         let offset = self.view.context_layout.slots_byte as i32 + i32::from(coord.slot) * 8;
         self.add(
-            Kind::StoreTaggedField(offset),
+            Kind::StoreContextSlot(offset),
             &[context, value],
             Repr::None,
         );
@@ -6084,24 +6249,28 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// The only target Graph can call, retaining its canonical vector index.
-/// Template-only bodies do not create Graph call or inline admission.
+type GraphMethodTarget<'a> = (
+    u8,
+    &'a otter_vm::jit::JitMethodTarget,
+    &'a otter_vm::jit::JitDirectCallee,
+);
+
+/// Enumerate before filtering so each guarded load names its baked target.
+fn graph_method_targets(
+    methods: &[otter_vm::jit::JitMethodTarget],
+) -> impl Iterator<Item = GraphMethodTarget<'_>> {
+    methods.iter().enumerate().filter_map(|(index, method)| {
+        Some((u8::try_from(index).ok()?, method, method.callee.as_ref()?))
+    })
+}
+
+/// The only target Graph can call. Template-only targets do not add arms.
 fn single_method_target(
     methods: &[otter_vm::jit::JitMethodTarget],
-) -> Option<(
-    u8,
-    &otter_vm::jit::JitMethodTarget,
-    &otter_vm::jit::JitDirectCallee,
-)> {
-    let mut targets = methods
-        .iter()
-        .enumerate()
-        .filter_map(|(index, method)| Some((index, method, method.callee.as_ref()?)));
-    let (index, method, callee) = targets.next()?;
-    if targets.next().is_some() {
-        return None;
-    }
-    Some((u8::try_from(index).ok()?, method, callee))
+) -> Option<GraphMethodTarget<'_>> {
+    let mut targets = graph_method_targets(methods);
+    let target = targets.next()?;
+    targets.next().is_none().then_some(target)
 }
 
 /// Whether the guarded load of `method` reads its code-retained method cell

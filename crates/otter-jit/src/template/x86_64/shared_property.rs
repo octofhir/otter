@@ -458,6 +458,7 @@ fn emit_keyed_load(
         view,
         [KEYED_LOAD_RECEIVER, KEYED_LOAD_KEY],
         [7, 8],
+        false,
         0,
         not_string,
     );

@@ -85,7 +85,20 @@ impl Interpreter {
             // code and never allocate.
             let mut method = Value::undefined();
             let mut capture = capture_site;
-            if capture
+            if receiver.as_array().is_some()
+                && let Some(site) = feedback_site
+                && let Some((_, callable)) =
+                    interp.array_method_ic_target(site, receiver).or_else(|| {
+                        let name =
+                            context.string_constant_str_for_function(function_id, name_index)?;
+                        interp.array_method_target(site, receiver, name)
+                    })
+            {
+                method = callable;
+                capture = false;
+            }
+            if method.is_undefined()
+                && capture
                 && let Some(site) = feedback_site
                 && let Some(recorded) = interp.recorded_method_call(
                     context,

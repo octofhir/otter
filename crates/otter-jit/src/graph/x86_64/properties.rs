@@ -56,16 +56,19 @@ impl Codegen<'_> {
     /// or UTF-16) or a slice of one, with the index inside it. Anything else
     /// jumps to `miss` before `Rd(destination)` changes. Clobbers `Rq(base)`,
     /// r10 and r11.
-    fn emit_string_char_code_at(
+    pub(super) fn emit_string_char_code_at(
         &mut self,
         [receiver, index, base]: [u8; 3],
         destination: u8,
         miss: DynamicLabel,
+        string_proved: bool,
     ) {
-        let map = self.view.string_layout.map_atom_word as u32;
-        self.emit_cell_guard(receiver, miss);
-        dynasm!(self.ops ; .arch x64
-            ; cmp DWORD [Rq(receiver) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32], map as i32 ; jne =>miss);
+        if !string_proved {
+            let map = self.view.string_layout.map_atom_word as u32;
+            self.emit_cell_guard(receiver, miss);
+            dynasm!(self.ops ; .arch x64
+                ; cmp DWORD [Rq(receiver) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32], map as i32 ; jne =>miss);
+        }
         crate::x86_64::string_unit::emit_code_unit(
             &mut self.ops,
             self.view,
@@ -149,20 +152,46 @@ impl Codegen<'_> {
                     ; jne =>exit
                     ; mov Rd(destination), [Rq(receiver) + p.string_len_byte as i32]);
             }
-            Kind::StringCharCodeAt { code_point } => {
+            Kind::StringFromCharCode => {
+                let (code, dst) = (input(0), result());
                 let exit = self.eager_exit(node, DeoptReason::WrongType);
-                self.emit_string_char_code_at(
-                    [input(0), input(1), assigned.gp_temps[0]],
-                    result(),
-                    exit,
+                dynasm!(self.ops ; .arch x64
+                    ; movzx r10d,Rw(code) ; cmp r10d,255 ; ja =>exit
+                    ; mov r11,[r15+crate::entry::THREAD_OFFSET as i32]
+                    ; mov r11,[r11+crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET as i32]
+                    ; test r11,r11 ; jz =>exit ; mov Rq(dst),[r11+r10*8]);
+            }
+            Kind::StringFromLatin1Packet(count) => self.emit_string_latin1_packet(node, count)?,
+            Kind::StringUnitOrSentinel => {
+                let (receiver, destination) = (input(0), result());
+                let assigned = self.allocation.node(node);
+                let [index, base] = [assigned.gp_temps[0], assigned.gp_temps[1]];
+                let miss = self.ops.new_dynamic_label();
+                let wide_or_slice = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                let p = self.view.string_layout;
+                self.emit_cell_guard(receiver, miss);
+                dynasm!(self.ops ; .arch x64
+                    ; cmp BYTE [Rq(receiver)], p.string_type_tag as i8 ; jne =>miss
+                    ; cmp DWORD [Rq(receiver) + p.string_len_byte as i32], 1 ; jne =>miss
+                    ; cmp BYTE [Rq(receiver) + p.string_repr_byte as i32], p.seq_latin1_tag as i8
+                    ; jne =>wide_or_slice
+                    ; movzx Rd(destination), BYTE [Rq(receiver) + p.string_body_size as i32]
+                    ; jmp =>done ; =>wide_or_slice ; xor Rd(index), Rd(index));
+                crate::x86_64::string_unit::emit_in_bounds_code_unit(
+                    &mut self.ops,
+                    self.view,
+                    [receiver, index, base],
+                    destination,
+                    miss,
                 );
-                if code_point {
-                    dynasm!(self.ops ; .arch x64
-                        ; mov r10d, Rd(result())
-                        ; and r10d, 0xfc00
-                        ; cmp r10d, 0xd800
-                        ; je =>exit);
-                }
+                dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>miss ; mov Rd(destination), -1 ; =>done);
+            }
+            Kind::StringCharCodeAt {
+                code_point,
+                string_proved,
+            } => {
+                self.emit_string_code_at(node, code_point, string_proved)?;
             }
             Kind::LoadFunctionBag => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
@@ -744,6 +773,37 @@ impl Codegen<'_> {
                         dynasm!(self.ops ; .arch x64 ; jmp =>done);
                         committed = true;
                     }
+                    Op::LoadNumberPrototype {
+                        proto_offset,
+                        active_realm,
+                    } if value.is_none() => {
+                        self.load_immediate(10, otter_vm::value::tag::NUMBER_TAG);
+                        dynasm!(self.ops ; .arch x64
+                            ; test Rq(receiver), r10 ; jz =>next
+                            ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                            ; mov r10, [r10 + crate::entry::VM_THREAD_ACTIVE_REALM_CELL_OFFSET as i32]
+                            ; test r10, r10 ; jz =>next
+                            ; cmp DWORD [r10], active_realm as i32 ; jne =>next);
+                        emit_load_symbol_u64(
+                            &mut self.ops,
+                            &mut self.relocations,
+                            holder,
+                            u64::from(proto_offset),
+                            RelocationTarget::GuardedHeapReference {
+                                component: GuardedHeapComponent::Prototype,
+                                byte_pc: pc,
+                                runtime_stub_id: abi::STUB_JIT_LOAD_PROPERTY.id,
+                            },
+                        );
+                        emit_load_symbol_u64(
+                            &mut self.ops,
+                            &mut self.relocations,
+                            10,
+                            view.cage_base as u64,
+                            RelocationTarget::GcCageBase,
+                        );
+                        dynasm!(self.ops ; .arch x64 ; add Rq(holder), r10);
+                    }
                     Op::LoadIntrinsicPrototype { target, .. } if value.is_none() => self
                         .emit_intrinsic_prototype(
                             target,
@@ -1179,6 +1239,39 @@ impl Codegen<'_> {
                 )
             })
         });
+        if let Some(constructor) = crate::graph::metadata::array_instanceof_cell(
+            self.view,
+            self.inline_views,
+            self.graph,
+            node,
+        ) {
+            let other = self.ops.new_dynamic_label();
+            let array = otter_vm::jit::JitArrayStorage::current();
+            let native = view.native_call_layout;
+            let string = view.string_layout;
+            let relocation = RelocationTarget::CalleeIdentityCell {
+                function_id: view.code_block.id,
+                call_pc: pc,
+            };
+            crate::x86_64::values::emit_load_symbol_u64(
+                &mut self.ops,
+                &mut self.relocations,
+                11,
+                constructor,
+                relocation,
+            );
+            dynasm!(self.ops ; .arch x64
+                ; cmp Rq(target), [r11] ; jne =>other
+                ; test BYTE [Rq(target) + native.flags_byte as i32], native.nondefault_instanceof_flags as i8
+                ; jnz =>other
+                ; mov r10, Rq(value) ; sar r10, 49 ; cmp r10, -1 ; je =>no);
+            self.emit_cell_guard(value, other);
+            dynasm!(self.ops ; .arch x64
+                ; cmp BYTE [Rq(value)], string.string_type_tag as i8 ; je =>no
+                ; cmp BYTE [Rq(value)], array.type_tag as i8 ; jne =>other
+                ; cmp DWORD [Rq(value) + array.exotic_byte as i32], 0 ; je =>yes
+                ; =>other);
+        }
         crate::x86_64::instanceof::emit_ordinary_has_instance(
             &mut self.ops,
             &mut self.relocations,
@@ -1209,7 +1302,6 @@ impl Codegen<'_> {
             ; mov r10, Rq(value) ; mov r11, Rq(target)
             ; mov rsi, r10 ; mov rdx, r11
             ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
-            ; mov rdi, [rdi + crate::entry::VM_THREAD_GC_HEAP_OFFSET as i32]
         );
         self.emit_scalar_vm_leaf(
             abi::STUB_INSTANCEOF_LEAF,

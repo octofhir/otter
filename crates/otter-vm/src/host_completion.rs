@@ -115,10 +115,7 @@ pub(crate) fn with_rooted_origin_realm<R>(
     realm_id: u32,
     operation: impl FnOnce(&mut Interpreter, crate::PersistentRootId) -> R,
 ) -> Result<Option<R>, crate::VmError> {
-    if realm_id != 0
-        && realm_id != interp.active_host_realm_id()
-        && !interp.has_host_realm(crate::HostRealmId(realm_id))
-    {
+    if !interp.is_live_realm_index(realm_id) {
         interp.persistent_root_remove(root);
         return Ok(None);
     }

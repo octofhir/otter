@@ -1001,7 +1001,7 @@ pub(crate) fn emit_operation(
                         ops,
                         relocations,
                         target.leaf_stub_id,
-                        target.argument_count,
+                        arguments.len() as u8,
                         miss,
                     )?;
                     emit_store_reg(ops, 0, dst);

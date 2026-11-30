@@ -1,17 +1,17 @@
-//! Forward an ordinary field across a control-flow merge of completed stores.
+//! Forward own fields and context slots across merged paths of completed stores.
 //!
 //! # Contents
-//! - `forward` searches the incoming paths of guarded tagged own-field loads.
+//! - `forward_own_fields` and `forward_context_slots` rewrite tagged loads.
 //! - `Search` proves a value for each predecessor and records any required phis.
 //!
 //! # Invariants
-//! - Every leaf of the proof is a completed store of the same field and atom
-//!   through the exact same receiver SSA value.
+//! - A proof follows the same field or context slot through completed
+//!   stores. Context phis select the receiver corresponding to each edge;
+//!   OSR reads the slot from the interpreter's incoming context.
 //! - Overlapping writes stop a search. The load's existing receiver/dependency
 //!   guards stay in place. No new memory access or speculation is introduced.
-//! - All incoming edges must be proved, including function and OSR entries.
-//!   The search stops at a new definition of the receiver, including a loop
-//!   phi. It declines unresolved cycles and has a work bound.
+//! - Only an incoming context is read on an external edge. Other receiver
+//!   definitions stop the search. Unresolved cycles and clobbers decline.
 //! - Phis carry tagged values through the normal allocator and frame states.
 //!
 //! # See also
@@ -28,13 +28,65 @@ use otter_vm::object::FieldLocation;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Field {
     receiver: NodeId,
-    bank: FieldLocation,
-    atom: u32,
+    address: Address,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Address {
+    Own { bank: FieldLocation, atom: u32 },
+    Context(i32),
+}
+
+impl Address {
+    fn heap(self) -> AbstractHeap {
+        match self {
+            Self::Own { atom, .. } => AbstractHeap::Field(atom),
+            Self::Context(offset) => AbstractHeap::ContextSlot(offset),
+        }
+    }
+
+    fn is_context(self) -> bool {
+        matches!(self, Self::Context(_))
+    }
+}
+
+impl Field {
+    fn read(node: &super::ir::Node) -> Option<Self> {
+        if node.repr != Repr::Tagged {
+            return None;
+        }
+        let address = match node.kind {
+            Kind::LoadOwnField { field, atom } => Address::Own { bank: field, atom },
+            Kind::LoadContextSlot(offset) => Address::Context(offset),
+            _ => return None,
+        };
+        Some(Self {
+            receiver: node.inputs[0],
+            address,
+        })
+    }
+
+    fn written(graph: &Graph, node: &super::ir::Node) -> Option<(Self, NodeId)> {
+        let address = match node.kind {
+            Kind::StoreOwnField { field, atom, .. } => Address::Own { bank: field, atom },
+            Kind::StoreContextSlot(offset) => Address::Context(offset),
+            _ => return None,
+        };
+        let value = node.inputs[1];
+        (graph.node(value).repr == Repr::Tagged).then_some((
+            Self {
+                receiver: node.inputs[0],
+                address,
+            },
+            value,
+        ))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Definition {
     StoreValue(NodeId),
+    OsrLoad { receiver: NodeId, block: BlockId },
     Phi(usize),
 }
 
@@ -45,32 +97,42 @@ struct Merge {
 
 struct Search<'a> {
     graph: &'a Graph,
-    field: Field,
     function_entry: BlockId,
     osr_entry: Option<BlockId>,
     /// The number of nodes/edges this one lookup can read.
     remaining: u16,
     /// An active query and an unavailable value both decline that path.
-    exits: FxHashMap<BlockId, Option<Definition>>,
+    exits: FxHashMap<(BlockId, Field), Option<Definition>>,
     merges: Vec<Merge>,
+    found_store: bool,
 }
 
 impl Search<'_> {
-    fn entry(&mut self, block: BlockId) -> Option<Definition> {
-        // An external entry has no predecessor store. A receiver defined
-        // here may change on each loop iteration, even with the same SSA id.
-        if block == self.function_entry
-            || self.osr_entry == Some(block)
-            || self.graph.node(self.field.receiver).block == Some(block)
-        {
+    fn entry(&mut self, block: BlockId, field: Field) -> Option<Definition> {
+        if block == self.function_entry || self.osr_entry == Some(block) {
             return None;
         }
+        let receiver = self.graph.node(field.receiver);
+        // A receiver computed here is a new definition on each visit. A
+        // context phi is the already-established context from its edge.
+        let incoming = if receiver.block == Some(block) {
+            if receiver.kind != Kind::Phi || !field.address.is_context() {
+                return None;
+            }
+            Some(receiver.inputs.as_slice())
+        } else {
+            None
+        };
         let data = self.graph.block(block);
         self.remaining = self.remaining.checked_sub(1)?;
         let inputs: SmallVec<[Definition; 3]> = data
             .predecessors
             .iter()
-            .map(|&predecessor| self.exit(predecessor))
+            .enumerate()
+            .map(|(index, &predecessor)| {
+                let receiver = incoming.map_or(field.receiver, |inputs| inputs[index]);
+                self.exit(predecessor, Field { receiver, ..field })
+            })
             .collect::<Option<_>>()?;
         let first = *inputs.first()?;
         if inputs.iter().all(|&input| input == first) {
@@ -81,105 +143,118 @@ impl Search<'_> {
         Some(Definition::Phi(index))
     }
 
-    fn exit(&mut self, block: BlockId) -> Option<Definition> {
-        if let Some(&answer) = self.exits.get(&block) {
+    fn exit(&mut self, block: BlockId, field: Field) -> Option<Definition> {
+        if let Some(&answer) = self.exits.get(&(block, field)) {
             return answer;
         }
-        self.exits.insert(block, None);
-        let answer = self.prove_exit(block);
-        self.exits.insert(block, answer);
+        self.exits.insert((block, field), None);
+        let answer = self.prove_exit(block, field);
+        self.exits.insert((block, field), answer);
         answer
     }
 
-    fn prove_exit(&mut self, block: BlockId) -> Option<Definition> {
+    fn prove_exit(&mut self, block: BlockId, field: Field) -> Option<Definition> {
         let data = self.graph.block(block);
         for &node in data.control.iter().chain(data.body.iter().rev()) {
             self.remaining = self.remaining.checked_sub(1)?;
-            if node == self.field.receiver {
-                return None;
-            }
             let node = self.graph.node(node);
-            if matches!(node.kind, Kind::StoreOwnField { field, atom, .. }
-                if field == self.field.bank && atom == self.field.atom)
-                && node.inputs[0] == self.field.receiver
-                && self.graph.node(node.inputs[1]).repr == Repr::Tagged
+            if let Some((written, value)) = Field::written(self.graph, node)
+                && written == field
             {
-                return Some(Definition::StoreValue(node.inputs[1]));
+                self.found_store = true;
+                return Some(Definition::StoreValue(value));
             }
-            if overwrites(&node.kind, self.field.atom) {
+            if clobberize(&node.kind)
+                .writes
+                .iter()
+                .any(|&heap| heap.overlaps(field.address.heap()))
+            {
                 return None;
             }
         }
-        self.entry(block)
+        if self.osr_entry == Some(block)
+            && field.address.is_context()
+            && self.graph.node(field.receiver).block == Some(block)
+            && matches!(
+                self.graph.node(field.receiver).kind,
+                Kind::InitialRegister(_)
+            )
+        {
+            return Some(Definition::OsrLoad {
+                receiver: field.receiver,
+                block,
+            });
+        }
+        self.entry(block, field)
     }
 }
 
-fn overwrites(kind: &Kind, atom: u32) -> bool {
-    clobberize(kind)
-        .writes
-        .iter()
-        .any(|&heap| heap.overlaps(AbstractHeap::Field(atom)))
+/// Promote a context read after merged stores before phi representation
+/// selection, so numeric counters can remain unboxed across the back edge.
+pub(super) fn forward_context_slots(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    osr_entry: Option<BlockId>,
+) {
+    forward(graph, layout, osr_entry, true);
 }
 
 /// Replace a guarded tagged load only when different incoming stores supply it.
-pub(super) fn forward(graph: &mut Graph, layout: &[BlockId], osr_entry: Option<BlockId>) {
+pub(super) fn forward_own_fields(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    osr_entry: Option<BlockId>,
+) {
+    forward(graph, layout, osr_entry, false);
+}
+
+fn forward(graph: &mut Graph, layout: &[BlockId], osr_entry: Option<BlockId>, context: bool) {
     let Some(&function_entry) = layout.first() else {
         return;
     };
-    let stored: FxHashSet<Field> = layout
+    let stored: FxHashSet<Address> = layout
         .iter()
         .flat_map(|&block| &graph.block(block).body)
-        .filter_map(|&node| {
-            let node = graph.node(node);
-            let Kind::StoreOwnField { field, atom, .. } = node.kind else {
-                return None;
-            };
-            (graph.node(node.inputs[1]).repr == Repr::Tagged).then_some(Field {
-                receiver: node.inputs[0],
-                bank: field,
-                atom,
-            })
-        })
+        .filter_map(|&node| Field::written(graph, graph.node(node)).map(|(field, _)| field))
+        .map(|field| field.address)
+        .filter(|address| address.is_context() == context)
         .collect();
     if stored.is_empty() {
         return;
     }
     let mut replaced = FxHashMap::default();
+    let mut osr_loads = FxHashMap::default();
+    let mut joined = FxHashMap::default();
     let source = (graph.position, graph.origin);
     for &block in layout {
         let body = graph.block(block).body.clone();
         let mut writes = HeapSet::default();
         for load in body {
             let data = graph.node(load);
-            let Kind::LoadOwnField { field, atom } = data.kind else {
+            let Some(field) = Field::read(data) else {
                 for heap in clobberize(&data.kind).writes {
                     writes.add(heap);
                 }
                 continue;
             };
-            let field = Field {
-                receiver: data.inputs[0],
-                bank: field,
-                atom,
-            };
-            if data.repr != Repr::Tagged
-                || !stored.contains(&field)
-                || writes.overlaps(AbstractHeap::Field(atom))
-            {
+            if !stored.contains(&field.address) || writes.overlaps(field.address.heap()) {
                 continue;
             }
             let mut search = Search {
                 graph,
-                field,
                 function_entry,
                 osr_entry,
                 remaining: 128,
                 exits: FxHashMap::default(),
                 merges: Vec::new(),
+                found_store: false,
             };
-            let Some(Definition::Phi(index)) = search.entry(block) else {
+            let Some(Definition::Phi(index)) = search.entry(block, field) else {
                 continue;
             };
+            if !search.found_store {
+                continue;
+            }
             let merges = search.merges;
             let pc = data.pc;
             let origin = data.origin;
@@ -191,13 +266,35 @@ pub(super) fn forward(graph: &mut Graph, layout: &[BlockId], osr_entry: Option<B
                     .map(|input| match *input {
                         Definition::StoreValue(node) => node,
                         Definition::Phi(index) => phis[index],
+                        Definition::OsrLoad { receiver, block } => {
+                            let Address::Context(offset) = field.address else {
+                                unreachable!("only lexical slots can read the OSR context");
+                            };
+                            *osr_loads.entry((receiver, offset)).or_insert_with(|| {
+                                graph.position = pc;
+                                graph.origin = origin;
+                                let load = graph.add_node(
+                                    Kind::LoadContextSlot(offset),
+                                    &[receiver],
+                                    Repr::Tagged,
+                                );
+                                graph.node_mut(load).block = Some(block);
+                                graph.block_mut(block).body.push(load);
+                                load
+                            })
+                        }
                     })
                     .collect();
-                graph.position = pc;
-                graph.origin = origin;
-                let phi = graph.add_node(Kind::Phi, &inputs, Repr::Tagged);
-                graph.node_mut(phi).block = Some(merge.block);
-                graph.block_mut(merge.block).phis.push(phi);
+                let phi = *joined
+                    .entry((merge.block, inputs))
+                    .or_insert_with_key(|(_, inputs)| {
+                        graph.position = pc;
+                        graph.origin = origin;
+                        let phi = graph.add_node(Kind::Phi, inputs, Repr::Tagged);
+                        graph.node_mut(phi).block = Some(merge.block);
+                        graph.block_mut(merge.block).phis.push(phi);
+                        phi
+                    });
                 phis.push(phi);
             }
             replaced.insert(load, phis[index]);

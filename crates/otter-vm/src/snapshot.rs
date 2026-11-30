@@ -38,8 +38,8 @@
 //!
 //! - Capture requires an empty nursery; a full build ends with one, and
 //!   the underlying page capture rejects anything else.
-//! - `atom_names` is the interner's table in id order: restoring the
-//!   list re-mints identical [`crate::property_atom::AtomId`]s.
+//! - `atom_names` shares immutable spellings in id order. Rebuilding the
+//!   lookup index preserves the captured [`crate::property_atom::AtomId`]s.
 //! - `global_lexicals` is sorted by name so two captures of the same
 //!   build compare equal.
 //! - `registered_symbols` keeps registration order, so `Symbol.for` and
@@ -101,7 +101,7 @@ pub struct IsolateSnapshot {
     /// rebuilds the table with identical indices.
     pub(crate) external_ref_addrs: Vec<usize>,
     /// The property-name atom table, in id order.
-    pub(crate) atom_names: Vec<Box<str>>,
+    pub(crate) atom_names: Vec<std::sync::Arc<str>>,
     /// Symbol atoms the image's symbols already hold.
     pub(crate) symbol_atoms: u32,
     /// Global lexical bindings: name, cell handle, `is_const`.
@@ -154,7 +154,7 @@ pub struct StartupNativeName {
 impl IsolateSnapshot {
     /// Borrow captured atom names in atom-id order.
     #[must_use]
-    pub fn atom_names(&self) -> &[Box<str>] {
+    pub fn atom_names(&self) -> &[std::sync::Arc<str>] {
         &self.atom_names
     }
 
@@ -275,7 +275,7 @@ impl crate::Interpreter {
             .realm_context
             .as_ref()
             .map(crate::ExecutionContext::function_base);
-        let atom_names = self.snapshot_atom_names();
+        let atom_names = crate::isolate_names::names(&self.gc_heap).names().to_vec();
         let symbol_atoms = crate::isolate_names::names(&self.gc_heap).symbol_atom_count();
         let mut global_lexicals: Vec<(Box<str>, RawGc, bool)> = self
             .snapshot_global_lexicals()
@@ -457,7 +457,7 @@ impl IsolateSnapshot {
             .collect::<Option<Vec<_>>>()?;
         let len = input.len()?;
         let atom_names = (0..len)
-            .map(|_| input.str().map(Box::<str>::from))
+            .map(|_| input.str().map(std::sync::Arc::<str>::from))
             .collect::<Option<Vec<_>>>()?;
         let symbol_atoms = input.u32()?;
         let len = input.len()?;

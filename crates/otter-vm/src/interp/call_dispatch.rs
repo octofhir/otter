@@ -486,6 +486,7 @@ impl Interpreter {
         thread.global_lexical_epoch_cell = self.jit_global_lexical_epoch_addr() as u64;
         thread.marking_flag_cell = self.jit_marking_flag_ptr() as u64;
         thread.array_index_protector_cell = self.jit_array_index_protector_addr() as u64;
+        thread.array_species_cell = self.array_species_default.as_ptr().cast::<u8>() as u64;
         thread.active_realm_cell = self.jit_active_realm_addr() as u64;
         thread.array_buffer_detach_protector_cell =
             self.jit_array_buffer_detach_protector_addr() as u64;

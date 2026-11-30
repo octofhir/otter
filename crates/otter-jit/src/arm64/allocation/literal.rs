@@ -62,6 +62,7 @@ fn emit_load_input(ops: &mut Assembler, input: AllocationValue) {
             emit_load_u64(ops, 17, u64::from(byte));
             dynasm!(ops ; .arch aarch64 ; add x17, sp, x17 ; ldr x16, [x17]);
         }
+        AllocationValue::StackInt32(_) => unreachable!("literal inputs are already boxed"),
     }
 }
 

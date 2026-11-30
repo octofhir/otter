@@ -22,6 +22,8 @@
 
 /// Stable identity of the array-index accessor protector epoch.
 pub const ARRAY_INDEX_ACCESSOR_PROTECTOR_IDENTITY: u32 = 0;
+/// Stable identity of the fixed local ArrayBuffer backing-store protector.
+pub const ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY: u32 = 1;
 
 /// Machine-visible immutable code-object metadata header.
 #[repr(C, align(8))]

@@ -105,10 +105,10 @@ fn dense_append_fresh_empty_preserves_numeric_and_tagged_values() {
                     assert_ne!(body.slab, source_slab);
                     assert_eq!(
                         body.dense_kind(),
-                        if kind == 2 {
-                            array::DenseElementKind::Tagged
-                        } else {
-                            array::DenseElementKind::PackedDouble
+                        match kind {
+                            0 => array::DenseElementKind::PackedInt32,
+                            1 => array::DenseElementKind::PackedDouble,
+                            _ => array::DenseElementKind::Tagged,
                         }
                     );
                 });
@@ -144,7 +144,7 @@ fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
                         if source_kind == 2 || target_kind == 2 {
                             array::DenseElementKind::Tagged
                         } else {
-                            array::DenseElementKind::PackedDouble
+                            array::DenseElementKind::PackedInt32
                         }
                     );
                 });
@@ -193,7 +193,7 @@ fn dense_append_keeps_shared_source_and_detaches_shared_destination() {
         array::elements::alloc_shared_slab(
             &mut heap,
             &source_values,
-            array::DenseElementKind::PackedDouble,
+            array::DenseElementKind::PackedInt32,
             &mut |_| {},
         )
         .unwrap(),

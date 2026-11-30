@@ -228,7 +228,7 @@ fn completion_source_realm_and_disposal_share_the_current_root_owner() {
         super::settle_from_root::<()>(
             vm,
             job_root,
-            source.0,
+            source.index,
             None,
             Err(JsError::Native(crate::NativeError::SyntaxError {
                 name: "source realm",
@@ -237,12 +237,12 @@ fn completion_source_realm_and_disposal_share_the_current_root_owner() {
         )
     });
     vm.with_host_realm(other, |vm| {
-        assert_eq!(vm.active_host_realm_id(), other.0);
+        assert_eq!(vm.active_host_realm_id(), other.index);
         let before = vm.gc_heap().gc_cycle_counts();
         let result = job.run(vm);
         assert_eq!(
             vm.active_host_realm_id(),
-            other.0,
+            other.index,
             "ambient realm restored after source operation"
         );
         let after = vm.gc_heap().gc_cycle_counts();
@@ -281,7 +281,7 @@ fn completion_source_realm_and_disposal_share_the_current_root_owner() {
     let conversions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let value = CountConversion(conversions.clone());
     let job = HostCompletionJob::new(move |vm| {
-        super::settle_from_root(vm, job_root, disposed.0, None, Ok(value))
+        super::settle_from_root(vm, job_root, disposed.index, None, Ok(value))
     });
     job.run(&mut vm)
         .expect("disposed origin releases its job root");

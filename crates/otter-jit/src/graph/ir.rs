@@ -137,6 +137,17 @@ pub(crate) enum Condition {
 }
 
 impl Condition {
+    /// Change the orientation of a comparison while keeping its truth value.
+    pub(crate) fn reverse_operands(self) -> Self {
+        match self {
+            Self::Less => Self::Greater,
+            Self::LessEqual => Self::GreaterEqual,
+            Self::Greater => Self::Less,
+            Self::GreaterEqual => Self::LessEqual,
+            equal => equal,
+        }
+    }
+
     pub(crate) fn negate(self) -> Self {
         match self {
             Self::Equal => Self::NotEqual,
@@ -194,6 +205,8 @@ pub(crate) enum BranchKind {
     Truthy,
     /// `input0 cond input1` on int32 operands.
     Int32(Condition),
+    /// Bit 0..31 of the int32 input is set.
+    Int32BitSet(u8),
     /// `input0 cond input1` on float64 operands; unordered satisfies only `!=`.
     Float64(Condition),
     /// `ToBoolean` of the float64 `input0`: neither zero nor NaN.
@@ -211,7 +224,11 @@ impl BranchKind {
     pub(crate) fn operands(self) -> usize {
         match self {
             Self::Int32(_) | Self::Float64(_) | Self::TaggedEqual => 2,
-            Self::Truthy | Self::Float64Truthy | Self::Nullish | Self::WordEqual(_) => 1,
+            Self::Truthy
+            | Self::Float64Truthy
+            | Self::Nullish
+            | Self::WordEqual(_)
+            | Self::Int32BitSet(_) => 1,
         }
     }
 }
@@ -383,11 +400,19 @@ pub(crate) enum Kind {
     VirtualObject {
         shape: u32,
     },
+    /// An unplaced closure recipe. Inputs bind the same lexical operands
+    /// as NewClosure. Only deoptimization states name this virtual value.
+    VirtualClosure {
+        function_id: u32,
+        pc: u32,
+    },
     /// The rest list of the compiled function's actual arguments past its
     /// first `skip`, never allocated: nothing reads it but `CallForward`s of
     /// those actuals and frame states, and a deopt materializes it from the
     /// activation's actuals, which a rest-parameter function never changes.
     VirtualRestArray(u16),
+    /// An immutable literal's elements in source order. Reified only by deopt.
+    VirtualArray,
     /// `ArrayCreate(input0)` for the original `%Array%` constructor called
     /// with at most one argument: an array of that exact nonnegative int32
     /// length, all holes. Any other length resumes the operation.
@@ -396,8 +421,16 @@ pub(crate) enum Kind {
     /// activation's actual arguments past them.
     NewRestArray(u16),
 
+    /// Packed index/count for a proved range of ordinary own Int32s.
+    /// A count of one selects the original scalar append.
+    ArrayCharCodeSpan,
+    /// String append with a scalar char result or a proved Array span.
+    /// The original scalar read remains in source order on fallback.
+    AppendArrayCharCodes,
     /// Primitive addition with a collecting string miss. Each true operand
     /// fact comes from an immutable literal or a dominating String proof.
+    /// A third Int32 input authorizes reuse of a private Latin-1 append
+    /// accumulator when nonzero.
     PrimitiveAdd {
         input_strings: [bool; 2],
     },
@@ -421,9 +454,9 @@ pub(crate) enum Kind {
     Int32SubWrapping,
     /// Checked multiply; eager deopt on overflow and on a `-0` product.
     Int32Mul,
-    /// Unchecked multiply whose operands' ranges prove the product fits
-    /// int32 and is not `-0`, or whose uses all identify `-0` with `0`.
-    Int32MulExact,
+    /// Low 32 bits of a product. Exact signed arithmetic uses this form
+    /// when the range and zero-sign proof also hold.
+    Int32MulWrapping,
     /// Multiply that deopts on overflow only: every use identifies a `-0`
     /// product with `0`.
     Int32MulIdentifyZeros,
@@ -438,6 +471,11 @@ pub(crate) enum Kind {
     Int32BitOr,
     Int32BitXor,
     Int32BitNot,
+    /// Set or clear one payload bit of an already tagged Int32, preserving its tag.
+    TaggedInt32Bit {
+        bit: u8,
+        set: bool,
+    },
     Int32ShiftLeft,
     Int32ShiftRight,
     /// Logical shift right whose result must fit int32; deopts otherwise.
@@ -484,6 +522,17 @@ pub(crate) enum Kind {
     /// An element index from a double holding an integer in the int32 range
     /// (`-0` is `0`). Eager deopt otherwise.
     CheckedFloat64ToIndex,
+    /// Length of a String, or -1 for every other tagged value.
+    StringLengthOrSentinel,
+    /// A short immutable Latin-1 literal; only non-sequential values
+    /// materialize its existing rooted cell in the cold equality leaf.
+    StringEqualsLiteral {
+        literal: NodeId,
+        negate: bool,
+        value_is_string: bool,
+        /// A dominating length dispatch established the exact case length.
+        length_proved: bool,
+    },
     /// `input0 === input1` (or `!==` when `negate`) on any two tagged values,
     /// producing a tagged boolean: numbers by value, strings and BigInts by
     /// content through a leaf probe, everything else by identity. With
@@ -558,24 +607,30 @@ pub(crate) enum Kind {
     /// Eager deopt unless the int32 index input0 lies in `0..input1`, where
     /// input1 is a `Word` element count.
     CheckBounds,
+    /// Proves that cached typed-view bases still name live backing stores.
+    CheckArrayBufferProtector,
+    /// No inherited indexed property can intercept an ordinary Array addition.
+    CheckArrayIndexProtector,
     /// Eager deopt unless input0 is a heap cell of this body type whose
     /// instance guards hold, whose storage kind is one of the two numeric
-    /// kinds for numeric storage that may have holes, and whose cached
-    /// element base is valid for a typed view: the indexed storage then has
-    /// the access's layout.
+    /// kinds for numeric storage that may have holes. A typed view also
+    /// produces its checked cached element base as a `Word`.
     CheckElements {
         type_tag: u8,
         guards: [Option<JitBodyGuard>; 2],
         holes: Option<JitHoleBitmap>,
         /// For a typed view: the byte offset of its cached element base,
-        /// which must be non-null while no buffer was ever detached.
+        /// which must be non-null under a dominating buffer protector check.
         cached_base: Option<u32>,
     },
     /// Eager deopt if the boxed element at `input0 + input1 * 8` is a hole.
     CheckElementPresent,
     /// The boxed element at `input0 + input1 * 8`; eager deopt if it is a
     /// hole, which only the committed prototype lookup may answer.
-    LoadPresentElement,
+    LoadPresentElement {
+        /// Require a canonical Int32 value and return its unboxed word.
+        exact_int32: bool,
+    },
     /// The boxed element at `input0 + input1 * 8` when the int32 `input1` is
     /// below the element count `input2` and the slot holds a value; for a
     /// hole or a non-negative index at or past the count, `undefined` while
@@ -606,16 +661,23 @@ pub(crate) enum Kind {
     /// Tagged live named storage of actual Array input0; miss before effects.
     LoadArrayExpando(otter_vm::jit::JitArrayLayout),
     /// The UTF-16 code unit of string input0 at int32 index input1, as an
-    /// int32: the string is flat (inline or sequential, Latin-1 or UTF-16)
-    /// or a slice of a flat string, and the index lies within it. Eager
-    /// deopt otherwise. With `code_point`, `codePointAt`: a lead surrogate,
-    /// whose pair would combine, leaves too.
+    /// int32. Both operands arrive in tagged homes. Sequential bodies and
+    /// their slices read inline; a rope or surrogate pair completes through
+    /// the collecting string probe. Other receivers or indices exit eagerly.
     StringCharCodeAt {
         code_point: bool,
+        /// The rooted receiver already has a dominating String proof.
+        string_proved: bool,
     },
     /// The `length` of the primitive string input0 as an int32. Eager deopt
     /// unless input0 is a string.
     LoadStringLength,
+    /// The shared Latin-1 string for the low 16 bits of an Int32, or an eager exit.
+    StringFromCharCode,
+    /// Fresh sequential Latin-1 string from two to four packed bytes.
+    StringFromLatin1Packet(u8),
+    /// One UTF-16 unit of a length-one string, or -1 for all other inputs.
+    StringUnitOrSentinel,
     /// The own-property bag of the closure or native function input0 whose
     /// named lookup starts there: the bag exists, no `[[Prototype]]` override
     /// is installed and the default realm is active. Eager deopt otherwise.
@@ -715,6 +777,16 @@ pub(crate) enum Kind {
     StoreKeyedCached {
         pc: u32,
     },
+    /// An entry Array has precisely the ordinary packed Int32 prefix of
+    /// length input1, or existing empty storage for index zero. Indexed
+    /// prototype effects would fail before the loop is entered.
+    CheckPackedAppendEntry,
+    /// Write at the proved end of a packed Int32 Array. Operands are array,
+    /// index, scalar value and capacity hint. A bounded String copy also
+    /// takes the source String and returns the exact number of slots written.
+    StorePackedAppend {
+        string_copy: bool,
+    },
     /// `[[Get]]` of key input1 of receiver input0 at the element load site
     /// `pc` as a generic keyed load: an in-bounds element of an Array's
     /// dense storage of whatever kind it has, a name key through the
@@ -723,6 +795,18 @@ pub(crate) enum Kind {
     LoadKeyedCached {
         pc: u32,
     },
+    /// Exact Int32 Number from an in-range own data element. A shape,
+    /// bounds or value miss exits before the computed property read.
+    LoadOwnInt32Element,
+    /// Stable dense Int32/Tagged storage kind of input0 for indices below
+    /// input1 in a read-only loop. Zero requests the ordinary element read.
+    DenseInt32ReadMode,
+    /// Whether the receiver, start, ownership and exact callable allow
+    /// reuse for a final Array slice. The byte PC selects its traced cell.
+    CanReuseArraySlice(u32),
+    /// Slice a private packed Int32 array after proving the original callable
+    /// and default species. Return the compacted receiver as the sole result.
+    PrivateArraySlice,
     /// `input0.method(input1, ...)` of the realm's original builtin method
     /// the form names, whose identity a preceding check proved, with one
     /// input per argument the method reads: the method's complete semantics
@@ -733,8 +817,10 @@ pub(crate) enum Kind {
     /// Tagged word at `[input0 + offset]` (input0 a `Word` base or a tagged
     /// cell address).
     LoadTaggedField(i32),
-    /// Store input1 (tagged) at `[input0 + offset]`.
-    StoreTaggedField(i32),
+    /// Load a tagged lexical slot at this byte offset in context input0.
+    LoadContextSlot(i32),
+    /// Store tagged input1 into this byte offset in context input0.
+    StoreContextSlot(i32),
     /// Generational write barrier for storing input1 into object input0.
     WriteBarrier,
     /// Barrier for the tagged value input2 just stored at index input1 of the
@@ -763,12 +849,11 @@ pub(crate) enum Kind {
         byte: u32,
         width: JitGuardWidth,
     },
-    /// The element base of a proved receiver input0, a word at `byte` of its
-    /// body. `off_heap` marks a typed view's cached base into a backing store
-    /// the collector never moves; any other base names a movable slab.
+    /// Element base of a proved receiver input0, a word at `byte` of its body.
+    /// A guarded typed view may still need to reject a missing cached base.
     LoadElementsBase {
         byte: u32,
-        off_heap: bool,
+        check_nonnull: bool,
     },
     /// The element at `input0 + input1 << stride` in the element's
     /// representation: a tagged value (eager deopt on a hole), an int32, or a
@@ -785,6 +870,14 @@ pub(crate) enum Kind {
     /// `Uint8Clamped`, which also takes a double), a double into a floating
     /// element.
     StoreElement(JitElementRepr),
+    /// Forward copy of one or sixteen bytes. The first four inputs hold
+    /// both checked bases and lengths, or (within one view) the base, length,
+    /// source index and destination index. The remaining inputs carry the loop
+    /// index, limit, available fuel and already loaded first byte. The result
+    /// advances every unit-step index and charges the poll by exactly that much.
+    CopyUint8Step {
+        within: bool,
+    },
 
     // ---- Calls ----
     /// Exact two boxed operands of a pure declared native leaf. A pre-effect
@@ -865,6 +958,13 @@ pub(crate) enum Kind {
     /// Eager deopt unless input0's tagged bits are the immediate: the int32
     /// index an element site's named programs serve.
     CheckTaggedBits(u64),
+    /// Require the canonical tagged value true or false.
+    CheckBoolean,
+    /// Parse an evaluated argument to the proved builtin parseInt at radix 10.
+    /// Short sequential Latin-1 strings and Int32 direct inputs stay native.
+    ParseDecimalInt,
+    /// Guard the exact bits of a Float64 value at a speculative loop entry.
+    CheckFloat64Bits(u64),
     /// Eager deopt unless the native stack keeps [`TAIL_CALL_STACK_RESERVE`]
     /// bytes above its limit: a strict tail call then runs as an ordinary
     /// call, and past it the baseline replaces the frame.
@@ -920,15 +1020,22 @@ pub(crate) enum Kind {
     /// `input0 instanceof input1`: the prototype chain walk of the default
     /// `@@hasInstance` inline, every other case in the runtime.
     Instanceof,
-    /// `input0.push(input1)` at the guarded method call at this byte PC,
-    /// whose callee is `%Array.prototype.push%`: an append to tagged or
+    /// Append `input1` to Array `input0` with `%Array.prototype.push%`.
+    /// A byte PC names the method lookup proof. Without one, an earlier
+    /// check proved the already loaded callable. An append to tagged or
     /// absent storage of an Array whose dense prefix is its whole length
     /// inline, growing full storage into a nursery slab, any other dense
     /// state through the VM's allocating push. Eager deopt unless the
-    /// receiver is an Array that reads the builtin from its pinned prototype
-    /// and no indexed accessor exists in the realm, or when the VM's push
-    /// refuses the receiver's state.
-    ArrayPush(u32),
+    /// receiver has ordinary indexed semantics and the array-index protector
+    /// holds, or when the VM's push refuses the receiver's state.
+    ArrayPush(Option<u32>),
+    /// Append a bounded Latin-1 code-unit span at a discarded exact push
+    /// site, or push the evaluated argument once. Returns the number added.
+    ArrayPushStringSpan,
+    /// A guarded Array push of several values through one dense reservation.
+    /// The native fit publishes the whole initialized prefix at once; the
+    /// collecting path uses the original evaluated span.
+    ArrayPushMany(u32),
     /// `input0.pop()` at the guarded method call at this byte PC, whose
     /// callee is `%Array.prototype.pop%`: removal of a present tagged last
     /// element inline, any other present dense last element through the
@@ -968,7 +1075,7 @@ pub(crate) enum Kind {
     // ---- Back-edge countdown ----
     /// The shared back-edge countdown cell's value, as a `Word`.
     LoadBackedgeFuel,
-    /// Input0 minus one: a loop's register countdown after one back edge.
+    /// Input0 minus one, or minus the Int32 copy step in input1.
     DecrementBackedgeFuel,
     /// Write the `Word` countdown input0 back to the shared cell.
     StoreBackedgeFuel,
@@ -1074,6 +1181,7 @@ impl Kind {
                 | Self::PrimitiveCompare(_)
                 | Self::Float64Compare(_)
                 | Self::StrictEqual { .. }
+                | Self::StringEqualsLiteral { .. }
                 | Self::NumberTest(_)
                 | Self::IsArray
                 | Self::LooseEqual { .. }
@@ -1092,6 +1200,18 @@ impl Kind {
         )
     }
 
+    /// A reconstruction-only value whose fields must be rewritten along
+    /// with ordinary graph uses when a definition is replaced.
+    pub(super) fn is_virtual_recipe(&self) -> bool {
+        matches!(
+            self,
+            Self::VirtualObject { .. }
+                | Self::VirtualClosure { .. }
+                | Self::VirtualArray
+                | Self::VirtualRestArray(_)
+        )
+    }
+
     pub(crate) fn properties(&self) -> Properties {
         let eager = Properties {
             eager_deopt: true,
@@ -1103,6 +1223,8 @@ impl Kind {
             | Self::ConstInt32(_)
             | Self::ConstFloat64(_)
             | Self::VirtualObject { .. }
+            | Self::VirtualClosure { .. }
+            | Self::VirtualArray
             | Self::VirtualRestArray(_)
             | Self::InitialRegister(_)
             | Self::LoadNewTarget
@@ -1117,10 +1239,15 @@ impl Kind {
             | Self::DecrementBackedgeFuel
             | Self::Int32AddWrapping
             | Self::Int32SubWrapping
-            | Self::Int32MulExact
+            | Self::Int32MulWrapping
+            | Self::ArrayCharCodeSpan
+            | Self::DenseInt32ReadMode
+            | Self::CanReuseArraySlice(_)
+            | Self::StringLengthOrSentinel
             | Self::Int32BitAnd
             | Self::Int32BitOr
             | Self::Int32BitXor
+            | Self::TaggedInt32Bit { .. }
             | Self::Int32BitNot
             | Self::Int32ShiftLeft
             | Self::Int32ShiftRight
@@ -1137,6 +1264,7 @@ impl Kind {
             | Self::Int32ToFloat64
             | Self::TruncateFloat64ToInt32
             | Self::StrictEqual { .. }
+            | Self::StringEqualsLiteral { .. }
             | Self::NumberTest(_)
             | Self::NullishEqual { .. }
             | Self::ToBoolean
@@ -1145,13 +1273,22 @@ impl Kind {
             | Self::LoadOwnField { .. }
             | Self::LoadNumberOwnField { .. }
             | Self::LoadTaggedField(_)
+            | Self::LoadContextSlot(_)
+            | Self::StringUnitOrSentinel
             | Self::LoadContextParent
             | Self::LoadClosureContext
             | Self::LoadElementsLength { .. }
-            | Self::LoadElementsBase { .. }
+            | Self::LoadElementsBase {
+                check_nonnull: false,
+                ..
+            }
             | Self::LoadReceiverShape
             | Self::BooleanToInt32
             | Self::LoadElementUint32ToFloat64 => pure,
+            Self::LoadElementsBase {
+                check_nonnull: true,
+                ..
+            } => eager,
             Self::LoadElement(element) => {
                 if matches!(element, JitElementRepr::Boxed | JitElementRepr::Uint32) {
                     eager
@@ -1179,6 +1316,10 @@ impl Kind {
             | Self::CheckNotNullish { .. }
             | Self::CheckShapes { .. }
             | Self::CheckBounds
+            | Self::LoadOwnInt32Element
+            | Self::CheckArrayBufferProtector
+            | Self::CheckArrayIndexProtector
+            | Self::CheckPackedAppendEntry
             | Self::CheckFunctionPrototypeCall(_)
             | Self::CheckGuardedMethod(_)
             | Self::CheckNative(..)
@@ -1191,20 +1332,23 @@ impl Kind {
             | Self::CheckCellValue(_)
             | Self::CheckSymbolAtom(_)
             | Self::CheckTaggedBits(_)
+            | Self::CheckBoolean
+            | Self::CheckFloat64Bits(_)
             | Self::CheckNotHole
             | Self::LoadGuardedMethod { .. }
             | Self::LoadShapedProperty { .. }
             | Self::LoadNamedProperty { .. }
             | Self::CheckElements { .. }
             | Self::CheckElementPresent
-            | Self::LoadPresentElement
+            | Self::LoadPresentElement { .. }
             | Self::LoadElementOrUndefined
             | Self::CheckHoleyElementPresent(_)
             | Self::LoadHoleyFloat64Element(_)
             | Self::LoadArrayLength { .. }
             | Self::LoadTypedArrayLength
-            | Self::LoadStringLength
-            | Self::StringCharCodeAt { .. } => eager,
+            | Self::ParseDecimalInt
+            | Self::StringFromCharCode
+            | Self::LoadStringLength => eager,
             // A derived constructor changes its physical this binding at
             // super(); lexical capture must read the current binding here.
             Self::LoadThis => Properties {
@@ -1229,10 +1373,19 @@ impl Kind {
                 ..Properties::default()
             },
             Self::PrimitiveCompare(_) => eager,
+            Self::PrivateArraySlice => Properties {
+                effectful: true,
+                writes: true,
+                ..Properties::default()
+            },
             Self::AllocationGroup(_)
             | Self::PrimitiveAdd { .. }
+            | Self::AppendArrayCharCodes
             | Self::NumberToString
             | Self::NativeAllocLeaf(_)
+            | Self::StringCharCodeAt { .. }
+            | Self::StorePackedAppend { .. }
+            | Self::StringFromLatin1Packet(_)
             | Self::BigIntBinary(_)
             | Self::NativeNewContext(_)
             | Self::CopyContext
@@ -1303,8 +1456,16 @@ impl Kind {
             // Every receiver state the inline paths and the VM's push and
             // pop entries refuse leaves before any effect; neither entry
             // runs JavaScript, and only the push allocates.
-            Self::ArrayPush(_) => Properties {
+            Self::ArrayPush(_) | Self::ArrayPushStringSpan => Properties {
                 eager_deopt: true,
+                writes: true,
+                effectful: true,
+                may_collect: true,
+                ..Properties::default()
+            },
+            Self::ArrayPushMany(_) => Properties {
+                eager_deopt: true,
+                can_throw: true,
                 writes: true,
                 effectful: true,
                 may_collect: true,
@@ -1320,8 +1481,9 @@ impl Kind {
             Self::LooseEqual { .. } => eager,
             Self::StoreOwnField { .. }
             | Self::StoreDoubleOwnField { .. }
-            | Self::StoreTaggedField(_)
+            | Self::StoreContextSlot(_)
             | Self::StoreElement(_)
+            | Self::CopyUint8Step { .. }
             | Self::WriteBarrier
             | Self::ElementWriteBarrier
             | Self::NoteContextWrite(_) => Properties {
@@ -1393,7 +1555,9 @@ impl Kind {
             Self::Float64Mod => &[abi::STUB_NUMBER_REM_F64_LEAF],
             Self::Float64Math(_) => &[abi::STUB_MATH_F64_LEAF],
             Self::TruncateFloat64ToInt32 => &[abi::STUB_NUMBER_TO_INT32_F64_LEAF],
-            Self::StrictEqual { .. } => &[abi::STUB_STRICT_EQ_LEAF],
+            Self::StrictEqual { .. } | Self::StringEqualsLiteral { .. } => {
+                &[abi::STUB_STRICT_EQ_LEAF]
+            }
             Self::LooseEqual { .. } => &[abi::STUB_STRICT_EQ_LEAF],
             Self::PrimitiveCompare(_) => &[abi::STUB_PRIMITIVE_STRING_ORDER],
             Self::StoreOwnField { .. } | Self::StoreDoubleOwnField { .. } => {
@@ -1438,6 +1602,7 @@ impl Kind {
             Self::BuiltinMethod(form) => {
                 use crate::intrinsic_calls::IntrinsicMethodForm as Form;
                 match form {
+                    Form::ArraySpliceDiscard { .. } => &[abi::STUB_JIT_ARRAY_SPLICE_DISCARD],
                     Form::RegExpExec => &[abi::STUB_REGEXP_EXEC_LEAF, abi::STUB_JIT_REGEXP_EXEC],
                     Form::RegExpTest => &[abi::STUB_REGEXP_TEST_LEAF, abi::STUB_JIT_REGEXP_TEST],
                     Form::StringReplace
@@ -1455,7 +1620,10 @@ impl Kind {
                 abi::STUB_ELEMENT_WRITE_BARRIER,
                 abi::STUB_WRITE_BARRIER,
             ],
+            Self::ArrayPushStringSpan => &[abi::STUB_ARRAY_PUSH_ALLOC],
+            Self::ParseDecimalInt => &[abi::STUB_PARSE_INT_LEAF],
             Self::ArrayPop(_) => &[abi::STUB_ARRAY_POP_LEAF],
+            Self::ArrayPushMany(_) => &[abi::STUB_JIT_ARRAY_PUSH_MANY],
             Self::NewObject => &[abi::STUB_JIT_NEW_OBJECT],
             Self::NewNullPrototypeObject => &[abi::STUB_JIT_NEW_NULL_PROTOTYPE_OBJECT],
             Self::NewArrayEmpty | Self::NewArrayLiteral => &[abi::STUB_JIT_NEW_ARRAY],
@@ -1470,8 +1638,15 @@ impl Kind {
             Self::NewClosure => &[abi::STUB_JIT_MAKE_FN, abi::STUB_JIT_MAKE_CLOSURE],
             Self::NewArrayWithLength => &[abi::STUB_ARRAY_CONSTRUCT_ALLOC],
             Self::NewRestArray(_) => &[abi::STUB_REST_ARRAY_ALLOC],
+            Self::AppendArrayCharCodes => &[
+                abi::STUB_STRING_ARRAY_SPAN_ALLOC,
+                abi::STUB_STRING_CONCAT_ALLOC,
+            ],
             Self::PrimitiveAdd { .. } => &[abi::STUB_STRING_CONCAT_ALLOC, abi::STUB_WRITE_BARRIER],
             Self::NumberToString => &[abi::STUB_NUMBER_TO_STRING_ALLOC],
+            Self::StringCharCodeAt { .. } => &[abi::STUB_STRING_CODE_AT_ALLOC],
+            Self::StorePackedAppend { .. } => &[abi::STUB_ARRAY_PUSH_ALLOC],
+            Self::StringFromLatin1Packet(_) => &[abi::STUB_STRING_LATIN1_PACKET_ALLOC],
             Self::BigIntBinary(_) => &[abi::STUB_BIGINT_BINARY_ALLOC],
             Self::CallJs { tail: true, .. } => &[
                 abi::STUB_JIT_CALL,
@@ -1533,6 +1708,8 @@ impl Kind {
             | Self::ConstFloat64(_)
             | Self::Phi
             | Self::VirtualObject { .. }
+            | Self::VirtualClosure { .. }
+            | Self::VirtualArray
             | Self::VirtualRestArray(_) => Constraints {
                 inputs: (0..input_count).map(|_| Any).collect(),
                 result: ResultPolicy::Register,
@@ -1540,8 +1717,38 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
+            Self::ArrayCharCodeSpan => Constraints {
+                inputs: registers(3),
+                result: ResultPolicy::Register,
+                gp_temps: 1,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::AppendArrayCharCodes => Constraints {
+                inputs: [
+                    InputPolicy::Home,
+                    InputPolicy::Home,
+                    Register,
+                    InputPolicy::Home,
+                    Register,
+                ]
+                .into_iter()
+                .collect(),
+                result: ResultPolicy::Register,
+                gp_temps: 4,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
             Self::PrimitiveAdd { input_strings } => Constraints {
-                inputs: (0..input_count).map(|_| InputPolicy::Home).collect(),
+                inputs: (0..input_count)
+                    .map(|index| {
+                        if index < 2 {
+                            InputPolicy::Home
+                        } else {
+                            Register
+                        }
+                    })
+                    .collect(),
                 result: ResultPolicy::Register,
                 gp_temps: 4,
                 fp_temps: u8::from(!input_strings[0] && !input_strings[1]),
@@ -1552,6 +1759,13 @@ impl Kind {
                 result: ResultPolicy::Register,
                 gp_temps: 2,
                 fp_temps: 1,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::StringFromLatin1Packet(_) => Constraints {
+                inputs: smallvec::smallvec![InputPolicy::Home],
+                result: ResultPolicy::Register,
+                gp_temps: 4,
+                fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::NativeAllocLeaf(_) => Constraints {
@@ -1675,7 +1889,7 @@ impl Kind {
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::Int32Mul
-            | Self::Int32MulExact
+            | Self::Int32MulWrapping
             | Self::Int32MulIdentifyZeros
             | Self::Float64Add
             | Self::Float64Sub
@@ -1683,7 +1897,7 @@ impl Kind {
             | Self::Float64Div
             | Self::Float64Compare(_)
             | Self::LoadElement(_)
-            | Self::LoadPresentElement
+            | Self::LoadPresentElement { .. }
             | Self::LoadElementUint32ToFloat64 => simple(2, ResultPolicy::Register),
             Self::LoadElementOrUndefined => simple(3, ResultPolicy::Register),
             Self::LoadHoleyFloat64Element(_) => Constraints {
@@ -1697,6 +1911,7 @@ impl Kind {
                 simple(2, ResultPolicy::None)
             }
             Self::StoreElement(_) | Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
+            Self::CopyUint8Step { .. } => simple(8, ResultPolicy::Register),
             Self::CheckFunctionPrototypeCall(_) | Self::CheckGuardedMethod(_) => Constraints {
                 inputs: registers(1),
                 result: ResultPolicy::None,
@@ -1708,12 +1923,24 @@ impl Kind {
             | Self::CheckCellValue(_)
             | Self::CheckSymbolAtom(_)
             | Self::CheckTaggedBits(_)
+            | Self::CheckBoolean
+            | Self::CheckFloat64Bits(_)
             | Self::CheckNotHole
             | Self::CheckNative(..) => simple(1, ResultPolicy::None),
             Self::LoadClassConstructor => simple(1, ResultPolicy::Register),
-            Self::CountInlineCall | Self::CheckArgumentsElided | Self::CheckStackHeadroom => {
-                simple(0, ResultPolicy::None)
-            }
+            Self::ParseDecimalInt => Constraints {
+                inputs: registers(1),
+                result: ResultPolicy::Register,
+                gp_temps: 3,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::CountInlineCall
+            | Self::CheckArgumentsElided
+            | Self::CheckStackHeadroom
+            | Self::CheckArrayBufferProtector
+            | Self::CheckArrayIndexProtector => simple(0, ResultPolicy::None),
+            Self::CheckPackedAppendEntry => simple(2, ResultPolicy::None),
             Self::LoadArgumentCount => simple(0, ResultPolicy::Register),
             Self::LoadActualArgument => simple(1, ResultPolicy::Register),
             Self::SelectArgument { count } => {
@@ -1728,8 +1955,35 @@ impl Kind {
             },
             Self::LoadArrayExpando(_) | Self::LoadFunctionBag => simple(1, ResultPolicy::Register),
             Self::LoadFunctionBagCell(_) => simple(0, ResultPolicy::Register),
-            Self::StringCharCodeAt { .. } => Constraints {
+            Self::DenseInt32ReadMode => simple(2, ResultPolicy::Register),
+            Self::CanReuseArraySlice(_) => simple(4, ResultPolicy::Register),
+            Self::PrivateArraySlice => Constraints {
                 inputs: registers(2),
+                result: ResultPolicy::Register,
+                gp_temps: 3,
+                fp_temps: 1,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::LoadOwnInt32Element => Constraints {
+                inputs: registers(input_count),
+                result: ResultPolicy::Register,
+                gp_temps: 2,
+                fp_temps: 1,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::StorePackedAppend { string_copy } => Constraints {
+                inputs: registers(input_count),
+                result: if *string_copy {
+                    ResultPolicy::Register
+                } else {
+                    ResultPolicy::None
+                },
+                gp_temps: if *string_copy { 3 } else { 1 },
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::StringCharCodeAt { .. } => Constraints {
+                inputs: registers(input_count),
                 result: ResultPolicy::Register,
                 gp_temps: 1,
                 fp_temps: 0,
@@ -1771,6 +2025,29 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
+            Self::ArrayPushStringSpan => Constraints {
+                inputs: registers(5),
+                result: ResultPolicy::Register,
+                gp_temps: 3,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
+            Self::ArrayPushMany(_) => {
+                let mut inputs = registers(1);
+                let arguments = if input_count + 4 <= target.general.len() {
+                    InputPolicy::Any
+                } else {
+                    InputPolicy::Home
+                };
+                inputs.resize(input_count, arguments);
+                Constraints {
+                    inputs,
+                    result: ResultPolicy::Register,
+                    gp_temps: 3,
+                    fp_temps: 0,
+                    fixed_gp_clobbers: SmallVec::new(),
+                }
+            }
             Self::LoadShapedProperty { .. } => Constraints {
                 inputs: registers(1),
                 result: ResultPolicy::Register,
@@ -1823,7 +2100,33 @@ impl Kind {
                     fixed_gp_clobbers: probe.clobbers.iter().copied().collect(),
                 }
             }
-            Self::BuiltinMethod(form) => simple(1 + form.arity(), ResultPolicy::Register),
+            Self::BuiltinMethod(form) => {
+                use crate::intrinsic_calls::IntrinsicMethodForm;
+                if let IntrinsicMethodForm::ArraySpliceDiscard {
+                    inline_delete: Some(delete),
+                    ..
+                } = form
+                {
+                    let inserts = form.arity() - 2;
+                    Constraints {
+                        inputs: (0..1 + form.arity())
+                            .map(|index| {
+                                if index < 2 {
+                                    Register
+                                } else {
+                                    InputPolicy::Home
+                                }
+                            })
+                            .collect(),
+                        result: ResultPolicy::Register,
+                        gp_temps: 3,
+                        fp_temps: u8::from(usize::from(*delete) < inserts),
+                        fixed_gp_clobbers: SmallVec::new(),
+                    }
+                } else {
+                    simple(1 + form.arity(), ResultPolicy::Register)
+                }
+            }
             Self::Int32Div | Self::Int32Mod => {
                 if let Some(pair) = target.integer_division {
                     Constraints {
@@ -1849,6 +2152,14 @@ impl Kind {
                     }
                 }
             }
+            Self::StringLengthOrSentinel => simple(1, ResultPolicy::Register),
+            Self::StringEqualsLiteral { .. } => Constraints {
+                inputs: registers(input_count),
+                result: ResultPolicy::Register,
+                gp_temps: 1,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
             Self::StrictEqual { .. } | Self::LooseEqual { .. } => Constraints {
                 inputs: registers(2),
                 result: ResultPolicy::Register,
@@ -1887,6 +2198,7 @@ impl Kind {
             },
             Self::Int32Negate
             | Self::Int32BitNot
+            | Self::TaggedInt32Bit { .. }
             | Self::Float64Negate
             | Self::Int32ToTagged
             | Self::Int32ToFloat64
@@ -1894,6 +2206,7 @@ impl Kind {
             | Self::CheckedFloat64ToInt32
             | Self::CheckedFloat64ToIndex
             | Self::LoadTaggedField(_)
+            | Self::LoadContextSlot(_)
             | Self::LoadContextParent
             | Self::LoadClosureContext
             | Self::LoadElementsLength { .. }
@@ -1901,6 +2214,7 @@ impl Kind {
             | Self::LoadReceiverShape
             | Self::LoadArrayLength { .. }
             | Self::LoadTypedArrayLength
+            | Self::StringFromCharCode
             | Self::LoadStringLength
             | Self::BooleanToInt32 => simple(1, ResultPolicy::Register),
             Self::LoadOwnField { .. } | Self::Float64ToTagged => simple(1, ResultPolicy::Register),
@@ -1915,9 +2229,21 @@ impl Kind {
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::ToBoolean | Self::LogicalNot => simple(1, ResultPolicy::Register),
+            Self::StringUnitOrSentinel => Constraints {
+                gp_temps: 2,
+                ..simple(1, ResultPolicy::Register)
+            },
             Self::CheckNumber | Self::CheckString => simple(1, ResultPolicy::None),
             Self::CheckNotNullish { .. } => simple(1, ResultPolicy::None),
-            Self::CheckShapes { .. } | Self::CheckElements { .. } => simple(1, ResultPolicy::None),
+            Self::CheckShapes { .. } => simple(1, ResultPolicy::None),
+            Self::CheckElements { cached_base, .. } => simple(
+                1,
+                if cached_base.is_some() {
+                    ResultPolicy::Register
+                } else {
+                    ResultPolicy::None
+                },
+            ),
             Self::StoreOwnField { owners, .. } => Constraints {
                 gp_temps: u8::from(!owners.is_empty()),
                 ..simple(2, ResultPolicy::None)
@@ -1926,7 +2252,7 @@ impl Kind {
                 gp_temps: 1 + u8::from(!owners.is_empty()),
                 ..simple(2, ResultPolicy::None)
             },
-            Self::StoreTaggedField(_) => simple(2, ResultPolicy::None),
+            Self::StoreContextSlot(_) => simple(2, ResultPolicy::None),
             Self::WriteBarrier => simple(2, ResultPolicy::None),
             Self::NoteContextWrite(_) => simple(1, ResultPolicy::None),
             Self::NativeLeaf(_) => Constraints {
@@ -1986,8 +2312,14 @@ impl Kind {
             },
             Self::JumpLoop(_) => simple(input_count, ResultPolicy::None),
             Self::LoadBackedgeFuel => simple(0, ResultPolicy::Register),
-            Self::DecrementBackedgeFuel => simple(1, ResultPolicy::Register),
-            Self::StoreBackedgeFuel => simple(1, ResultPolicy::None),
+            Self::DecrementBackedgeFuel => simple(input_count, ResultPolicy::Register),
+            Self::StoreBackedgeFuel => Constraints {
+                inputs: registers(1),
+                result: ResultPolicy::None,
+                gp_temps: 1,
+                fp_temps: 0,
+                fixed_gp_clobbers: SmallVec::new(),
+            },
             Self::Jump(_)
             | Self::Deopt(_)
             | Self::CheckStableShapes(_)
@@ -2134,6 +2466,7 @@ pub(crate) struct StateValues {
     /// Start of each state's values; one more entry closes the last.
     starts: Vec<u32>,
     values: Vec<NodeId>,
+    materializes: Vec<bool>,
 }
 
 impl StateValues {
@@ -2141,6 +2474,11 @@ impl StateValues {
     pub(crate) fn of(&self, state: FrameStateId) -> &[NodeId] {
         let index = state.0 as usize;
         &self.values[self.starts[index] as usize..self.starts[index + 1] as usize]
+    }
+
+    /// A recipe that allocates needs collector-updated homes even for guards.
+    pub(crate) fn materializes(&self, state: FrameStateId) -> bool {
+        self.materializes[state.0 as usize]
     }
 }
 
@@ -2233,6 +2571,11 @@ impl Graph {
     /// nothing. A [`Kind::VirtualRestArray`] reads nothing.
     pub(crate) fn state_values(&self, id: FrameStateId) -> SmallVec<[NodeId; 16]> {
         let mut values = SmallVec::new();
+        self.collect_state_values(id, &mut values);
+        values
+    }
+
+    fn collect_state_values(&self, id: FrameStateId, values: &mut SmallVec<[NodeId; 16]>) -> bool {
         let mut expanded: SmallVec<[NodeId; 4]> = SmallVec::new();
         for state in self.state_chain(id) {
             let data = self.frame_state(state);
@@ -2241,14 +2584,14 @@ impl Graph {
                     .into_iter()
                     .chain(caller.arguments.iter().flatten().copied())
                 {
-                    self.push_state_value(value, &mut values, &mut expanded);
+                    self.push_state_value(value, values, &mut expanded);
                 }
             }
             for &(_, value) in &data.registers {
-                self.push_state_value(value, &mut values, &mut expanded);
+                self.push_state_value(value, values, &mut expanded);
             }
         }
-        values
+        !expanded.is_empty()
     }
 
     /// Append `value` to a state's values, or a virtual object's fields at
@@ -2259,10 +2602,7 @@ impl Graph {
         values: &mut SmallVec<[NodeId; 16]>,
         expanded: &mut SmallVec<[NodeId; 4]>,
     ) {
-        if !matches!(
-            self.node(value).kind,
-            Kind::VirtualObject { .. } | Kind::VirtualRestArray(_)
-        ) {
+        if !self.node(value).kind.is_virtual_recipe() {
             values.push(value);
             return;
         }
@@ -2280,12 +2620,20 @@ impl Graph {
     pub(crate) fn all_state_values(&self) -> StateValues {
         let mut starts = Vec::with_capacity(self.frame_states.len() + 1);
         let mut values = Vec::new();
+        let mut materializes = Vec::with_capacity(self.frame_states.len());
+        let mut state_values = SmallVec::new();
         for state in 0..self.frame_states.len() {
             starts.push(values.len() as u32);
-            values.extend(self.state_values(FrameStateId(state as u32)));
+            materializes
+                .push(self.collect_state_values(FrameStateId(state as u32), &mut state_values));
+            values.extend(state_values.drain(..));
         }
         starts.push(values.len() as u32);
-        StateValues { starts, values }
+        StateValues {
+            starts,
+            values,
+            materializes,
+        }
     }
 
     /// The instruction of the compiled function itself that `node` runs

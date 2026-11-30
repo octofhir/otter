@@ -77,7 +77,7 @@ fn misses_preserve_the_full_buffer_gap_and_readonly_receiver() {
     assert_eq!(try_push_spare(array, &mut heap, Value::boolean(true)), None);
     assert_eq!(array::len(array, &heap), 0);
     assert!(!array::length_writable(array, &heap));
-    check_cache(array, &heap, DenseElementKind::PackedDouble);
+    check_cache(array, &heap, DenseElementKind::PackedInt32);
 }
 
 #[test]

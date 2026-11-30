@@ -96,6 +96,56 @@ fn graph(view: &JitCompileSnapshot) -> Built {
 }
 
 #[test]
+fn splice_omits_only_a_dead_result_and_preserves_the_actual_argument_count() {
+    use Operand::{ConstIndex, Register};
+    for argc in 0..=6 {
+        for used in [false, true] {
+            let destination = 8;
+            let mut operands = vec![
+                Register(destination),
+                Register(0),
+                Register(1),
+                ConstIndex(argc),
+            ];
+            operands.extend((0..argc).map(|index| Register(index as u16 + 2)));
+            let mut view = snapshot(
+                92,
+                8,
+                9,
+                vec![
+                    (Op::CallWithThis, operands),
+                    (
+                        Op::ReturnValue,
+                        vec![Register(if used { destination } else { 1 })],
+                    ),
+                ],
+            );
+            prove(&mut view, IntrinsicCallKind::ArraySplice);
+            let built = graph(&view);
+            let discarded = built.graph.nodes.iter().find(|node| {
+                matches!(
+                    node.kind,
+                    Kind::BuiltinMethod(
+                        crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard { .. }
+                    )
+                )
+            });
+            assert_eq!(discarded.is_some(), !used && argc <= 5);
+            if let Some(node) = discarded {
+                assert_eq!(node.inputs.len(), argc as usize + 1);
+                assert!(
+                    built
+                        .graph
+                        .nodes
+                        .iter()
+                        .any(|node| matches!(node.kind, Kind::CheckCellValue(32)))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn admitted_forms_remove_activation_and_window_operations() {
     for (kind, construct, argc, result) in [
         (IntrinsicCallKind::Array, false, 0, Kind::NewArrayEmpty),

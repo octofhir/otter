@@ -278,24 +278,15 @@ impl ConstructorFamilies {
 
     /// Rebuild the index from a restored heap; identities continue after the
     /// largest restored one.
-    pub(crate) fn restored(heap: &GcHeap) -> Self {
+    pub(crate) fn restored(heap: &GcHeap, layouts: Vec<ConstructorLayout>) -> Self {
         let families = Self::default();
-        let cage_base = otter_gc::cage_base() as usize;
-        let mut restored = Vec::new();
-        heap.for_each_live_payload::<ConstructorLayoutBody, _>(|_space, body| {
-            let header = (body as *const ConstructorLayoutBody as usize)
-                - std::mem::size_of::<otter_gc::GcHeader>();
-            let offset = (header - cage_base) as u32;
-            // SAFETY: the payload walk visited a live layout cell at this
-            // cage offset.
-            let layout: ConstructorLayout = unsafe { Gc::from_offset(offset) };
-            restored.push((body.family_id, body.owner_function_id, layout));
-        });
         let mut next = 1u64;
         {
             let mut by_id = families.by_id.borrow_mut();
             let mut by_owner = families.by_owner.borrow_mut();
-            for (id, owner, layout) in restored {
+            for layout in layouts {
+                let (id, owner) =
+                    heap.read_payload(layout, |body| (body.family_id, body.owner_function_id));
                 next = next.max(id.saturating_add(1));
                 by_id.insert(id, layout);
                 by_owner.entry(owner).or_default().push(layout);

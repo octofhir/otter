@@ -1,7 +1,7 @@
 //! x86 tagged predicates with cold, typed NoAlloc content probes.
 //!
 //! # Contents
-//! - Numeric and identity strict equality, with content comparison in the VM;
+//! - Numeric, identity and single-unit Latin-1 equality, with a content leaf;
 //!   SameValue, which differs from it only for Numbers.
 //! - `Number.is*` and `Array.isArray` reductions of builtin calls.
 //! - Loose equality: the pairs that convert nothing inline; every coercing
@@ -15,6 +15,8 @@
 //! # Invariants
 //! - Inputs remain intact until the final tagged boolean is committed.
 //! - Slow leaves see a live heap and preserve every control-flow-live register.
+//! - A known string removes numeric dispatch. Short Latin-1 literals compare
+//!   sequential content against scalar immediates.
 //! - Numeric equality distinguishes NaN from identical words and equates ±0;
 //!   SameValue compares float64 bits, with every NaN equal.
 //! - Loose equality never runs JavaScript or enters the runtime: a pair
@@ -25,6 +27,7 @@
 //! - `otter_vm::runtime_stubs` owns total value semantics and leaf signatures.
 
 use super::*;
+use crate::graph::string_values::LiteralLength;
 
 impl<'a> Codegen<'a> {
     pub(super) fn emit_predicate(&mut self, node: NodeId) -> Result<bool, Unsupported> {
@@ -53,6 +56,14 @@ impl<'a> Codegen<'a> {
                 let dst = Self::gp(self.loc(node).result.unwrap());
                 let double = self.loc(node).fp_temps[0];
                 self.emit_strict_equal(node, [a, b], double, dst, negate, same_value);
+            }
+            Kind::StringEqualsLiteral { .. } => self.emit_string_literal_equality(node),
+            Kind::StringLengthOrSentinel => {
+                let assigned = self.loc(node);
+                self.emit_string_length_or_sentinel(
+                    Self::gp(assigned.inputs[0]),
+                    Self::gp(assigned.result.expect("string length")),
+                );
             }
             Kind::NumberTest(test) => {
                 let value = Self::gp(self.loc(node).inputs[0]);
@@ -98,6 +109,13 @@ impl<'a> Codegen<'a> {
     ) {
         let non_number = self.ops.new_dynamic_label();
         let outcomes = self.equality_outcomes();
+        if self.emit_known_string_equality(node, [a, b], outcomes) {
+            let done = self.ops.new_dynamic_label();
+            self.emit_equality_results(node, a, b, dst, negate, outcomes, done);
+            dynasm!(self.ops ; .arch x64 ; =>done);
+            self.emit_sink_register(dst);
+            return;
+        }
         self.load_immediate(10, tag::NUMBER_TAG);
         dynasm!(self.ops ; .arch x64
             ; test Rq(a), r10 ; jz =>non_number
@@ -128,6 +146,177 @@ impl<'a> Codegen<'a> {
         self.emit_equality_results(node, a, b, dst, negate, outcomes, done);
         dynasm!(self.ops ; .arch x64 ; =>done);
         self.emit_sink_register(dst);
+    }
+
+    fn emit_known_string_equality(
+        &mut self,
+        node: NodeId,
+        registers: [u8; 2],
+        outcomes: EqualityOutcomes,
+    ) -> bool {
+        use crate::graph::string_values::{produces_string, short_literal};
+        let inputs = &self.graph.node(node).inputs;
+        let kinds = [inputs[0], inputs[1]].map(|input| &self.graph.node(input).kind);
+        let strings = kinds.map(produces_string);
+        let literals = [0, 1].map(|i| short_literal(kinds[i], self.view_of(inputs[i])));
+        let Some(known) = literals
+            .iter()
+            .position(Option::is_some)
+            .or_else(|| strings.iter().position(|&string| string))
+        else {
+            return false;
+        };
+        let other = 1 - known;
+        let value = registers[other];
+        let string = registers[known];
+        dynasm!(self.ops ; .arch x64 ; cmp Rq(value), Rq(string) ; je =>outcomes.equal);
+        let layout = self.view.string_layout;
+        if !strings[other] {
+            self.load_immediate(10, tag::NOT_CELL_MASK);
+            dynasm!(self.ops ; .arch x64
+                ; test Rq(value), r10 ; jnz =>outcomes.differ
+                ; test Rq(value), Rq(value) ; jz =>outcomes.differ
+                ; cmp BYTE [Rq(value) + 0], layout.string_type_tag as i8 ; jne =>outcomes.differ);
+        }
+        if let Some(literal) = literals[known] {
+            self.emit_short_string_contents(
+                value,
+                literal.as_bytes(),
+                LiteralLength::Read,
+                outcomes,
+            );
+        } else {
+            self.emit_string_equality(value, string, outcomes);
+        }
+        true
+    }
+
+    pub(in crate::graph::x86_64) fn emit_string_literal_equality(&mut self, node: NodeId) {
+        let Kind::StringEqualsLiteral {
+            literal,
+            negate,
+            value_is_string,
+            length_proved,
+        } = self.graph.node(node).kind
+        else {
+            unreachable!("literal equality emitter");
+        };
+        let assigned = self.allocation.node(node);
+        let value = Self::gp(assigned.inputs[0]);
+        let length = match (length_proved, assigned.inputs.get(1).copied()) {
+            (true, _) => LiteralLength::Proved,
+            (_, Some(register)) => LiteralLength::Register(Self::gp(register)),
+            _ => LiteralLength::Read,
+        };
+        let cell_register = assigned.gp_temps[0];
+        let destination = Self::gp(assigned.result.expect("string equality result"));
+        let literal_kind = &self.graph.node(literal).kind;
+        let Kind::LoadLiteral { byte_pc, .. } = *literal_kind else {
+            unreachable!("literal comparison source");
+        };
+        let bytes = crate::graph::string_values::short_literal(literal_kind, self.view_of(literal))
+            .expect("short literal admitted by Graph");
+        let outcomes = self.equality_outcomes();
+        let materialize = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        let layout = self.view.string_layout;
+        if matches!(length, LiteralLength::Read) && !value_is_string {
+            self.load_immediate(10, tag::NOT_CELL_MASK);
+            dynasm!(self.ops ; .arch x64
+                ; test Rq(value), r10 ; jnz =>outcomes.differ
+                ; test Rq(value), Rq(value) ; jz =>outcomes.differ
+                ; cmp BYTE [Rq(value)], layout.string_type_tag as i8 ; jne =>outcomes.differ);
+        }
+        self.emit_short_string_contents(
+            value,
+            bytes.as_bytes(),
+            length,
+            EqualityOutcomes {
+                leaf: materialize,
+                ..outcomes
+            },
+        );
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch x64 ; =>materialize);
+            codegen.emit_literal_cell(literal, byte_pc, cell_register)?;
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>outcomes.leaf);
+            Ok(())
+        });
+
+        self.emit_equality_results(
+            node,
+            value,
+            cell_register,
+            destination,
+            negate,
+            outcomes,
+            done,
+        );
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        self.emit_sink_register(destination);
+    }
+
+    fn emit_string_length_or_sentinel(&mut self, value: u8, result: u8) {
+        let miss = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        let layout = self.view.string_layout;
+        self.emit_cell_guard(value, miss);
+        dynasm!(self.ops ; .arch x64
+            ; cmp BYTE [Rq(value)], layout.string_type_tag as i8 ; jne =>miss
+            ; mov Rd(result), [Rq(value) + layout.string_len_byte as i32] ; jmp =>done
+            ; =>miss ; mov Rd(result), -1
+            ; =>done);
+    }
+
+    fn emit_short_string_contents(
+        &mut self,
+        value: u8,
+        bytes: &[u8],
+        length: LiteralLength,
+        outcomes: EqualityOutcomes,
+    ) {
+        let layout = self.view.string_layout;
+        let count = bytes.len() as i32;
+        match length {
+            LiteralLength::Register(length) => {
+                dynasm!(self.ops ; .arch x64 ; cmp Rd(length), count ; jne =>outcomes.differ);
+            }
+            LiteralLength::Read => {
+                dynasm!(self.ops ; .arch x64
+                ; cmp DWORD [Rq(value) + layout.string_len_byte as i32], count
+                ; jne =>outcomes.differ);
+            }
+            LiteralLength::Proved => {}
+        }
+        if !bytes.is_empty() {
+            dynasm!(self.ops ; .arch x64
+                ; cmp BYTE [Rq(value) + layout.string_repr_byte as i32], layout.seq_latin1_tag as i8
+                ; jne =>outcomes.leaf);
+            let mut offset = layout.string_body_size as i32;
+            let mut remaining = bytes;
+            for width in [4, 2, 1] {
+                while remaining.len() >= width {
+                    let (part, rest) = remaining.split_at(width);
+                    match width {
+                        4 => {
+                            let expected = i32::from_le_bytes(part.try_into().unwrap());
+                            dynasm!(self.ops ; .arch x64 ; cmp DWORD [Rq(value) + offset], DWORD expected);
+                        }
+                        2 => {
+                            let expected = i16::from_le_bytes(part.try_into().unwrap());
+                            dynasm!(self.ops ; .arch x64 ; cmp WORD [Rq(value) + offset], WORD expected);
+                        }
+                        _ => {
+                            dynasm!(self.ops ; .arch x64 ; cmp BYTE [Rq(value) + offset], part[0] as i8)
+                        }
+                    }
+                    dynasm!(self.ops ; .arch x64 ; jne =>outcomes.differ);
+                    offset += width as i32;
+                    remaining = rest;
+                }
+            }
+        }
+        dynasm!(self.ops ; .arch x64 ; jmp =>outcomes.equal);
     }
 
     /// `Rq(dst)` = `Rq(a) == Rq(b)` (`!=` when `negate`) as a tagged
@@ -428,14 +617,25 @@ impl<'a> Codegen<'a> {
             ; cmp r10d, DWORD otter_vm::string::JS_STRING_BODY_TYPE_TAG as i32
             ; jne =>outcomes.differ
         );
+        self.emit_string_equality(a, b, outcomes);
+    }
+
+    fn emit_string_equality(&mut self, a: u8, b: u8, outcomes: EqualityOutcomes) {
         // Strings of different lengths differ without reading their units,
         // and two strings with recorded atoms are equal exactly when their
         // atoms are.
         let length = self.view.string_layout.string_len_byte as i32;
-        let atom = self.view.string_layout.atom_byte as i32;
+        let layout = self.view.string_layout;
+        let atom = layout.atom_byte as i32;
         dynasm!(self.ops ; .arch x64
             ; mov r10d, DWORD [Rq(a) + length] ; cmp r10d, DWORD [Rq(b) + length]
             ; jne =>outcomes.differ
+            ; cmp r10d, 1 ; jne >atoms
+            ; cmp BYTE [Rq(a) + layout.string_repr_byte as i32], layout.seq_latin1_tag as i8 ; jne >atoms
+            ; cmp BYTE [Rq(b) + layout.string_repr_byte as i32], layout.seq_latin1_tag as i8 ; jne >atoms
+            ; movzx r10d, BYTE [Rq(a) + layout.string_body_size as i32]
+            ; cmp r10b, BYTE [Rq(b) + layout.string_body_size as i32] ; je =>outcomes.equal ; jmp =>outcomes.differ
+            ; atoms:
             ; mov r10d, DWORD [Rq(a) + atom] ; test r10d, r10d ; jz =>outcomes.leaf
             ; mov r11d, DWORD [Rq(b) + atom] ; test r11d, r11d ; jz =>outcomes.leaf
             ; cmp r10d, r11d ; je =>outcomes.equal ; jmp =>outcomes.differ

@@ -1184,7 +1184,8 @@ impl Interpreter {
             }
         };
         if affects {
-            self.array_species_default.set(None);
+            self.array_species_default
+                .set(crate::array_prototype::ArraySpeciesState::Unknown);
         }
     }
 

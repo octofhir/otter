@@ -12,6 +12,7 @@
 //! # Invariants
 //! - The table stores only VM [`Value`] roots and lives on the isolate.
 //! - Host data stores ids, never raw [`Value`] handles.
+//! - A key resolves only in its issuing isolate.
 //! - A stale key can never read or remove a root that later reused its slot.
 //! - Weak entries strongly retain only their `WeakRef` cell; its target follows
 //!   the collector's normal weak-reference clearing rules.
@@ -20,11 +21,13 @@
 //! # See also
 //! - [`crate::timers`] for callback-specific traced state.
 
+use crate::host_identity::IsolateId;
 use crate::{JsWeakRef, Value, weak_refs};
 
 /// Opaque generational persistent-root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PersistentRootId {
+    owner: IsolateId,
     index: u64,
     generation: u64,
 }
@@ -55,9 +58,25 @@ enum PersistentRootValue {
     Weak(Value),
 }
 
+impl PersistentRootValue {
+    fn resolve(self, heap: &otter_gc::GcHeap) -> Option<Value> {
+        match self {
+            Self::Strong(value) => Some(value),
+            Self::Weak(cell) => {
+                let weak_ref = cell
+                    .as_weak_ref()
+                    .expect("weak root contains a WeakRef cell");
+                let value = weak_refs::weak_ref_deref(weak_ref, heap);
+                (!value.is_undefined()).then_some(value)
+            }
+        }
+    }
+}
+
 /// Per-isolate persistent root table.
-#[derive(Debug, Default)]
-pub struct PersistentRoots {
+#[derive(Debug)]
+pub(crate) struct PersistentRoots {
+    pub(crate) owner: IsolateId,
     entries: Vec<PersistentRootEntry>,
     free: Vec<u64>,
 }
@@ -66,7 +85,11 @@ impl PersistentRoots {
     /// Empty root table.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            owner: IsolateId::fresh(),
+            entries: Vec::new(),
+            free: Vec::new(),
+        }
     }
 
     /// Insert `value` and return its root id.
@@ -79,7 +102,11 @@ impl PersistentRoots {
             };
             entry.generation = generation;
             entry.value = Some(PersistentRootValue::Strong(value));
-            return PersistentRootId { index, generation };
+            return PersistentRootId {
+                owner: self.owner,
+                index,
+                generation,
+            };
         }
 
         let index = self.entries.len() as u64;
@@ -88,7 +115,11 @@ impl PersistentRoots {
             generation,
             value: Some(PersistentRootValue::Strong(value)),
         });
-        PersistentRootId { index, generation }
+        PersistentRootId {
+            owner: self.owner,
+            index,
+            generation,
+        }
     }
 
     /// Insert a collector-managed weak cell and return its root id.
@@ -105,36 +136,29 @@ impl PersistentRoots {
     /// Read a rooted value.
     #[must_use]
     pub fn get(&self, id: PersistentRootId, heap: &otter_gc::GcHeap) -> Option<Value> {
-        let entry = self.entries.get(usize::try_from(id.index).ok()?)?;
-        if entry.generation != id.generation {
+        self.entries[self.slot_index(id)?].value?.resolve(heap)
+    }
+
+    fn slot_index(&self, id: PersistentRootId) -> Option<usize> {
+        if id.owner != self.owner {
             return None;
         }
-        match entry.value.as_ref()? {
-            PersistentRootValue::Strong(value) => Some(*value),
-            PersistentRootValue::Weak(value) => {
-                let weak_ref = value
-                    .as_weak_ref()
-                    .expect("weak persistent root must contain a WeakRef cell");
-                let value = weak_refs::weak_ref_deref(weak_ref, heap);
-                (!value.is_undefined()).then_some(value)
-            }
-        }
+        let index = usize::try_from(id.index).ok()?;
+        let entry = self.entries.get(index)?;
+        (entry.generation == id.generation).then_some(index)
     }
 
     /// Remove a rooted value.
     pub fn remove(&mut self, id: PersistentRootId, heap: &otter_gc::GcHeap) -> Option<Value> {
-        let value = self.get(id, heap);
-        let entry = self.entries.get_mut(usize::try_from(id.index).ok()?)?;
-        if entry.generation != id.generation {
-            return None;
-        }
-        entry.value.take()?;
+        let index = self.slot_index(id)?;
+        let value = self.entries[index].value.take()?;
         self.free.push(id.index);
-        value
+        value.resolve(heap)
     }
 
     /// Number of live roots.
     #[must_use]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries
             .iter()
@@ -144,6 +168,7 @@ impl PersistentRoots {
 
     /// `true` when the table has no live roots.
     #[must_use]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.iter().all(|entry| entry.value.is_none())
     }

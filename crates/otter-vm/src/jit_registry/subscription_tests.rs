@@ -57,6 +57,35 @@ impl JitFunctionCode for SubscribedCode {
 }
 
 #[test]
+fn changing_epoch_flags_an_unlinked_generation_that_can_still_return() {
+    let mut registry = JitCodeRegistry::new_boxed();
+    let identity = crate::native_abi::ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY;
+    let flag = registry.dependency_flag();
+    registry
+        .register(
+            299,
+            Arc::new(SubscribedCode {
+                id: 299,
+                dependencies: Box::new([CodeDependency::epoch(
+                    CodeDependencyKind::Protector,
+                    identity,
+                    0,
+                )]),
+                flag: Some(flag.clone()),
+            }),
+        )
+        .expect("current buffer protector");
+    assert_eq!(registry.invalidate_code_object(299), [0]);
+    assert!(!flag.is_set());
+    assert!(
+        registry
+            .invalidate_dependents(CodeDependencyKind::Protector, identity, 1)
+            .is_empty()
+    );
+    assert!(flag.is_set());
+}
+
+#[test]
 fn installation_verifies_subscribes_and_retirement_unsubscribes() {
     let mut interpreter = Interpreter::new().expect("fixture interpreter");
     interpreter.with_handle_scope(|interpreter, scope| {
@@ -115,7 +144,7 @@ fn installation_verifies_subscribes_and_retirement_unsubscribes() {
         );
 
         drop(installed);
-        assert_eq!(registry.retire_unreferenced(), 1);
+        assert_eq!(registry.retire_unreferenced(&[]), 1);
         assert!(crate::object::shape_body::watchers(shape).is_null());
     });
 }
@@ -190,7 +219,7 @@ fn context_slot_dependencies_install_while_watched_and_retire_their_subscription
         .expect("slot 1 is still watched");
     registry.invalidate_code_object(312);
     drop((installed, retired));
-    assert_eq!(registry.retire_unreferenced(), 2);
+    assert_eq!(registry.retire_unreferenced(&[]), 2);
     assert!(crate::context::write_slot(
         &mut heap,
         context,

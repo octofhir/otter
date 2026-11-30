@@ -31,12 +31,15 @@ use crate::{
 
 impl Interpreter {
     /// Which element-bearing family a receiver belongs to, as an element site
-    /// records it. The families are exactly those a `JitElementAccess` instance
-    /// describes; anything else is generic and keeps the runtime path.
+    /// records it. Dense arrays, fixed typed views and primitive strings
+    /// have generated access paths; other receivers keep the generic path.
     pub(crate) fn element_family_of(&self, recv: Value) -> crate::jit::JitElementFamily {
         use crate::jit::JitElementFamily as Family;
         if let Some(array) = recv.as_array() {
             return crate::array::dense_element_family(array, &self.gc_heap);
+        }
+        if recv.is_string() {
+            return Family::String;
         }
         match recv.as_typed_array(&self.gc_heap).map(|view| view.kind()) {
             Some(kind) if crate::jit::JitElementRepr::for_typed_kind(kind).is_some() => {

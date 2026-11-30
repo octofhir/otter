@@ -205,7 +205,6 @@ impl Runtime {
             code_cache_hook,
             scripts_compiled: std::cell::Cell::new(0),
             restored_from_snapshot: true,
-            realm_owner_id: realm::next_realm_owner_id(),
             config,
             enforce_direct_timeout: true,
             module_loader,
@@ -232,48 +231,24 @@ impl Runtime {
             resource_leases,
             kind,
         } = admitted;
-        let image = config
+        let snapshot = config
             .startup_image
             .then(otter_vm::startup_image::StartupImage::of_this_executable)
-            .flatten();
-        let restored = match image {
-            Some(image) => {
-                Self::restore_startup_image(image, &config, runtime_task_spawner.clone())?
+            .flatten()
+            .and_then(|image| {
+                image.snapshot(surface_fingerprint(&config)?, &config.resource_account)
+            });
+        let runtime = match snapshot {
+            Some(snapshot) => {
+                let mut runtime =
+                    Self::assemble_restored(&snapshot, config, runtime_task_spawner.clone())?;
+                runtime.enforce_direct_timeout = runtime_task_spawner.is_none();
+                runtime.attach_run_state(runtime_task_spawner)?;
+                runtime
             }
-            None => None,
-        };
-        let runtime = match restored {
-            Some(runtime) => runtime,
             None => Self::build_from_config(config, runtime_task_spawner)?,
         };
         Ok(runtime.with_admission(resource_leases, kind))
-    }
-
-    /// A runtime restored from `image` for `config`, or `None` when the image
-    /// was written for another API surface or does not read as one; the
-    /// caller then bootstraps. The restored heap holds everything the
-    /// bootstrap made; this run's own state — the `process` properties and
-    /// every host service a static native reads — is installed afresh.
-    pub(super) fn restore_startup_image(
-        image: otter_vm::startup_image::StartupImage,
-        config: &RuntimeConfig,
-        runtime_task_spawner: Option<RuntimeTaskSpawner>,
-    ) -> Result<Option<Self>, OtterError> {
-        let mut input = image.reader();
-        let Some(fingerprint) = surface_fingerprint(config) else {
-            return Ok(None);
-        };
-        if input.u64() != Some(fingerprint) {
-            return Ok(None);
-        }
-        let Some(snapshot) = image.snapshot(&mut input, &config.resource_account) else {
-            return Ok(None);
-        };
-        let mut runtime =
-            Self::assemble_restored(&snapshot, config.clone(), runtime_task_spawner.clone())?;
-        runtime.enforce_direct_timeout = runtime_task_spawner.is_none();
-        runtime.attach_run_state(runtime_task_spawner)?;
-        Ok(Some(runtime))
     }
 
     /// Give a restored runtime this run's own state: the `process`
@@ -463,7 +438,6 @@ impl Runtime {
             interp,
             code_cache_hook,
             scripts_compiled: std::cell::Cell::new(0),
-            realm_owner_id: realm::next_realm_owner_id(),
             config,
             enforce_direct_timeout,
             module_loader,

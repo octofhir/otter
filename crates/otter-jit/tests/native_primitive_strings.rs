@@ -652,7 +652,7 @@ fn run(optimizing: bool) {
         vm.gc_heap().read_payload(result.get(),|body| {
             assert_eq!(body.len as usize,expected.len());
             if cons {
-                assert!(matches!(body.repr(),JsStringBodyRepr::Cons{left,right,depth:1} if left==a.get() && right==b.get()));
+            assert!(matches!(body.repr(),JsStringBodyRepr::Cons{left,right,depth:1,..} if left==a.get() && right==b.get()));
             } else if latin {assert!(matches!(body.repr(),JsStringBodyRepr::SeqLatin1));}
             else {assert!(matches!(body.repr(),JsStringBodyRepr::SeqFlat));}
         });

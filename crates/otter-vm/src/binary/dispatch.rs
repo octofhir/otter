@@ -7,6 +7,15 @@
 //! The TypedArray entry takes an additional `kind` parameter encoding
 //! which of the eleven concrete classes was called.
 //!
+//! # Contents
+//! - Root-aware constructors and static binary-data builtin dispatch.
+//! - Typed-array argument classification, coercion, and same-kind byte copies.
+//!
+//! # Invariants
+//! - Allocating dispatchers retain caller-provided roots during reservations.
+//! - Same-kind typed-array construction snapshots source bytes before allocation;
+//!   cross-kind construction retains element conversion.
+//!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-arraybuffer-constructor>
 //! - <https://tc39.es/ecma262/#sec-dataview-constructor>
@@ -19,6 +28,9 @@ use super::array_buffer::JsArrayBuffer;
 use super::data_view::JsDataView;
 use super::to_index;
 use super::typed_array::{JsTypedArray, TypedArrayKind};
+
+#[path = "typed_array_copy.rs"]
+mod typed_array_copy;
 
 /// Map a `to_index` failure to a spec-correct completion. §7.1.22
 /// `ToIndex` throws **RangeError** on negative integers and on values
@@ -498,6 +510,9 @@ fn construct_typed_array_with_roots(
         return Ok(Value::typed_array(view));
     }
     if let Some(src) = first.as_typed_array(interp.gc_heap()) {
+        if src.kind() == kind {
+            return typed_array_copy::copy_same_kind(src, interp, external_visit);
+        }
         if src.is_out_of_bounds(interp.gc_heap()) {
             return Err(VmError::TypeMismatch);
         }

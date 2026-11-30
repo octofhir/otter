@@ -1,0 +1,3038 @@
+{
+  "platform": "macOS ARM64",
+  "goalReached": false,
+  "build": {
+    "command": "cargo build --release -p otter-cli",
+    "environment": {
+      "CARGO_PROFILE_RELEASE_LTO": "false",
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+      "CARGO_PROFILE_RELEASE_DEBUG": "0"
+    },
+    "startupImage": "embedded by the running binary"
+  },
+  "workload": {
+    "path": "octane/pdfjs.js",
+    "sha256": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+    "warmupRenders": 4,
+    "measuredRenders": 16,
+    "instructionRunRenders": 32,
+    "commandsPerRender": 36788,
+    "hashPerRender": 939524096
+  },
+  "subsequentChanges": [
+    "Direct initialized rope-fringe allocation without UTF-16 staging",
+    "Slab-owned splice movement with marking re-gray and insertion-only barriers",
+    "Dense discarded splice before runtime-call materialization"
+  ],
+  "localArtifacts": {
+    "originalReport": "benchmarks/results/20261129-pdfjs-codegen/report.json",
+    "iterationReport": "benchmarks/results/20261129-pdfjs-round3/report.json",
+    "binariesAndRawRuns": "/tmp/otter-pdf-round3",
+    "sameRunProfile": "/tmp/otter-pdf-round3/next.sample",
+    "sameRunJitMap": "/tmp/otter-pdf-round3/next.map",
+    "sameRunJitArtifacts": "/tmp/otter-pdf-round3/art-next",
+    "selfOperationMapping": "/tmp/otter-pdf-round3/js-self.json"
+  },
+  "profileNotes": [
+    "The old sample parser skipped compressed multi-PC frames; scout-next.py fixes this.",
+    "compact_deep_rope accounted for 285 native self samples in the next-stage profile, not concat_string_bodies.",
+    "Rope depth cap was already 254 and compaction retained a large anchor; repeated full-prefix flattening is not the current algorithm.",
+    "Numeric command.charAt reads numbered 16705 per render; a per-site observed-Number proof removes their generic property path.",
+    "Future profiles must use machine code and maps captured in the same process."
+  ],
+  "iterations": [
+    {
+      "name": "strings",
+      "binarySha256": "8b2b9cdb901e2a3b9d48a690d8208b1b70a410bb6bd5ae00ba779395c7c4b1d9",
+      "pairedBaseline": "baseline",
+      "pairedBaselineSha256": "ae1e5ce2c3cbc56f7121694bc23c8fb83f55c56b5264f653170a8e352b2ba10e",
+      "rawPairedRuns": "/tmp/otter-pdf-round4/strings-ab.json",
+      "startingProfile": {
+        "sample": "/tmp/otter-pdf-round4/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round4/art-next",
+        "mappedSites": "/tmp/otter-pdf-round4/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 1214.0353545546532,
+          "instructions": 12377996063.5,
+          "msPerRender": 44.3125
+        },
+        "render": {
+          "wallMs": 1294.3797917105258,
+          "instructions": 17932164208.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 828.9107079617679,
+          "instructions": 11403068995.0,
+          "msPerRender": 30.15625
+        },
+        "render": {
+          "wallMs": 1184.444666840136,
+          "instructions": 16623527949.5
+        }
+      },
+      "changes": [
+        "StringFromCharCode concatenation uses known unit length and width",
+        "Saturated rope extension includes the new byte in the copied fringe",
+        "Strict equality compares short Latin-1 literals directly"
+      ]
+    },
+    {
+      "name": "indexed",
+      "binarySha256": "3093dc40f6e797651b610898afd752fcada559d45cb510bb9e7f4ee4b18cd2a7",
+      "pairedBaseline": "strings",
+      "pairedBaselineSha256": "8b2b9cdb901e2a3b9d48a690d8208b1b70a410bb6bd5ae00ba779395c7c4b1d9",
+      "rawPairedRuns": "/tmp/otter-pdf-round4/indexed-ab.json",
+      "startingProfile": {
+        "sample": "/tmp/otter-pdf-round5/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round5/art-next",
+        "mappedSites": "/tmp/otter-pdf-round5/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 755.5862709414214,
+          "instructions": 11301602772.0,
+          "msPerRender": 27.59375
+        },
+        "render": {
+          "wallMs": 1082.1323960553855,
+          "instructions": 16471763952.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 719.7400003205985,
+          "instructions": 10977947854.5,
+          "msPerRender": 26.4375
+        },
+        "render": {
+          "wallMs": 1044.9473124463111,
+          "instructions": 16013378608.5
+        }
+      },
+      "changes": [
+        "Loaded Array.prototype.push uses the existing native append path",
+        "Graph checks and reads a typed array base in one operation",
+        "LICM admits unaffected invariants after a shape exit"
+      ]
+    },
+    {
+      "name": "rope-read",
+      "binarySha256": "eff9092728eec22c1f352c92eb6b4985c0ccf697a2a4395267ff774dc80f1ce8",
+      "pairedBaseline": "indexed",
+      "pairedBaselineSha256": "3093dc40f6e797651b610898afd752fcada559d45cb510bb9e7f4ee4b18cd2a7",
+      "rawPairedRuns": "/tmp/otter-pdf-round4/rope-read-ab.json",
+      "startingProfile": {
+        "sample": "/tmp/otter-pdf-round6/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round6/art-next",
+        "mappedSites": "/tmp/otter-pdf-round6/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 682.3004374746233,
+          "instructions": 10980606826.0,
+          "msPerRender": 25.03125
+        },
+        "render": {
+          "wallMs": 989.916333463043,
+          "instructions": 15949509670.5
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 654.839145950973,
+          "instructions": 10268917707.0,
+          "msPerRender": 23.5625
+        },
+        "render": {
+          "wallMs": 938.753749942407,
+          "instructions": 14754941166.5
+        }
+      },
+      "changes": [
+        "Rope materialization fills the final sequential body directly",
+        "Graph charCodeAt and codePointAt complete cold rope reads without leaving the tier",
+        "String-only feedback removes mixed numeric dispatch from validated additions"
+      ]
+    },
+    {
+      "name": "context-ssa",
+      "binarySha256": "c1452acd1b04c162472146f4b6ea504b75aa069fb67e599ed86d78fbb53f0e39",
+      "pairedBaseline": "rope-read",
+      "pairedBaselineSha256": "eff9092728eec22c1f352c92eb6b4985c0ccf697a2a4395267ff774dc80f1ce8",
+      "rawPairedRuns": "/tmp/otter-pdf-round4/context-ssa-ab.json",
+      "startingProfile": {
+        "sample": "/tmp/otter-pdf-round7/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round7/art-next",
+        "mappedSites": "/tmp/otter-pdf-round7/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 648.8143960013986,
+          "instructions": 10230170881.5,
+          "msPerRender": 23.5
+        },
+        "render": {
+          "wallMs": 939.0638126060367,
+          "instructions": 14742724567.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 647.3467703908682,
+          "instructions": 10166281597.5,
+          "msPerRender": 23.375
+        },
+        "render": {
+          "wallMs": 934.9362081848085,
+          "instructions": 14674084874.0
+        }
+      },
+      "changes": [
+        "Forward exact traced context-slot writes through CFG joins and loop phis",
+        "Propagate feedback-proven strings through SSA joins"
+      ],
+      "validation": {
+        "interpreterDiffFiles": 2,
+        "gcStressRuns": 9,
+        "gcStressStatus": "passed"
+      }
+    },
+    {
+      "name": "rope-demand",
+      "binarySha256": "e8212a698ffbefd26fcdde85f0eafaed0b2c6dfa6db3f690f0151569832f6cc0",
+      "pairedBaseline": "context-ssa",
+      "pairedBaselineSha256": "c1452acd1b04c162472146f4b6ea504b75aa069fb67e599ed86d78fbb53f0e39",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/rope-demand-ab.json",
+      "startingProfile": {
+        "sample": "/tmp/otter-pdf-round8/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round8/art-next",
+        "mappedSites": "/tmp/otter-pdf-round8/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 711.1366039607674,
+          "instructions": 10295520906.5,
+          "msPerRender": 25.0625,
+          "rssBytes": 228761600.0
+        },
+        "render": {
+          "wallMs": 1009.4182919710875,
+          "instructions": 14759335014.5,
+          "rssBytes": 255229952.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 743.284270633012,
+          "instructions": 10784685471.0,
+          "msPerRender": 26.75,
+          "rssBytes": 228605952.0
+        },
+        "render": {
+          "wallMs": 1069.5029790513217,
+          "instructions": 15607794351.0,
+          "rssBytes": 247480320.0
+        }
+      },
+      "changes": [
+        "Remove the rope-depth cap from both native targets",
+        "Resolve ropes on indexed string reads"
+      ],
+      "retained": false,
+      "profileResult": "307 self samples in rope range width selection and copying after removal of the depth cap"
+    },
+    {
+      "name": "index-proofs",
+      "binarySha256": "1fc93c580275b1e94859ca61f60efbd31eaf57d89c0bbcabee86e66354812726",
+      "pairedBaseline": "context-ssa",
+      "pairedBaselineSha256": "c1452acd1b04c162472146f4b6ea504b75aa069fb67e599ed86d78fbb53f0e39",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/index-proofs-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round10/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round10/art-next",
+        "mappedSites": "/tmp/otter-pdf-round10/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 782.8866874333471,
+          "instructions": 10433537682.5,
+          "msPerRender": 27.21875,
+          "rssBytes": 227475456.0
+        },
+        "render": {
+          "wallMs": 1563.8059580232948,
+          "instructions": 14906499996.5,
+          "rssBytes": 254246912.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 800.4736877046525,
+          "instructions": 10613763092.5,
+          "msPerRender": 28.90625,
+          "rssBytes": 226230272.0
+        },
+        "render": {
+          "wallMs": 1159.8812288139015,
+          "instructions": 15219745471.0,
+          "rssBytes": 257433600.0
+        }
+      },
+      "changes": [
+        "Preserve unboxed indexed load and store keys across array, view and string access",
+        "Split the buffer detachment proof from receiver layout checks"
+      ],
+      "retained": false,
+      "profileResult": "The reconstructed mixed-width rope compaction increased total work. Retained the JIT changes in the next package.",
+      "validation": {
+        "interpreterDiffFiles": 3,
+        "gcStressRuns": 12,
+        "gcStressStatus": "passed"
+      }
+    },
+    {
+      "name": "context-fringe",
+      "binarySha256": "433251d5637df3a07498c331556ea75cef809c40853d80d0e613bed17e70eaf1",
+      "pairedBaseline": "context-ssa",
+      "pairedBaselineSha256": "c1452acd1b04c162472146f4b6ea504b75aa069fb67e599ed86d78fbb53f0e39",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/context-fringe-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round11/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round11/art-next",
+        "mappedSites": "/tmp/otter-pdf-round11/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 701.8382917158306,
+          "instructions": 10368686893.0,
+          "msPerRender": 25.125,
+          "rssBytes": 228130816.0
+        },
+        "render": {
+          "wallMs": 1006.0812500305474,
+          "instructions": 14778177155.0,
+          "rssBytes": 253878272.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 700.111374957487,
+          "instructions": 10365789674.5,
+          "msPerRender": 25.0,
+          "rssBytes": 228458496.0
+        },
+        "render": {
+          "wallMs": 989.9474999401718,
+          "instructions": 14747820009.5,
+          "rssBytes": 253083648.0
+        }
+      },
+      "changes": [
+        "Forward tagged context slots across normal and OSR entry with independent reconstruction",
+        "Copy common Latin-1 rope fringes in one pass"
+      ],
+      "retained": true,
+      "profileResult": "Type1 pre-header reads the interpreter context, and the loop index remains unboxed."
+    },
+    {
+      "name": "shared-tail",
+      "binarySha256": "db04b7b6dda6802ff0f88278543a1f4d973b943fa98994c828abd21aadd8c178",
+      "pairedBaseline": "context-fringe",
+      "pairedBaselineSha256": "433251d5637df3a07498c331556ea75cef809c40853d80d0e613bed17e70eaf1",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/shared-tail-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round12/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round12/art-next",
+        "mappedSites": "/tmp/otter-pdf-round12/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 749.8118756338954,
+          "instructions": 10385188689.0,
+          "msPerRender": 26.65625,
+          "rssBytes": 226951168.0
+        },
+        "render": {
+          "wallMs": 1076.8743546213955,
+          "instructions": 14858522644.0,
+          "rssBytes": 253214720.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 739.5960835274309,
+          "instructions": 10195387322.5,
+          "msPerRender": 26.09375,
+          "rssBytes": 229359616.0
+        },
+        "render": {
+          "wallMs": 1066.1492079962045,
+          "instructions": 14589199318.5,
+          "rssBytes": 254713856.0
+        }
+      },
+      "changes": [
+        "Reuse append-only Latin-1 buffers across immutable rope versions"
+      ],
+      "retained": true
+    },
+    {
+      "name": "local-tail",
+      "binarySha256": "81e71ae9064a7cbc89568ec2b9ff86d48a3280822b624cbf519f3fb3886aa6f9",
+      "pairedBaseline": "shared-tail",
+      "pairedBaselineSha256": "db04b7b6dda6802ff0f88278543a1f4d973b943fa98994c828abd21aadd8c178",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/local-tail-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round13/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round13/art-next",
+        "mappedSites": "/tmp/otter-pdf-round13/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 639.0670207329094,
+          "instructions": 10072910235.0,
+          "msPerRender": 22.625,
+          "rssBytes": 228745216.0
+        },
+        "render": {
+          "wallMs": 914.8864580783993,
+          "instructions": 14383862992.0,
+          "rssBytes": 254648320.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 614.3558961339295,
+          "instructions": 9892188774.5,
+          "msPerRender": 21.53125,
+          "rssBytes": 222896128.0
+        },
+        "render": {
+          "wallMs": 876.7397080082446,
+          "instructions": 14144824300.5,
+          "rssBytes": 249266176.0
+        }
+      },
+      "changes": [
+        "Amortize the wrapper allocation in proved private append loops",
+        "Enable commoning of typed-buffer protector guards",
+        "Synchronize old-tail writes with marking"
+      ],
+      "retained": true,
+      "profileResult": "Type1 byte 268 takes the private accumulator path.",
+      "validation": {
+        "interpreterDiffFiles": 6,
+        "gcStressRuns": 24,
+        "gcStressStatus": "passed",
+        "x86_64CargoCheck": "passed"
+      }
+    },
+    {
+      "name": "typed-copy",
+      "binarySha256": "e62bc7b80160c64a74f1f83da653642dd7c57b1c77ff065cd82d8def644a9f61",
+      "pairedBaseline": "local-tail",
+      "pairedBaselineSha256": "81e71ae9064a7cbc89568ec2b9ff86d48a3280822b624cbf519f3fb3886aa6f9",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/typed-copy-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round14/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round14/art-next",
+        "mappedSites": "/tmp/otter-pdf-round14/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 610.0796044338495,
+          "instructions": 9848064898.5,
+          "msPerRender": 21.34375,
+          "rssBytes": 226263040.0
+        },
+        "render": {
+          "wallMs": 878.2958954107016,
+          "instructions": 14230550861.0,
+          "rssBytes": 251936768.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 600.9515004698187,
+          "instructions": 9675790372.0,
+          "msPerRender": 20.78125,
+          "rssBytes": 226590720.0
+        },
+        "render": {
+          "wallMs": 856.8513342179358,
+          "instructions": 13776966550.5,
+          "rssBytes": 253706240.0
+        }
+      },
+      "changes": [
+        "Batch fixed byte-view copies in SSE2 and AArch64",
+        "Debit the existing loop fuel for all elements copied in each batch"
+      ],
+      "retained": true,
+      "profileResult": "Flate inlined source f1124 lowers byte 261 as CopyUint8Step.",
+      "validation": {
+        "interpreterDiffFiles": 3,
+        "gcStressRuns": 6,
+        "gcStressStatus": "passed",
+        "x86_64CargoCheck": "passed"
+      }
+    },
+    {
+      "name": "latin1-packets",
+      "binarySha256": "1d4e0677a0b0eb9f4d947d1a19abd63c412baef66dd1d9175491f5bed579e935",
+      "pairedBaseline": "typed-copy",
+      "pairedBaselineSha256": "e62bc7b80160c64a74f1f83da653642dd7c57b1c77ff065cd82d8def644a9f61",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/latin1-packets-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round15/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round15/art-next",
+        "mappedSites": "/tmp/otter-pdf-round15/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 600.397250149399,
+          "instructions": 9623670149.0,
+          "msPerRender": 20.90625,
+          "rssBytes": 226189312.0
+        },
+        "render": {
+          "wallMs": 862.2348546050489,
+          "instructions": 13803163414.5,
+          "rssBytes": 251076608.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 598.6557290889323,
+          "instructions": 9617879204.5,
+          "msPerRender": 20.4375,
+          "rssBytes": 226721792.0
+        },
+        "render": {
+          "wallMs": 850.0136665534228,
+          "instructions": 13631875299.5,
+          "rssBytes": 251076608.0
+        }
+      },
+      "changes": [
+        "Project shared one-unit comparisons once in Graph",
+        "Allocate exact two-to-four byte packets and append them inside generated code"
+      ],
+      "retained": true,
+      "validation": {
+        "interpreterDiffFiles": 5,
+        "gcStressRuns": 18,
+        "gcStressStatus": "passed",
+        "x86_64CargoCheck": "passed"
+      }
+    },
+    {
+      "name": "closure-decimal",
+      "binarySha256": "cb05fc2d5043082de8b934c1184f94ab3a4fb22da7fb5386d388bc9a1a00cf02",
+      "pairedBaseline": "latin1-packets",
+      "pairedBaselineSha256": "1d4e0677a0b0eb9f4d947d1a19abd63c412baef66dd1d9175491f5bed579e935",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/closure-decimal-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round16/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round16/art-next",
+        "mappedSites": "/tmp/otter-pdf-round16/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 598.2084372080863,
+          "instructions": 9515500178.5,
+          "rssBytes": 226557952.0,
+          "msPerRender": 20.40625
+        },
+        "render": {
+          "wallMs": 845.5119375139475,
+          "instructions": 13633441203.0,
+          "rssBytes": 252289024.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 573.2738750521094,
+          "instructions": 9256442131.0,
+          "rssBytes": 228540416.0,
+          "msPerRender": 19.4375
+        },
+        "render": {
+          "wallMs": 816.4156249258667,
+          "instructions": 13203174415.0,
+          "rssBytes": 250527744.0
+        }
+      },
+      "changes": [
+        "Sink ordinary closure allocation to the first region that consumes it",
+        "Recover virtual lexical closures in the inline deopt chain",
+        "Parse integers directly from contiguous or rope string units"
+      ],
+      "retained": true,
+      "profileResult": "Type1 f1522 c134 has recipes for the virtual closure and allocates only at v605; hot parseInt is NativeLeaf(75).",
+      "validation": {
+        "interpreterDiffFiles": 5,
+        "gcStressRuns": 18,
+        "gcStressStatus": "passed",
+        "x86_64CargoCheck": "passed"
+      }
+    },
+    {
+      "name": "string-index",
+      "binarySha256": "67e08b502736b9c7e0c641235f3eb8cc8251047a663f4c0834cf34f836aa5330",
+      "pairedBaseline": "closure-decimal",
+      "pairedBaselineSha256": "cb05fc2d5043082de8b934c1184f94ab3a4fb22da7fb5386d388bc9a1a00cf02",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/string-index-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round17/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round17/art-next",
+        "mappedSites": "/tmp/otter-pdf-round17/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 576.9667495042086,
+          "instructions": 9252786071.0,
+          "rssBytes": 227155968.0,
+          "msPerRender": 19.625
+        },
+        "render": {
+          "wallMs": 818.9800623804331,
+          "instructions": 13170298358.5,
+          "rssBytes": 250855424.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 579.925125464797,
+          "instructions": 9368370594.5,
+          "rssBytes": 230424576.0,
+          "msPerRender": 19.6875
+        },
+        "render": {
+          "wallMs": 822.5728129036725,
+          "instructions": 13344778070.5,
+          "rssBytes": 254042112.0
+        }
+      },
+      "changes": [
+        "Specialize numeric primitive-string indexing",
+        "Publish width in each collapsed string view"
+      ],
+      "retained": false,
+      "profileResult": "Type1 compiled a larger inlined region whose entry checks blocked closure sinking. The 32-render run retired 1.3% more instructions."
+    },
+    {
+      "name": "splice-registers",
+      "binarySha256": "71b292e2a772939493a5e64e4da0a56b4c150c713e15a2ebfd9dadc596854d5c",
+      "pairedBaseline": "closure-decimal",
+      "pairedBaselineSha256": "cb05fc2d5043082de8b934c1184f94ab3a4fb22da7fb5386d388bc9a1a00cf02",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/splice-registers-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round19/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round19/art-next",
+        "mappedSites": "/tmp/otter-pdf-round19/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 578.0870623420924,
+          "instructions": 9319484889.0,
+          "rssBytes": 225951744.0,
+          "msPerRender": 19.65625
+        },
+        "render": {
+          "wallMs": 823.5156456939876,
+          "instructions": 13204877574.0,
+          "rssBytes": 253050880.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 576.8639163579792,
+          "instructions": 9121973003.0,
+          "rssBytes": 228614144.0,
+          "msPerRender": 19.21875
+        },
+        "render": {
+          "wallMs": 806.1536252498627,
+          "instructions": 12831478335.0,
+          "rssBytes": 250175488.0
+        }
+      },
+      "changes": [
+        "Carry raw Int32 string indices in registers and box only at the collecting probe",
+        "Retain closure sinking across inline entry checks and context reads",
+        "Prepare dense Array splice in one read and copy retained ranges directly on growth"
+      ],
+      "retained": true,
+      "profileResult": "Type1 f1522 c109 reads byte 626 as StringCharCodeAt with register operands. Type1 flatten samples dropped from 190 to 149 in matched 128-render captures.",
+      "validation": {
+        "interpreterDiffFiles": 7,
+        "gcStressRuns": 24,
+        "gcStressStatus": "passed",
+        "x86_64CargoCheck": "passed"
+      }
+    },
+    {
+      "name": "branching-packets",
+      "binarySha256": "81edd37be7cfbcff67ea3f3fbb3b0c9af2326b78dec2d5355b55fd708fced90c",
+      "pairedBaseline": "splice-registers",
+      "pairedBaselineSha256": "71b292e2a772939493a5e64e4da0a56b4c150c713e15a2ebfd9dadc596854d5c",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/branching-packets-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round20/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round20/art-next",
+        "mappedSites": "/tmp/otter-pdf-round20/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 565.4261249583215,
+          "instructions": 9127948852.0,
+          "rssBytes": 227926016.0,
+          "msPerRender": 19.03125
+        },
+        "render": {
+          "wallMs": 800.0889376271516,
+          "instructions": 12834025241.0,
+          "rssBytes": 256040960.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 559.622542001307,
+          "instructions": 9024104563.0,
+          "rssBytes": 228827136.0,
+          "msPerRender": 18.65625
+        },
+        "render": {
+          "wallMs": 786.6239999420941,
+          "instructions": 12647003456.0,
+          "rssBytes": 253198336.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Preserve raw Int32 char-code arguments through static FromCharCode specialization",
+        "Retain ownership of private Latin-1 prefixes across single-latch branch diamonds"
+      ],
+      "targetedDifferentials": 4,
+      "targetedGcRuns": 12
+    },
+    {
+      "name": "unboxed-stores",
+      "binarySha256": "bcc21aed10de09c98870dd9f65917fd0b86e10c47ad7eacf6a0c040325bcfae9",
+      "pairedBaseline": "branching-packets",
+      "pairedBaselineSha256": "81edd37be7cfbcff67ea3f3fbb3b0c9af2326b78dec2d5355b55fd708fced90c",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/unboxed-stores-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round21/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round21/art-next",
+        "mappedSites": "/tmp/otter-pdf-round21/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 560.0284794345498,
+          "instructions": 9017753955.5,
+          "rssBytes": 230023168.0,
+          "msPerRender": 18.78125
+        },
+        "render": {
+          "wallMs": 792.953021125868,
+          "instructions": 12686563230.5,
+          "rssBytes": 253075456.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 558.7753125000745,
+          "instructions": 8944586219.0,
+          "rssBytes": 230318080.0,
+          "msPerRender": 18.65625
+        },
+        "render": {
+          "wallMs": 791.7775211390108,
+          "instructions": 12606716338.0,
+          "rssBytes": 252895232.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Keep raw Int32 keys and values through generic indexed stores",
+        "Bypass hole-bitmap probing on packed appends"
+      ],
+      "targetedDifferentials": 4,
+      "targetedGcRuns": 12
+    },
+    {
+      "name": "modular-integers",
+      "binarySha256": "17786fcc5edde82ab4be18cff99464670c8e892b00b775afdf7caf87b4868031",
+      "pairedBaseline": "unboxed-stores",
+      "pairedBaselineSha256": "bcc21aed10de09c98870dd9f65917fd0b86e10c47ad7eacf6a0c040325bcfae9",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/modular-integers-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round22/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round22/art-next",
+        "mappedSites": "/tmp/otter-pdf-round22/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 561.5343335084617,
+          "instructions": 8996199272.0,
+          "rssBytes": 229965824.0,
+          "msPerRender": 18.78125
+        },
+        "render": {
+          "wallMs": 793.086270801723,
+          "instructions": 12639220648.0,
+          "rssBytes": 252362752.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 558.1931248307228,
+          "instructions": 8996575423.5,
+          "rssBytes": 227827712.0,
+          "msPerRender": 18.34375
+        },
+        "render": {
+          "wallMs": 782.713562482968,
+          "instructions": 12640488638.5,
+          "rssBytes": 254754816.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Prove all Float64 intermediates exact before lowering truncated integer expressions to wrapping machine operations"
+      ],
+      "profileEvidence": "decrypt has Int32MulWrapping and no Float64 multiplication at the proved site"
+    },
+    {
+      "name": "packed-append",
+      "binarySha256": "96716a2ac2e0ee05e336cfdefbdc6ceae3eb8d59d12ea20a18aae583ffcf1cdf",
+      "pairedBaseline": "modular-integers",
+      "pairedBaselineSha256": "17786fcc5edde82ab4be18cff99464670c8e892b00b775afdf7caf87b4868031",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/packed-append-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round23/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round23/art-next",
+        "mappedSites": "/tmp/otter-pdf-round23/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 555.74533296749,
+          "instructions": 9000386184.0,
+          "rssBytes": 229793792.0,
+          "msPerRender": 18.3125
+        },
+        "render": {
+          "wallMs": 781.1643122695386,
+          "instructions": 12593747604.0,
+          "rssBytes": 253673472.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 552.6326044928282,
+          "instructions": 8961960917.5,
+          "rssBytes": 229081088.0,
+          "msPerRender": 18.40625
+        },
+        "render": {
+          "wallMs": 779.2843335773796,
+          "instructions": 12562363453.5,
+          "rssBytes": 252993536.0
+        }
+      },
+      "retained": false,
+      "changes": [
+        "Recognize private sequential Int32 Array writes and pass a rooted capacity hint"
+      ],
+      "note": "The first pass placement produced no specialized PdfJS stores and its timing was flat",
+      "targetedDifferentials": 6,
+      "targetedGcRuns": 12
+    },
+    {
+      "name": "packed-int32",
+      "binarySha256": "4d2800476a1c48f989b624630b854590b50bf97983ca61eed9ec51d84bcba07f",
+      "pairedBaseline": "checked-loads",
+      "pairedBaselineSha256": "92ab1b8dc2766441793f30311629c3658bebf6353c7718cebfdfa7c68adb9b6d",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/packed-int32-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round25/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round25/art-next",
+        "mappedSites": "/tmp/otter-pdf-round25/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 552.1007294300944,
+          "instructions": 8882993480.0,
+          "rssBytes": 228302848.0,
+          "msPerRender": 18.21875
+        },
+        "render": {
+          "wallMs": 770.7893750630319,
+          "instructions": 12372545090.5,
+          "rssBytes": 252190720.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 544.1211459692568,
+          "instructions": 8853909807.5,
+          "rssBytes": 227737600.0,
+          "msPerRender": 17.8125
+        },
+        "render": {
+          "wallMs": 765.3586873784661,
+          "instructions": 12336623157.0,
+          "rssBytes": 253149184.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Keep exact Int32 numbers natively in dense Arrays and widen in-place on the first incompatible insertion or hole",
+        "Use raw loads, stores, pushes and pops on both Graph encoders"
+      ],
+      "profileEvidence": "PackedInt32 element loads in fontLoaderBind and decodeCharString, with raw inline path in decrypt",
+      "targetedDifferentials": 8,
+      "targetedGcRuns": 30
+    },
+    {
+      "name": "virtual-literals",
+      "binarySha256": "340d3449aa47a12f799eb91fec1c41eea2ffb9f2f3475e60b45067e76631731f",
+      "pairedBaseline": "packed-int32",
+      "pairedBaselineSha256": "4d2800476a1c48f989b624630b854590b50bf97983ca61eed9ec51d84bcba07f",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/virtual-literals-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round26/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round26/art-next",
+        "mappedSites": "/tmp/otter-pdf-round26/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 546.2594795972109,
+          "instructions": 8865096580.5,
+          "rssBytes": 229892096.0,
+          "msPerRender": 17.90625
+        },
+        "render": {
+          "wallMs": 765.8570832572877,
+          "instructions": 12308337499.0,
+          "rssBytes": 252092416.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 524.7489798348397,
+          "instructions": 8435049258.5,
+          "rssBytes": 229163008.0,
+          "msPerRender": 16.65625
+        },
+        "render": {
+          "wallMs": 733.1202710047364,
+          "instructions": 11721955891.5,
+          "rssBytes": 252551168.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Forward constant own-element reads from untouched Array literals across inlining",
+        "Materialize nonescaping literal Arrays from fixed-array deopt recipes",
+        "Fuse truncating numeric consumers and recognize packed stores after dead-value cleanup"
+      ],
+      "profileEvidence": "Hot createTableEntry generation has no array literal or int32 call, stringToArray has StorePackedAppend, and arrayToString has LoadOwnInt32Element",
+      "targetedDifferentials": 7,
+      "targetedGcRuns": 30,
+      "x86_64": "release cargo check"
+    },
+    {
+      "name": "batched-append",
+      "binarySha256": "7ab9b3f9dce4eb9911fb1ea5e8fc11bdce6957c465a63bc41b3c245859a88669",
+      "pairedBaseline": "virtual-literals",
+      "pairedBaselineSha256": "340d3449aa47a12f799eb91fec1c41eea2ffb9f2f3475e60b45067e76631731f",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/batched-append-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round27/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round27/art-next",
+        "mappedSites": "/tmp/otter-pdf-round27/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 528.6938748322427,
+          "instructions": 8455973633.0,
+          "rssBytes": 226787328.0,
+          "msPerRender": 16.6875
+        },
+        "render": {
+          "wallMs": 733.9164167642593,
+          "instructions": 11712460067.0,
+          "rssBytes": 249839616.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 517.0657709240913,
+          "instructions": 8346217495.5,
+          "rssBytes": 225943552.0,
+          "msPerRender": 16.375
+        },
+        "render": {
+          "wallMs": 731.9785631261766,
+          "instructions": 11771515459.0,
+          "rssBytes": 250699776.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Re-prove packed append prefixes on normal and interpreter OSR entries",
+        "Copy bounded String spans directly into reserved Int32 arrays with exact loop fuel"
+      ],
+      "profileEvidence": "CheckPackedAppendEntry and StorePackedAppend in decrypt, and string_copy:true lowering in stringToArray",
+      "targetedDifferentials": 5,
+      "targetedGcRuns": 24
+    },
+    {
+      "name": "splice-gap",
+      "binarySha256": "3b1ead124aff73d22ad8a0a152329e7a41885d60247e3a34f78897c2e172ec30",
+      "pairedBaseline": "batched-append",
+      "pairedBaselineSha256": "7ab9b3f9dce4eb9911fb1ea5e8fc11bdce6957c465a63bc41b3c245859a88669",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/splice-gap-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round28/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round28/art-next",
+        "mappedSites": "/tmp/otter-pdf-round28/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 537.5339377205819,
+          "instructions": 8470304789.0,
+          "rssBytes": 227180544.0,
+          "msPerRender": 16.78125
+        },
+        "render": {
+          "wallMs": 728.8798335939646,
+          "instructions": 11694045310.0,
+          "rssBytes": 249233408.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 530.2467085421085,
+          "instructions": 8485274551.0,
+          "rssBytes": 227688448.0,
+          "msPerRender": 16.84375
+        },
+        "render": {
+          "wallMs": 725.3441046923399,
+          "instructions": 11668491027.0,
+          "rssBytes": 248807424.0
+        }
+      },
+      "retained": false,
+      "changes": [
+        "Experimental movable gap in tagged slabs for repeated middle splices"
+      ],
+      "note": "End-to-end effect was flat, so the layout and both native accessors were removed",
+      "targetedDifferentials": 7
+    },
+    {
+      "name": "char-code-spans",
+      "binarySha256": "06b945230acc9aa3ac542b536bf7f9c06547d1d25ce8d4498c093cc9d71e81e4",
+      "pairedBaseline": "batched-append",
+      "pairedBaselineSha256": "7ab9b3f9dce4eb9911fb1ea5e8fc11bdce6957c465a63bc41b3c245859a88669",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/char-code-spans-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round29/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round29/art-next",
+        "mappedSites": "/tmp/otter-pdf-round29/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 515.8183125313371,
+          "instructions": 8370614509.5,
+          "rssBytes": 227647488.0,
+          "msPerRender": 16.28125
+        },
+        "render": {
+          "wallMs": 723.0555624701083,
+          "instructions": 11678733549.0,
+          "rssBytes": 250380288.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 506.89779152162373,
+          "instructions": 8176365661.5,
+          "rssBytes": 226664448.0,
+          "msPerRender": 15.90625
+        },
+        "render": {
+          "wallMs": 711.6065414156765,
+          "instructions": 11375984317.0,
+          "rssBytes": 249405440.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Batch conversion of checked consecutive Array Int32 elements to String code units",
+        "Publish captured accumulator and induction state after the collecting append with exact loop fuel"
+      ],
+      "profileEvidence": "ArrayCharCodeSpan and AppendArrayCharCodes in arrayToString, fontLoaderBind and Type1Parser_extractFontProgram",
+      "targetedDifferentials": 6,
+      "targetedGcRuns": 24,
+      "x86_64": "release cargo check"
+    },
+    {
+      "name": "literal-equality",
+      "binarySha256": "5a35f0652b4e962ac59bb1ba5e4774c66882959aa91a45b9a394ee3899bd2970",
+      "pairedBaseline": "char-code-spans",
+      "pairedBaselineSha256": "06b945230acc9aa3ac542b536bf7f9c06547d1d25ce8d4498c093cc9d71e81e4",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/literal-equality-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round30/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round30/art-next",
+        "mappedSites": "/tmp/otter-pdf-round30/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 542.8862709086388,
+          "instructions": 8401763948.5,
+          "rssBytes": 229072896.0,
+          "msPerRender": 17.1875
+        },
+        "render": {
+          "wallMs": 764.4666668493301,
+          "instructions": 11738734867.0,
+          "rssBytes": 254656512.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 541.5860626380891,
+          "instructions": 8376247131.0,
+          "rssBytes": 228335616.0,
+          "msPerRender": 17.1875
+        },
+        "render": {
+          "wallMs": 766.7816672474146,
+          "instructions": 11518374423.0,
+          "rssBytes": 254418944.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Compare short Latin-1 literals without loading the live cell on sequential string hits",
+        "Retain the exact traced literal for the cold comparison and share length across comparison chains"
+      ],
+      "profileEvidence": "25 StringEqualsLiteral nodes in hot Type1Parser_extractFontProgram, with literal-cell access deferred",
+      "targetedDifferentials": 5
+    },
+    {
+      "name": "affine-copies",
+      "binarySha256": "81448a50c095313a0949a9777dd16540c0e75384d5fa29094c05d632fc97890b",
+      "pairedBaseline": "literal-equality",
+      "pairedBaselineSha256": "5a35f0652b4e962ac59bb1ba5e4774c66882959aa91a45b9a394ee3899bd2970",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/affine-copies-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round31/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round31/art-next",
+        "mappedSites": "/tmp/otter-pdf-round31/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 518.557354575023,
+          "instructions": 8232646916.0,
+          "rssBytes": 226590720.0,
+          "msPerRender": 16.28125
+        },
+        "render": {
+          "wallMs": 717.0972293242812,
+          "instructions": 11310532018.0,
+          "rssBytes": 251600896.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 512.7171247731894,
+          "instructions": 8216876733.5,
+          "rssBytes": 226680832.0,
+          "msPerRender": 16.28125
+        },
+        "render": {
+          "wallMs": 715.3574377298355,
+          "instructions": 11318507339.0,
+          "rssBytes": 247635968.0
+        }
+      },
+      "retained": true,
+      "changes": [
+        "Batch forward Uint8Array copies with separate loop and storage indices",
+        "Preserve forward overlap including repeat-byte fills, and fold typeof of proved types"
+      ],
+      "profileEvidence": "CopyUint8Step within:true in three FlateStream_readBlock generations",
+      "targetedDifferentials": 5,
+      "note": "The pair was within timing and instruction variance"
+    },
+    {
+      "name": "closure-edges",
+      "binarySha256": "b0df005711249bd2b644724257f1b8329ece8cfb847dced738d25e7ded0aa511",
+      "pairedBaseline": "affine-copies",
+      "pairedBaselineSha256": "81448a50c095313a0949a9777dd16540c0e75384d5fa29094c05d632fc97890b",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/closure-edges-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round32/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round32/art-next",
+        "mappedSites": "/tmp/otter-pdf-round32/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 519.4089580327272,
+          "instructions": 8107627011.0,
+          "rssBytes": 226385920.0,
+          "msPerRender": 16.21875
+        },
+        "render": {
+          "wallMs": 720.5450211185962,
+          "instructions": 11426288564.5,
+          "rssBytes": 254287872.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 508.8128335773945,
+          "instructions": 8144762059.5,
+          "rssBytes": 228851712.0,
+          "msPerRender": 15.96875
+        },
+        "render": {
+          "wallMs": 714.5549585111439,
+          "instructions": 11340141176.0,
+          "rssBytes": 250011648.0
+        }
+      },
+      "retained": true,
+      "notes": [
+        "Sink closure identities onto incoming phi edges when the original allocation dominates the materialization; forward immutable closure contexts from Graph allocation operands."
+      ],
+      "verification": "5 interpreter/JIT diffs. Focused moving GC 12/12 across closure_sinking and literal_array_forwarding. The repeated array_char_code_span stress run passed 4/6 and timed out in interpreter and Template at stride 1; all 6 passed in round 29.",
+      "profileEvidence": "Type1Parser hot path moves the closure allocation onto the /Subrs branch; short paired change within wall-time variance"
+    },
+    {
+      "name": "sequential-joins",
+      "binarySha256": "b315b7cbd0745cacdc8aa1ffe496e66c3405d467fcac72b88d65064a5f420545",
+      "pairedBaseline": "closure-edges",
+      "pairedBaselineSha256": "b0df005711249bd2b644724257f1b8329ece8cfb847dced738d25e7ded0aa511",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/sequential-joins-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round33/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round33/art-next",
+        "mappedSites": "/tmp/otter-pdf-round33/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 542.9902919568121,
+          "instructions": 8351192546.5,
+          "rssBytes": 227958784.0,
+          "msPerRender": 17.21875
+        },
+        "render": {
+          "wallMs": 764.2803953494877,
+          "instructions": 11452386455.5,
+          "rssBytes": 252420096.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 535.2113337721676,
+          "instructions": 8296919623.5,
+          "rssBytes": 226639872.0,
+          "msPerRender": 16.875
+        },
+        "render": {
+          "wallMs": 745.9692708216608,
+          "instructions": 11485536329.0,
+          "rssBytes": 250683392.0
+        }
+      },
+      "retained": true,
+      "notes": [
+        "Plan and copy dense strings directly into a final-width sequential result; stream all other joins into one width-aware host buffer.",
+        "Dispatch pure strict-equality chains through a bounded balanced length partition before inspecting content."
+      ],
+      "verification": "Four interpreter/JIT workload diffs and matching Node outputs on string equality and join fixtures; address-specific collection checks follow with stage 34.",
+      "profileEvidence": "15 length-proved literal checks in both hot Type1Parser_extractFontProgram generations. Existing per-part UTF-16 vectors disappear from join; remaining fallback visits mixed numeric and string parts."
+    },
+    {
+      "name": "splice-window",
+      "binarySha256": "c42fa9dbb28f936af3c735d16d2e45c1e3e108e7798a1a1dbf29c26feda1691a",
+      "pairedBaseline": "sequential-joins",
+      "pairedBaselineSha256": "b315b7cbd0745cacdc8aa1ffe496e66c3405d467fcac72b88d65064a5f420545",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/splice-window-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round34/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round34/art-next",
+        "mappedSites": "/tmp/otter-pdf-round34/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 507.79616669751704,
+          "instructions": 8229310321.0,
+          "rssBytes": 229629952.0,
+          "msPerRender": 16.15625
+        },
+        "render": {
+          "wallMs": 701.2207086663693,
+          "instructions": 11297690080.5,
+          "rssBytes": 248414208.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 489.0720834955573,
+          "instructions": 7946218884.0,
+          "rssBytes": 227328000.0,
+          "msPerRender": 15.6875
+        },
+        "render": {
+          "wallMs": 666.8718124274164,
+          "instructions": 10798046729.0,
+          "rssBytes": 248594432.0
+        }
+      },
+      "retained": true,
+      "notes": [
+        "Use generated outgoing scratch as the rooted splice insertion span; return only a completion for discarded elements.",
+        "Copy shared dense literal storage out before the first splice write; keep the actual slab as the owner of inserted GC edges.",
+        "Format primitive numbers and booleans directly into the join accumulator."
+      ],
+      "verification": "Five interpreter/JIT workload diffs, an independent Node splice fixture and 18 targeted moving-GC cases across join and splice.",
+      "profileEvidence": "The Type1Font_flattenCharstring hot native path drops the duplicate argument buffers and retains one memmove. Render retired instructions fell 4.42 percent in the paired run."
+    },
+    {
+      "name": "checked-loads",
+      "binarySha256": "fc7218842d72b5f50db7a88ba7296c9ff164c0721527a889c921b1001b706d72",
+      "pairedBaseline": "splice-window",
+      "pairedBaselineSha256": "c42fa9dbb28f936af3c735d16d2e45c1e3e108e7798a1a1dbf29c26feda1691a",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/checked-loads-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round35/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round35/art-next",
+        "mappedSites": "/tmp/otter-pdf-round35/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 483.93081268295646,
+          "instructions": 7918474852.5,
+          "rssBytes": 224321536.0,
+          "msPerRender": 15.25
+        },
+        "render": {
+          "wallMs": 667.8155416157097,
+          "instructions": 10819400598.0,
+          "rssBytes": 247734272.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 480.237000156194,
+          "instructions": 7838450968.0,
+          "rssBytes": 225271808.0,
+          "msPerRender": 15.375
+        },
+        "render": {
+          "wallMs": 659.9142290651798,
+          "instructions": 10697181705.0,
+          "rssBytes": 250044416.0
+        }
+      },
+      "retained": false,
+      "notes": [
+        "Use one live global binding or named read for equivalent source sites until an overlapping write.",
+        "Reuse immutable String receiver proofs. Subscribe cached local TypedArray backing to the detach protector."
+      ],
+      "verification": "PdfJS output and five selected diffs agree. A sixth fixture exposed a reentrant detach while optimized code was still on the stack, so this binary was rejected.",
+      "profileEvidence": "The hot btoa version has 11\u21921 global reads and 3\u21921 named reads, and all six character reads use a dominating String guard. All nine local-buffer byte probes in the hot FlateStream version are subsumed by generation checks."
+    },
+    {
+      "name": "array-packets",
+      "binarySha256": "d2f4819074e1d1a4c33f700e47b938d05aecdcce006f1932c385b27fc576306b",
+      "pairedBaseline": "splice-window",
+      "pairedBaselineSha256": "c42fa9dbb28f936af3c735d16d2e45c1e3e108e7798a1a1dbf29c26feda1691a",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/array-packets-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round36/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round36/art-next",
+        "mappedSites": "/tmp/otter-pdf-round36/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 488.3073125965893,
+          "instructions": 7971634406.0,
+          "rssBytes": 224927744.0,
+          "msPerRender": 15.3125
+        },
+        "render": {
+          "wallMs": 668.2120207697153,
+          "instructions": 10834276694.5,
+          "rssBytes": 248668160.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 440.81006245687604,
+          "instructions": 7225275650.0,
+          "rssBytes": 224567296.0,
+          "msPerRender": 13.3125
+        },
+        "render": {
+          "wallMs": 606.791645521298,
+          "instructions": 9877934202.5,
+          "rssBytes": 248594432.0
+        }
+      },
+      "retained": true,
+      "notes": [
+        "Expire buffer-protector epoch dependencies in retained active frames as well as entry linkage.",
+        "Admit true variadic Array push in Graph from interpreter and generated method feedback. Publish fitting tagged spans together and reserve growth once.",
+        "Reuse global, named and String-read proofs from the preceding stage."
+      ],
+      "verification": "Eight interpreter/JIT diffs, 30 repeated reentrant-detach runs, twelve targeted moving-GC cases and x86_64 native compilation.",
+      "profileEvidence": "ArrayPushMany emitted in 19 generations, including 22 sites in a hot CanvasGraphics_showText and four in decodeCharString."
+    },
+    {
+      "name": "string-packets",
+      "binarySha256": "d16cb3b9292bc9a868f6909edf624e7a4a5579e59918439cec28ce01b0768741",
+      "pairedBaseline": "array-packets",
+      "pairedBaselineSha256": "d2f4819074e1d1a4c33f700e47b938d05aecdcce006f1932c385b27fc576306b",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/string-packets-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round37/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round37/art-next",
+        "mappedSites": "/tmp/otter-pdf-round37/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 452.73752114735544,
+          "instructions": 7403433936.0,
+          "rssBytes": 226451456.0,
+          "msPerRender": 13.59375
+        },
+        "render": {
+          "wallMs": 606.7612711340189,
+          "instructions": 9871343436.5,
+          "rssBytes": 250478592.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 469.1755617968738,
+          "instructions": 7800267490.5,
+          "rssBytes": 226508800.0,
+          "msPerRender": 14.8125
+        },
+        "render": {
+          "wallMs": 640.0355626828969,
+          "instructions": 10562286311.0,
+          "rssBytes": 248635392.0
+        }
+      },
+      "retained": false,
+      "notes": [
+        "Tested collecting fusion of two adjacent concatenations and packed code-unit append.",
+        "Retain the independent live-prefix join work for a later candidate."
+      ],
+      "verification": "Eight selected interpreter/JIT diffs match. The binary was rejected on measured performance.",
+      "profileEvidence": "The hot btoa generation emitted six fused operations. Calls into the collecting append and tail allocator offset the eliminated allocations, and retired instructions rose 7.0 percent."
+    },
+    {
+      "name": "release-typed-views",
+      "binarySha256": "3f073b80ab0a46b5aea861cd333a76ac116514f609828473a706600fc87a50f4",
+      "pairedBaseline": "array-packets",
+      "pairedBaselineSha256": "d2f4819074e1d1a4c33f700e47b938d05aecdcce006f1932c385b27fc576306b",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/release-typed-views-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round39/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round39/art-next",
+        "mappedSites": "/tmp/otter-pdf-round39/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 480.9597081039101,
+          "instructions": 7322016350.0,
+          "rssBytes": 226508800.0,
+          "msPerRender": 13.46875
+        },
+        "render": {
+          "wallMs": 604.7825415153056,
+          "instructions": 9865852399.0,
+          "rssBytes": 248823808.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 424.205832881853,
+          "instructions": 6965743258.0,
+          "rssBytes": 224829440.0,
+          "msPerRender": 12.875
+        },
+        "render": {
+          "wallMs": 577.6986868586391,
+          "instructions": 9437786930.0,
+          "rssBytes": 246349824.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Read dense primitive runs of Array.join under one array access",
+        "Reuse the immutable type and element kind of dominating cached typed-array guards and reload the live base"
+      ],
+      "testScope": "x86_64-apple-darwin JIT and VM test compilation; targeted execution recorded separately",
+      "targetedDifferentials": 6,
+      "targetedMovingGcCases": 18
+    },
+    {
+      "name": "computed-tails",
+      "binarySha256": "fc0d4fe7c4f95c958b9b38a7c25fac0fa6466f4a9f3af24c3347272edf74e122",
+      "pairedBaseline": "release-typed-views",
+      "pairedBaselineSha256": "3f073b80ab0a46b5aea861cd333a76ac116514f609828473a706600fc87a50f4",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/computed-tails-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round40/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round40/art-next",
+        "mappedSites": "/tmp/otter-pdf-round40/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 433.86549944989383,
+          "instructions": 7126748596.5,
+          "rssBytes": 226574336.0,
+          "msPerRender": 13.15625
+        },
+        "render": {
+          "wallMs": 581.9062914233655,
+          "instructions": 9446476621.5,
+          "rssBytes": 247070720.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 432.7225836459547,
+          "instructions": 7076912221.5,
+          "rssBytes": 228147200.0,
+          "msPerRender": 13.28125
+        },
+        "render": {
+          "wallMs": 574.3487915024161,
+          "instructions": 9376283520.0,
+          "rssBytes": 247390208.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Append computed sequential Latin-1 suffixes of one to four bytes to the latest writable tail in native code",
+        "Use a larger append-only tail to reduce compaction",
+        "Fuse a canonical Int32 read with the already checked tagged slab access",
+        "Parse short signed decimal integers before the floating-point parser"
+      ],
+      "targetedDifferentials": 5,
+      "targetedMovingGcCases": 27
+    },
+    {
+      "name": "private-append-chains",
+      "binarySha256": "864a16e9db396964bf78757956317b63dcf253c38bfffb7bd5c4a8ac57acec4b",
+      "pairedBaseline": "computed-tails",
+      "pairedBaselineSha256": "fc0d4fe7c4f95c958b9b38a7c25fac0fa6466f4a9f3af24c3347272edf74e122",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/private-append-chains-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round41/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round41/art-next",
+        "mappedSites": "/tmp/otter-pdf-round41/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 430.77154154889286,
+          "instructions": 7046194977.5,
+          "rssBytes": 228605952.0,
+          "msPerRender": 13.125
+        },
+        "render": {
+          "wallMs": 574.415770592168,
+          "instructions": 9399240714.0,
+          "rssBytes": 247799808.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 414.44737440906465,
+          "instructions": 6886797620.5,
+          "rssBytes": 214851584.0,
+          "msPerRender": 12.53125
+        },
+        "render": {
+          "wallMs": 572.6884584873915,
+          "instructions": 9391511935.5,
+          "rssBytes": 252149760.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Carry private String append ownership through multiple Graph updates and SSA joins",
+        "Resolve Latin-1 and UTF-16 slice addresses through one shared code-unit dispatch"
+      ],
+      "profileEvidence": "Btoa generations c158, c160 and c162 include ownership-carrying appends. The complete hot generation c162 admits five source sites; the common path mutates only the private young wrapper and tail.",
+      "targetedDifferentials": 5,
+      "targetedMovingGcCases": 12
+    },
+    {
+      "name": "native-splice",
+      "binarySha256": "cfd847a5d202eb08f6d90e5e4acc2ce2132c7246d261043e7cc7303e0e4b3b40",
+      "pairedBaseline": "private-append-chains",
+      "pairedBaselineSha256": "864a16e9db396964bf78757956317b63dcf253c38bfffb7bd5c4a8ac57acec4b",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/native-splice-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round42/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round42/art-next",
+        "mappedSites": "/tmp/otter-pdf-round42/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 415.3839584905654,
+          "instructions": 6881291812.0,
+          "rssBytes": 211214336.0,
+          "msPerRender": 12.46875
+        },
+        "render": {
+          "wallMs": 573.880958603695,
+          "instructions": 9445077038.5,
+          "rssBytes": 251789312.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 412.4642505776137,
+          "instructions": 6781712663.0,
+          "rssBytes": 221765632.0,
+          "msPerRender": 12.28125
+        },
+        "render": {
+          "wallMs": 557.3201871011406,
+          "instructions": 9130613187.5,
+          "rssBytes": 249544704.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Inline fixed-size splice replacements with canonical Int32 insertions",
+        "Keep the default species cache for the current realm as a live VM-owned byte",
+        "Publish moved edges through the dirty interval, with original committed fallback before effects"
+      ],
+      "profileEvidence": "Type1Font_flattenCharstring c62 emits four ArraySpliceDiscard sites with inline_delete. Both one-word and two-word overlapping shifts are generated.",
+      "targetedDifferentials": 5,
+      "targetedMovingGcCases": 12
+    },
+    {
+      "name": "dense-loop-consumers",
+      "binarySha256": "895de5d07b594939119d2e421c0c87f56a59eda1a2195542ccb3ce13f4e5d7a3",
+      "pairedBaseline": "native-splice",
+      "pairedBaselineSha256": "cfd847a5d202eb08f6d90e5e4acc2ce2132c7246d261043e7cc7303e0e4b3b40",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/dense-loop-consumers-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round43/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round43/art-next",
+        "mappedSites": "/tmp/otter-pdf-round43/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 414.8065624758601,
+          "instructions": 6797721596.0,
+          "rssBytes": 224436224.0,
+          "msPerRender": 12.15625
+        },
+        "render": {
+          "wallMs": 562.3495208565146,
+          "instructions": 9142374208.5,
+          "rssBytes": 250126336.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 408.12537469901145,
+          "instructions": 6671057267.5,
+          "rssBytes": 216104960.0,
+          "msPerRender": 12.125
+        },
+        "render": {
+          "wallMs": 566.4000832475722,
+          "instructions": 9178689472.0,
+          "rssBytes": 251904000.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Allow final consumers of a private packed loop result after the last append",
+        "Resolve the unchanged packed or tagged source layout at loop entry",
+        "Reload the current source base after every possible collection"
+      ],
+      "profileEvidence": "Decrypt generation c57 uses DenseInt32ReadMode and StorePackedAppend. The packed destination removes the generic store; the paired workload total showed a 0.4 percent retired-instruction increase.",
+      "targetedDifferentials": 5,
+      "targetedMovingGcCases": 12
+    },
+    {
+      "name": "literal-order",
+      "binarySha256": "03001b7eda71ec9e812df42975858beaf07778e66af7b1205f14a7f0fc4dea79",
+      "pairedBaseline": "native-splice",
+      "pairedBaselineSha256": "cfd847a5d202eb08f6d90e5e4acc2ce2132c7246d261043e7cc7303e0e4b3b40",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/literal-order-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round44/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round44/art-next",
+        "mappedSites": "/tmp/otter-pdf-round44/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 408.65041641518474,
+          "instructions": 6732885058.0,
+          "rssBytes": 216211456.0,
+          "msPerRender": 12.09375
+        },
+        "render": {
+          "wallMs": 556.2661874573678,
+          "instructions": 9125912534.0,
+          "rssBytes": 251084800.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 400.9535207878798,
+          "instructions": 6638869380.0,
+          "rssBytes": 214745088.0,
+          "msPerRender": 11.8125
+        },
+        "render": {
+          "wallMs": 547.8617295157164,
+          "instructions": 9024396579.5,
+          "rssBytes": 252272640.0
+        }
+      },
+      "retained": true,
+      "build": "standard release profile with ThinLTO",
+      "changes": [
+        "Compare a proved one-unit String literal against sequential Latin-1 or UTF-16 without crossing the VM leaf boundary",
+        "Keep Boolean phi branches on direct tagged comparisons",
+        "Reuse the short signed decimal parser for explicit radix 10"
+      ],
+      "targetedDifferentials": 5,
+      "targetedMovingGcCases": 12
+    },
+    {
+      "name": "private-slice",
+      "binarySha256": "285481906ab382e7d7bfa05554a55e627c20c3a134ba77427695fb71f46fbc6c",
+      "pairedBaseline": "literal-order",
+      "pairedBaselineSha256": "03001b7eda71ec9e812df42975858beaf07778e66af7b1205f14a7f0fc4dea79",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/private-slice-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round45/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round45/art-next",
+        "mappedSites": "/tmp/otter-pdf-round45/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 410.4574585799128,
+          "instructions": 6784051753.0,
+          "rssBytes": 229466112.0,
+          "msPerRender": 12.1875
+        },
+        "render": {
+          "wallMs": 551.244416506961,
+          "instructions": 9024443512.5,
+          "rssBytes": 252444672.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 402.9960837215185,
+          "instructions": 6663871032.5,
+          "rssBytes": 216850432.0,
+          "msPerRender": 11.84375
+        },
+        "render": {
+          "wallMs": 557.4031248688698,
+          "instructions": 9106532332.5,
+          "rssBytes": 253149184.0
+        }
+      },
+      "retained": true,
+      "profileEvidence": "The hot decrypt generation used a phi merging the new array with the OSR receiver. It did not admit slice reuse at this stage.",
+      "targetedDifferentials": 5,
+      "movingGcRuns": 12,
+      "x86TestCompile": true
+    },
+    {
+      "name": "slice-paths",
+      "binarySha256": "70e64be7cb8dff11d8345b82966ef91d0662a1d60264255eaa53983bfd197e53",
+      "pairedBaseline": "literal-order",
+      "pairedBaselineSha256": "03001b7eda71ec9e812df42975858beaf07778e66af7b1205f14a7f0fc4dea79",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/slice-paths-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round46/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round46/art-next",
+        "mappedSites": "/tmp/otter-pdf-round46/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 408.4465834312141,
+          "instructions": 6722006535.5,
+          "rssBytes": 218841088.0,
+          "msPerRender": 11.96875
+        },
+        "render": {
+          "wallMs": 550.6593333557248,
+          "instructions": 9011006805.5,
+          "rssBytes": 252051456.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 404.132021125406,
+          "instructions": 6630242484.0,
+          "rssBytes": 220037120.0,
+          "msPerRender": 11.8125
+        },
+        "render": {
+          "wallMs": 539.5995830185711,
+          "instructions": 8860231381.5,
+          "rssBytes": 250863616.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 5,
+      "profileEvidence": "PdfJS contained the Latin-1 span path. The focused Array corpus emitted both the guarded packed slice and the ordinary call path. The PdfJS decrypt slice was still generic.",
+      "movingGcRuns": 12
+    },
+    {
+      "name": "dependency-paths",
+      "binarySha256": "5c2080a52ff3864d30c33266d829c3309ed23154614f03348c46df587fdc1dd7",
+      "pairedBaseline": "slice-paths",
+      "pairedBaselineSha256": "70e64be7cb8dff11d8345b82966ef91d0662a1d60264255eaa53983bfd197e53",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/dependency-paths-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round47/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round47/art-next",
+        "mappedSites": "/tmp/otter-pdf-round47/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 410.1359168998897,
+          "instructions": 6769521044.5,
+          "rssBytes": 228900864.0,
+          "msPerRender": 12.0625
+        },
+        "render": {
+          "wallMs": 548.8719581626356,
+          "instructions": 8936830888.5,
+          "rssBytes": 252141568.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 400.81883291713893,
+          "instructions": 6617279792.5,
+          "rssBytes": 219602944.0,
+          "msPerRender": 11.875
+        },
+        "render": {
+          "wallMs": 539.9296041578054,
+          "instructions": 8892806061.5,
+          "rssBytes": 249028608.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 7,
+      "movingGcRuns": 12,
+      "x86TestCompile": true,
+      "profileEvidence": "Flate readBlock generation c130 has no dependency check at byte PC 2712 after the merged grow/no-grow paths. The indexed-accessor epoch also replaces the per-operation read on the native push path."
+    },
+    {
+      "name": "osr-type-proofs",
+      "binarySha256": "70e7de52fbf644e8d752386bb580e84bc1dcd86d731c268256be031555fa77c1",
+      "pairedBaseline": "dependency-paths",
+      "pairedBaselineSha256": "5c2080a52ff3864d30c33266d829c3309ed23154614f03348c46df587fdc1dd7",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/osr-type-proofs-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round48/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round48/art-next",
+        "mappedSites": "/tmp/otter-pdf-round48/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 413.0667501594871,
+          "instructions": 6668841352.0,
+          "rssBytes": 220766208.0,
+          "msPerRender": 12.125
+        },
+        "render": {
+          "wallMs": 556.2665618490428,
+          "instructions": 8933999431.0,
+          "rssBytes": 250478592.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 407.41114667616785,
+          "instructions": 6565372183.5,
+          "rssBytes": 210518016.0,
+          "msPerRender": 11.90625
+        },
+        "render": {
+          "wallMs": 548.0993748642504,
+          "instructions": 8914389173.0,
+          "rssBytes": 252870656.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 5,
+      "x86TestCompile": true,
+      "profileEvidence": "Type1Parser_extractFontProgram c54 checks the incoming tagged Boolean and String values at the OSR prologue; decrypt c80 can return its direct packed suffix while preserving a native call on failure.",
+      "movingGcRuns": 12
+    },
+    {
+      "name": "native-string-push",
+      "binarySha256": "0364cfe986ce474314bfe2bee0fa5cdc9f8ae64ab83cc0a0d19b3eebdeafbccc",
+      "pairedBaseline": "osr-type-proofs",
+      "pairedBaselineSha256": "70e7de52fbf644e8d752386bb580e84bc1dcd86d731c268256be031555fa77c1",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/native-string-push-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round49/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round49/art-next",
+        "mappedSites": "/tmp/otter-pdf-round49/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 404.5473961159587,
+          "instructions": 6696858735.5,
+          "rssBytes": 223272960.0,
+          "msPerRender": 11.8125
+        },
+        "render": {
+          "wallMs": 537.8862083889544,
+          "instructions": 8836372823.5,
+          "rssBytes": 249683968.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 398.0653751641512,
+          "instructions": 6562075467.0,
+          "rssBytes": 209797120.0,
+          "msPerRender": 11.5625
+        },
+        "render": {
+          "wallMs": 538.3740419056267,
+          "instructions": 8851077398.0,
+          "rssBytes": 250216448.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 6,
+      "movingGcProductionRuns": 2,
+      "x86TestCompile": true,
+      "profileEvidence": "Type1Font_wrap generations c64 and c95 select ArrayPushStringSpan at source byte PC 818. The emitted loop projects Latin-1 bytes into tagged Int32 slots and publishes the lengths after the bounded batch."
+    },
+    {
+      "name": "decimal-prefix",
+      "binarySha256": "e152299aa64a5804e3eee8651c1d20102b71c00e10ed4d64fffa4321c3f8aede",
+      "pairedBaseline": "native-string-push",
+      "pairedBaselineSha256": "0364cfe986ce474314bfe2bee0fa5cdc9f8ae64ab83cc0a0d19b3eebdeafbccc",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/decimal-prefix-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round50/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round50/art-next",
+        "mappedSites": "/tmp/otter-pdf-round50/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 409.51614594087005,
+          "instructions": 6712346106.0,
+          "rssBytes": 220913664.0,
+          "msPerRender": 11.96875
+        },
+        "render": {
+          "wallMs": 539.966854499653,
+          "instructions": 8840663776.0,
+          "rssBytes": 247914496.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 406.65239561349154,
+          "instructions": 6644249724.5,
+          "rssBytes": 221126656.0,
+          "msPerRender": 12.09375
+        },
+        "render": {
+          "wallMs": 542.5460624974221,
+          "instructions": 8868886649.0,
+          "rssBytes": 251404288.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 5,
+      "movingGcProductionRuns": 2,
+      "x86TestCompile": true,
+      "profileEvidence": "The hot Type1 font parser emits ParseDecimalInt at four radix-ten sites in c111; shorter Latin-1 numbers and invalid prefixes reach the fast result without the shared leaf call."
+    },
+    {
+      "name": "register-fuel",
+      "binarySha256": "08e11555932a1d21fc7359a90b37e448fd2a1b697075929df58a6859993bdc04",
+      "pairedBaseline": "decimal-prefix",
+      "pairedBaselineSha256": "e152299aa64a5804e3eee8651c1d20102b71c00e10ed4d64fffa4321c3f8aede",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/register-fuel-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round51/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round51/art-next",
+        "mappedSites": "/tmp/otter-pdf-round51/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 392.643625382334,
+          "instructions": 6505781823.0,
+          "rssBytes": 212008960.0,
+          "msPerRender": 11.4375
+        },
+        "render": {
+          "wallMs": 538.7043957598507,
+          "instructions": 8870950789.5,
+          "rssBytes": 248086528.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 395.456979284063,
+          "instructions": 6557400039.5,
+          "rssBytes": 209838080.0,
+          "msPerRender": 11.5625
+        },
+        "render": {
+          "wallMs": 531.7688540089875,
+          "instructions": 8766953830.0,
+          "rssBytes": 248201216.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 7,
+      "timeoutRegressionPassed": true,
+      "x86TestCompile": true,
+      "profileEvidence": "Scalar producer loops can carry the countdown through allocation probes in an untagged home. Exit publication keeps an interrupt zero, and a compiled string loop responded to the one-second deadline.",
+      "movingGcProductionRuns": 4
+    },
+    {
+      "name": "instanceof-prototypes",
+      "binarySha256": "be5335e0e4bdd568b794b560bb52e709911e56e8eda44fbacda30205bf46e9e8",
+      "pairedBaseline": "register-fuel",
+      "pairedBaselineSha256": "08e11555932a1d21fc7359a90b37e448fd2a1b697075929df58a6859993bdc04",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/instanceof-prototypes-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round52/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round52/art-next",
+        "mappedSites": "/tmp/otter-pdf-round52/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 402.57404185831547,
+          "instructions": 6634949683.5,
+          "rssBytes": 215687168.0,
+          "msPerRender": 11.75
+        },
+        "render": {
+          "wallMs": 535.7255204580724,
+          "instructions": 8804583930.5,
+          "rssBytes": 248610816.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 402.6493541896343,
+          "instructions": 6580130769.5,
+          "rssBytes": 228179968.0,
+          "msPerRender": 11.78125
+        },
+        "render": {
+          "wallMs": 539.4346872344613,
+          "instructions": 8801412936.5,
+          "rssBytes": 252035072.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 6,
+      "movingGcProductionRuns": 2,
+      "x86TestCompile": true,
+      "profileEvidence": "The isolate leaf shares the interpreter default-handler proof, resolves live Array prototype links, and handles primitive inputs before reading the constructor prototype. A Proxy or custom handler uses the committed operation."
+    },
+    {
+      "name": "inline-array-instanceof",
+      "binarySha256": "cca37025ab8fc3dd1f353c2057cfd066a04c8436649479fa0ab0d70e7c649cf5",
+      "pairedBaseline": "instanceof-prototypes",
+      "pairedBaselineSha256": "be5335e0e4bdd568b794b560bb52e709911e56e8eda44fbacda30205bf46e9e8",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/inline-array-instanceof-ab.json",
+      "resultingProfile": {
+        "jitArtifacts": "/tmp/otter-pdf-round52/final-artifacts",
+        "events": "/tmp/otter-pdf-round52/final-events.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 422.40206245332956,
+          "instructions": 6610517254.0,
+          "rssBytes": 227033088.0,
+          "msPerRender": 12.28125
+        },
+        "render": {
+          "wallMs": 568.2866664137691,
+          "instructions": 8822270511.0,
+          "rssBytes": 251838464.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 417.70731238648295,
+          "instructions": 6521605175.5,
+          "rssBytes": 228655104.0,
+          "msPerRender": 12.125
+        },
+        "render": {
+          "wallMs": 557.6705834828317,
+          "instructions": 8667848324.5,
+          "rssBytes": 248430592.0
+        }
+      },
+      "retained": true,
+      "targetedDifferentials": 5,
+      "movingGcProductionRuns": 2,
+      "x86TestCompile": true,
+      "profileEvidence": "Type1Font_flattenCharstring c61 emits the rooted exact Array constructor guard at both inlined instanceof nodes; mutable callable flags and the receiver prototype sidecar protect the result."
+    }
+  ],
+  "externalComparison": {
+    "rawPairedRuns": "/tmp/otter-pdf-round4/strings-ab.json",
+    "Node 24.16.0": {
+      "warm": {
+        "wallMs": 430.3466666024178,
+        "instructions": 6461847094.5,
+        "msPerRender": 13.09375
+      },
+      "render": {
+        "wallMs": 697.7669375482947,
+        "instructions": 8779200221.0
+      }
+    },
+    "Bun 1.4.3": {
+      "warm": {
+        "wallMs": 437.33891658484936,
+        "instructions": 6429497397.0,
+        "msPerRender": 15.90625
+      },
+      "render": {
+        "wallMs": 828.9394795428962,
+        "instructions": 8429901147.0
+      }
+    }
+  },
+  "jscReference": {
+    "checkout": "e9c03b26",
+    "paths": [
+      "Source/JavaScriptCore/runtime/JSString.cpp",
+      "Source/JavaScriptCore/runtime/JSStringInlines.h",
+      "Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp"
+    ]
+  },
+  "focusedValidation": {
+    "strings": {
+      "selectedDifferentialFailures": 0,
+      "movingGcRunsPassed": 27
+    },
+    "indexed": {
+      "selectedDifferentialFailures": 0,
+      "movingGcRunsPassed": 18
+    },
+    "rope-read": {
+      "selectedDifferentialFailures": 0,
+      "movingGcRunsPassed": 27
+    }
+  },
+  "initialMeasuredStage": {
+    "name": "discard",
+    "binarySha256": "235dd8039443463a8b2be8d391bfe3f387a351a84e55380c51fb547389e02bb0",
+    "warm": {
+      "wallMs": 818.3163751382381,
+      "instructions": 12290820167.5,
+      "msPerRender": 31.53125
+    },
+    "render": {
+      "wallMs": 1200.8457083720714,
+      "instructions": 17976878423.0
+    },
+    "pairedPriorWarm": {
+      "wallMs": 829.0768540464342,
+      "instructions": 12593788212.5,
+      "msPerRender": 32.5
+    },
+    "pairedPriorRender": {
+      "wallMs": 1232.446500333026,
+      "instructions": 18600313501.0
+    }
+  },
+  "latestMeasuredStage": {
+    "name": "inline-array-instanceof",
+    "binarySha256": "cca37025ab8fc3dd1f353c2057cfd066a04c8436649479fa0ab0d70e7c649cf5",
+    "warm": {
+      "wallMs": 417.70731238648295,
+      "instructions": 6521605175.5,
+      "rssBytes": 228655104.0,
+      "msPerRender": 12.125
+    },
+    "render": {
+      "wallMs": 557.6705834828317,
+      "instructions": 8667848324.5,
+      "rssBytes": 248430592.0
+    }
+  },
+  "steadyComparison": {
+    "warmupRenders": 24,
+    "measuredRenders": 32,
+    "pairs": 3,
+    "otterStage": "modular-integers",
+    "nodeVersion": "24.16.0",
+    "bunVersion": "1.4.3",
+    "raw": {
+      "msPerRender": {
+        "otter": [
+          16.90625,
+          16.875,
+          16.90625
+        ],
+        "node": [
+          10.78125,
+          10.59375,
+          10.59375
+        ],
+        "bun": [
+          10.9375,
+          10.75,
+          10.9375
+        ]
+      },
+      "medians": {
+        "otter": 16.90625,
+        "node": 10.59375,
+        "bun": 10.9375
+      }
+    }
+  },
+  "steadyFollowup": {
+    "warmupRenders": 24,
+    "measuredRenders": 32,
+    "pairs": 3,
+    "otterStage": "char-code-spans",
+    "nodeVersion": "24.16.0",
+    "bunVersion": "1.4.3",
+    "raw": {
+      "msPerRender": {
+        "otter": [
+          15.0625,
+          15.0625,
+          15.21875
+        ],
+        "node": [
+          10.75,
+          11.4375,
+          10.78125
+        ],
+        "bun": [
+          10.84375,
+          10.9375,
+          11.03125
+        ]
+      },
+      "medians": {
+        "otter": 15.0625,
+        "node": 10.78125,
+        "bun": 10.9375
+      }
+    }
+  },
+  "steadyArrayPackets": {
+    "warmupRenders": 24,
+    "timedRenders": 32,
+    "roundRobinProcessesPerEngine": 3,
+    "msPerRender": {
+      "otter": [
+        11.96875,
+        12.28125,
+        12.0
+      ],
+      "node": [
+        10.6875,
+        10.625,
+        10.71875
+      ],
+      "bun": [
+        10.8125,
+        10.90625,
+        10.9375
+      ]
+    },
+    "medians": {
+      "otter": 12.0,
+      "node": 10.6875,
+      "bun": 10.90625
+    }
+  },
+  "steadyStandardRelease": {
+    "msPerRender": {
+      "otter": [
+        11.96875,
+        11.78125,
+        12.71875
+      ],
+      "node": [
+        10.84375,
+        10.65625,
+        11.15625
+      ],
+      "bun": [
+        11.0625,
+        10.90625,
+        10.84375
+      ]
+    },
+    "medians": {
+      "otter": 11.96875,
+      "node": 10.84375,
+      "bun": 10.90625
+    }
+  },
+  "steadyComputedTails": {
+    "msPerRender": {
+      "otter": [
+        11.4375,
+        11.5625,
+        11.53125
+      ],
+      "node": [
+        10.875,
+        10.75,
+        10.75
+      ],
+      "bun": [
+        11.21875,
+        10.59375,
+        11.09375
+      ]
+    },
+    "medians": {
+      "otter": 11.53125,
+      "node": 10.75,
+      "bun": 11.09375
+    }
+  },
+  "steadyPrivateAppendChains": {
+    "msPerRender": {
+      "otter": [
+        11.25,
+        11.15625,
+        11.65625
+      ],
+      "node": [
+        11.25,
+        10.6875,
+        11.40625
+      ],
+      "bun": [
+        11.03125,
+        10.8125,
+        10.96875
+      ]
+    },
+    "medians": {
+      "otter": 11.25,
+      "node": 11.25,
+      "bun": 10.96875
+    }
+  },
+  "steadyNativeSplice": {
+    "msPerRender": {
+      "otter": [
+        10.75,
+        10.96875,
+        10.625
+      ],
+      "node": [
+        10.6875,
+        10.71875,
+        10.71875
+      ],
+      "bun": [
+        10.90625,
+        10.6875,
+        11.1875
+      ]
+    },
+    "medians": {
+      "otter": 10.75,
+      "node": 10.71875,
+      "bun": 10.90625
+    }
+  },
+  "longSteadyNativeSplice": {
+    "warmupRenders": 128,
+    "measuredRenders": 64,
+    "msPerRender": {
+      "otter": [
+        10.796875,
+        10.46875,
+        10.8125,
+        10.84375,
+        10.734375,
+        10.453125
+      ],
+      "node": [
+        10.375,
+        10.453125,
+        10.390625,
+        10.359375,
+        10.359375,
+        10.4375
+      ],
+      "bun": [
+        9.90625,
+        10.03125,
+        10.0,
+        9.96875,
+        10.234375,
+        9.96875
+      ]
+    },
+    "medians": {
+      "otter": 10.765625,
+      "node": 10.3828125,
+      "bun": 9.984375
+    }
+  },
+  "steadyDenseLoopConsumers": {
+    "msPerRender": {
+      "otter": [
+        11.03125,
+        10.78125,
+        11.03125
+      ],
+      "node": [
+        10.75,
+        10.78125,
+        10.875
+      ],
+      "bun": [
+        10.6875,
+        10.6875,
+        10.84375
+      ]
+    },
+    "medians": {
+      "otter": 11.03125,
+      "node": 10.78125,
+      "bun": 10.6875
+    }
+  },
+  "steadyLiteralOrder": {
+    "msPerRender": {
+      "otter": [
+        11.03125,
+        10.53125,
+        10.5625
+      ],
+      "node": [
+        10.65625,
+        10.75,
+        10.6875
+      ],
+      "bun": [
+        10.9375,
+        10.78125,
+        10.96875
+      ]
+    },
+    "medians": {
+      "otter": 10.5625,
+      "node": 10.6875,
+      "bun": 10.9375
+    }
+  },
+  "longSteadyLiteralOrder": {
+    "warmupRenders": 128,
+    "measuredRenders": 64,
+    "msPerRender": {
+      "otter": [
+        10.4375,
+        10.28125,
+        10.46875,
+        10.8125,
+        10.78125,
+        10.734375
+      ],
+      "node": [
+        10.375,
+        10.421875,
+        10.453125,
+        10.375,
+        10.390625,
+        10.390625
+      ],
+      "bun": [
+        10.109375,
+        10.125,
+        10.203125,
+        10.03125,
+        9.90625,
+        10.140625
+      ]
+    },
+    "medians": {
+      "otter": 10.6015625,
+      "node": 10.390625,
+      "bun": 10.1171875
+    }
+  },
+  "steadyPrivateSlice": {
+    "msPerRender": {
+      "otter": [
+        10.59375,
+        10.875,
+        10.71875
+      ],
+      "node": [
+        10.6875,
+        10.65625,
+        10.71875
+      ],
+      "bun": [
+        10.75,
+        10.96875,
+        11.28125
+      ]
+    },
+    "medians": {
+      "otter": 10.71875,
+      "node": 10.6875,
+      "bun": 10.96875
+    }
+  },
+  "steadySlicePaths": {
+    "msPerRender": {
+      "otter": [
+        10.5625,
+        10.46875,
+        10.4375
+      ],
+      "node": [
+        10.78125,
+        10.71875,
+        10.71875
+      ],
+      "bun": [
+        10.96875,
+        10.84375,
+        10.84375
+      ]
+    },
+    "medians": {
+      "otter": 10.46875,
+      "node": 10.71875,
+      "bun": 10.84375
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentSlicePaths": {
+    "msPerRender": {
+      "otter": [
+        10.390625,
+        10.53125,
+        10.140625,
+        10.109375,
+        10.109375,
+        10.21875
+      ],
+      "node": [
+        10.359375,
+        10.359375,
+        11.46875,
+        10.328125,
+        10.546875,
+        10.53125
+      ],
+      "bun": [
+        10.140625,
+        9.984375,
+        10.109375,
+        10.140625,
+        10.125,
+        9.96875
+      ]
+    },
+    "medians": {
+      "otter": 10.1796875,
+      "node": 10.4453125,
+      "bun": 10.1171875
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyDependencyPaths": {
+    "msPerRender": {
+      "otter": [
+        10.3125,
+        10.4375,
+        10.3125
+      ],
+      "node": [
+        10.6875,
+        10.78125,
+        10.84375
+      ],
+      "bun": [
+        10.84375,
+        10.90625,
+        10.875
+      ]
+    },
+    "medians": {
+      "otter": 10.3125,
+      "node": 10.78125,
+      "bun": 10.875
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentDependencyPaths": {
+    "msPerRender": {
+      "otter": [
+        10.4375,
+        10.125,
+        10.125,
+        10.5625,
+        10.46875,
+        10.453125
+      ],
+      "node": [
+        10.390625,
+        10.46875,
+        10.46875,
+        10.390625,
+        10.375,
+        10.375
+      ],
+      "bun": [
+        10.0625,
+        10.046875,
+        10.0,
+        10.03125,
+        9.953125,
+        10.03125
+      ]
+    },
+    "medians": {
+      "otter": 10.4453125,
+      "node": 10.390625,
+      "bun": 10.03125
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyOsrTypeProofs": {
+    "msPerRender": {
+      "otter": [
+        10.3125,
+        10.59375,
+        10.25
+      ],
+      "node": [
+        10.59375,
+        10.875,
+        10.75
+      ],
+      "bun": [
+        10.75,
+        10.84375,
+        10.84375
+      ]
+    },
+    "medians": {
+      "otter": 10.3125,
+      "node": 10.75,
+      "bun": 10.84375
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentOsrTypeProofs": {
+    "msPerRender": {
+      "otter": [
+        10.09375,
+        10.046875,
+        10.078125,
+        10.09375,
+        9.90625,
+        10.046875
+      ],
+      "node": [
+        10.359375,
+        10.5,
+        10.359375,
+        10.421875,
+        10.4375,
+        10.328125
+      ],
+      "bun": [
+        10.015625,
+        10.125,
+        9.96875,
+        10.078125,
+        9.984375,
+        9.96875
+      ]
+    },
+    "medians": {
+      "otter": 10.0625,
+      "node": 10.390625,
+      "bun": 10.0
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyNativeStringPush": {
+    "msPerRender": {
+      "otter": [
+        10.28125,
+        10.4375,
+        10.3125
+      ],
+      "node": [
+        10.6875,
+        10.6875,
+        10.65625
+      ],
+      "bun": [
+        10.90625,
+        10.8125,
+        11.0625
+      ]
+    },
+    "medians": {
+      "otter": 10.3125,
+      "node": 10.6875,
+      "bun": 10.90625
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentNativeStringPush": {
+    "msPerRender": {
+      "otter": [
+        10.1875,
+        10.4375,
+        10.46875,
+        10.15625,
+        10.09375,
+        10.203125
+      ],
+      "node": [
+        10.40625,
+        10.5,
+        10.390625,
+        10.359375,
+        10.4375,
+        10.421875
+      ],
+      "bun": [
+        9.890625,
+        10.25,
+        10.046875,
+        10.015625,
+        10.09375,
+        9.96875
+      ]
+    },
+    "medians": {
+      "otter": 10.1953125,
+      "node": 10.4140625,
+      "bun": 10.03125
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyDecimalPrefix": {
+    "msPerRender": {
+      "otter": [
+        10.15625,
+        10.28125,
+        10.53125
+      ],
+      "node": [
+        10.78125,
+        10.71875,
+        10.71875
+      ],
+      "bun": [
+        10.875,
+        11.1875,
+        10.875
+      ]
+    },
+    "medians": {
+      "otter": 10.28125,
+      "node": 10.71875,
+      "bun": 10.875
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentDecimalPrefix": {
+    "msPerRender": {
+      "otter": [
+        10.109375,
+        10.59375,
+        10.03125,
+        10.359375,
+        10.015625,
+        10.140625
+      ],
+      "node": [
+        11.0,
+        10.765625,
+        10.4375,
+        10.5,
+        10.375,
+        10.203125
+      ],
+      "bun": [
+        10.046875,
+        10.375,
+        9.921875,
+        9.9375,
+        10.140625,
+        10.15625
+      ]
+    },
+    "medians": {
+      "otter": 10.125,
+      "node": 10.46875,
+      "bun": 10.09375
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyRegisterFuel": {
+    "msPerRender": {
+      "otter": [
+        10.21875,
+        10.3125,
+        10.25
+      ],
+      "node": [
+        10.65625,
+        10.59375,
+        10.5625
+      ],
+      "bun": [
+        10.8125,
+        10.78125,
+        10.71875
+      ]
+    },
+    "medians": {
+      "otter": 10.25,
+      "node": 10.59375,
+      "bun": 10.78125
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentRegisterFuel": {
+    "msPerRender": {
+      "otter": [
+        10.109375,
+        10.375,
+        10.0625,
+        10.078125,
+        10.03125,
+        10.015625
+      ],
+      "node": [
+        10.3125,
+        10.359375,
+        10.296875,
+        10.390625,
+        10.3125,
+        10.328125
+      ],
+      "bun": [
+        10.0,
+        9.765625,
+        9.90625,
+        9.859375,
+        9.96875,
+        9.859375
+      ]
+    },
+    "medians": {
+      "otter": 10.0703125,
+      "node": 10.3203125,
+      "bun": 9.8828125
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "steadyInstanceofPrototypes": {
+    "msPerRender": {
+      "otter": [
+        10.0625,
+        10.40625,
+        10.09375
+      ],
+      "node": [
+        10.625,
+        10.75,
+        10.625
+      ],
+      "bun": [
+        10.78125,
+        11.03125,
+        11.1875
+      ]
+    },
+    "medians": {
+      "otter": 10.09375,
+      "node": 10.625,
+      "bun": 11.03125
+    },
+    "warmupRenders": 24,
+    "measuredRenders": 32
+  },
+  "independentInstanceofPrototypes": {
+    "msPerRender": {
+      "otter": [
+        9.921875,
+        9.953125,
+        9.921875,
+        10.28125,
+        10.203125,
+        10.1875
+      ],
+      "node": [
+        10.40625,
+        10.375,
+        10.421875,
+        10.4375,
+        10.375,
+        10.484375
+      ],
+      "bun": [
+        10.0,
+        10.046875,
+        9.9375,
+        9.859375,
+        10.125,
+        10.109375
+      ]
+    },
+    "medians": {
+      "otter": 10.0703125,
+      "node": 10.4140625,
+      "bun": 10.0234375
+    },
+    "warmupRenders": 128,
+    "measuredRenders": 64
+  },
+  "finalComparison": {
+    "engineVersions": {
+      "node": "24.16.0",
+      "bun": "1.4.3"
+    },
+    "build": "cargo build --locked --offline --release -p otter-cli, standard repository release settings",
+    "earlyBuildSettings": "The top-level build field describes the earlier non-LTO measurement stages.",
+    "binarySha256": "cca37025ab8fc3dd1f353c2057cfd066a04c8436649479fa0ab0d70e7c649cf5",
+    "short": {
+      "msPerRender": {
+        "otter": [
+          10.75,
+          10.875,
+          10.75
+        ],
+        "node": [
+          11.59375,
+          11.125,
+          11.125
+        ],
+        "bun": [
+          11.34375,
+          11.40625,
+          11.5
+        ]
+      },
+      "medians": {
+        "otter": 10.75,
+        "node": 11.125,
+        "bun": 11.40625
+      },
+      "warmupRenders": 24,
+      "measuredRenders": 32,
+      "processTriads": 3
+    },
+    "independent": {
+      "msPerRender": {
+        "otter": [
+          10.578125,
+          10.21875,
+          10.609375,
+          10.796875,
+          10.59375,
+          10.6875
+        ],
+        "node": [
+          10.921875,
+          10.796875,
+          10.84375,
+          10.765625,
+          10.796875,
+          10.875
+        ],
+        "bun": [
+          10.59375,
+          10.421875,
+          10.671875,
+          10.34375,
+          10.34375,
+          10.46875
+        ]
+      },
+      "medians": {
+        "otter": 10.6015625,
+        "node": 10.8203125,
+        "bun": 10.4453125
+      },
+      "warmupRenders": 128,
+      "measuredRenders": 64,
+      "processTriads": 6
+    },
+    "retiredInstructions32Renders": 8667848324.5,
+    "pairedPriorInstructions32Renders": 8822270511.0,
+    "nextWorkloadStatus": "Deferred at stop; the long PdfJS comparison still favored Bun.",
+    "freeDiskGiBAtWrapUp": 39
+  }
+}

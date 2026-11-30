@@ -5,7 +5,8 @@
 //! operation that may have run code, and an inherited method load names the
 //! prototype-chain validity cell it relies on, as does an Array method call
 //! whose pinned prototype's chain proves its builtin, and a dictionary global
-//! object read the slot-layout proof it reads through. The generation instead
+//! object read the slot-layout proof it reads through. A fixed-buffer access
+//! also depends on the isolate never having detached a local buffer. The generation
 //! subscribes to those facts at installation, and a writer that breaks one
 //! sets its dependency flag. This pass collects the facts as the
 //! generation's dependencies and keeps one flag test where a fact is first
@@ -14,6 +15,7 @@
 //!
 //! # Contents
 //! - [`place`] — rewrite proofs into flag tests and return the dependencies.
+//! - [`place_on_incoming_paths`] — test only unchecked paths at a merge.
 //!
 //! # Invariants
 //! - Calls, JavaScript, observing stores, literal births, watched context
@@ -41,9 +43,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use otter_vm::JitCompileSnapshot;
-use otter_vm::native_abi::{CodeDependency, CodeDependencyKind};
+use otter_vm::native_abi::{
+    ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY, ARRAY_INDEX_ACCESSOR_PROTECTOR_IDENTITY,
+    CodeDependency, CodeDependencyKind,
+};
 
-use super::ir::{Graph, Kind, NodeId, Repr};
+use super::dominators::Dominators;
+use super::ir::{BlockId, FrameState, FrameStateId, Graph, Kind, NodeId, Repr};
 
 /// Whether `node` can continue after breaking a subscribed fact. A collection
 /// fires no dependency.
@@ -66,14 +72,14 @@ fn breaks_facts(graph: &Graph, node: NodeId) -> bool {
     }
 }
 
-fn is_proof(kind: &Kind) -> bool {
+fn is_proof(kind: &Kind, buffer_protected: bool) -> bool {
     matches!(
         kind,
         Kind::CheckStableShapes(_)
             | Kind::CheckFieldTypes(_)
             | Kind::CheckContextSlot { .. }
             | Kind::CheckClosureContext(_)
-    )
+    ) || (buffer_protected && *kind == Kind::CheckArrayBufferProtector)
 }
 
 /// The validity cell an inherited method load, an Array method call through
@@ -90,7 +96,9 @@ fn method_validity(
             byte_pc,
         );
     }
-    if let Kind::ArrayPush(byte_pc) | Kind::ArrayPop(byte_pc) = graph.node(node).kind {
+    if let Kind::ArrayPush(Some(byte_pc)) | Kind::ArrayPushMany(byte_pc) | Kind::ArrayPop(byte_pc) =
+        graph.node(node).kind
+    {
         return super::metadata::source_view(view, inline_views, graph, node)
             .guarded_method_calls
             .get(&byte_pc)?
@@ -110,34 +118,6 @@ fn method_validity(
         .guard
         .prototype_validity
         .map(|validity| validity.address)
-}
-
-/// Every node some active node or distinct frame state reads.
-fn used_values(graph: &Graph) -> Vec<bool> {
-    let mut used = vec![false; graph.nodes.len()];
-    let mut seen_states = vec![false; graph.frame_states.len()];
-    for block in &graph.blocks {
-        for &node in block
-            .phis
-            .iter()
-            .chain(&block.body)
-            .chain(block.control.iter())
-        {
-            let data = graph.node(node);
-            for input in &data.inputs {
-                used[input.0 as usize] = true;
-            }
-            for state in [data.eager, data.lazy].into_iter().flatten() {
-                if std::mem::replace(&mut seen_states[state.0 as usize], true) {
-                    continue;
-                }
-                for value in graph.state_values(state) {
-                    used[value.0 as usize] = true;
-                }
-            }
-        }
-    }
-    used
 }
 
 /// The slot-layout proof a global-object binding read at `byte_pc` reads
@@ -160,6 +140,7 @@ pub(crate) fn place(
     view: &JitCompileSnapshot,
     inline_views: &[Arc<JitCompileSnapshot>],
 ) -> Box<[CodeDependency]> {
+    let buffer_protected = view.array_buffer_detach_protected;
     let mut facts = BTreeSet::new();
     let mut methods = vec![false; graph.nodes.len()];
     let mut breaks = vec![false; graph.nodes.len()];
@@ -169,15 +150,25 @@ pub(crate) fn place(
     for (index, block) in graph.blocks.iter().enumerate() {
         for &node in &block.body {
             let address = method_validity(view, inline_views, graph, node);
+            let push = view.array_index_push_protected
+                && matches!(graph.node(node).kind, Kind::ArrayPush(_));
+            let dependent = address.is_some() || push;
+            methods[node.0 as usize] = dependent;
             let breaks_fact = breaks_facts(graph, node);
             breaks[node.0 as usize] = breaks_fact;
             if breaks_fact {
                 transfer[index] = Some(false);
-            } else if address.is_some() || is_proof(&graph.node(node).kind) {
+            } else if dependent || is_proof(&graph.node(node).kind, buffer_protected) {
                 transfer[index] = Some(true);
             }
+            if push {
+                facts.insert((
+                    CodeDependencyKind::Protector as u16,
+                    ARRAY_INDEX_ACCESSOR_PROTECTOR_IDENTITY,
+                    0,
+                ));
+            }
             if let Some(address) = address {
-                methods[node.0 as usize] = true;
                 facts.insert((
                     CodeDependencyKind::PrototypeValidity as u16,
                     0,
@@ -212,6 +203,13 @@ pub(crate) fn place(
                         u64::from(slot),
                     ));
                 }
+                Kind::CheckArrayBufferProtector if buffer_protected => {
+                    facts.insert((
+                        CodeDependencyKind::Protector as u16,
+                        ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY,
+                        0,
+                    ));
+                }
                 _ => {}
             }
         }
@@ -219,52 +217,15 @@ pub(crate) fn place(
     if facts.is_empty() {
         return Box::new([]);
     }
-    // Checked-on-exit per block, optimistic for every block but the entries,
-    // lowered until no block changes.
     let count = graph.blocks.len();
-    let mut checked_out = vec![true; count];
-    let entry_state = |graph: &Graph, checked_out: &[bool], block: usize| -> bool {
-        let predecessors = &graph.blocks[block].predecessors;
-        !predecessors.is_empty()
-            && predecessors
-                .iter()
-                .all(|predecessor| checked_out[predecessor.0 as usize])
-    };
-    loop {
-        let mut changed = false;
-        for block in 0..count {
-            let out = transfer[block].unwrap_or_else(|| entry_state(graph, &checked_out, block));
-            if out != checked_out[block] {
-                checked_out[block] = out;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // A method load of a proved receiver whose value nothing reads is, like
-    // a proof, only the generation's subscription to its chain: at most a
-    // flag test.
-    let used = used_values(graph);
-    let value_free = |graph: &Graph, node: NodeId| {
-        methods[node.0 as usize]
-            && !used[node.0 as usize]
-            && matches!(
-                graph.node(node).kind,
-                Kind::LoadGuardedMethod {
-                    receiver_proved: true,
-                    ..
-                }
-            )
-    };
+    let checked_out = checked_exits(graph, &transfer);
     let mut tests = Vec::new();
     let mut removed = Vec::new();
     let mut guarded_loads = Vec::new();
     for block in 0..count {
         let mut checked = entry_state(graph, &checked_out, block);
         for &node in &graph.blocks[block].body {
-            if is_proof(&graph.node(node).kind) || value_free(graph, node) {
+            if is_proof(&graph.node(node).kind, buffer_protected) {
                 if checked {
                     removed.push(node);
                 } else {
@@ -315,6 +276,21 @@ pub(crate) fn place(
     for block in &mut graph.blocks {
         block.body.retain(|node| !removed.contains(node));
     }
+    // Uses in discarded proof states no longer keep methods or their
+    // context loads alive. Every admitted chain proof now has its own
+    // dominating test, including one inserted directly before a live read.
+    for (index, protected) in methods.iter_mut().enumerate() {
+        *protected &= matches!(
+            graph.nodes[index].kind,
+            Kind::LoadGuardedMethod {
+                receiver_proved: true,
+                ..
+            }
+        );
+    }
+    if methods.contains(&true) {
+        super::dead_values::remove_after_dependencies(graph, &methods);
+    }
     facts
         .into_iter()
         .map(|(kind, identity, expected)| CodeDependency {
@@ -331,12 +307,181 @@ pub(crate) fn place(
                 kind if kind == CodeDependencyKind::ClosureContext as u16 => {
                     CodeDependencyKind::ClosureContext
                 }
+                kind if kind == CodeDependencyKind::Protector as u16 => {
+                    CodeDependencyKind::Protector
+                }
                 _ => CodeDependencyKind::PrototypeValidity,
             },
             identity,
             expected,
         })
         .collect()
+}
+
+fn entry_state(graph: &Graph, checked_out: &[bool], block: usize) -> bool {
+    let predecessors = &graph.blocks[block].predecessors;
+    !predecessors.is_empty()
+        && predecessors
+            .iter()
+            .all(|predecessor| checked_out[predecessor.0 as usize])
+}
+
+/// Start optimistic away from the entries and lower until no block changes.
+fn checked_exits(graph: &Graph, transfer: &[Option<bool>]) -> Vec<bool> {
+    let mut checked = vec![true; transfer.len()];
+    loop {
+        let mut changed = false;
+        for (block, &transfer) in transfer.iter().enumerate() {
+            let out = transfer.unwrap_or_else(|| entry_state(graph, &checked, block));
+            changed |= checked[block] != out;
+            checked[block] = out;
+        }
+        if !changed {
+            return checked;
+        }
+    }
+}
+
+/// A merge can reuse its checked paths when the first flag test can resume
+/// from an incoming edge. Copy only onto unconditional edges that need it.
+pub(super) fn place_on_incoming_paths(graph: &mut Graph, layout: &[BlockId]) {
+    let transfer: Vec<_> = graph
+        .blocks
+        .iter()
+        .map(|block| {
+            block.body.iter().rev().find_map(|&node| {
+                if graph.node(node).kind == Kind::CheckDependencies {
+                    Some(true)
+                } else if breaks_facts(graph, node) {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+    if !transfer.contains(&Some(true)) {
+        return;
+    }
+    let checked = checked_exits(graph, &transfer);
+    let dominators = Dominators::compute(graph, layout);
+    for &block in layout {
+        let data = graph.block(block);
+        if data.predecessors.len() < 2 || !data.predecessors.iter().any(|p| checked[p.0 as usize]) {
+            continue;
+        }
+        let Some(test) = first_movable_test(graph, &data.body) else {
+            continue;
+        };
+        let Some(state) = graph.node(test).eager else {
+            continue;
+        };
+        let mut edges = Vec::new();
+        let admitted = data
+            .predecessors
+            .iter()
+            .copied()
+            .enumerate()
+            .all(|(index, predecessor)| {
+                if checked[predecessor.0 as usize] {
+                    return true;
+                }
+                if !graph
+                    .block(predecessor)
+                    .control
+                    .is_some_and(|control| graph.node(control).kind == Kind::Jump(block))
+                {
+                    return false;
+                }
+                let Some(frames) =
+                    edge_frames(graph, &dominators, state, (block, predecessor, index))
+                else {
+                    return false;
+                };
+                edges.push((predecessor, frames));
+                true
+            });
+        if !admitted {
+            continue;
+        }
+        for (predecessor, frames) in edges {
+            let mut caller_state = None;
+            for mut frame in frames.into_iter().rev() {
+                if let Some(caller) = &mut frame.caller {
+                    caller.state = caller_state.expect("cloned caller state");
+                }
+                caller_state = Some(graph.add_frame_state(frame));
+            }
+            let copied = graph.add_node(Kind::CheckDependencies, &[], Repr::None);
+            let (pc, origin) = (graph.node(test).pc, graph.node(test).origin);
+            let data = graph.node_mut(copied);
+            data.pc = pc;
+            data.origin = origin;
+            data.block = Some(predecessor);
+            data.eager = caller_state;
+            graph.block_mut(predecessor).body.push(copied);
+        }
+        graph.block_mut(block).body.retain(|&node| node != test);
+        let data = graph.node_mut(test);
+        data.block = None;
+        data.eager = None;
+    }
+}
+
+fn first_movable_test(graph: &Graph, body: &[NodeId]) -> Option<NodeId> {
+    for &node in body {
+        let data = graph.node(node);
+        if data.kind == Kind::CheckDependencies {
+            return Some(node);
+        }
+        let props = data.kind.properties();
+        if breaks_facts(graph, node)
+            || data.eager.is_some()
+            || data.lazy.is_some()
+            || props.may_collect
+            || props.writes
+        {
+            break;
+        }
+    }
+    None
+}
+
+fn edge_frames(
+    graph: &Graph,
+    dominators: &Dominators,
+    mut state: FrameStateId,
+    (merge, predecessor, index): (BlockId, BlockId, usize),
+) -> Option<Vec<FrameState>> {
+    let mut frames = Vec::new();
+    loop {
+        let mut frame = graph.frame_state(state).clone();
+        let mut available = true;
+        frame.for_each_value_mut(|value| {
+            let data = graph.node(*value);
+            if data.block == Some(merge) && data.kind == Kind::Phi {
+                *value = data.inputs[index];
+            }
+            let data = graph.node(*value);
+            available &= if let Some(block) = data.block {
+                dominators.dominates(block, predecessor)
+            } else {
+                matches!(
+                    data.kind,
+                    Kind::ConstTagged(_) | Kind::ConstInt32(_) | Kind::ConstFloat64(_)
+                )
+            };
+        });
+        if !available {
+            return None;
+        }
+        let caller = frame.caller.as_ref().map(|caller| caller.state);
+        frames.push(frame);
+        state = match caller {
+            Some(state) => state,
+            None => return Some(frames),
+        };
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +554,93 @@ mod tests {
 
     fn view() -> JitCompileSnapshot {
         JitCompileSnapshot::without_feedback(0, 0, 0, vec![])
+    }
+
+    #[test]
+    fn incoming_tests_rebuild_the_value_from_the_unchecked_path() {
+        use crate::graph::ir::{BranchKind, Condition};
+
+        let mut graph = Graph::default();
+        let entry = graph.new_block();
+        let checked = graph.new_block();
+        let unchecked = graph.new_block();
+        let merge = graph.new_block();
+        let left = graph.constant(Kind::ConstInt32(1));
+        let right = graph.constant(Kind::ConstInt32(2));
+        let branch = graph.add_node(
+            Kind::Branch {
+                kind: BranchKind::Int32(Condition::Equal),
+                if_true: checked,
+                if_false: unchecked,
+            },
+            &[left, right],
+            Repr::None,
+        );
+        graph.node_mut(branch).block = Some(entry);
+        graph.block_mut(entry).control = Some(branch);
+        for predecessor in [checked, unchecked] {
+            graph.block_mut(predecessor).predecessors.push(entry);
+            let jump = graph.add_node(Kind::Jump(merge), &[], Repr::None);
+            graph.node_mut(jump).block = Some(predecessor);
+            graph.block_mut(predecessor).control = Some(jump);
+        }
+        graph
+            .block_mut(merge)
+            .predecessors
+            .extend([checked, unchecked]);
+        let phi = graph.add_node(Kind::Phi, &[left, right], Repr::Int32);
+        graph.node_mut(phi).block = Some(merge);
+        graph.block_mut(merge).phis.push(phi);
+        append(&mut graph, checked, Kind::CheckDependencies);
+        append(&mut graph, unchecked, generic());
+        let test = append(&mut graph, merge, Kind::CheckDependencies);
+        let state = graph.node(test).eager.unwrap();
+        graph.frame_states[state.0 as usize]
+            .registers
+            .push((0, phi));
+
+        place_on_incoming_paths(&mut graph, &[entry, checked, unchecked, merge]);
+
+        assert!(graph.block(merge).body.is_empty());
+        assert_eq!(graph.block(checked).body.len(), 1);
+        let &[_, copied] = graph.block(unchecked).body.as_slice() else {
+            panic!("test after the unchecked call");
+        };
+        let copied = graph.node(copied);
+        assert_eq!(copied.kind, Kind::CheckDependencies);
+        assert_eq!(
+            graph.frame_state(copied.eager.unwrap()).registers,
+            [(0, right)]
+        );
+    }
+
+    #[test]
+    fn cached_buffer_accesses_subscribe_and_recheck_after_javascript() {
+        let mut graph = Graph::default();
+        let entry = graph.new_block();
+        append(&mut graph, entry, Kind::CheckArrayBufferProtector);
+        append(&mut graph, entry, Kind::CheckArrayBufferProtector);
+        append(&mut graph, entry, generic());
+        append(&mut graph, entry, Kind::CheckArrayBufferProtector);
+        let mut view = view();
+        view.array_buffer_detach_protected = true;
+        let dependencies = place(&mut graph, &view, &[]);
+        assert_eq!(
+            kinds(&graph, entry),
+            [
+                &Kind::CheckDependencies,
+                &generic(),
+                &Kind::CheckDependencies,
+            ]
+        );
+        assert_eq!(
+            dependencies.as_ref(),
+            &[CodeDependency::epoch(
+                CodeDependencyKind::Protector,
+                ARRAY_BUFFER_DETACH_PROTECTOR_IDENTITY,
+                0,
+            )]
+        );
     }
 
     #[test]

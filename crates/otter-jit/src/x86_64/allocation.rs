@@ -51,7 +51,9 @@ pub(crate) use receiver_dynamic::{
 };
 
 mod string;
-pub(crate) use string::{emit_concat, emit_substring_latin1};
+pub(crate) use string::{
+    emit_concat, emit_latin1_packet, emit_reuse_latin1_tail, emit_substring_latin1,
+};
 
 mod bigint;
 pub(crate) use bigint::{emit_bigint64, emit_unbox_bigint64};
@@ -146,6 +148,11 @@ pub(crate) fn emit_value(ops: &mut Assembler, destination: u8, value: Allocation
         AllocationValue::StackByte(byte) => {
             let byte = i32::try_from(byte).expect("validated canonical allocation input offset");
             dynasm!(ops ; .arch x64 ; mov Rq(destination), [rsp + byte]);
+        }
+        AllocationValue::StackInt32(byte) => {
+            let byte = i32::try_from(byte).expect("validated canonical Int32 offset");
+            dynasm!(ops ; .arch x64 ; mov Rd(destination), [rsp + byte]);
+            crate::x86_64::values::emit_box_int32(ops, destination, destination, 10);
         }
     }
 }

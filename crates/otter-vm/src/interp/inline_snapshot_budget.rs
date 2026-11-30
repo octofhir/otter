@@ -34,6 +34,23 @@ use crate::ExecutionContext;
 use crate::jit_inline_plan::{InlineCandidate, InlineTree};
 use otter_bytecode::Op;
 
+/// Apportion a site's calls per entry across the observed receiver arms.
+/// Sum in u64 because the independently saturating counters can each reach u32::MAX.
+pub(super) fn method_frequencies(
+    targets: &[crate::PolyMethodTarget],
+    site_frequency: Option<f32>,
+) -> impl Iterator<Item = Option<f32>> + '_ {
+    let total: u64 = targets
+        .iter()
+        .map(|target| u64::from(target.hits.get()))
+        .sum();
+    targets.iter().map(move |target| {
+        site_frequency
+            .filter(|_| total != 0)
+            .map(|frequency| frequency * (f64::from(target.hits.get()) / total as f64) as f32)
+    })
+}
+
 impl BakeEnv {
     /// Calls `code_block` makes per entry that would stay calls where it is
     /// built in place: its sites with call feedback, less those whose every
@@ -252,9 +269,14 @@ impl FeedbackTree<'_> {
                         sites.push((byte_pc, method_fid, site_frequency, SiteKind::Method));
                     }
                     Some(crate::MethodCallFeedback::Poly(targets)) => {
-                        sites.extend(targets.iter().map(|target| {
-                            (byte_pc, target.method_fid, site_frequency, SiteKind::Method)
-                        }))
+                        sites.extend(
+                            targets
+                                .iter()
+                                .zip(method_frequencies(&targets, site_frequency))
+                                .map(|(target, frequency)| {
+                                    (byte_pc, target.method_fid, frequency, SiteKind::Method)
+                                }),
+                        );
                     }
                     _ => {}
                 }
@@ -344,6 +366,23 @@ impl InlineTree for FeedbackTree<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn method_target_shares_partition_the_observed_site_frequency() {
+        let target = |hits| crate::PolyMethodTarget {
+            method_fid: 1,
+            recv_shape: crate::object::ShapeId::for_test(1),
+            prototype: crate::MethodLookupProof::own(),
+            method_field: crate::object::FieldLocation::inline(0),
+            hits: crate::HitCount::new(hits),
+        };
+        let frequencies =
+            |hits: [u32; 2], site| method_frequencies(&hits.map(target), site).collect::<Vec<_>>();
+        assert_eq!(frequencies([3, 1], Some(12.0)), [Some(9.0), Some(3.0)]);
+        assert_eq!(frequencies([u32::MAX; 2], Some(2.0)), [Some(1.0); 2]);
+        assert_eq!(frequencies([0, 0], Some(1.0)), [None, None]);
+        assert_eq!(frequencies([3, 1], None), [None, None]);
+    }
 
     #[test]
     fn snapshot_work_is_bounded_across_siblings_and_nesting() {

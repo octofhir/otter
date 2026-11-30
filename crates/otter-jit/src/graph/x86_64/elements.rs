@@ -77,18 +77,27 @@ impl Codegen<'_> {
                     ; mov r10d, Rd(index) ; mov r11d, [Rq(base) + r10 * 4]
                     ; cvtsi2sd Rx(result), r11);
             }
-            Kind::LoadHoleyFloat64Element(holes) => {
+            Kind::LoadHoleyNumericElement { element, holes } => {
                 let (base, index, result) = (
                     Self::gp(input(0)),
                     Self::gp(input(1)),
                     Self::gp(assigned.result.expect("holey result")),
                 );
-                let double = assigned.fp_temps[0];
                 let hole = self.ops.new_dynamic_label();
                 let done = self.ops.new_dynamic_label();
                 self.emit_hole_bit(holes, base, index);
-                dynasm!(self.ops ; .arch x64 ; jc =>hole ; mov r10d, Rd(index) ; movsd Rx(double), [Rq(base) + r10 * 8]);
-                self.emit_box_float64(node, result, double);
+                dynasm!(self.ops ; .arch x64 ; jc =>hole ; mov r10d, Rd(index));
+                match element {
+                    E::PackedInt32 => {
+                        dynasm!(self.ops ; .arch x64 ; mov r11d, [Rq(base) + r10 * 8]);
+                        crate::x86_64::values::emit_box_int32(&mut self.ops, 11, result, 10);
+                    }
+                    E::Float64 => {
+                        dynasm!(self.ops ; .arch x64 ; movsd xmm15, [Rq(base) + r10 * 8]);
+                        self.emit_box_float64(node, result, 15);
+                    }
+                    _ => unreachable!("bitmap-backed numeric element"),
+                }
                 dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>hole);
                 self.emit_hole_undefined(node, result);
                 dynasm!(self.ops ; .arch x64 ; =>done);

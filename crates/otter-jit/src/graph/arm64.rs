@@ -2143,12 +2143,10 @@ impl<'a> Codegen<'a> {
                 let result = result.expect("a result");
                 self.emit_load_element(node, element, base, index, result);
             }
-            Kind::LoadHoleyFloat64Element(holes) => {
-                let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
+            Kind::LoadHoleyNumericElement { element, holes } => {
+                let operands = [Self::gp(input(0)), Self::gp(input(1))];
                 let destination = Self::gp(result.expect("a result"));
-                let double = allocation.fp_temps[0];
-                let holes = *holes;
-                self.emit_load_holey_float64(node, holes, [base, index], double, destination);
+                self.emit_load_holey_numeric(node, *element, *holes, operands, destination);
             }
             Kind::CheckHoleyElementPresent(holes) => {
                 let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
@@ -4980,27 +4978,33 @@ impl<'a> Codegen<'a> {
         );
     }
 
-    /// The double element at `[X(base) + W(index) << 3]` boxed into
+    /// The numeric element at `[X(base) + W(index) << 3]` boxed into
     /// `X(destination)`, or `undefined` for a hole while the array-index
     /// protector holds.
-    fn emit_load_holey_float64(
+    fn emit_load_holey_numeric(
         &mut self,
         node: NodeId,
+        element: JitElementRepr,
         holes: JitHoleBitmap,
         [base, index]: [u8; 2],
-        double: u8,
         destination: u8,
     ) {
         let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
         let hole = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         self.emit_hole_bit(holes, base, index);
-        dynasm!(self.ops
-            ; .arch aarch64
-            ; b.ne =>hole
-            ; ldr D(double), [X(base), W(index), uxtw #3]
-        );
-        self.emit_box_float64(double, destination);
+        dynasm!(self.ops ; .arch aarch64 ; b.ne =>hole);
+        match element {
+            JitElementRepr::PackedInt32 => {
+                dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(base), W(index), uxtw #3]);
+                crate::template::arm64::values::emit_box_int32(&mut self.ops, destination, 16);
+            }
+            JitElementRepr::Float64 => {
+                dynasm!(self.ops ; .arch aarch64 ; ldr d31, [X(base), W(index), uxtw #3]);
+                self.emit_box_float64(31, destination);
+            }
+            _ => unreachable!("bitmap-backed numeric element"),
+        }
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         self.deferred
             .push(Box::new(move |codegen: &mut Codegen<'a>| {

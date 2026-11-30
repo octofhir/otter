@@ -86,6 +86,9 @@ pub const ARITH_OTHER: u8 = 1 << 4;
 /// Non-numeric observation bits. A site with any of these set can never be
 /// speculated as a pure numeric operation.
 const NON_NUMERIC: u8 = ARITH_STRING | ARITH_BIGINT | ARITH_OTHER;
+// Indexed out-of-bounds uses a spare bit in the arithmetic word so the
+// dense feedback record stays four bytes while the family domain grows.
+const ELEMENT_OUT_OF_BOUNDS_SEEN: u8 = 1 << 5;
 const ARITH_WIDEN_FLOAT: u8 = 1 << 7;
 
 const ELEMENT_UNSEEN: u8 = 0;
@@ -98,20 +101,17 @@ const ELEMENT_TYPED_BASE: u8 = 4;
 const ELEMENT_DENSE_HOLEY_FLOAT64: u8 = 13;
 const ELEMENT_STRING: u8 = 14;
 const ELEMENT_DENSE_INT32: u8 = 15;
-const ELEMENT_MASK: u8 = 0b0000_1111;
+const ELEMENT_DENSE_HOLEY_INT32: u8 = 16;
+const ELEMENT_MASK: u8 = 0b0001_1111;
 
 // ConstructorLayoutBody's checked identity allocator never issues u64::MAX.
 // Keep the single feedback word monotonic: zero is unseen/provisional, a real
 // identity is monomorphic, and this sentinel permanently declines a fit plan.
 const CONSTRUCT_FAMILY_UNPREPARED: u64 = u64::MAX;
 
-const CALL_ATTEMPTED_SEEN: u8 = 1 << 4;
-const BRANCH_TAKEN_SEEN: u8 = 1 << 5;
-const BRANCH_NOT_TAKEN_SEEN: u8 = 1 << 6;
-/// An indexed access at this site named an index its receiver's dense
-/// elements do not hold: a store's append or gap, a load's hole or index past
-/// a plain Array's elements.
-const ELEMENT_OUT_OF_BOUNDS_SEEN: u8 = 1 << 7;
+const CALL_ATTEMPTED_SEEN: u8 = 1 << 5;
+const BRANCH_TAKEN_SEEN: u8 = 1 << 6;
+const BRANCH_NOT_TAKEN_SEEN: u8 = 1 << 7;
 
 /// Material transition made while recording an ordinary call target.
 ///
@@ -933,15 +933,13 @@ impl InstructionFeedback {
     pub fn record_element_family(&self, observed: crate::jit::JitElementFamily) -> bool {
         use crate::jit::JitElementFamily as Family;
         let observed = match observed {
-            // Empty and holey numeric Arrays are transient construction
-            // layouts rather than generated-hit families. Ignore them only
-            // while the site is genuinely unseen. Once code has specialized,
-            // observing either layout must invalidate that specialization;
-            // otherwise its exact kind guard would deopt forever without an
-            // epoch change.
+            // An empty Array is a transient construction layout. Ignore it
+            // only while the site is genuinely unseen; otherwise its exact
+            // kind guard would deopt repeatedly without a feedback change.
             Family::Unseen => None,
             Family::DenseTagged => Some(ELEMENT_DENSE_TAGGED),
             Family::DenseInt32 => Some(ELEMENT_DENSE_INT32),
+            Family::DenseHoleyInt32 => Some(ELEMENT_DENSE_HOLEY_INT32),
             Family::DenseFloat64 => Some(ELEMENT_DENSE_FLOAT64),
             Family::DenseHoleyFloat64 => Some(ELEMENT_DENSE_HOLEY_FLOAT64),
             Family::Typed(kind) => Some(match crate::jit::JitElementRepr::for_typed_kind(kind) {
@@ -964,6 +962,10 @@ impl InstructionFeedback {
                 | (ELEMENT_DENSE_HOLEY_FLOAT64, Some(ELEMENT_DENSE_FLOAT64)) => {
                     ELEMENT_DENSE_HOLEY_FLOAT64
                 }
+                (ELEMENT_DENSE_INT32, Some(ELEMENT_DENSE_HOLEY_INT32))
+                | (ELEMENT_DENSE_HOLEY_INT32, Some(ELEMENT_DENSE_INT32)) => {
+                    ELEMENT_DENSE_HOLEY_INT32
+                }
                 _ => ELEMENT_GENERIC,
             };
             if next_family == current {
@@ -985,7 +987,13 @@ impl InstructionFeedback {
     /// Record that an indexed access here named an index its receiver's dense
     /// elements do not hold. Returns `true` exactly once for the cell.
     pub fn record_element_out_of_bounds(&self) -> bool {
-        self.set_states(ELEMENT_OUT_OF_BOUNDS_SEEN)
+        let bits = self.arith.load(Ordering::Relaxed);
+        if bits & ELEMENT_OUT_OF_BOUNDS_SEEN != 0 {
+            return false;
+        }
+        self.arith
+            .store(bits | ELEMENT_OUT_OF_BOUNDS_SEEN, Ordering::Relaxed);
+        true
     }
 
     /// Whether an indexed access here ever named an index its receiver's
@@ -993,7 +1001,7 @@ impl InstructionFeedback {
     /// generated code.
     #[must_use]
     pub fn element_out_of_bounds(&self) -> bool {
-        self.states.load(Ordering::Relaxed) & ELEMENT_OUT_OF_BOUNDS_SEEN != 0
+        self.arith.load(Ordering::Relaxed) & ELEMENT_OUT_OF_BOUNDS_SEEN != 0
     }
 
     /// Element receiver family consumed by a compile snapshot.
@@ -1003,6 +1011,7 @@ impl InstructionFeedback {
         match self.states.load(Ordering::Relaxed) & ELEMENT_MASK {
             ELEMENT_DENSE_TAGGED => Family::DenseTagged,
             ELEMENT_DENSE_INT32 => Family::DenseInt32,
+            ELEMENT_DENSE_HOLEY_INT32 => Family::DenseHoleyInt32,
             ELEMENT_DENSE_FLOAT64 => Family::DenseFloat64,
             ELEMENT_DENSE_HOLEY_FLOAT64 => Family::DenseHoleyFloat64,
             ELEMENT_STRING => Family::String,
@@ -1030,7 +1039,7 @@ impl InstructionFeedback {
         if bits & ARITH_WIDEN_FLOAT != 0 {
             ARITH_INT32 | ARITH_FLOAT64
         } else {
-            bits & !ARITH_WIDEN_FLOAT
+            bits & !(ARITH_WIDEN_FLOAT | ELEMENT_OUT_OF_BOUNDS_SEEN)
         }
     }
 }
@@ -1435,12 +1444,26 @@ mod tests {
         assert!(!cell.element_out_of_bounds());
         assert!(cell.record_element_family(Family::DenseTagged));
         assert!(cell.record_element_out_of_bounds());
+        assert_eq!(cell.arith_bits(), 0);
+        assert!(cell.record_arith(Value::number_i32(1), Value::number_i32(2)));
+        assert_eq!(cell.arith_bits(), ARITH_INT32);
         assert!(!cell.record_element_out_of_bounds());
         assert!(cell.element_out_of_bounds());
         assert_eq!(cell.element_family(), Family::DenseTagged);
         // A later family transition keeps the bit.
         assert!(cell.record_element_family(Family::Generic));
         assert!(cell.element_out_of_bounds());
+    }
+
+    #[test]
+    fn integer_holes_generalize_packed_integer_feedback() {
+        use crate::jit::JitElementFamily as Family;
+        let cell = InstructionFeedback::default();
+        assert!(cell.record_element_family(Family::DenseInt32));
+        assert!(cell.record_element_family(Family::DenseHoleyInt32));
+        assert!(!cell.record_element_family(Family::DenseInt32));
+        assert_eq!(cell.element_family(), Family::DenseHoleyInt32);
+        assert!(!cell.call_attempted());
     }
 
     #[test]

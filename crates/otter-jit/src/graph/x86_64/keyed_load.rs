@@ -121,6 +121,7 @@ impl Codegen<'_> {
         let tagged = self.ops.new_dynamic_label();
         let packed = self.ops.new_dynamic_label();
         let packed_int = self.ops.new_dynamic_label();
+        let holey_int = self.ops.new_dynamic_label();
         let narrow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let exit = self.eager_exit(node, crate::graph::ir::DeoptReason::WrongType);
@@ -134,6 +135,7 @@ impl Codegen<'_> {
             ; cmp r10d, i32::from(storage.packed_int32_kind) ; je =>packed_int
             ; cmp r10d, i32::from(numeric.packed_kind) ; je =>packed
             ; cmp r10d, i32::from(storage.tagged_kind) ; je =>tagged
+            ; cmp r10d, i32::from(storage.holey_int32_kind) ; je =>holey_int
             ; cmp r10d, i32::from(numeric.holey_kind) ; jne =>exit);
         self.emit_hole_bit(numeric, base, index);
         dynasm!(self.ops ; .arch x64
@@ -160,6 +162,10 @@ impl Codegen<'_> {
             ; movsx r11d, r11b
             ; store: ; mov Rd(destination), r11d
             ; jmp =>done
+            ; =>holey_int);
+        self.emit_hole_bit(storage.int32_holes(), base, index);
+        dynasm!(self.ops ; .arch x64
+            ; jc =>exit
             ; =>packed_int
             ; mov r10d, Rd(index) ; mov Rd(destination), [Rq(base) + r10 * 8]
             ; =>done);
@@ -208,6 +214,7 @@ impl Codegen<'_> {
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
         let packed_int = self.ops.new_dynamic_label();
+        let holey_int = self.ops.new_dynamic_label();
         let boxed = self.ops.new_dynamic_label();
         let absent = self.ops.new_dynamic_label();
         self.load_immediate(10, tag::NOT_CELL_MASK);
@@ -227,8 +234,10 @@ impl Codegen<'_> {
             ; cmp Rd(length), Rd(index) ; jbe =>absent
             ; mov Rq(base), [Rq(receiver) + storage.base_byte as i32]
             ; movzx r10d, BYTE [Rq(receiver) + numeric.kind_byte as i32]
+            ; cmp r10d, i32::from(storage.packed_int32_kind) ; je =>packed_int
             ; cmp r10d, i32::from(storage.tagged_kind) ; je =>tagged
             ; cmp r10d, i32::from(numeric.holey_kind) ; je =>holey
+            ; cmp r10d, i32::from(storage.holey_int32_kind) ; je =>holey_int
             ; cmp r10d, i32::from(numeric.packed_kind) ; jne =>runtime
             // Packed numeric storage has no hole below its length.
             ; mov r10d, Rd(index) ; movsd Rx(double), [Rq(base) + r10 * 8]
@@ -244,6 +253,10 @@ impl Codegen<'_> {
         self.emit_box_float64(node, destination, double);
         dynasm!(self.ops ; .arch x64
             ; jmp =>done
+            ; =>holey_int);
+        self.emit_hole_bit(storage.int32_holes(), base, index);
+        dynasm!(self.ops ; .arch x64
+            ; jc =>absent
             ; =>packed_int
             ; mov r10d, Rd(index) ; mov r11d, [Rq(base) + r10 * 8]);
         crate::x86_64::values::emit_box_int32(&mut self.ops, 11, destination, 10);

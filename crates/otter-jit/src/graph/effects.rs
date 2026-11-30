@@ -448,7 +448,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::LoadElementsBase { .. } => Effects::deref(&[H::ElementStorage, H::Movement]),
         Kind::LoadElement(_)
         | Kind::LoadElementUint32ToFloat64
-        | Kind::LoadHoleyFloat64Element(_) => Effects::deref(&[H::Elements]),
+        | Kind::LoadHoleyNumericElement { .. } => Effects::deref(&[H::Elements]),
         Kind::LoadArrayExpando(_) => Effects::reads(&[H::ArrayExpandos]),
         // The active realm changes only across a call.
         Kind::LoadFunctionBag | Kind::LoadFunctionBagCell(_) => {

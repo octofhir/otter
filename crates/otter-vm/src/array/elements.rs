@@ -18,8 +18,8 @@
 //! # Invariants
 //! - Every element word is eight bytes for every kind, so numeric-to-tagged
 //!   widening is allocation-free and preserves the cached element base.
-//! - `PackedDouble` has no holes in the live prefix. `HoleyDouble` uses the
-//!   bitmap; no floating-point payload is reserved as a sentinel.
+//! - Packed numeric variants have no holes in the live prefix. Both holey
+//!   variants use the bitmap, so no element payload serves as a sentinel.
 //! - Only `Tagged` slabs trace their live prefix. The kind is published only
 //!   after every converted `Value` word has been initialized.
 //! - Full tracing visits the complete tagged prefix. Minor remembered-parent
@@ -53,7 +53,7 @@ pub(crate) const ELEMENT_SLAB_BODY_TYPE_TAG: u8 = 0x3f;
 /// explicit. `Empty` exists only in the array body's cache; a materialized
 /// slab always carries one of the numeric or tagged kinds.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DenseElementKind {
     /// No dense slab has been allocated.
     Empty = 0,
@@ -65,6 +65,8 @@ pub(crate) enum DenseElementKind {
     HoleyDouble = 3,
     /// Tagged Values, with the internal hole sentinel for absent properties.
     Tagged = 4,
+    /// Raw Int32 words with absent slots selected by the numeric bitmap.
+    HoleyInt32 = 5,
 }
 
 impl DenseElementKind {
@@ -76,6 +78,7 @@ impl DenseElementKind {
             2 => Some(Self::PackedDouble),
             3 => Some(Self::HoleyDouble),
             4 => Some(Self::Tagged),
+            5 => Some(Self::HoleyInt32),
             _ => None,
         }
     }
@@ -84,8 +87,60 @@ impl DenseElementKind {
     const fn reserves_bitmap(self) -> bool {
         matches!(
             self,
-            Self::PackedInt32 | Self::PackedDouble | Self::HoleyDouble
+            Self::PackedInt32 | Self::HoleyInt32 | Self::PackedDouble | Self::HoleyDouble
         )
+    }
+
+    #[inline]
+    pub(crate) const fn is_int32(self) -> bool {
+        matches!(self, Self::PackedInt32 | Self::HoleyInt32)
+    }
+
+    #[inline]
+    pub(crate) const fn is_holey_numeric(self) -> bool {
+        matches!(self, Self::HoleyInt32 | Self::HoleyDouble)
+    }
+
+    #[inline]
+    pub(crate) const fn packed(self) -> Self {
+        match self {
+            Self::HoleyInt32 => Self::PackedInt32,
+            Self::HoleyDouble => Self::PackedDouble,
+            other => other,
+        }
+    }
+
+    /// Storage for adding holes to this prefix. A length reservation
+    /// with no materialized prefix starts in the number representation.
+    pub(super) const fn with_holes(self) -> Self {
+        match self {
+            Self::PackedInt32 => Self::HoleyInt32,
+            Self::Empty | Self::PackedDouble => Self::HoleyDouble,
+            other => other,
+        }
+    }
+
+    /// The representation able to hold both requests. Holes do not force
+    /// double payloads; widening payloads does not discard their bitmap.
+    pub(crate) const fn join(self, other: Self) -> Self {
+        if matches!(self, Self::Tagged) || matches!(other, Self::Tagged) {
+            return Self::Tagged;
+        }
+        if matches!(self, Self::Empty) {
+            return other;
+        }
+        if matches!(other, Self::Empty) {
+            return self;
+        }
+        match (
+            self.is_double() || other.is_double(),
+            self.is_holey_numeric() || other.is_holey_numeric(),
+        ) {
+            (false, false) => Self::PackedInt32,
+            (false, true) => Self::HoleyInt32,
+            (true, false) => Self::PackedDouble,
+            (true, true) => Self::HoleyDouble,
+        }
     }
 
     #[inline]
@@ -98,7 +153,7 @@ impl DenseElementKind {
 pub(crate) type ElementSlabHandle = otter_gc::Gc<ElementSlabBody>;
 
 /// Header followed by `capacity` eight-byte element words. A numeric slab
-/// reserves the double hole bitmap up front so widening never reallocates.
+/// reserves its hole bitmap up front so widening never reallocates.
 #[repr(C, align(8))]
 pub(crate) struct ElementSlabBody {
     capacity: u32,
@@ -246,7 +301,7 @@ impl ElementSlabBody {
 
     #[inline]
     fn bitmap_ptr(&self) -> *mut u64 {
-        debug_assert!(self.kind.is_double());
+        debug_assert!(self.kind.reserves_bitmap());
         // SAFETY: numeric allocation reserves `capacity * 8` data bytes before
         // the bitmap and both regions are eight-byte aligned.
         unsafe { self.data_ptr().add(self.capacity() * 8).cast() }
@@ -259,7 +314,7 @@ impl ElementSlabBody {
 
     #[inline]
     fn hole_bit(&self, index: usize) -> bool {
-        debug_assert!(self.kind.is_double());
+        debug_assert!(self.kind.reserves_bitmap());
         debug_assert!(index < self.capacity());
         let word = index / 64;
         let bit = index % 64;
@@ -269,7 +324,7 @@ impl ElementSlabBody {
 
     #[inline]
     fn set_hole_bit(&mut self, index: usize) {
-        debug_assert!(self.kind.is_double());
+        debug_assert!(self.kind.reserves_bitmap());
         debug_assert!(index < self.capacity());
         let word = index / 64;
         let mask = 1_u64 << (index % 64);
@@ -279,12 +334,12 @@ impl ElementSlabBody {
             *slot |= mask;
             self.hole_count = self.hole_count.saturating_add(1);
         }
-        self.kind = DenseElementKind::HoleyDouble;
+        self.kind = self.kind.with_holes();
     }
 
     #[inline]
     fn clear_hole_bit(&mut self, index: usize) {
-        debug_assert!(self.kind.is_double());
+        debug_assert!(self.kind.reserves_bitmap());
         debug_assert!(index < self.capacity());
         let word = index / 64;
         let mask = 1_u64 << (index % 64);
@@ -295,7 +350,7 @@ impl ElementSlabBody {
             self.hole_count -= 1;
         }
         if self.hole_count == 0 {
-            self.kind = DenseElementKind::PackedDouble;
+            self.kind = self.kind.packed();
         }
     }
 
@@ -313,9 +368,15 @@ impl ElementSlabBody {
                 // live prefix are initialized before `len` is published.
                 unsafe { *self.values_ptr().add(index) }
             }
-            DenseElementKind::PackedInt32 => {
-                // SAFETY: every slot in the live packed prefix is initialized.
-                Value::number_i32(unsafe { self.data_ptr().cast::<u64>().add(index).read() } as i32)
+            DenseElementKind::PackedInt32 | DenseElementKind::HoleyInt32 => {
+                if self.kind.is_holey_numeric() && self.hole_bit(index) {
+                    Value::hole()
+                } else {
+                    // SAFETY: every present integer slot is initialized.
+                    Value::number_i32(
+                        unsafe { self.data_ptr().cast::<u64>().add(index).read() } as i32
+                    )
+                }
             }
             DenseElementKind::PackedDouble => {
                 // SAFETY: as above, with a raw `f64` word.
@@ -358,7 +419,11 @@ impl ElementSlabBody {
     pub(crate) fn set(&mut self, index: usize, value: Value) {
         self.assert_private();
         assert!(index < self.capacity(), "dense write exceeds slab capacity");
-        if self.kind == DenseElementKind::PackedInt32 {
+        if self.kind.is_int32() {
+            if value.is_hole() {
+                self.set_hole_bit(index);
+                return;
+            }
             if let Some(integer) = value.as_i32() {
                 // SAFETY: this slot belongs to the reserved packed prefix.
                 unsafe {
@@ -367,6 +432,9 @@ impl ElementSlabBody {
                         .add(index)
                         .write(u64::from(integer as u32))
                 };
+                if self.kind.is_holey_numeric() {
+                    self.clear_hole_bit(index);
+                }
                 return;
             }
             self.widen_for(super::dense_kind_for_value(value));
@@ -474,7 +542,7 @@ impl ElementSlabBody {
                     );
                 }
             }
-            DenseElementKind::HoleyDouble => {
+            DenseElementKind::HoleyInt32 | DenseElementKind::HoleyDouble => {
                 let order: &mut dyn Iterator<Item = usize> = if to < from {
                     &mut (0..count)
                 } else {
@@ -488,9 +556,11 @@ impl ElementSlabBody {
                             self.set_hole_bit(target);
                         }
                     } else {
-                        // SAFETY: both indices lie inside the numeric words.
+                        // SAFETY: the source is present and both indices
+                        // lie inside the eight-byte numeric words.
                         unsafe {
-                            *self.doubles_ptr().add(target) = *self.doubles_ptr().add(source)
+                            let data = self.data_ptr().cast::<u64>();
+                            data.add(target).write(data.add(source).read());
                         };
                         if self.hole_bit(target) {
                             self.clear_hole_bit(target);
@@ -514,7 +584,7 @@ impl ElementSlabBody {
         // distinct cells never overlap.
         unsafe {
             std::ptr::copy_nonoverlapping(source.data_ptr(), self.data_ptr(), len * 8);
-            if self.kind.is_double() {
+            if self.kind.reserves_bitmap() {
                 std::ptr::copy_nonoverlapping(
                     source.bitmap_ptr(),
                     self.bitmap_ptr(),
@@ -522,7 +592,7 @@ impl ElementSlabBody {
                 );
             }
         }
-        if self.kind.is_double() {
+        if self.kind.reserves_bitmap() {
             self.hole_count = source.hole_count;
         } else if self.kind == DenseElementKind::Tagged {
             self.mark_dirty_range(0, len);
@@ -556,7 +626,7 @@ impl ElementSlabBody {
     pub(crate) fn copy_hole_free_range(&mut self, source: &Self, start: usize, count: usize) {
         self.assert_private();
         assert!(self.len == 0 && count <= self.capacity() && start + count <= source.len());
-        if source.kind.is_double() && self.kind.is_double() {
+        if self.kind.reserves_bitmap() && source.kind.packed() == self.kind.packed() {
             // SAFETY: the admitted range has no holes. The fresh numeric
             // destination bitmap remains completely clear.
             unsafe {
@@ -585,9 +655,10 @@ impl ElementSlabBody {
         let count = range.len();
         assert!(range.end <= source.len() && to + count <= self.capacity());
         let same_tagged = source.kind == DenseElementKind::Tagged && self.kind == source.kind;
-        let same_int32 = source.kind == DenseElementKind::PackedInt32 && self.kind == source.kind;
-        let packed_numeric = source.kind == DenseElementKind::PackedDouble && self.kind.is_double();
-        if same_tagged || same_int32 || packed_numeric {
+        let packed_numeric = source.kind.reserves_bitmap()
+            && !source.kind.is_holey_numeric()
+            && self.kind.packed() == source.kind;
+        if same_tagged || packed_numeric {
             // SAFETY: the slabs are distinct, the source range is initialized,
             // and the destination is inside the unpublished slab's capacity.
             unsafe {
@@ -620,7 +691,7 @@ impl ElementSlabBody {
                 .and_then(|values| values.get(start..end))
                 .is_none_or(|values| values.iter().any(|value| value.is_hole())),
             DenseElementKind::PackedInt32 | DenseElementKind::PackedDouble => end > self.len(),
-            DenseElementKind::HoleyDouble => {
+            DenseElementKind::HoleyInt32 | DenseElementKind::HoleyDouble => {
                 end > self.len() || (start..end).any(|index| self.hole_bit(index))
             }
         }
@@ -641,8 +712,8 @@ impl ElementSlabBody {
         self.assert_private();
         assert!(len <= self.capacity());
         self.len = u32::try_from(len).expect("array dense length exceeds u32");
-        if self.kind.is_double() && self.hole_count == 0 {
-            self.kind = DenseElementKind::PackedDouble;
+        if self.hole_count == 0 {
+            self.kind = self.kind.packed();
         }
     }
 
@@ -662,7 +733,7 @@ impl ElementSlabBody {
                 }
             }
             DenseElementKind::PackedInt32 | DenseElementKind::PackedDouble => {}
-            DenseElementKind::HoleyDouble => {
+            DenseElementKind::HoleyInt32 | DenseElementKind::HoleyDouble => {
                 for index in len..current {
                     self.clear_hole_bit(index);
                 }
@@ -681,17 +752,24 @@ impl ElementSlabBody {
     pub(crate) fn widen_for(&mut self, required: DenseElementKind) {
         if required == DenseElementKind::Tagged {
             self.convert_to_tagged();
-        } else if self.kind == DenseElementKind::PackedInt32 && required.is_double() {
+        } else if self.kind.is_int32() && required.is_double() {
             self.assert_private();
             for index in 0..self.len() {
-                // SAFETY: the live packed prefix is fully initialized. Each
-                // eight-byte Int32 slot becomes one double in the same place.
+                if self.kind.is_holey_numeric() && self.hole_bit(index) {
+                    continue;
+                }
+                // SAFETY: each present integer slot becomes one double in
+                // place; absent payload words are never read.
                 unsafe {
                     let word = self.data_ptr().cast::<u64>().add(index);
                     word.write(f64::from(word.read() as i32).to_bits());
                 }
             }
-            self.kind = DenseElementKind::PackedDouble;
+            self.kind = if self.hole_count == 0 {
+                DenseElementKind::PackedDouble
+            } else {
+                DenseElementKind::HoleyDouble
+            };
         }
     }
 

@@ -173,7 +173,7 @@ fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
     assert_eq!(bits(&heap, gap.get()), expected);
     assert_eq!(array::get(gap.get(), &heap, 0), Value::undefined());
     heap.read_payload(gap.get(), |body| {
-        assert_eq!(body.dense_kind(), array::DenseElementKind::HoleyDouble);
+        assert_eq!(body.dense_kind(), array::DenseElementKind::HoleyInt32);
     });
 
     let same = scope.local(old_array(&mut heap, values(33, 1)));

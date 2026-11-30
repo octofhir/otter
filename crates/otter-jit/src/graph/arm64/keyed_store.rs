@@ -80,6 +80,8 @@ impl Codegen<'_> {
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
         let store_int32 = self.ops.new_dynamic_label();
+        let store_int32_proved = self.ops.new_dynamic_label();
+        let holey_int32 = self.ops.new_dynamic_label();
         let store_double = self.ops.new_dynamic_label();
         let store_tagged = self.ops.new_dynamic_label();
         let in_bounds = self.ops.new_dynamic_label();
@@ -184,6 +186,8 @@ impl Codegen<'_> {
             ; b.eq =>tagged
             ; cmp w17, u32::from(numeric.holey_kind)
             ; b.eq =>holey
+            ; cmp w17, u32::from(storage.holey_int32_kind)
+            ; b.eq =>holey_int32
             ; cmp w17, u32::from(numeric.packed_kind)
             ; b.ne =>runtime
         );
@@ -203,9 +207,17 @@ impl Codegen<'_> {
             ; b =>done
             ; =>store_int32
         );
-        self.emit_store_int32_value([base, index, value], raw_value, runtime);
-        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>tagged
-        );
+        self.emit_int32_store_guard(value, raw_value, runtime);
+        dynasm!(self.ops ; .arch aarch64 ; =>store_int32_proved);
+        self.emit_int32_store_word([base, index, value]);
+        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>holey_int32);
+        self.emit_int32_store_guard(value, raw_value, runtime);
+        let int32_holes = storage.int32_holes();
+        self.emit_hole_bit(int32_holes, base, index);
+        dynasm!(self.ops ; .arch aarch64 ; b.eq =>store_int32_proved);
+        self.emit_hole_store_permit(storage, receiver, runtime);
+        self.emit_fill_hole(int32_holes, receiver, base, index, length);
+        dynasm!(self.ops ; .arch aarch64 ; b =>store_int32_proved ; =>tagged);
         self.load_immediate(17, VALUE_HOLE);
         dynasm!(self.ops
             ; .arch aarch64
@@ -435,9 +447,17 @@ impl Codegen<'_> {
         raw: bool,
         refused: DynamicLabel,
     ) {
+        self.emit_int32_store_guard(value, raw, refused);
+        self.emit_int32_store_word([base, index, value]);
+    }
+
+    fn emit_int32_store_guard(&mut self, value: u8, raw: bool, refused: DynamicLabel) {
         if !raw {
             dynasm!(self.ops ; .arch aarch64 ; asr x16, X(value), #49 ; cmn x16, #1 ; b.ne =>refused);
         }
+    }
+
+    fn emit_int32_store_word(&mut self, [base, index, value]: [u8; 3]) {
         dynasm!(self.ops ; .arch aarch64 ; mov w16, W(value) ; str x16, [X(base), W(index), uxtw #3]);
     }
 

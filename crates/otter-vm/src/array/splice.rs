@@ -105,7 +105,7 @@ impl DenseSplice {
                 .iter()
                 .copied()
                 .map(dense_kind_for_value)
-                .fold(self.kind, std::cmp::max)
+                .fold(self.kind, DenseElementKind::join)
         };
 
         if self.capacity < self.len.max(new_len) || elements::is_shared(self.slab) {

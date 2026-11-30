@@ -2194,6 +2194,8 @@ pub struct JitArrayStorage {
     pub tagged_kind: u8,
     /// Kind byte of a hole-free Int32 prefix.
     pub packed_int32_kind: u8,
+    /// Kind byte of raw Int32 storage with bitmap-selected holes.
+    pub holey_int32_kind: u8,
     /// Numeric storage: the cached kind byte, its kinds and hole bitmap.
     pub numeric: JitHoleBitmap,
 }
@@ -2225,6 +2227,7 @@ impl JitArrayStorage {
             base_byte: header + crate::array::ARRAY_BODY_ELEMENTS_PTR_OFFSET as u32,
             tagged_kind: crate::array::DENSE_ELEMENT_KIND_TAGGED as u8,
             packed_int32_kind: crate::array::DENSE_ELEMENT_KIND_PACKED_INT32 as u8,
+            holey_int32_kind: crate::array::DENSE_ELEMENT_KIND_HOLEY_INT32 as u8,
             numeric: JitHoleBitmap {
                 capacity_byte: crate::array::elements::CAPACITY_FROM_DATA_BYTE,
                 hole_count_byte: crate::array::elements::HOLE_COUNT_FROM_DATA_BYTE,
@@ -2233,6 +2236,16 @@ impl JitArrayStorage {
                 packed_kind: crate::array::DENSE_ELEMENT_KIND_PACKED_DOUBLE as u8,
                 holey_kind: crate::array::DENSE_ELEMENT_KIND_HOLEY_DOUBLE as u8,
             },
+        }
+    }
+
+    /// The same bitmap geometry, with the integer representation's kinds.
+    #[must_use]
+    pub const fn int32_holes(self) -> JitHoleBitmap {
+        JitHoleBitmap {
+            packed_kind: self.packed_int32_kind,
+            holey_kind: self.holey_int32_kind,
+            ..self.numeric
         }
     }
 }
@@ -2911,6 +2924,9 @@ pub enum JitElementFamily {
     DenseTagged,
     /// Ordinary dense arrays whose complete live prefix contains raw Int32s.
     DenseInt32,
+    /// Raw Int32 elements with absent slots in a side bitmap. Also admits
+    /// hole-free integer arrays.
+    DenseHoleyInt32,
     /// Ordinary dense arrays whose complete live prefix contains raw `f64`s.
     DenseFloat64,
     /// Ordinary dense arrays of raw `f64`s, some of them with holes selected

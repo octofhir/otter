@@ -77,8 +77,7 @@ pub(crate) fn append_plain_dense(
         let target_slab = heap.read_payload(dst, |body| body.slab);
         let source_kind = elements::kind_of(source_slab);
         let target_kind = elements::kind_of(target_slab);
-        let compatible =
-            source_kind == target_kind || source_kind.is_double() && target_kind.is_double();
+        let compatible = source_kind.packed() == target_kind.packed();
         if source_slab != target_slab && compatible {
             let source = elements::body_of(source_slab).expect("plain dense source slab");
             let target = elements::body_of(target_slab).expect("fresh reserved slab");

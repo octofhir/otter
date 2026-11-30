@@ -87,7 +87,7 @@ fn identifies_zeros(graph: &Graph, user: NodeId, index: usize) -> Option<bool> {
         } => Some(true),
         Kind::CheckBounds => Some(index == 0),
         Kind::LoadElement(_)
-        | Kind::LoadHoleyFloat64Element(_)
+        | Kind::LoadHoleyNumericElement { .. }
         | Kind::LoadElementUint32ToFloat64
         | Kind::CheckElementPresent
         | Kind::LoadPresentElement { .. }

@@ -82,12 +82,17 @@ pub(crate) fn element_family(array: JsArray, heap: &otter_gc::GcHeap) -> JitElem
         }
         match body.dense_kind() {
             DenseElementKind::PackedInt32 => JitElementFamily::DenseInt32,
+            DenseElementKind::HoleyInt32 if body.exotic.is_null() => {
+                JitElementFamily::DenseHoleyInt32
+            }
             DenseElementKind::PackedDouble => JitElementFamily::DenseFloat64,
             DenseElementKind::Tagged => JitElementFamily::DenseTagged,
             DenseElementKind::HoleyDouble if body.exotic.is_null() => {
                 JitElementFamily::DenseHoleyFloat64
             }
-            DenseElementKind::HoleyDouble => JitElementFamily::Generic,
+            DenseElementKind::HoleyInt32 | DenseElementKind::HoleyDouble => {
+                JitElementFamily::Generic
+            }
             DenseElementKind::Empty => JitElementFamily::Unseen,
         }
     })

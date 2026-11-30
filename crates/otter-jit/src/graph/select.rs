@@ -77,7 +77,7 @@ fn loads_stored_value(kind: &Kind) -> bool {
             | Kind::LoadElementOrUndefined
             | Kind::LoadElement(_)
             | Kind::LoadElementUint32ToFloat64
-            | Kind::LoadHoleyFloat64Element(_)
+            | Kind::LoadHoleyNumericElement { .. }
             | Kind::LoadCellValue(_)
             | Kind::LoadArrayLength { .. }
             | Kind::LoadTypedArrayLength

@@ -5808,8 +5808,8 @@ impl<'a> Builder<'a> {
         // lookup.
         let kind = match access.element {
             JitElementRepr::Boxed => Kind::LoadPresentElement { exact_int32: false },
-            JitElementRepr::Float64 if let Some(holes) = access.holes => {
-                Kind::LoadHoleyFloat64Element(holes)
+            element if let Some(holes) = access.holes => {
+                Kind::LoadHoleyNumericElement { element, holes }
             }
             JitElementRepr::Uint32 if self.exited_for(ExitReason::TypeMismatch) => {
                 Kind::LoadElementUint32ToFloat64
@@ -5825,8 +5825,8 @@ impl<'a> Builder<'a> {
             return;
         }
         let value = match access.element {
-            JitElementRepr::Float64 if let Some(holes) = access.holes => self.add(
-                Kind::LoadHoleyFloat64Element(holes),
+            element if let Some(holes) = access.holes => self.add(
+                Kind::LoadHoleyNumericElement { element, holes },
                 &[fact.base, index],
                 Repr::Tagged,
             ),

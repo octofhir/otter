@@ -120,6 +120,7 @@ impl Codegen<'_> {
         let tagged = self.ops.new_dynamic_label();
         let packed = self.ops.new_dynamic_label();
         let packed_int = self.ops.new_dynamic_label();
+        let holey_int = self.ops.new_dynamic_label();
         let narrow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let exit = self.eager_exit(node, super::DeoptReason::WrongType);
@@ -136,6 +137,7 @@ impl Codegen<'_> {
             ; cmp w17, u32::from(storage.packed_int32_kind) ; b.eq =>packed_int
             ; cmp w17, u32::from(numeric.packed_kind) ; b.eq =>packed
             ; cmp w17, u32::from(storage.tagged_kind) ; b.eq =>tagged
+            ; cmp w17, u32::from(storage.holey_int32_kind) ; b.eq =>holey_int
             ; cmp w17, u32::from(numeric.holey_kind) ; b.ne =>exit);
         self.emit_hole_bit(numeric, base, index);
         dynasm!(self.ops ; .arch aarch64
@@ -162,6 +164,10 @@ impl Codegen<'_> {
             ; cbnz W(word), =>done
             ; sxtb W(destination), W(destination)
             ; b =>done
+            ; =>holey_int);
+        self.emit_hole_bit(storage.int32_holes(), base, index);
+        dynasm!(self.ops ; .arch aarch64
+            ; b.ne =>exit
             ; =>packed_int
             ; ldr X(destination), [X(base), W(index), uxtw #3]
             ; =>done);
@@ -192,6 +198,7 @@ impl Codegen<'_> {
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
         let packed_int = self.ops.new_dynamic_label();
+        let holey_int = self.ops.new_dynamic_label();
         let boxed = self.ops.new_dynamic_label();
         let absent = self.ops.new_dynamic_label();
         dynasm!(self.ops
@@ -223,6 +230,8 @@ impl Codegen<'_> {
             ; b.eq =>tagged
             ; cmp w17, u32::from(numeric.holey_kind)
             ; b.eq =>holey
+            ; cmp w17, u32::from(storage.holey_int32_kind)
+            ; b.eq =>holey_int
             ; cmp w17, u32::from(numeric.packed_kind)
             ; b.ne =>runtime
             // Packed numeric storage has no hole below its length.
@@ -241,6 +250,10 @@ impl Codegen<'_> {
         dynasm!(self.ops
             ; .arch aarch64
             ; b =>done
+            ; =>holey_int);
+        self.emit_hole_bit(storage.int32_holes(), base, index);
+        dynasm!(self.ops ; .arch aarch64
+            ; b.ne =>absent
             ; =>packed_int
             ; ldr X(destination), [X(base), W(index), uxtw #3]);
         crate::template::arm64::values::emit_box_int32(&mut self.ops, destination, 16);

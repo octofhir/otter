@@ -1251,9 +1251,16 @@ impl Baker<'_> {
                     crate::array::DENSE_ELEMENT_KIND_PACKED_DOUBLE,
                     write,
                 ),
-                jit::JitElementFamily::DenseHoleyFloat64 => {
-                    Self::holey_double_element_access(write)
-                }
+                jit::JitElementFamily::DenseHoleyFloat64 => Self::holey_numeric_element_access(
+                    jit::JitElementRepr::Float64,
+                    jit::JitArrayStorage::current().numeric,
+                    write,
+                ),
+                jit::JitElementFamily::DenseHoleyInt32 => Self::holey_numeric_element_access(
+                    jit::JitElementRepr::PackedInt32,
+                    jit::JitArrayStorage::current().int32_holes(),
+                    write,
+                ),
                 jit::JitElementFamily::Unseen => {
                     view.unseen_element_sites.insert(byte_pc);
                     continue;
@@ -1363,11 +1370,14 @@ impl Baker<'_> {
         access
     }
 
-    /// Numeric dense storage of either kind, read through the hole bitmap.
-    /// The exotic sidecar is guarded as for every dense family; the storage
-    /// kind is proved by the bitmap descriptor, which admits both numeric
-    /// kinds. A write also requires private storage.
-    fn holey_double_element_access(write: bool) -> jit::JitElementAccess {
+    /// Numeric dense storage read through the hole bitmap. Its descriptor
+    /// admits the packed and holey variants of the same payload. A write
+    /// also requires private storage.
+    fn holey_numeric_element_access(
+        element: jit::JitElementRepr,
+        bitmap: jit::JitHoleBitmap,
+        write: bool,
+    ) -> jit::JitElementAccess {
         let header = otter_gc::header::HEADER_SIZE as u32;
         jit::JitElementAccess {
             guards: [
@@ -1382,12 +1392,8 @@ impl Baker<'_> {
                     )
                 }),
             ],
-            holes: Some(jit::JitArrayStorage::current().numeric),
-            ..Self::dense_element_access(
-                jit::JitElementRepr::Float64,
-                crate::array::DENSE_ELEMENT_KIND_HOLEY_DOUBLE,
-                write,
-            )
+            holes: Some(bitmap),
+            ..Self::dense_element_access(element, u32::from(bitmap.holey_kind), write)
         }
     }
 

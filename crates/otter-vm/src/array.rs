@@ -469,6 +469,7 @@ pub(crate) const DENSE_ELEMENT_KIND_PACKED_INT32: u32 = DenseElementKind::Packed
 /// Native guard literal for a hole-free unboxed-double dense prefix.
 pub(crate) const DENSE_ELEMENT_KIND_PACKED_DOUBLE: u32 = DenseElementKind::PackedDouble as u32;
 /// JIT-visible discriminant of numeric dense storage with holes.
+pub(crate) const DENSE_ELEMENT_KIND_HOLEY_INT32: u32 = DenseElementKind::HoleyInt32 as u32;
 pub(crate) const DENSE_ELEMENT_KIND_HOLEY_DOUBLE: u32 = DenseElementKind::HoleyDouble as u32;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ArrayExoticSlots`].
@@ -936,11 +937,7 @@ pub(crate) fn slice_plain_dense(
         if slab.has_hole_in(start, end) {
             return None;
         }
-        let kind = if slab.kind() == DenseElementKind::HoleyDouble {
-            DenseElementKind::PackedDouble
-        } else {
-            slab.kind()
-        };
+        let kind = slab.kind().packed();
         Some((start, end - start, kind))
     })?;
     if count == 0 {
@@ -1102,7 +1099,7 @@ pub(crate) fn boilerplate_kind(values: &[Value]) -> DenseElementKind {
 fn initial_dense_kind(values: &[Value]) -> DenseElementKind {
     let mut kind = DenseElementKind::PackedInt32;
     for &value in values {
-        kind = kind.max(dense_kind_for_value(value));
+        kind = kind.join(dense_kind_for_value(value));
         if kind == DenseElementKind::Tagged {
             break;
         }
@@ -1115,7 +1112,7 @@ fn dense_kind_for_value(value: Value) -> DenseElementKind {
     if value.is_int32() {
         DenseElementKind::PackedInt32
     } else if value.is_hole() {
-        DenseElementKind::HoleyDouble
+        DenseElementKind::HoleyInt32
     } else if value.is_number() {
         DenseElementKind::PackedDouble
     } else {
@@ -1663,7 +1660,11 @@ pub(crate) fn fill_dense_range_with_roots(
         return Ok(());
     }
     {
-        let kind = dense_kind_for_value(value);
+        let kind = if value.is_hole() {
+            heap.read_payload(arr, |body| body.dense_kind().with_holes())
+        } else {
+            dense_kind_for_value(value)
+        };
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
             value.trace_value_slot_mut(visitor);
@@ -1754,11 +1755,11 @@ pub(crate) fn extend_with_roots(
 ) -> Result<usize, otter_gc::OutOfMemory> {
     let start = len(arr, heap);
     let target_len = start.saturating_add(values.len());
-    let kind = values
-        .iter()
-        .map(|value| dense_kind_for_value(*value))
-        .max_by_key(|kind| *kind as u8)
-        .unwrap_or(DenseElementKind::PackedDouble);
+    let kind = if values.is_empty() {
+        DenseElementKind::PackedDouble
+    } else {
+        initial_dense_kind(values)
+    };
     {
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
@@ -1838,13 +1839,8 @@ pub fn set_length(
     }
     const MAX_DENSE_LENGTH_GROWTH: usize = 1 << 20;
     if new_len <= MAX_DENSE_LENGTH_GROWTH {
-        reserve_dense_capacity(
-            &mut arr,
-            heap,
-            new_len,
-            DenseElementKind::HoleyDouble,
-            &mut |_| {},
-        )?;
+        let preferred = heap.read_payload(arr, |body| body.dense_kind().with_holes());
+        reserve_dense_capacity(&mut arr, heap, new_len, preferred, &mut |_| {})?;
     }
     heap.with_payload(arr, |body| {
         if new_len <= MAX_DENSE_LENGTH_GROWTH {
@@ -2136,7 +2132,7 @@ pub(crate) fn is_fully_dense(arr: JsArray, heap: &otter_gc::GcHeap) -> bool {
                 DenseElementKind::Empty
                 | DenseElementKind::PackedInt32
                 | DenseElementKind::PackedDouble => true,
-                DenseElementKind::HoleyDouble => false,
+                DenseElementKind::HoleyInt32 | DenseElementKind::HoleyDouble => false,
                 DenseElementKind::Tagged => elements::body_of(body.slab).is_none_or(|slab| {
                     // SAFETY: the array body keeps the slab reachable for this borrow.
                     unsafe { (*slab).tagged_slice() }
@@ -2507,7 +2503,7 @@ pub(crate) fn with_plain_dense_range<R>(
             }
             return Some(f(&mut values.iter().copied()));
         }
-        if slab.kind() == DenseElementKind::HoleyDouble
+        if slab.kind().is_holey_numeric()
             && range
                 .clone()
                 .any(|index| slab.get(index).is_none_or(Value::is_hole))
@@ -2823,7 +2819,7 @@ fn reserve_dense_capacity(
         return Ok(());
     }
     let grown = dense_growth_capacity(current_capacity, target_len.max(live_len));
-    let target_kind = current_kind.max(preferred_kind);
+    let target_kind = current_kind.join(preferred_kind);
     debug_assert_ne!(target_kind, DenseElementKind::Empty);
 
     // The array roots the outgoing slab, and the slab roots every value in
@@ -3039,6 +3035,37 @@ mod tests {
         set(a, &mut heap, 7, Value::number_i32(7)).unwrap();
         assert_eq!(dense_element_kind(a, &heap), DenseElementKind::Tagged);
         assert_eq!(get(a, &heap, 7), Value::number_i32(7));
+    }
+
+    #[test]
+    fn descending_integer_writes_repack_after_the_last_hole() {
+        let mut heap = fresh_heap();
+        let a = alloc_array_old_for_fixture(&mut heap).unwrap();
+        set(a, &mut heap, 73, Value::number_i32(i32::MIN)).unwrap();
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::HoleyInt32);
+        assert_eq!(get(a, &heap, 73), Value::number_i32(i32::MIN));
+        assert!(!has_own_element(a, &heap, 72));
+
+        for index in (0..73).rev() {
+            set(a, &mut heap, index, Value::number_i32(index as i32)).unwrap();
+        }
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::PackedInt32);
+        set_length(a, &mut heap, 400).unwrap();
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::HoleyInt32);
+        assert_eq!(get(a, &heap, 73), Value::number_i32(i32::MIN));
+        assert!(!has_own_element(a, &heap, 399));
+        set_length(a, &mut heap, 74).unwrap();
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::PackedInt32);
+        assert!(delete_index_property(a, &mut heap, 64));
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::HoleyInt32);
+        set(a, &mut heap, 5, Value::number_f64(-0.0)).unwrap();
+        assert_eq!(dense_element_kind(a, &heap), DenseElementKind::HoleyDouble);
+        assert_eq!(
+            get(a, &heap, 5).as_f64().unwrap().to_bits(),
+            (-0.0f64).to_bits()
+        );
+        assert!(!has_own_element(a, &heap, 64));
+        assert_eq!(get(a, &heap, 73), Value::number_i32(i32::MIN));
     }
 
     #[test]

@@ -897,10 +897,13 @@ pub(crate) enum Kind {
     LoadElement(JitElementRepr),
     /// A `Uint32` element as a double.
     LoadElementUint32ToFloat64,
-    /// A double element of holey numeric storage, tagged: a hole reads
-    /// `undefined` while the array-index protector holds and deopts
-    /// otherwise.
-    LoadHoleyFloat64Element(JitHoleBitmap),
+    /// A numeric element of bitmap-backed storage, boxed on a present read.
+    /// A hole reads `undefined` while the array-index protector holds and
+    /// deopts otherwise.
+    LoadHoleyNumericElement {
+        element: JitElementRepr,
+        holes: JitHoleBitmap,
+    },
     /// Store input2 at `input0 + input1 << stride`: tagged into a boxed
     /// element, an int32's low bits into an integer element (clamped for
     /// `Uint8Clamped`, which also takes a double), a double into a floating
@@ -1381,7 +1384,7 @@ impl Kind {
             | Self::LoadPresentElement { .. }
             | Self::LoadElementOrUndefined
             | Self::CheckHoleyElementPresent(_)
-            | Self::LoadHoleyFloat64Element(_)
+            | Self::LoadHoleyNumericElement { .. }
             | Self::LoadArrayLength { .. }
             | Self::LoadTypedArrayLength
             | Self::ParseDecimalInt
@@ -1938,13 +1941,7 @@ impl Kind {
             | Self::LoadPresentElement { .. }
             | Self::LoadElementUint32ToFloat64 => simple(2, ResultPolicy::Register),
             Self::LoadElementOrUndefined => simple(3, ResultPolicy::Register),
-            Self::LoadHoleyFloat64Element(_) => Constraints {
-                inputs: registers(2),
-                result: ResultPolicy::Register,
-                gp_temps: 0,
-                fp_temps: 1,
-                fixed_gp_clobbers: SmallVec::new(),
-            },
+            Self::LoadHoleyNumericElement { .. } => simple(2, ResultPolicy::Register),
             Self::CheckBounds | Self::CheckElementPresent | Self::CheckHoleyElementPresent(_) => {
                 simple(2, ResultPolicy::None)
             }

@@ -833,6 +833,12 @@ mod tests {
             panic!("expected array");
         };
         assert_eq!(crate::array::len(array, interp.gc_heap()), 20_000);
+        assert_eq!(
+            interp
+                .gc_heap()
+                .read_payload(array, |body| body.dense_kind()),
+            array::DenseElementKind::HoleyDouble,
+        );
         assert!(!crate::array::has_own_element(array, interp.gc_heap(), 0));
         assert!(!crate::array::has_own_element(
             array,

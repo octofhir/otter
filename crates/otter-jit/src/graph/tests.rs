@@ -877,7 +877,10 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::LoadElement(JitElementRepr::default()),
         Kind::LoadElementUint32ToFloat64,
-        Kind::LoadHoleyFloat64Element(holes),
+        Kind::LoadHoleyNumericElement {
+            element: JitElementRepr::Float64,
+            holes,
+        },
         Kind::StoreElement(JitElementRepr::default()),
         Kind::CopyUint8Step { within: true },
         Kind::CheckPackedAppendEntry,
@@ -1129,7 +1132,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::LoadElementsBase { .. }
         | K::LoadElement(_)
         | K::LoadElementUint32ToFloat64
-        | K::LoadHoleyFloat64Element(_)
+        | K::LoadHoleyNumericElement { .. }
         | K::StoreElement(_)
         | K::CopyUint8Step { .. }
         | K::CheckPackedAppendEntry

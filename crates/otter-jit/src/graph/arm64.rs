@@ -81,7 +81,8 @@ use super::call::{CommittedArgument, IntrinsicMethod};
 use super::emission::{Emission, ExitSite};
 use super::frame::{SlotLayout, exit_reason};
 use super::ir::{
-    BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, MathOp, NamedStorePlan, NodeId, Repr,
+    BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, MathOp, NamedLoadReceiver,
+    NamedStorePlan, NodeId, Repr,
 };
 use super::metadata::{self, FIRST_SITE_SAFEPOINT};
 use super::regalloc::{Allocation, Location, Move};
@@ -2191,7 +2192,6 @@ impl<'a> Codegen<'a> {
                     let owner = allocation.gp_temps[0];
                     let first = &owners[0].1;
                     if first.observes() && owners.iter().all(|(_, arm)| arm == first) {
-                        self.load_immediate(owner, u64::from(first.owner_shape));
                         crate::arm64::field_type::emit_observe_known(
                             &mut self.ops,
                             &mut self.relocations,
@@ -2212,7 +2212,6 @@ impl<'a> Codegen<'a> {
                             self.load_immediate(owner, u64::from(*receiver_shape));
                             dynasm!(self.ops ; .arch aarch64
                                 ; cmp w16, W(owner) ; b.ne =>next);
-                            self.load_immediate(owner, u64::from(authority.owner_shape));
                             crate::arm64::field_type::emit_observe_known(
                                 &mut self.ops,
                                 &mut self.relocations,
@@ -3125,9 +3124,9 @@ impl<'a> Codegen<'a> {
         if !cell_proved {
             self.emit_cell_receiver(object, exit);
         }
-        dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(object), JIT_MAP_WORD_BYTE]);
+        let base = self.emit_dispatch_map(object, shapes);
         for (index, &shape) in shapes.iter().enumerate() {
-            self.emit_compare_w16(shape);
+            self.emit_compare_w16(shape - base);
             if index + 1 == shapes.len() {
                 dynasm!(self.ops ; .arch aarch64 ; b.ne =>exit);
             } else {
@@ -3138,6 +3137,26 @@ impl<'a> Codegen<'a> {
             dynasm!(self.ops ; .arch aarch64 ; b =>exit);
         }
         dynasm!(self.ops ; .arch aarch64 ; =>matched);
+    }
+
+    /// Read a map once and, for shapes in the same encodable page, subtract
+    /// their common base once. The wrapped subtraction preserves equality
+    /// even for maps outside that page.
+    fn emit_dispatch_map(&mut self, object: u8, shapes: &[u32]) -> u32 {
+        dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(object), JIT_MAP_WORD_BYTE]);
+        let Some(&first) = shapes.first() else {
+            return 0;
+        };
+        let high = first >> 12;
+        if shapes.len() > 1
+            && (1..4096).contains(&high)
+            && shapes.iter().all(|shape| shape >> 12 == high)
+        {
+            dynasm!(self.ops ; .arch aarch64 ; sub w16, w16, high, lsl 12);
+            high << 12
+        } else {
+            0
+        }
     }
 
     /// Set the flags of `w16 - constant` without a constant register when the
@@ -3272,14 +3291,14 @@ impl<'a> Codegen<'a> {
                 dynasm!(self.ops ; .arch aarch64 ; cmp w16, w17 ; b.ne =>miss);
             }
         }
-        self.emit_field_storage(temp, 16, method.field);
-        let byte = method.field.byte_offset();
-        if byte <= 32760 {
-            dynasm!(self.ops ; .arch aarch64 ; ldr X(temp), [x16, byte]);
-        } else {
-            self.load_immediate(17, u64::from(byte));
-            dynasm!(self.ops ; .arch aarch64 ; ldr X(temp), [x16, x17]);
-        }
+        own_fields::emit(
+            &mut self.ops,
+            view.field_layout,
+            temp,
+            temp,
+            method.field,
+            crate::field_access::FieldAccess::LoadTagged,
+        );
         self.emit_native_identity(temp, method.native_ref, miss);
     }
 
@@ -3454,14 +3473,14 @@ impl<'a> Codegen<'a> {
                 ; add X(holder), x16, X(holder)
             );
         }
-        let value_byte = guard.method_field.byte_offset();
-        self.emit_field_storage(holder, 16, guard.method_field);
-        if value_byte <= 32760 && value_byte % 8 == 0 {
-            dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [x16, value_byte]);
-        } else {
-            self.load_immediate(17, u64::from(value_byte));
-            dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [x16, x17]);
-        }
+        own_fields::emit(
+            &mut self.ops,
+            view.field_layout,
+            holder,
+            destination,
+            guard.method_field,
+            crate::field_access::FieldAccess::LoadTagged,
+        );
         // An accessor's slot holds its cell; the method is the cell's getter
         // or setter. A cell value is its header's full address.
         if let Some(byte) = guard.accessor_byte {
@@ -3575,6 +3594,16 @@ impl<'a> Codegen<'a> {
             .rev()
             .find(|&(index, program)| emitted(index, program))
             .map(|(index, _)| index);
+        let dispatch = super::feedback::dispatch_receiver_shapes(
+            programs
+                .iter()
+                .enumerate()
+                .filter(|&(index, program)| emitted(index, program))
+                .map(|(_, program)| program),
+        );
+        let map_base = dispatch
+            .as_deref()
+            .map(|shapes| self.emit_dispatch_map(receiver, shapes));
         for (index, (program, authority)) in programs.iter().zip(owners).enumerate() {
             if !emitted(index, program) {
                 continue;
@@ -3591,13 +3620,22 @@ impl<'a> Codegen<'a> {
                 })
             );
             let mut owner = authority.owner_shape;
-            let next = if final_program {
+            let next_program = if final_program {
                 exit
             } else {
                 self.ops.new_dynamic_label()
             };
-            let mut stored_byte = None;
-            for op in program.ops.iter() {
+            let mut ops = program.ops.as_ref();
+            let next = if let Some(base) = map_base {
+                self.emit_compare_w16(receiver_guard.expect("leading receiver shape") - base);
+                dynasm!(self.ops ; .arch aarch64 ; b.ne =>next_program);
+                ops = &ops[1..];
+                exit
+            } else {
+                next_program
+            };
+            let mut stored = false;
+            for op in ops {
                 let object = |operand: u8| {
                     if operand == 0 || expando {
                         receiver
@@ -3697,17 +3735,15 @@ impl<'a> Codegen<'a> {
                                 16,
                             );
                         }
-                        let value_byte = field.byte_offset();
-                        // Every guard has passed: the slot base, then the
-                        // value word.
-                        self.emit_field_storage(receiver, scratch, field);
-                        if value_byte <= 32760 {
-                            dynasm!(self.ops ; .arch aarch64 ; str X(physical), [X(scratch), value_byte]);
-                        } else {
-                            self.load_immediate(17, u64::from(value_byte));
-                            dynasm!(self.ops ; .arch aarch64 ; str X(physical), [X(scratch), x17]);
-                        }
-                        stored_byte = Some(value_byte);
+                        own_fields::emit(
+                            &mut self.ops,
+                            view.field_layout,
+                            receiver,
+                            physical,
+                            field,
+                            crate::field_access::FieldAccess::Store,
+                        );
+                        stored = true;
                     }
                     Op::PublishShape { shape, .. } => {
                         // The object leaves its shape. One some object had
@@ -3726,7 +3762,6 @@ impl<'a> Codegen<'a> {
                             ; str w16, [X(receiver), view.object_shape_byte]
                         );
                         if owner != 0 {
-                            self.load_immediate(holder, u64::from(owner));
                             crate::arm64::field_type::emit_observe_known(
                                 &mut self.ops,
                                 &mut self.relocations,
@@ -3746,13 +3781,12 @@ impl<'a> Codegen<'a> {
                     _ => return Err(Unsupported::OperandShape("graph named store operation")),
                 }
             }
-            if stored_byte.is_none() {
+            if !stored {
                 return Err(Unsupported::OperandShape(
                     "graph named store without a store",
                 ));
             }
             if owner != 0 {
-                self.load_immediate(holder, u64::from(owner));
                 crate::arm64::field_type::emit_observe_known(
                     &mut self.ops,
                     &mut self.relocations,
@@ -3764,7 +3798,7 @@ impl<'a> Codegen<'a> {
                 );
             }
             if !final_program {
-                dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>next);
+                dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>next_program);
             }
         }
         if last.is_none() {
@@ -3926,20 +3960,6 @@ impl<'a> Codegen<'a> {
             ; ldr w16, [X(receiver), view.object_shape_byte]
             ; add x16, x17, x16
             ; ldrb w16, [x16, view.shape_state_byte]);
-    }
-
-    /// Materialize the immutable shape-selected bank of a known field.
-    fn emit_field_storage(&mut self, holder: u8, base: u8, field: otter_vm::object::FieldLocation) {
-        let layout = self.view.field_layout;
-        if field.is_inline() {
-            dynasm!(self.ops ; .arch aarch64 ; add XSP(base), XSP(holder), layout.inline_values_byte);
-        } else {
-            dynasm!(self.ops ; .arch aarch64
-                ; ldr w17, [X(holder), layout.slab_handle_byte]
-                ; and x16, X(holder), #0xffff_ffff_0000_0000
-                ; add x17, x16, x17
-                ; add XSP(base), x17, layout.slab_words_byte);
-        }
     }
 
     /// A named load probes the one live action table, then completes its
@@ -4385,7 +4405,7 @@ impl<'a> Codegen<'a> {
         let Kind::LoadNamedProperty {
             byte_pc,
             programs: selected,
-            receiver_shape,
+            receiver: receiver_proof,
             ..
         } = self.graph.node(node).kind.clone()
         else {
@@ -4400,18 +4420,43 @@ impl<'a> Codegen<'a> {
         let exit = self.eager_exit(node, DeoptReason::WrongShape);
         let done = self.ops.new_dynamic_label();
         let last = selected.last().copied();
+        let dispatch = super::feedback::dispatch_receiver_shapes(
+            selected
+                .iter()
+                .filter_map(|&index| programs.get(index as usize)),
+        );
+        let map_base = dispatch.as_deref().map(|shapes| {
+            if !receiver_proof.cell_proved() {
+                self.emit_cell_receiver(receiver, exit);
+            }
+            self.emit_dispatch_map(receiver, shapes)
+        });
         for index in selected {
             let program = programs
                 .get(index as usize)
                 .ok_or(Unsupported::OperandShape("graph named load program index"))?;
             // The last program's misses leave; it falls through to `done`.
             let final_program = Some(index) == last;
-            let next = if final_program {
+            let next_program = if final_program {
                 exit
             } else {
                 self.ops.new_dynamic_label()
             };
-            for op in program.ops.iter() {
+            let mut ops = program.ops.as_ref();
+            let next = if let Some(base) = map_base {
+                let Op::GuardShape { shape, .. } = ops[0] else {
+                    unreachable!("leading receiver shape");
+                };
+                if !final_program || receiver_proof != NamedLoadReceiver::Covered {
+                    self.emit_compare_w16(shape - base);
+                    dynasm!(self.ops ; .arch aarch64 ; b.ne =>next_program);
+                }
+                ops = &ops[1..];
+                exit
+            } else {
+                next_program
+            };
+            for op in ops {
                 let object = |operand: u8| if operand == 0 { receiver } else { holder };
                 match *op {
                     Op::LoadArrayExpando {
@@ -4557,18 +4602,14 @@ impl<'a> Codegen<'a> {
                         object: operand,
                         shape,
                     } => {
-                        if operand == 0 && receiver_shape == Some(shape) {
+                        if operand == 0 && receiver_proof.exact() == Some(shape) {
                             continue;
                         }
                         let header = object(operand);
                         // A baked shape is never null, and only an object of
                         // that shape holds it as its map word.
-                        if operand == 0 {
-                            dynasm!(self.ops
-                                ; .arch aarch64
-                                ; tst X(header), #0xfffe_0000_0000_0007
-                                ; b.ne =>next
-                            );
+                        if operand == 0 && !receiver_proof.cell_proved() {
+                            self.emit_cell_receiver(header, next);
                         }
                         dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(header), JIT_MAP_WORD_BYTE]);
                         self.emit_compare_w16(shape);
@@ -4603,15 +4644,14 @@ impl<'a> Codegen<'a> {
                         object: operand,
                         field,
                     } => {
-                        let value_byte = field.byte_offset();
-                        let header = object(operand);
-                        self.emit_field_storage(header, 16, field);
-                        if value_byte <= 32760 && value_byte % 8 == 0 {
-                            dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [x16, value_byte]);
-                        } else {
-                            self.load_immediate(17, u64::from(value_byte));
-                            dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [x16, x17]);
-                        }
+                        own_fields::emit(
+                            &mut self.ops,
+                            self.view.field_layout,
+                            object(operand),
+                            destination,
+                            field,
+                            crate::field_access::FieldAccess::LoadTagged,
+                        );
 
                         if !final_program {
                             dynasm!(self.ops ; .arch aarch64 ; b =>done);
@@ -4676,7 +4716,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             if !final_program {
-                dynasm!(self.ops ; .arch aarch64 ; =>next);
+                dynasm!(self.ops ; .arch aarch64 ; =>next_program);
             }
         }
         if last.is_none() {
@@ -6432,29 +6472,10 @@ impl<'a> Codegen<'a> {
     /// conditional-branch targets.
     fn emit_truthiness(&mut self, value: u8, truthy: DynamicLabel, falsy: DynamicLabel) {
         use truthy::TRUTHY_VALUE;
-        let not_int = self.ops.new_dynamic_label();
         dynasm!(self.ops
             ; .arch aarch64
-            ; cmp XSP(value), VALUE_TRUE as u32
-            ; b.eq =>truthy
-            ; cmp XSP(value), VALUE_FALSE as u32
-            ; b.eq =>falsy
-            ; cmp XSP(value), VALUE_UNDEFINED as u32
-            ; b.eq =>falsy
-            ; cmp XSP(value), VALUE_NULL as u32
-            ; b.eq =>falsy
-        );
-        self.load_immediate(16, NUMBER_TAG);
-        dynasm!(self.ops
-            ; .arch aarch64
-            ; cmp X(value), x16
-            ; b.lo =>not_int
-            ; cmp WSP(value), #0
-            ; b.eq =>falsy
-            ; b =>truthy
-            ; =>not_int
             ; tst X(value), #0xfffe_0000_0000_0007
-            ; b.ne >routine
+            ; b.ne >scalar
             ; cbz X(value), >routine
             ; ldrb w16, [X(value)]
             ; cmp w16, crate::entry::OBJECT_BODY_TYPE_TAG
@@ -6463,6 +6484,24 @@ impl<'a> Codegen<'a> {
             ; b.eq =>truthy
             ; cmp w16, u32::from(otter_vm::closure::JS_CLOSURE_BODY_TYPE_TAG)
             ; b.eq =>truthy
+            ; b >routine
+            ; scalar:
+            ; cmp XSP(value), VALUE_TRUE as u32
+            ; b.eq =>truthy
+            ; cmp XSP(value), VALUE_FALSE as u32
+            ; b.eq =>falsy
+            ; orr x16, X(value), tag::UNDEFINED_TAG
+            ; cmp x16, VALUE_UNDEFINED as u32
+            ; b.eq =>falsy
+        );
+        self.load_immediate(16, NUMBER_TAG);
+        dynasm!(self.ops
+            ; .arch aarch64
+            ; cmp X(value), x16
+            ; b.lo >routine
+            ; cmp WSP(value), #0
+            ; b.eq =>falsy
+            ; b =>truthy
             ; routine:
             ; mov X(TRUTHY_VALUE), X(value)
         );

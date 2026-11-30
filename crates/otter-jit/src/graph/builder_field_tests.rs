@@ -33,7 +33,7 @@ use otter_vm::{
 };
 
 use super::{Kind, Repr, build};
-use crate::graph::ir::NamedStorePlan;
+use crate::graph::ir::{NamedLoadReceiver, NamedStorePlan};
 use crate::graph::{BaselineSupport, bytecode::Analysis};
 
 #[path = "builder_field_type_tests.rs"]
@@ -541,7 +541,11 @@ fn selected_named_programs_remove_only_exact_receiver_guards() {
             Kind::LoadNamedProperty {
                 byte_pc: pc,
                 programs: smallvec::smallvec![1],
-                receiver_shape: covered.then_some(128),
+                receiver: if covered {
+                    NamedLoadReceiver::Exact(128)
+                } else {
+                    NamedLoadReceiver::Cell
+                },
                 dictionary: false,
             }
         );
@@ -672,7 +676,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
         Kind::LoadNamedProperty {
             byte_pc: body_pc,
             programs: smallvec::smallvec![1],
-            receiver_shape: Some(128),
+            receiver: NamedLoadReceiver::Exact(128),
             dictionary: false,
         }
     );

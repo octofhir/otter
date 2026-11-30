@@ -726,25 +726,23 @@ impl<'a> Codegen<'a> {
         if_false: DynamicLabel,
     ) {
         use crate::graph::x86_64::truthy::TRUTHY_VALUE;
-        let not_int = self.ops.new_dynamic_label();
-        dynasm!(self.ops ; .arch x64
-            ; cmp Rq(value), DWORD tag::VALUE_TRUE as i32 ; je =>if_true
-            ; cmp Rq(value), DWORD tag::VALUE_FALSE as i32 ; je =>if_false
-            ; cmp Rq(value), DWORD tag::VALUE_UNDEFINED as i32 ; je =>if_false
-            ; cmp Rq(value), DWORD tag::VALUE_NULL as i32 ; je =>if_false
-            ; mov r10, Rq(value) ; sar r10, 49 ; cmp r10, -1 ; jne =>not_int
-            ; test Rd(value), Rd(value) ; jz =>if_false ; jmp =>if_true
-            ; =>not_int
-        );
         self.load_immediate(11, tag::NOT_CELL_MASK);
         let array_tag = self.view.array_layout.type_tag as i8;
         dynasm!(self.ops ; .arch x64
-            ; test Rq(value), r11 ; jnz >routine
+            ; test Rq(value), r11 ; jnz >scalar
             ; test Rq(value), Rq(value) ; jz >routine
             ; movzx r11d, BYTE [Rq(value)]
             ; cmp r11d, crate::entry::OBJECT_BODY_TYPE_TAG as i32 ; je =>if_true
             ; cmp r11b, array_tag ; je =>if_true
             ; cmp r11d, otter_vm::closure::JS_CLOSURE_BODY_TYPE_TAG as i32 ; je =>if_true
+            ; jmp >routine
+            ; scalar:
+            ; cmp Rq(value), DWORD tag::VALUE_TRUE as i32 ; je =>if_true
+            ; cmp Rq(value), DWORD tag::VALUE_FALSE as i32 ; je =>if_false
+            ; mov r10, Rq(value) ; or r10, tag::UNDEFINED_TAG as i32
+            ; cmp r10, tag::VALUE_UNDEFINED as i32 ; je =>if_false
+            ; mov r10, Rq(value) ; sar r10, 49 ; cmp r10, -1 ; jne >routine
+            ; test Rd(value), Rd(value) ; jz =>if_false ; jmp =>if_true
             ; routine:
             ; mov Rq(TRUTHY_VALUE), Rq(value)
         );

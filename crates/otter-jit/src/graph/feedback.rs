@@ -25,6 +25,7 @@
 //! - Every selected program is understood; an unknown compatible program
 //!   keeps the site generic. The four-program bound applies after selection.
 //! - Program indices retain their order in the exact source snapshot.
+//! - Mutually exclusive leading shape guards can share a receiver map read.
 //! - Single-slot specializations agree on the entire shape-owned FieldLocation:
 //!   both storage bank and relative word index, not only the byte displacement.
 //! - Array-expando shapes describe storage, never the source receiver. Known
@@ -560,6 +561,24 @@ pub(crate) fn store_programs_guard_receiver<'a>(
     any
 }
 
+/// Distinct leading receiver shapes in program order. A receiver failing a
+/// suffix guard cannot match another program in this selection.
+pub(crate) fn dispatch_receiver_shapes<'a>(
+    programs: impl IntoIterator<Item = &'a otter_vm::JitCacheIrProgram>,
+) -> Option<SmallVec<[u32; 4]>> {
+    let mut shapes = SmallVec::new();
+    for program in programs {
+        let Some(JitCacheIrOp::GuardShape { object: 0, shape }) = program.ops.first() else {
+            return None;
+        };
+        if shapes.contains(shape) {
+            return None;
+        }
+        shapes.push(*shape);
+    }
+    (shapes.len() > 1).then_some(shapes)
+}
+
 pub(crate) fn store_node_programs(
     view: &JitCompileSnapshot,
     byte_pc: u32,
@@ -753,6 +772,21 @@ mod tests {
             named_load_programs(&view, 0, None).unwrap().receiver_shapes,
             None
         );
+    }
+
+    #[test]
+    fn shape_dispatch_requires_mutually_exclusive_programs() {
+        let first = own_program(128, FieldLocation::inline(0));
+        let other = own_program(256, FieldLocation::inline(1));
+        let same_shape = own_program(128, FieldLocation::inline(1));
+        assert_eq!(
+            dispatch_receiver_shapes([&first, &other])
+                .unwrap()
+                .as_slice(),
+            &[128, 256]
+        );
+        assert!(dispatch_receiver_shapes([&first, &same_shape]).is_none());
+        assert!(dispatch_receiver_shapes([&first, &string_program()]).is_none());
     }
 
     #[test]

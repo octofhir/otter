@@ -48,8 +48,8 @@ use crate::routines::{Routine, RoutineOffsets, RoutineRequest};
 /// The register carrying the owner's address into the observation routine.
 pub(crate) const OBSERVE_OWNER: u8 = 10;
 
-/// Observe a store through `record`'s nonzero defining owner, already
-/// materialized in `Rq(owner)`: captured membership first, then the live word.
+/// Observe a store through `record`'s defining owner. Captured membership
+/// needs only the stored value. Materialize the owner in `Rq(owner)` on a miss.
 pub(crate) fn emit_observe_known(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
@@ -67,6 +67,7 @@ pub(crate) fn emit_observe_known(
     let nullish_mask = u64::from(nullish_mask);
     debug_assert!(nullish_mask & !(NULL | UNDEFINED) == 0);
     if stored_shapes.is_empty() && nullish_mask == 0 && !record.int32 && !record.double {
+        emit_load_u64(ops, owner, u64::from(record.owner_shape));
         emit_observe_call(ops, relocations, routines, view, owner, value);
         return;
     }
@@ -78,8 +79,7 @@ pub(crate) fn emit_observe_known(
         dynasm!(ops ; .arch x64
             ; test Rq(value), r10 ; jnz =>scalar
             ; test Rq(value), Rq(value) ; jz =>fallback
-            ; cmp BYTE [Rq(value)], OBJECT_BODY_TYPE_TAG as i8 ; jne =>fallback
-            ; mov r10d, [Rq(value) + view.object_shape_byte as i32]);
+            ; mov r10d, [Rq(value) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32]);
         for &shape in stored_shapes {
             dynasm!(ops ; .arch x64 ; cmp r10d, shape as i32 ; je =>done);
         }
@@ -116,6 +116,7 @@ pub(crate) fn emit_observe_known(
         dynasm!(ops ; .arch x64 ; cmp Rq(value), nullish as i32 ; je =>done);
     }
     dynasm!(ops ; .arch x64 ; =>fallback);
+    emit_load_u64(ops, owner, u64::from(record.owner_shape));
     emit_observe_call(ops, relocations, routines, view, owner, value);
     dynasm!(ops ; .arch x64 ; =>done);
 }

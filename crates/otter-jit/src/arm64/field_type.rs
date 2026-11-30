@@ -50,8 +50,8 @@ pub(crate) const OBSERVE_OWNER: u8 = 16;
 /// The register carrying the stored value into the observation routine.
 pub(crate) const OBSERVE_VALUE: u8 = 17;
 
-/// Observe a store through `record`'s nonzero defining owner, already
-/// materialized in `X(owner)`: captured membership first, then the live word.
+/// Observe a store through `record`'s defining owner. Captured membership
+/// needs only the stored value. Materialize the owner in `X(owner)` on a miss.
 pub(crate) fn emit_observe_known(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
@@ -69,6 +69,7 @@ pub(crate) fn emit_observe_known(
     let nullish_mask = u64::from(nullish_mask);
     debug_assert!(nullish_mask & !(NULL | UNDEFINED) == 0);
     if stored_shapes.is_empty() && nullish_mask == 0 && !record.int32 && !record.double {
+        emit_load_u64(ops, owner, u64::from(record.owner_shape));
         emit_observe_call(ops, relocations, routines, view, owner, value);
         return;
     }
@@ -79,8 +80,7 @@ pub(crate) fn emit_observe_known(
         dynasm!(ops ; .arch aarch64
             ; tst X(value), #0xfffe_0000_0000_0007 ; b.ne =>scalar
             ; cbz X(value), =>fallback
-            ; ldrb w16, [X(value)] ; cmp w16, OBJECT_BODY_TYPE_TAG ; b.ne =>fallback
-            ; ldr w16, [X(value), view.object_shape_byte]);
+            ; ldr w16, [X(value), otter_vm::jit::JIT_MAP_WORD_BYTE]);
         for &shape in stored_shapes {
             emit_load_u64(ops, 17, u64::from(shape));
             dynasm!(ops ; .arch aarch64 ; cmp w16, w17 ; b.eq =>done);
@@ -118,6 +118,7 @@ pub(crate) fn emit_observe_known(
         dynasm!(ops ; .arch aarch64 ; cmp XSP(value), nullish as u32 ; b.eq =>done);
     }
     dynasm!(ops ; .arch aarch64 ; =>fallback);
+    emit_load_u64(ops, owner, u64::from(record.owner_shape));
     emit_observe_call(ops, relocations, routines, view, owner, value);
     dynasm!(ops ; .arch aarch64 ; =>done);
 }

@@ -1,0 +1,916 @@
+{
+  "baseCommit": "e9eed43c4fa2539a09d0290c3c361b3f8de5a809",
+  "platform": "macOS arm64",
+  "engines": {
+    "node": "24.16.0",
+    "bun": "1.4.3"
+  },
+  "build": "cargo build --locked --offline --release -p otter-cli --bin otter",
+  "splaySource": {
+    "path": "benchmarks/fixtures/fixed-work/splay.js",
+    "sha256": "32f14b6a59842e1717c6e93f1e8b17e1f3967953dc0311a4f9b471500bd963e8",
+    "timing": "wall time of one process with deterministic setup, run, and checked teardown"
+  },
+  "pdfjsControl": {
+    "warmups": 24,
+    "renders": 32,
+    "timing": "median of ms per render"
+  },
+  "iterations": [
+    {
+      "name": "shape-dispatch",
+      "baselineBinarySha256": "6fad678f4248ec9864a75ef51275cf236cd20cde6f1057c3536ae7a24ccb412e",
+      "candidateBinarySha256": "b69d7116140889af469e5246af92a0564583c23921b8b8073d138414e16afe8d",
+      "splay": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 413.0438338033855,
+            "instructions": 4625018072,
+            "rssBytes": 351191040
+          },
+          {
+            "engine": "otter",
+            "wallMs": 388.5946669615805,
+            "instructions": 4384934972,
+            "rssBytes": 292012032
+          },
+          {
+            "engine": "bun",
+            "wallMs": 364.35633385553956,
+            "instructions": 4457648418,
+            "rssBytes": 255705088
+          },
+          {
+            "engine": "node",
+            "wallMs": 456.4325832761824,
+            "instructions": 4491471770,
+            "rssBytes": 422117376
+          },
+          {
+            "engine": "node",
+            "wallMs": 412.8975407220423,
+            "instructions": 4466151038,
+            "rssBytes": 403128320
+          },
+          {
+            "engine": "bun",
+            "wallMs": 281.7236250266433,
+            "instructions": 4231193804,
+            "rssBytes": 232996864
+          },
+          {
+            "engine": "otter",
+            "wallMs": 405.9132500551641,
+            "instructions": 4325649744,
+            "rssBytes": 351764480
+          },
+          {
+            "engine": "previous",
+            "wallMs": 402.2580422461033,
+            "instructions": 4703708409,
+            "rssBytes": 376766464
+          },
+          {
+            "engine": "otter",
+            "wallMs": 373.6771671101451,
+            "instructions": 4266799906,
+            "rssBytes": 338968576
+          },
+          {
+            "engine": "node",
+            "wallMs": 436.4069593138993,
+            "instructions": 4449513339,
+            "rssBytes": 413614080
+          },
+          {
+            "engine": "previous",
+            "wallMs": 424.88341592252254,
+            "instructions": 4814242886,
+            "rssBytes": 334233600
+          },
+          {
+            "engine": "bun",
+            "wallMs": 265.44045889750123,
+            "instructions": 4100521593,
+            "rssBytes": 227966976
+          },
+          {
+            "engine": "bun",
+            "wallMs": 247.3645000718534,
+            "instructions": 4141315747,
+            "rssBytes": 235716608
+          },
+          {
+            "engine": "previous",
+            "wallMs": 398.7726252526045,
+            "instructions": 4582132467,
+            "rssBytes": 345833472
+          },
+          {
+            "engine": "node",
+            "wallMs": 385.66241692751646,
+            "instructions": 4416101334,
+            "rssBytes": 396804096
+          },
+          {
+            "engine": "otter",
+            "wallMs": 372.3629997111857,
+            "instructions": 4411344370,
+            "rssBytes": 339361792
+          },
+          {
+            "engine": "previous",
+            "wallMs": 399.17020918801427,
+            "instructions": 4666412488,
+            "rssBytes": 379011072
+          },
+          {
+            "engine": "otter",
+            "wallMs": 393.65650014951825,
+            "instructions": 4387575474,
+            "rssBytes": 331202560
+          },
+          {
+            "engine": "bun",
+            "wallMs": 251.62587501108646,
+            "instructions": 4196255843,
+            "rssBytes": 229588992
+          },
+          {
+            "engine": "node",
+            "wallMs": 419.4894996471703,
+            "instructions": 4456648243,
+            "rssBytes": 413450240
+          },
+          {
+            "engine": "node",
+            "wallMs": 410.2258337661624,
+            "instructions": 4458028538,
+            "rssBytes": 411746304
+          },
+          {
+            "engine": "bun",
+            "wallMs": 269.9292921461165,
+            "instructions": 4202438394,
+            "rssBytes": 240386048
+          },
+          {
+            "engine": "otter",
+            "wallMs": 431.51554092764854,
+            "instructions": 4378193685,
+            "rssBytes": 354549760
+          },
+          {
+            "engine": "previous",
+            "wallMs": 440.8092498779297,
+            "instructions": 4672948154,
+            "rssBytes": 344113152
+          },
+          {
+            "engine": "otter",
+            "wallMs": 403.75549998134375,
+            "instructions": 4464915669,
+            "rssBytes": 371048448
+          },
+          {
+            "engine": "node",
+            "wallMs": 424.796209204942,
+            "instructions": 4424051848,
+            "rssBytes": 398131200
+          },
+          {
+            "engine": "previous",
+            "wallMs": 427.4112503044307,
+            "instructions": 4729987770,
+            "rssBytes": 324009984
+          },
+          {
+            "engine": "bun",
+            "wallMs": 274.3845828808844,
+            "instructions": 4267616460,
+            "rssBytes": 249397248
+          },
+          {
+            "engine": "bun",
+            "wallMs": 272.6538749411702,
+            "instructions": 4292442084,
+            "rssBytes": 233308160
+          },
+          {
+            "engine": "previous",
+            "wallMs": 410.44229082763195,
+            "instructions": 4661252497,
+            "rssBytes": 371425280
+          },
+          {
+            "engine": "node",
+            "wallMs": 395.322292111814,
+            "instructions": 4398244582,
+            "rssBytes": 389431296
+          },
+          {
+            "engine": "otter",
+            "wallMs": 358.453749679029,
+            "instructions": 4143752623,
+            "rssBytes": 371933184
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 411.7430623155087,
+            "instructions": 4669680321.0,
+            "rssBytes": 348512256.0
+          },
+          "otter": {
+            "wallMs": 391.1255835555494,
+            "instructions": 4381564328.5,
+            "rssBytes": 345563136.0
+          },
+          "node": {
+            "wallMs": 416.1935201846063,
+            "instructions": 4453080791.0,
+            "rssBytes": 407437312.0
+          },
+          "bun": {
+            "wallMs": 271.29158354364336,
+            "instructions": 4216816099.0,
+            "rssBytes": 234512384.0
+          }
+        }
+      },
+      "pdfjs": {
+        "runs": [
+          {
+            "engine": "previous",
+            "msPerRender": 12.40625
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 12.03125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 12.4375
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 11.96875
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 12.1875
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 12.25
+          }
+        ],
+        "medians": {
+          "previous": 12.1875,
+          "otter": 12.25
+        }
+      },
+      "profile": {
+        "javascript": "SplayTree.prototype.splay_",
+        "functionId": 544,
+        "baselineCodeObjectId": 28,
+        "candidateCodeObjectId": 10,
+        "candidateSample": "/tmp/otter-splay-dispatch/reprofile/next.sample",
+        "siteRegions": [
+          {
+            "bytePc": 148,
+            "operation": "CheckShapes",
+            "baseline": {
+              "ir": "v35 CheckShapes",
+              "start": "0x630",
+              "end": "0x664",
+              "bytes": 52
+            },
+            "candidate": {
+              "ir": "v43 CheckShapes",
+              "start": "0x688",
+              "end": "0x6b4",
+              "bytes": 44
+            }
+          },
+          {
+            "bytePc": 182,
+            "operation": "LoadNamedProperty",
+            "baseline": {
+              "ir": "v43 LoadNamedProperty",
+              "start": "0x69c",
+              "end": "0x724",
+              "bytes": 136
+            },
+            "candidate": {
+              "ir": "v51 LoadNamedProperty",
+              "start": "0x6ec",
+              "end": "0x738",
+              "bytes": 76
+            }
+          },
+          {
+            "bytePc": 407,
+            "operation": "StoreNamedProperty",
+            "baseline": {
+              "ir": "v68 StoreNamedProperty",
+              "start": "0xb20",
+              "end": "0xd90",
+              "bytes": 624
+            },
+            "candidate": {
+              "ir": "v76 StoreNamedProperty",
+              "start": "0xab0",
+              "end": "0xcc8",
+              "bytes": 536
+            }
+          },
+          {
+            "bytePc": 540,
+            "operation": "CheckShapes",
+            "baseline": {
+              "ir": "v83 CheckShapes",
+              "start": "0xed4",
+              "end": "0xefc",
+              "bytes": 40
+            },
+            "candidate": {
+              "ir": "v91 CheckShapes",
+              "start": "0xdd0",
+              "end": "0xdf4",
+              "bytes": 36
+            }
+          },
+          {
+            "bytePc": 610,
+            "operation": "StoreNamedProperty",
+            "baseline": {
+              "ir": "v92 StoreNamedProperty",
+              "start": "0xf98",
+              "end": "0x10c0",
+              "bytes": 296
+            },
+            "candidate": {
+              "ir": "v100 StoreNamedProperty",
+              "start": "0xe7c",
+              "end": "0xf7c",
+              "bytes": 256
+            }
+          }
+        ]
+      },
+      "validation": {
+        "interpreterJitCases": 10,
+        "movingGcStrides": [
+          1,
+          2
+        ],
+        "movingGcCases": [
+          "small-splay",
+          "megamorphic_add_stores",
+          "megamorphic_named_access"
+        ],
+        "gcVerify": true,
+        "x86TestCompile": "passed"
+      }
+    },
+    {
+      "name": "shape-branch-fusion-and-literal-shells",
+      "splay": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 287.08675038069487,
+            "instructions": 4133677908,
+            "rssBytes": 353206272
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1992.070833221078,
+            "instructions": 4445920338,
+            "rssBytes": 370360320
+          },
+          {
+            "engine": "bun",
+            "wallMs": 246.79558305069804,
+            "instructions": 4247251708,
+            "rssBytes": 228671488
+          },
+          {
+            "engine": "node",
+            "wallMs": 321.2962499819696,
+            "instructions": 4380671101,
+            "rssBytes": 386596864
+          },
+          {
+            "engine": "node",
+            "wallMs": 319.22416714951396,
+            "instructions": 4452648799,
+            "rssBytes": 423280640
+          },
+          {
+            "engine": "bun",
+            "wallMs": 203.49212503060699,
+            "instructions": 4133516195,
+            "rssBytes": 237846528
+          },
+          {
+            "engine": "otter",
+            "wallMs": 305.6865418329835,
+            "instructions": 4335937249,
+            "rssBytes": 367411200
+          },
+          {
+            "engine": "previous",
+            "wallMs": 306.2459593638778,
+            "instructions": 4265570267,
+            "rssBytes": 349437952
+          },
+          {
+            "engine": "otter",
+            "wallMs": 298.83099999278784,
+            "instructions": 4377110753,
+            "rssBytes": 353861632
+          },
+          {
+            "engine": "node",
+            "wallMs": 322.38933304324746,
+            "instructions": 4363946545,
+            "rssBytes": 393314304
+          },
+          {
+            "engine": "previous",
+            "wallMs": 296.9576669856906,
+            "instructions": 4035171000,
+            "rssBytes": 349323264
+          },
+          {
+            "engine": "bun",
+            "wallMs": 207.31970807537436,
+            "instructions": 4121648066,
+            "rssBytes": 228098048
+          },
+          {
+            "engine": "bun",
+            "wallMs": 205.34462481737137,
+            "instructions": 4177454406,
+            "rssBytes": 234766336
+          },
+          {
+            "engine": "previous",
+            "wallMs": 305.93833327293396,
+            "instructions": 4159876500,
+            "rssBytes": 376111104
+          },
+          {
+            "engine": "node",
+            "wallMs": 325.5847501568496,
+            "instructions": 4426148785,
+            "rssBytes": 406749184
+          },
+          {
+            "engine": "otter",
+            "wallMs": 301.56524991616607,
+            "instructions": 4112285490,
+            "rssBytes": 351453184
+          },
+          {
+            "engine": "previous",
+            "wallMs": 311.0258337110281,
+            "instructions": 4358272896,
+            "rssBytes": 350486528
+          },
+          {
+            "engine": "otter",
+            "wallMs": 314.7236667573452,
+            "instructions": 4327735751,
+            "rssBytes": 353435648
+          },
+          {
+            "engine": "bun",
+            "wallMs": 202.9147082939744,
+            "instructions": 4069183083,
+            "rssBytes": 222969856
+          },
+          {
+            "engine": "node",
+            "wallMs": 324.86287504434586,
+            "instructions": 4373123468,
+            "rssBytes": 398770176
+          },
+          {
+            "engine": "node",
+            "wallMs": 309.77304093539715,
+            "instructions": 4408892522,
+            "rssBytes": 418021376
+          },
+          {
+            "engine": "bun",
+            "wallMs": 196.9356252811849,
+            "instructions": 4025487243,
+            "rssBytes": 223002624
+          },
+          {
+            "engine": "otter",
+            "wallMs": 291.1452907137573,
+            "instructions": 4389827676,
+            "rssBytes": 377028608
+          },
+          {
+            "engine": "previous",
+            "wallMs": 301.0222502052784,
+            "instructions": 4273707965,
+            "rssBytes": 352141312
+          },
+          {
+            "engine": "otter",
+            "wallMs": 311.75987515598536,
+            "instructions": 4359139920,
+            "rssBytes": 370245632
+          },
+          {
+            "engine": "node",
+            "wallMs": 316.60420820116997,
+            "instructions": 4470984984,
+            "rssBytes": 428851200
+          },
+          {
+            "engine": "previous",
+            "wallMs": 320.73700008913875,
+            "instructions": 4417068483,
+            "rssBytes": 380731392
+          },
+          {
+            "engine": "bun",
+            "wallMs": 211.33762504905462,
+            "instructions": 4109174252,
+            "rssBytes": 246546432
+          },
+          {
+            "engine": "bun",
+            "wallMs": 237.41483315825462,
+            "instructions": 4129086168,
+            "rssBytes": 227917824
+          },
+          {
+            "engine": "previous",
+            "wallMs": 298.1126247905195,
+            "instructions": 4216329466,
+            "rssBytes": 334561280
+          },
+          {
+            "engine": "node",
+            "wallMs": 314.1257497482002,
+            "instructions": 4441531030,
+            "rssBytes": 407961600
+          },
+          {
+            "engine": "otter",
+            "wallMs": 310.25470793247223,
+            "instructions": 4327670877,
+            "rssBytes": 351846400
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 303.4802917391062,
+            "instructions": 4240949866.5,
+            "rssBytes": 351313920.0
+          },
+          "otter": {
+            "wallMs": 307.97062488272786,
+            "instructions": 4347538584.5,
+            "rssBytes": 360636416.0
+          },
+          "node": {
+            "wallMs": 320.2602085657418,
+            "instructions": 4417520653.5,
+            "rssBytes": 407355392.0
+          },
+          "bun": {
+            "wallMs": 206.33216644637287,
+            "instructions": 4125367117.0,
+            "rssBytes": 228384768.0
+          }
+        }
+      },
+      "pdfjs": {
+        "runs": [
+          {
+            "engine": "previous",
+            "msPerRender": 10.25
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.25
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.53125
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.90625
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.625
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 11.0
+          }
+        ],
+        "medians": {
+          "previous": 10.625,
+          "otter": 10.53125
+        }
+      },
+      "retention": "The fusion was removed before the next build. The combined experiment increased Splay work.",
+      "validation": {
+        "interpreterJitCases": 6,
+        "movingGcStrides": [
+          1,
+          2
+        ],
+        "movingGcCases": [
+          "array_literal_boilerplate",
+          "object_literal_boilerplate",
+          "guard-deopt",
+          "small-splay"
+        ],
+        "gcVerify": true,
+        "x86TestCompile": "passed"
+      }
+    },
+    {
+      "name": "two-window-pretenuring-and-literal-shells",
+      "retention": "Both changes were removed. They increased Splay wall time, retired work and peak RSS in the repeated comparison.",
+      "splay": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 328.1816658563912,
+            "instructions": 4391314348,
+            "rssBytes": 357171200
+          },
+          {
+            "engine": "otter",
+            "wallMs": 328.5918338224292,
+            "instructions": 4647671226,
+            "rssBytes": 378093568
+          },
+          {
+            "engine": "bun",
+            "wallMs": 220.89920798316598,
+            "instructions": 4265160185,
+            "rssBytes": 236830720
+          },
+          {
+            "engine": "node",
+            "wallMs": 340.0555825792253,
+            "instructions": 4423279664,
+            "rssBytes": 393953280
+          },
+          {
+            "engine": "node",
+            "wallMs": 342.85237500444055,
+            "instructions": 4474135144,
+            "rssBytes": 425951232
+          },
+          {
+            "engine": "bun",
+            "wallMs": 214.9111246690154,
+            "instructions": 4177651886,
+            "rssBytes": 243728384
+          },
+          {
+            "engine": "otter",
+            "wallMs": 341.2650842219591,
+            "instructions": 4681540041,
+            "rssBytes": 372867072
+          },
+          {
+            "engine": "previous",
+            "wallMs": 324.72662487998605,
+            "instructions": 4369121591,
+            "rssBytes": 352337920
+          },
+          {
+            "engine": "otter",
+            "wallMs": 315.44358283281326,
+            "instructions": 4260591467,
+            "rssBytes": 382238720
+          },
+          {
+            "engine": "node",
+            "wallMs": 340.1765422895551,
+            "instructions": 4370001194,
+            "rssBytes": 398884864
+          },
+          {
+            "engine": "previous",
+            "wallMs": 332.82458409667015,
+            "instructions": 4479447847,
+            "rssBytes": 367919104
+          },
+          {
+            "engine": "bun",
+            "wallMs": 240.18404074013233,
+            "instructions": 4309504947,
+            "rssBytes": 269893632
+          },
+          {
+            "engine": "bun",
+            "wallMs": 210.32008342444897,
+            "instructions": 4137052344,
+            "rssBytes": 241270784
+          },
+          {
+            "engine": "previous",
+            "wallMs": 324.7460420243442,
+            "instructions": 4395971062,
+            "rssBytes": 367607808
+          },
+          {
+            "engine": "node",
+            "wallMs": 352.4665832519531,
+            "instructions": 4464758840,
+            "rssBytes": 424116224
+          },
+          {
+            "engine": "otter",
+            "wallMs": 334.1039577499032,
+            "instructions": 4717790895,
+            "rssBytes": 374915072
+          },
+          {
+            "engine": "previous",
+            "wallMs": 322.12337478995323,
+            "instructions": 4339674110,
+            "rssBytes": 328695808
+          },
+          {
+            "engine": "otter",
+            "wallMs": 342.89129078388214,
+            "instructions": 4791393344,
+            "rssBytes": 378961920
+          },
+          {
+            "engine": "bun",
+            "wallMs": 223.3972498215735,
+            "instructions": 4297825136,
+            "rssBytes": 233832448
+          },
+          {
+            "engine": "node",
+            "wallMs": 335.4764590039849,
+            "instructions": 4411524317,
+            "rssBytes": 402178048
+          },
+          {
+            "engine": "node",
+            "wallMs": 335.84541687741876,
+            "instructions": 4419086464,
+            "rssBytes": 408371200
+          },
+          {
+            "engine": "bun",
+            "wallMs": 226.57345794141293,
+            "instructions": 4175575702,
+            "rssBytes": 233373696
+          },
+          {
+            "engine": "otter",
+            "wallMs": 339.5813745446503,
+            "instructions": 4625372504,
+            "rssBytes": 383713280
+          },
+          {
+            "engine": "previous",
+            "wallMs": 329.30670911446214,
+            "instructions": 4431602983,
+            "rssBytes": 351535104
+          },
+          {
+            "engine": "otter",
+            "wallMs": 327.5631251744926,
+            "instructions": 4520973519,
+            "rssBytes": 379699200
+          },
+          {
+            "engine": "node",
+            "wallMs": 342.8509156219661,
+            "instructions": 4461272712,
+            "rssBytes": 425246720
+          },
+          {
+            "engine": "previous",
+            "wallMs": 330.98025014624,
+            "instructions": 4318882051,
+            "rssBytes": 350797824
+          },
+          {
+            "engine": "bun",
+            "wallMs": 217.42937481030822,
+            "instructions": 4046946137,
+            "rssBytes": 219332608
+          },
+          {
+            "engine": "bun",
+            "wallMs": 209.29224975407124,
+            "instructions": 4079377083,
+            "rssBytes": 250740736
+          },
+          {
+            "engine": "previous",
+            "wallMs": 310.744000133127,
+            "instructions": 4205283332,
+            "rssBytes": 356384768
+          },
+          {
+            "engine": "node",
+            "wallMs": 338.2634171284735,
+            "instructions": 4420134401,
+            "rssBytes": 407453696
+          },
+          {
+            "engine": "otter",
+            "wallMs": 332.330291159451,
+            "instructions": 4660517183,
+            "rssBytes": 356417536
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 326.4638539403677,
+            "instructions": 4380217969.5,
+            "rssBytes": 354361344.0
+          },
+          "otter": {
+            "wallMs": 333.2171244546771,
+            "instructions": 4654094204.5,
+            "rssBytes": 378527744.0
+          },
+          "node": {
+            "wallMs": 340.1160624343902,
+            "instructions": 4421707032.5,
+            "rssBytes": 407912448.0
+          },
+          "bun": {
+            "wallMs": 219.1642913967371,
+            "instructions": 4176613794.0,
+            "rssBytes": 239050752.0
+          }
+        }
+      },
+      "pdfjs": {
+        "runs": [
+          {
+            "engine": "previous",
+            "msPerRender": 10.96875
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.8125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 11.21875
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.5
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.53125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 14.46875
+          }
+        ],
+        "medians": {
+          "previous": 10.53125,
+          "otter": 11.21875
+        }
+      },
+      "pretenureProfile": {
+        "site": 80,
+        "created": 237370,
+        "found": 237082,
+        "policy": "The baseline selected old allocation after this first maximum-size nursery sample.",
+        "decisionCapture": "/tmp/otter-splay-dispatch/site-counts.log",
+        "baselineGcTrace": "/tmp/otter-splay-tenure/baseline-gc.log",
+        "candidateGcTrace": "/tmp/otter-splay-tenure/candidate-gc.log",
+        "excludedSeries": "Heavy unrelated host CPU activity. Both engines ran several times slower than their ordinary timings."
+      },
+      "validation": {
+        "targetedPolicyUnitTests": 6,
+        "standardArm64ReleaseBuild": "passed"
+      }
+    }
+  ]
+}

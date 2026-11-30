@@ -151,7 +151,6 @@ impl Codegen<'_> {
                     let owner = allocation.gp_temps[0];
                     let first = &owners[0].1;
                     if first.observes() && owners.iter().all(|(_, arm)| arm == first) {
-                        self.load_immediate(owner, u64::from(first.owner_shape));
                         crate::x86_64::field_type::emit_observe_known(
                             &mut self.ops,
                             &mut self.relocations,
@@ -170,7 +169,6 @@ impl Codegen<'_> {
                             dynasm!(self.ops ; .arch x64
                                 ; cmp DWORD [Rq(object) + self.view.object_shape_byte as i32], *receiver_shape as i32
                                 ; jne =>next);
-                            self.load_immediate(owner, u64::from(authority.owner_shape));
                             crate::x86_64::field_type::emit_observe_known(
                                 &mut self.ops,
                                 &mut self.relocations,

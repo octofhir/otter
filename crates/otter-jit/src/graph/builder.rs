@@ -85,7 +85,7 @@ use std::sync::Arc;
 use super::bytecode::{Analysis, Flow, Instruction, RegisterSet};
 use super::ir::{
     BlockId, BranchKind, Condition, DeoptReason, FrameState, FrameStateId, Graph, InlineCaller,
-    InlinedBody, Kind, NamedStorePlan, NodeId, Repr,
+    InlinedBody, Kind, NamedLoadReceiver, NamedStorePlan, NodeId, Repr,
 };
 use crate::field_store::{FieldStoreOwner, StoreValueBound};
 
@@ -3529,19 +3529,30 @@ impl<'a> Builder<'a> {
             && let Some(programs) =
                 super::feedback::named_load_programs(self.view, byte_pc, receivers.as_deref())
         {
-            let receiver_shape = match (
+            let receiver = match (
                 programs.programs.as_slice(),
                 receivers.as_deref(),
                 programs.receiver_shapes.as_deref(),
             ) {
-                ([_], Some([known]), Some([selected])) if known == selected => Some(*known),
-                _ => None,
+                ([_], Some([known]), Some([selected])) if known == selected => {
+                    NamedLoadReceiver::Exact(*known)
+                }
+                (_, Some(known), Some(selected))
+                    if known.iter().all(|shape| selected.contains(shape)) =>
+                {
+                    NamedLoadReceiver::Covered
+                }
+                (_, Some(_), _) => NamedLoadReceiver::Cell,
+                _ if self.known.get(object).is_some_and(|info| info.heap_object) => {
+                    NamedLoadReceiver::Cell
+                }
+                _ => NamedLoadReceiver::Unknown,
             };
             let value = self.add(
                 Kind::LoadNamedProperty {
                     byte_pc,
                     programs: programs.programs,
-                    receiver_shape,
+                    receiver,
                     dictionary: programs.dictionary,
                 },
                 &[object],

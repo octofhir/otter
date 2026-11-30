@@ -806,7 +806,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::LoadNamedProperty {
             byte_pc: 0,
             programs: Default::default(),
-            receiver_shape: None,
+            receiver: super::ir::NamedLoadReceiver::Unknown,
             dictionary: false,
         },
         Kind::StoreNamedProperty {

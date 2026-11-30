@@ -46,7 +46,7 @@ use crate::{
     artifact::relocation::{GuardedHeapComponent, RelocationTarget},
     graph::{
         call::CommittedArgument,
-        ir::{DeoptReason, Kind, NamedStorePlan, NodeId},
+        ir::{DeoptReason, Kind, NamedLoadReceiver, NamedStorePlan, NodeId},
     },
 };
 
@@ -585,15 +585,13 @@ impl Codegen<'_> {
         )
         .ok_or(Unsupported::OperandShape("x86 graph named programs"))?
         .to_vec();
-        let (selected, receiver_shape, owners, fresh, plan) =
+        let (selected, receiver_proof, owners, fresh, plan) =
             match self.graph.node(node).kind.clone() {
                 Kind::LoadNamedProperty {
-                    programs,
-                    receiver_shape,
-                    ..
+                    programs, receiver, ..
                 } => (
                     programs,
-                    receiver_shape,
+                    receiver,
                     smallvec::SmallVec::new(),
                     false,
                     NamedStorePlan::Programs,
@@ -619,7 +617,7 @@ impl Codegen<'_> {
                         })
                         .map(|index| index as u32)
                         .collect(),
-                    receiver_shape,
+                    receiver_shape.map_or(NamedLoadReceiver::Unknown, NamedLoadReceiver::Exact),
                     owners,
                     fresh,
                     plan,
@@ -666,7 +664,7 @@ impl Codegen<'_> {
             // Every successful static path proves an eligible receiver shape
             // before its field/effect. Prototype writes additionally need the
             // canonical invalidation owner and cannot commit this direct hit.
-            if receiver_shape.is_none() {
+            if receiver_proof.exact().is_none() {
                 if shape_guarded {
                     self.emit_cell_guard(receiver, exit);
                 } else {
@@ -681,6 +679,17 @@ impl Codegen<'_> {
             }
         }
         let last = selected.last().copied();
+        let dispatch = crate::graph::feedback::dispatch_receiver_shapes(
+            selected
+                .iter()
+                .filter_map(|&index| programs.get(index as usize)),
+        );
+        if dispatch.is_some() {
+            if value.is_none() && !receiver_proof.cell_proved() {
+                self.emit_cell_guard(receiver, exit);
+            }
+            dynasm!(self.ops ; .arch x64 ; mov r10d, [Rq(receiver) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32]);
+        }
         for index in selected {
             let program = programs
                 .get(index as usize)
@@ -697,10 +706,23 @@ impl Codegen<'_> {
             );
             let known = owners.get(index as usize);
             let mut owner = known.map_or(0, |record| record.owner_shape);
-            let next = if final_program {
+            let next_program = if final_program {
                 exit
             } else {
                 self.ops.new_dynamic_label()
+            };
+            let mut ops = program.ops.as_ref();
+            let next = if dispatch.is_some() {
+                let Op::GuardShape { shape, .. } = ops[0] else {
+                    unreachable!("leading receiver shape");
+                };
+                if !final_program || receiver_proof != NamedLoadReceiver::Covered {
+                    dynasm!(self.ops ; .arch x64 ; cmp r10d, shape as i32 ; jne =>next_program);
+                }
+                ops = &ops[1..];
+                exit
+            } else {
+                next_program
             };
             let object = |operand| {
                 if operand == 0 || (expando && value.is_some()) {
@@ -710,7 +732,7 @@ impl Codegen<'_> {
                 }
             };
             let mut committed = false;
-            for op in program.ops.iter() {
+            for op in ops {
                 match *op {
                     Op::LoadArrayExpando { layout, .. } if value.is_none() => {
                         crate::x86_64::property_ic::emit_array_expando(
@@ -846,13 +868,12 @@ impl Codegen<'_> {
                         object: operand,
                         shape,
                     } => {
-                        if operand == 0 && receiver_shape == Some(shape) {
+                        if operand == 0 && receiver_proof.exact() == Some(shape) {
                             continue;
                         }
                         let header = object(operand);
-                        if operand == 0 {
+                        if operand == 0 && !receiver_proof.cell_proved() {
                             self.emit_cell_guard(header, next);
-                            dynasm!(self.ops ; .arch x64 ; cmp BYTE [Rq(header)], crate::entry::OBJECT_BODY_TYPE_TAG as i8 ; jne =>next);
                         }
                         // Finalized shape identity fixes ordinary lookup state
                         // and immutable descriptor/atom/slot authority.
@@ -957,7 +978,6 @@ impl Codegen<'_> {
                         dynasm!(self.ops ; .arch x64
                             ; mov DWORD [Rq(receiver) + view.object_shape_byte as i32], shape as i32);
                         if let Some(record) = known.filter(|_| owner != 0) {
-                            self.load_immediate(holder, u64::from(owner));
                             crate::x86_64::field_type::emit_observe_known(
                                 &mut self.ops,
                                 &mut self.relocations,
@@ -987,7 +1007,6 @@ impl Codegen<'_> {
                 ));
             }
             if let Some(record) = known.filter(|_| owner != 0) {
-                self.load_immediate(holder, u64::from(owner));
                 crate::x86_64::field_type::emit_observe_known(
                     &mut self.ops,
                     &mut self.relocations,
@@ -999,7 +1018,7 @@ impl Codegen<'_> {
                 );
             }
             if !final_program {
-                dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>next);
+                dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>next_program);
             }
         }
         if last.is_none() {

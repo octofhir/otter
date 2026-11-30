@@ -92,6 +92,29 @@ impl Repr {
     }
 }
 
+/// The live receiver proof at a named load. A covered receiver is already
+/// known to have one of the selected leading shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NamedLoadReceiver {
+    Unknown,
+    Cell,
+    Covered,
+    Exact(u32),
+}
+
+impl NamedLoadReceiver {
+    pub(crate) const fn exact(self) -> Option<u32> {
+        match self {
+            Self::Exact(shape) => Some(shape),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn cell_proved(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+}
+
 /// Selection into the source site's existing immutable store programs.
 /// Static transitions use that program's immutable append geometry; every
 /// miss-capable source/prototype/admission guard still precedes the write.
@@ -710,15 +733,15 @@ pub(crate) enum Kind {
     },
     /// Read a named property of input0 through the selected feedback programs
     /// at `byte_pc`. Indices refer to the original source programs in their
-    /// order. A live exact `receiver_shape` proves only a matching receiver
-    /// shape guard; holder and chain guards remain. Eager deopt when no
+    /// order. The live receiver proof can discharge receiver guards and
+    /// leaves holder and chain guards in place. Eager deopt when no
     /// selected program matches. `dictionary` marks a selection with a
     /// dictionary-mode receiver's key-table probe, which needs two more
     /// temporaries.
     LoadNamedProperty {
         byte_pc: u32,
         programs: SmallVec<[u32; 4]>,
-        receiver_shape: Option<u32>,
+        receiver: NamedLoadReceiver,
         dictionary: bool,
     },
     /// Store input1 into the named property of receiver input0 through the

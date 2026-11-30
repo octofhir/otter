@@ -117,9 +117,7 @@ pub(crate) fn emit_object_literal(
         let byte = plan
             .fields
             .inline_byte(otter_vm::object::FieldLocation::inline(index as u32));
-        dynasm!(ops ; .arch x64 ; mov r10, [Rq(candidate) + byte as i32]);
-        dynasm!(ops ; .arch x64 ; mov Rq(regs.buffer), r10);
-        emit_load_u64(ops, regs.scratch, u64::from(record.owner_shape));
+        dynasm!(ops ; .arch x64 ; mov Rq(regs.buffer), [Rq(candidate) + byte as i32]);
         crate::x86_64::field_type::emit_observe_known(
             ops,
             relocations,

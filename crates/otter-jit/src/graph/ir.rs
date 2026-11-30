@@ -1766,7 +1766,7 @@ impl Kind {
                 inputs: (0..input_count)
                     .map(|index| {
                         if index < 2 {
-                            InputPolicy::Home
+                            InputPolicy::Any
                         } else {
                             Register
                         }

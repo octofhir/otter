@@ -42,7 +42,7 @@ pub(crate) enum AllocationValue {
     /// An unboxed Int32 home, boxed when passed to an allocation Probe.
     StackInt32(u32),
     Constant(u64),
-    /// A Template operand register outside the allocator temporary set.
+    /// An operand register outside the allocation recipe's temporary set.
     Register(u8),
 }
 

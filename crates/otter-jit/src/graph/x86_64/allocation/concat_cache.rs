@@ -7,7 +7,7 @@
 //! # Invariants
 //! The heap clears this table before moving or reclaiming cells. No helper
 //! call or safepoint is allowed between selecting a line and using it.
-//! The table remains empty during marking.
+//! Publication during marking requires a young or already shaded result.
 //!
 //! # See also
 //! - `otter_vm::string::concat_cache` owns the key and entry layout.
@@ -28,7 +28,7 @@ pub(super) fn emit_hit(
     done: DynamicLabel,
 ) {
     let miss = ops.new_dynamic_label();
-    emit_line(ops, values, r, miss, false);
+    emit_line(ops, values, r, miss, None);
     dynasm!(ops ; .arch x64
         ; cmp Rq(r.buffer),[Rq(r.scratch)+CACHE_KEYS_BYTE as i32] ; jne =>miss
         ; cmp Rq(r.end),[Rq(r.scratch)+(CACHE_KEYS_BYTE + 8) as i32] ; jne =>miss
@@ -43,9 +43,10 @@ pub(super) fn emit_record(
     values: [AllocationValue; 2],
     r: LabRegisters,
     result: u8,
+    layout: otter_vm::jit::JitGcBarrierLayout,
 ) {
     let skip = ops.new_dynamic_label();
-    emit_line(ops, values, r, skip, true);
+    emit_line(ops, values, r, skip, Some((result, layout)));
     dynasm!(ops ; .arch x64
         ; mov [Rq(r.scratch)+CACHE_KEYS_BYTE as i32],Rq(r.buffer)
         ; mov [Rq(r.scratch)+(CACHE_KEYS_BYTE + 8) as i32],Rq(r.end)
@@ -58,16 +59,19 @@ fn emit_line(
     [left, right]: [AllocationValue; 2],
     r: LabRegisters,
     skip: DynamicLabel,
-    publishing: bool,
+    result: Option<(u8, otter_vm::jit::JitGcBarrierLayout)>,
 ) {
     dynasm!(ops ; .arch x64
         ; mov r10,[r15+THREAD_OFFSET as i32]
         ; mov Rq(r.scratch),[r10+VM_THREAD_CONCAT_CACHE_OFFSET as i32]
         ; test Rq(r.scratch),Rq(r.scratch) ; jz =>skip);
-    if publishing {
+    if let Some((result, layout)) = result {
+        let publish = (layout.young_flag | layout.mark_color_bits) as i8;
         dynasm!(ops ; .arch x64
+            ; test BYTE [Rq(result)+layout.header_flags_byte as i32],publish ; jnz >publish
             ; mov r10,[r10+VM_THREAD_MARKING_FLAG_CELL_OFFSET as i32]
-            ; cmp BYTE [r10],0 ; jne =>skip);
+            ; cmp BYTE [r10],0 ; jne =>skip
+            ; publish:);
     }
     emit_value(ops, r.buffer, left);
     emit_value(ops, r.end, right);

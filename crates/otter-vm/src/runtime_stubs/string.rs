@@ -512,11 +512,14 @@ fn concat(
         };
     if private.is_none()
         && result.validate(NativeResultDomain::Probe) == Some(NativeResultStatus::Success)
-        && !vm.gc_heap.marking().is_marking()
         && let Some(data) = crate::isolate_names::IsolateNames::get(&vm.gc_heap)
     {
-        data.concat_cache
-            .insert(roots.value(0), roots.value(1), result.payload_value());
+        data.concat_cache.insert(
+            &vm.gc_heap,
+            roots.value(0),
+            roots.value(1),
+            result.payload_value(),
+        );
     }
     result
 }

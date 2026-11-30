@@ -7,7 +7,7 @@
 //! # Invariants
 //! The heap clears this table before moving or reclaiming cells. No helper
 //! call or safepoint is allowed between selecting a line and using it.
-//! The table remains empty during marking.
+//! Publication during marking requires a young or already shaded result.
 //!
 //! # See also
 //! - `otter_vm::string::concat_cache` owns the key and entry layout.
@@ -28,11 +28,11 @@ pub(super) fn emit_hit(
     done: DynamicLabel,
 ) {
     let miss = ops.new_dynamic_label();
-    emit_line(ops, values, r, miss, false);
+    emit_line(ops, values, r, miss, None);
     dynasm!(ops ; .arch aarch64
         ; ldp x16,x17,[X(r.scratch),CACHE_KEYS_BYTE as i32]
-        ; cmp X(r.buffer),x16 ; b.ne =>miss
-        ; cmp X(r.end),x17 ; b.ne =>miss
+        ; cmp X(r.buffer),x16
+        ; ccmp X(r.end),x17,0,eq ; b.ne =>miss
         ; ldr x16,[X(r.scratch),CACHE_RESULT_BYTE]
         ; cbz x16,=>miss
         ; mov X(destination),x16 ; b =>done
@@ -44,9 +44,10 @@ pub(super) fn emit_record(
     values: [AllocationValue; 2],
     r: LabRegisters,
     result: u8,
+    layout: otter_vm::jit::JitGcBarrierLayout,
 ) {
     let skip = ops.new_dynamic_label();
-    emit_line(ops, values, r, skip, true);
+    emit_line(ops, values, r, skip, Some((result, layout)));
     dynasm!(ops ; .arch aarch64
         ; stp X(r.buffer),X(r.end),[X(r.scratch),CACHE_KEYS_BYTE as i32]
         ; str X(result),[X(r.scratch),CACHE_RESULT_BYTE]
@@ -58,16 +59,20 @@ fn emit_line(
     [left, right]: [AllocationValue; 2],
     r: LabRegisters,
     skip: DynamicLabel,
-    publishing: bool,
+    result: Option<(u8, otter_vm::jit::JitGcBarrierLayout)>,
 ) {
     dynasm!(ops ; .arch aarch64
         ; ldr x16,[x20,THREAD_OFFSET]
         ; ldr X(r.scratch),[x16,VM_THREAD_CONCAT_CACHE_OFFSET]
         ; cbz X(r.scratch),=>skip);
-    if publishing {
+    if let Some((result, layout)) = result {
+        let publish = layout.young_flag | layout.mark_color_bits;
         dynasm!(ops ; .arch aarch64
+            ; ldrb w17,[X(result),layout.header_flags_byte]
+            ; tst w17,publish ; b.ne >publish
             ; ldr x16,[x16,VM_THREAD_MARKING_FLAG_CELL_OFFSET]
-            ; ldrb w16,[x16] ; cbnz w16,=>skip);
+            ; ldrb w16,[x16] ; cbnz w16,=>skip
+            ; publish:);
     }
     emit_value(ops, r.buffer, left);
     emit_value(ops, r.end, right);

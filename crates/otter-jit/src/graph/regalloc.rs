@@ -1081,18 +1081,15 @@ impl<'g> Allocator<'g> {
         // Inputs whose last use is this node die before the result unless an
         // eager deopt of this node still reads them.
         let eager_values: &[NodeId] = data.eager.map_or(&[], |state| self.states.of(state));
-        // The indexed read's register operands feed its collecting miss
-        // even when neither the continuation nor the eager state reads them.
-        let slow_inputs: &[NodeId] = if matches!(
-            data.kind,
+        // These register operands feed collecting misses even when neither
+        // the continuation nor the eager state reads them.
+        let slow_inputs: &[NodeId] = match data.kind {
+            Kind::PrimitiveAdd { .. } => &data.inputs[..2],
             Kind::StringCharCodeAt { .. }
-                | Kind::StorePackedAppend { .. }
-                | Kind::AppendArrayCharCodes
-                | Kind::ArrayPushMany(_)
-        ) {
-            &data.inputs
-        } else {
-            &[]
+            | Kind::StorePackedAppend { .. }
+            | Kind::AppendArrayCharCodes
+            | Kind::ArrayPushMany(_) => &data.inputs,
+            _ => &[],
         };
         for &input in &data.inputs {
             if !self.is_live_after(input, at)

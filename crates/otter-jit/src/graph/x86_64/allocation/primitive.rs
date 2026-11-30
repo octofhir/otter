@@ -9,9 +9,10 @@
 //! - Typed UTF-16/numeric ordering through the VM's NoAlloc boundary.
 //!
 //! # Invariants
-//! Add inputs stay in canonical traced homes, and cold Probe restoration precedes
-//! every eager exit. Neither content ordering nor native fits can collect or
-//! reenter. No character pointer escapes the node. Unsupported values leave
+//! Add fits may keep operands in registers. Cold probes save their canonical
+//! traced homes and restore GC-updated registers before every eager exit.
+//! Neither content ordering nor native fits can collect or reenter.
+//! No character pointer escapes the node. Unsupported values leave
 //! before observable coercion at the exact source instruction.
 //! A tracking site leaves before any effect once it tenures; one the
 //! collector declined keeps tagging cells, which only its counters see.
@@ -50,6 +51,7 @@ impl Codegen<'_> {
         let mut values = Vec::with_capacity(N);
         for &location in inputs {
             values.push(match location {
+                Location::Gp(register) => AllocationValue::Register(register),
                 Location::TaggedSlot(_) => {
                     AllocationValue::StackByte(self.slots.offset(location) + self.sp_delta)
                 }
@@ -63,7 +65,7 @@ impl Codegen<'_> {
                 },
                 _ => {
                     return Err(crate::Unsupported::OperandShape(
-                        "primitive add needs canonical homes",
+                        "primitive input must be boxed",
                     ));
                 }
             });
@@ -365,6 +367,14 @@ impl Codegen<'_> {
         input_strings: [bool; 2],
     ) -> Result<(), crate::Unsupported> {
         let values = self.primitive_inputs(node)?;
+        let inputs = &self.graph.node(node).inputs;
+        let cold = crate::graph::frame::probe_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            [inputs[0], inputs[1]],
+            self.sp_delta,
+        );
         let a = self.allocation.node(node);
         let local_tail = a.inputs.get(2).copied().map(Self::gp);
         let destination = Self::gp(a.result.expect("primitive result"));
@@ -430,16 +440,12 @@ impl Codegen<'_> {
         let cacheable = crate::graph::string_values::cacheable_concat(self.graph, node)
             && latin1_lengths == [0; 2]
             && local_tail.is_none();
-        let initialized = if cacheable {
-            self.ops.new_dynamic_label()
-        } else {
-            done
-        };
         if cacheable {
             super::concat_cache::emit_hit(&mut self.ops, values, regs, destination, done);
         }
         let source = self.view_of(node);
         let layout = source.string_layout;
+        let barrier_layout = source.gc_barrier;
         let site = source
             .literal_allocations
             .sites
@@ -493,39 +499,52 @@ impl Codegen<'_> {
             ConcatPlacement::Site(site),
             slow,
         );
-        dynasm!(self.ops ; .arch x64 ; mov Rq(destination),Rq(regs.candidate) ; jmp =>initialized);
         if let Some(old_cons) = old_cons {
-            // A pretenured cons may hold a young child, or a white one while
-            // marking runs: both edges take the barrier before anything runs.
-            dynasm!(self.ops ; .arch x64 ; =>old_cons ; mov Rq(destination),Rq(regs.candidate));
+            // Finish both barriers before publishing the result or memo.
+            let initialized = self.ops.new_dynamic_label();
+            dynasm!(self.ops ; .arch x64 ; jmp =>initialized ; =>old_cons);
             crate::x86_64::allocation::emit_value(&mut self.ops, regs.buffer, values[0]);
             crate::x86_64::allocation::emit_value(&mut self.ops, regs.end, values[1]);
-            self.emit_cell_edge_barrier(node, destination, regs.buffer, &[destination, regs.end]);
-            self.emit_cell_edge_barrier(node, destination, regs.end, &[destination]);
-            dynasm!(self.ops ; .arch x64 ; jmp =>initialized);
-        }
-
-        if cacheable {
+            self.emit_cell_edge_barrier(
+                node,
+                regs.candidate,
+                regs.buffer,
+                &[regs.candidate, regs.end],
+            );
+            self.emit_cell_edge_barrier(node, regs.candidate, regs.end, &[regs.candidate]);
             dynasm!(self.ops ; .arch x64 ; =>initialized);
-            super::concat_cache::emit_record(&mut self.ops, values, regs, destination);
-            dynasm!(self.ops ; .arch x64 ; jmp =>done);
         }
-        dynasm!(self.ops ; .arch x64 ; =>slow);
-        self.emit_probe_allocation(
-            node,
-            abi::STUB_STRING_CONCAT_ALLOC,
-            [
-                values[0],
-                values[1],
-                AllocationValue::Constant(if cacheable {
-                    ConcatPlacement::stub_operand(site)
-                } else {
-                    ConcatPlacement::uncached_stub_operand(site)
-                }),
-            ],
-            Some(destination),
-        )?;
-        dynasm!(self.ops ; .arch x64 ; =>done);
+        if cacheable {
+            super::concat_cache::emit_record(
+                &mut self.ops,
+                values,
+                regs,
+                regs.candidate,
+                barrier_layout,
+            );
+        }
+        dynasm!(self.ops ; .arch x64
+            ; mov Rq(destination), Rq(regs.candidate)
+            ; =>done);
+        self.defer(move |codegen| {
+            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            codegen.emit_probe_allocation(
+                node,
+                abi::STUB_STRING_CONCAT_ALLOC,
+                [
+                    cold[0],
+                    cold[1],
+                    AllocationValue::Constant(if cacheable {
+                        ConcatPlacement::stub_operand(site)
+                    } else {
+                        ConcatPlacement::uncached_stub_operand(site)
+                    }),
+                ],
+                Some(destination),
+            )?;
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            Ok(())
+        });
         Ok(())
     }
     /// A BigInt binary operator. Operands that fit `i64` take the inline

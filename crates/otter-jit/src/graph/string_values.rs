@@ -321,9 +321,9 @@ fn proved_string_values(graph: &Graph, layout: &[BlockId]) -> Vec<bool> {
     strings
 }
 
-/// Length reads, explicit String guards and successful character reads all
-/// establish an immutable type. Collection forwards the tagged receiver,
-/// so it does not invalidate that proof.
+/// String checks and successful primitive String property, length and
+/// character reads establish an immutable type. Collection forwards the
+/// tagged receiver, so it does not invalidate that proof.
 pub(super) fn reuse_character_guards(graph: &mut Graph, layout: &[BlockId]) {
     let mut checks = FxHashMap::<NodeId, SmallVec<[(BlockId, usize); 2]>>::default();
     let mut reads = Vec::new();
@@ -335,7 +335,13 @@ pub(super) fn reuse_character_guards(graph: &mut Graph, layout: &[BlockId]) {
             }
             if matches!(
                 node.kind,
-                Kind::CheckString | Kind::LoadStringLength | Kind::StringCharCodeAt { .. }
+                Kind::CheckString
+                    | Kind::LoadStringLength
+                    | Kind::StringCharCodeAt { .. }
+                    | Kind::LoadNamedProperty {
+                        string_prototype_atom: Some(_),
+                        ..
+                    }
             ) {
                 checks
                     .entry(node.inputs[0])

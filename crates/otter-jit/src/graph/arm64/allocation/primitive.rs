@@ -130,8 +130,8 @@ impl Codegen<'_> {
 
     /// A registry builtin's allocating entry on the node's three operand
     /// words; a miss resumes the call it reduced. `slice` and `substring`
-    /// of a sequential Latin-1 string with Int32 or absent bounds and a short
-    /// result carve it from the nursery buffer first.
+    /// of sequential or sliced Latin-1 storage with Int32 or absent bounds
+    /// and a short result carve it from the nursery buffer first.
     pub(in crate::graph::arm64) fn emit_native_alloc_leaf(
         &mut self,
         node: NodeId,
@@ -173,9 +173,15 @@ impl Codegen<'_> {
             ; tst X(regs.buffer), #0xfffe_0000_0000_0007 ; b.ne =>slow
             ; cbz X(regs.buffer), =>slow
             ; ldrb w17, [X(regs.buffer)] ; cmp w17, u32::from(p.string_type_tag) ; b.ne =>slow
+            ; ldr W(len), [X(regs.buffer), p.string_len_byte]
             ; ldrb w17, [X(regs.buffer), p.string_repr_byte]
-            ; cmp w17, u32::from(p.seq_latin1_tag) ; b.ne =>slow
-            ; ldr W(len), [X(regs.buffer), p.string_len_byte]);
+            ; cmp w17, u32::from(p.seq_latin1_tag) ; b.eq >latin1
+            ; cmp w17, u32::from(p.sliced_latin1_tag) ; b.ne =>slow
+            ; ldp w16, w17, [X(regs.buffer), p.sliced_parent_byte as i32]
+            ; and XSP(regs.buffer), X(regs.buffer), #0xffff_ffff_0000_0000
+            ; add X(regs.buffer), X(regs.buffer), x16
+            ; add X(regs.buffer), X(regs.buffer), x17
+            ; latin1:);
         // Each bound: absent is its default, an Int32 itself, anything else
         // takes the entry.
         for (register, value, default) in [(from, start, None), (count, end, Some(len))] {
@@ -222,16 +228,18 @@ impl Codegen<'_> {
                 ; mov X(from), x16
                 ; sub X(count), X(count), X(from));
         }
-        // A one-unit result is already rooted by the isolate's Latin-1
-        // table. Preserve the source for the collecting miss.
+        // `from` becomes a raw address after the slice-relative bounds
+        // have been normalized. Only a non-collecting LAB fit reads it.
         dynasm!(self.ops ; .arch aarch64
-            ; cmp XSP(count), 1 ; b.lo =>slow ; b.eq =>unit
-            ; cmp XSP(count), u32::from(p.short_concat_latin1) ; b.hi =>slow);
+            ; cmp WSP(count), 1 ; b.lo =>slow
+            ; cmp WSP(count), u32::from(p.short_concat_latin1) ; b.hi =>slow
+            ; add XSP(from), XSP(regs.buffer), W(from), uxtw
+            ; add XSP(from), XSP(from), p.string_body_size
+            ; cmp WSP(count), 1 ; b.eq =>unit);
         crate::arm64::allocation::emit_substring_latin1(
             &mut self.ops,
             20,
             p,
-            source,
             [from, count],
             regs,
             slow,
@@ -242,8 +250,7 @@ impl Codegen<'_> {
             ; ldr x16, [x20, crate::entry::THREAD_OFFSET]
             ; ldr x16, [x16, crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET]
             ; cbz x16, =>slow
-            ; add XSP(regs.candidate), XSP(regs.buffer), p.string_body_size
-            ; ldrb w17, [X(regs.candidate), W(from), uxtw]
+            ; ldrb w17, [X(from)]
             ; ldr X(destination), [x16, x17, lsl #3] ; b =>done
             ; =>slow);
         self.emit_probe_allocation(node, descriptor, values, Some(destination))?;

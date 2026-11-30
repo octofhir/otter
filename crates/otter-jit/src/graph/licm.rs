@@ -24,7 +24,9 @@
 //!   moves only when no guard of that input stays in the loop ahead of it,
 //!   and either its block runs on every iteration and before every exit
 //!   from the loop, or each input is proved by a guard moved ahead of it or
-//!   was itself moved: in the pre-header the same proofs precede it.
+//!   was itself moved. A tagged own-field read can also use an exact
+//!   entry shape when its source's field plan covers that shape and no path
+//!   from the guard to the read can change the map word.
 //! - The pre-header merges every entering edge, the OSR entry included,
 //!   with a phi wherever the edges bring different values; the header's
 //!   back edges stay its last predecessors. Nothing moves out of a loop that
@@ -45,7 +47,10 @@
 //!   entering edges.
 //! - [`super::builder::LoopHeader`] — the loop facts this pass reads.
 
-use rustc_hash::FxHashSet;
+use std::sync::Arc;
+
+use otter_vm::JitCompileSnapshot;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::builder::LoopHeader;
@@ -59,6 +64,8 @@ pub(crate) fn hoist_invariants(
     graph: &mut Graph,
     layout: &mut Vec<BlockId>,
     loop_headers: &[LoopHeader],
+    view: &JitCompileSnapshot,
+    inline_views: &[Arc<JitCompileSnapshot>],
 ) {
     let mut loops: Vec<(&LoopHeader, usize)> = loop_headers
         .iter()
@@ -70,7 +77,7 @@ pub(crate) fn hoist_invariants(
     loops.sort_by_key(|&(_, size)| size);
     for (header, _) in loops {
         let body = loop_body(graph, header.block);
-        hoist_loop(graph, layout, header, &body);
+        hoist_loop(graph, layout, header, &body, view, inline_views);
     }
 }
 
@@ -216,11 +223,81 @@ fn control_equivalent(
     true
 }
 
+/// Walk back through the single entry edge while the map words stay
+/// unchanged. A nearer exact check wins if a value had several checks.
+fn entry_shape_checks(
+    graph: &Graph,
+    mut entry: BlockId,
+    dominators: &Dominators,
+) -> FxHashMap<NodeId, NodeId> {
+    let mut result = FxHashMap::default();
+    if !dominators.reachable(entry) {
+        return result;
+    }
+    loop {
+        for &node in graph.block(entry).body.iter().rev() {
+            let data = graph.node(node);
+            if let Kind::CheckShapes { .. } = data.kind {
+                result.entry(data.inputs[0]).or_insert(node);
+            } else if effects::clobberize(&data.kind)
+                .writes
+                .iter()
+                .any(|heap| heap.overlaps(AbstractHeap::MapWords))
+            {
+                return result;
+            }
+        }
+        let [predecessor] = graph.block(entry).predecessors.as_slice() else {
+            return result;
+        };
+        if dominators.immediate(entry) != Some(*predecessor) {
+            return result;
+        }
+        entry = *predecessor;
+    }
+}
+
+fn entry_proves_field(
+    graph: &Graph,
+    node: NodeId,
+    checks: &FxHashMap<NodeId, NodeId>,
+    view: &JitCompileSnapshot,
+    inline_views: &[Arc<JitCompileSnapshot>],
+) -> bool {
+    let data = graph.node(node);
+    let Kind::LoadOwnField { field, atom } = data.kind else {
+        return false;
+    };
+    // Int32 fields also rely on a semantic field-type dependency. The
+    // exact layout alone is enough to read the full tagged word.
+    if data.repr != Repr::Tagged {
+        return false;
+    }
+    let Some(&check) = checks.get(&data.inputs[0]) else {
+        return false;
+    };
+    let Kind::CheckShapes { shapes, .. } = &graph.node(check).kind else {
+        unreachable!("entry shape check");
+    };
+    let source = super::metadata::source_view(view, inline_views, graph, node);
+    let Some(instruction) = source.instructions.get(data.pc as usize) else {
+        return false;
+    };
+    super::feedback::own_data_load(source, instruction.byte_pc, Some(shapes)).is_some_and(|plan| {
+        plan.projection == otter_vm::jit::PropertyStorageProjection::Receiver
+            && field == plan.field
+            && atom == plan.atom
+            && shapes.iter().all(|shape| plan.shapes.contains(shape))
+    })
+}
+
 fn hoist_loop(
     graph: &mut Graph,
     layout: &mut Vec<BlockId>,
     header: &LoopHeader,
     body: &FxHashSet<BlockId>,
+    view: &JitCompileSnapshot,
+    inline_views: &[Arc<JitCompileSnapshot>],
 ) {
     // An entry into the body that bypasses the header, the OSR entry into an
     // inner loop among them, reaches every block of the loop without the
@@ -245,6 +322,11 @@ fn hoist_loop(
         .filter(|block| body.contains(block))
         .collect();
     let dominators = Dominators::compute(graph, layout);
+    let entry = match entering.as_slice() {
+        [index] if !writes.overlaps(AbstractHeap::MapWords) => Some(predecessors[*index]),
+        _ => None,
+    };
+    let mut entry_checks = None;
     // A header phi the loop never changes holds its entering value.
     let unchanged_phi = |graph: &Graph, value: NodeId| -> bool {
         let data = graph.node(value);
@@ -305,7 +387,15 @@ fn hoist_loop(
                                 proved.contains(input)
                                     || moved_set.contains(input)
                                     || graph.node(*input).block.is_none()
-                            }))));
+                            })))
+                    || (data.repr == Repr::Tagged
+                        && matches!(data.kind, Kind::LoadOwnField { .. })
+                        && entry.is_some_and(|entry| {
+                            let checks = entry_checks.get_or_insert_with(|| {
+                                entry_shape_checks(graph, entry, &dominators)
+                            });
+                            entry_proves_field(graph, node, checks, view, inline_views)
+                        })));
             let invariant = movable
                 && data.inputs.iter().all(|&input| {
                     let input_data = graph.node(input);

@@ -64,6 +64,9 @@ pub(crate) struct NamedLoadPrograms {
     /// Whether a selected program probes a dictionary-mode receiver's key
     /// table.
     pub(crate) dictionary: bool,
+    /// Property read of the same named field through String.prototype in
+    /// every selected program, which also proves the primitive receiver.
+    pub(crate) string_prototype_atom: Option<u32>,
 }
 
 /// Select programs whose first receiver proof can match an ordinary object
@@ -516,10 +519,23 @@ pub(crate) fn named_load_programs(
             )
         })
     });
+    let string_prototype_atom = view.property_accesses.get(&byte_pc).and_then(|site| {
+        selected
+            .iter()
+            .all(|&index| {
+                matches!(
+                    programs[index as usize].ops.as_ref(),
+                    [JitCacheIrOp::LoadIntrinsicPrototype { target, .. }, .., JitCacheIrOp::LoadField { object: 1, .. }]
+                        if target.type_tag == otter_vm::string::JS_STRING_BODY_TYPE_TAG
+                )
+            })
+            .then_some(site.atom)
+    });
     Some(NamedLoadPrograms {
         programs: selected,
         receiver_shapes,
         dictionary,
+        string_prototype_atom,
     })
 }
 
@@ -952,6 +968,7 @@ mod tests {
                 programs: smallvec::smallvec![1],
                 receiver_shapes: Some(smallvec::smallvec![16]),
                 dictionary: false,
+                string_prototype_atom: None,
             }
         );
         assert!(own_data_load(&view, 0, Some(&[48])).is_none());
@@ -961,6 +978,14 @@ mod tests {
     #[test]
     fn ordinary_shapes_exclude_intrinsic_and_closure_programs_only_when_proved() {
         let mut view = JitCompileSnapshot::without_feedback(1, 0, 1, Vec::new());
+        view.property_accesses.insert(
+            0,
+            otter_vm::jit::JitPropertyAccess {
+                atom: 1,
+                shared: false,
+                ic_slot: 0,
+            },
+        );
         view.property_programs.insert(
             0,
             vec![
@@ -978,6 +1003,7 @@ mod tests {
                 programs: smallvec::smallvec![0, 1, 2, 3],
                 receiver_shapes: None,
                 dictionary: false,
+                string_prototype_atom: None,
             }
         );
         assert!(own_data_load(&view, 0, None).is_none());
@@ -987,6 +1013,7 @@ mod tests {
                 programs: smallvec::smallvec![3],
                 receiver_shapes: Some(smallvec::smallvec![16]),
                 dictionary: false,
+                string_prototype_atom: None,
             }
         );
         assert_eq!(
@@ -994,6 +1021,13 @@ mod tests {
             FieldLocation::overflow(0)
         );
         assert!(named_load_programs(&view, 0, Some(&[24])).is_none());
+        view.property_programs.insert(0, vec![string_program()]);
+        assert_eq!(
+            named_load_programs(&view, 0, None)
+                .unwrap()
+                .string_prototype_atom,
+            Some(1)
+        );
     }
 
     #[test]

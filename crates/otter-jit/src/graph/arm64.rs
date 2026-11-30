@@ -1721,11 +1721,22 @@ impl<'a> Codegen<'a> {
             Kind::Int32ToTagged => {
                 let a = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
-                dynasm!(self.ops
-                    ; .arch aarch64
-                    ; mov W(destination), W(a)
-                    ; orr XSP(destination), X(destination), NUMBER_TAG
-                );
+                // These producers write a W register on every path. Other
+                // Int32 producers can retain arbitrary upper bits.
+                let payload = if matches!(
+                    self.graph.node(data.inputs[0]).kind,
+                    Kind::Int32Add
+                        | Kind::Int32Sub
+                        | Kind::Int32AddWrapping
+                        | Kind::Int32SubWrapping
+                        | Kind::StringCharCodeAt { .. }
+                ) {
+                    a
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; mov W(destination), W(a));
+                    destination
+                };
+                dynasm!(self.ops ; .arch aarch64 ; orr XSP(destination), X(payload), NUMBER_TAG);
             }
             Kind::Float64ToTagged => {
                 let a = Self::fp(input(0));

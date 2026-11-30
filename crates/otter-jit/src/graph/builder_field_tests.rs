@@ -547,6 +547,7 @@ fn selected_named_programs_remove_only_exact_receiver_guards() {
                     NamedLoadReceiver::Cell
                 },
                 dictionary: false,
+                string_prototype_atom: None,
             }
         );
         let frame = built.graph.frame_state(access.eager.unwrap());
@@ -678,6 +679,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
             programs: smallvec::smallvec![1],
             receiver: NamedLoadReceiver::Exact(128),
             dictionary: false,
+            string_prototype_atom: None,
         }
     );
     let frame = built.graph.frame_state(access.eager.unwrap());

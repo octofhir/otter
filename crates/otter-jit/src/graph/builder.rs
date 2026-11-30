@@ -3554,6 +3554,7 @@ impl<'a> Builder<'a> {
                     programs: programs.programs,
                     receiver,
                     dictionary: programs.dictionary,
+                    string_prototype_atom: programs.string_prototype_atom,
                 },
                 &[object],
                 Repr::Tagged,

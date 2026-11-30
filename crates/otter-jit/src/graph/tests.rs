@@ -813,6 +813,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
             programs: Default::default(),
             receiver: super::ir::NamedLoadReceiver::Unknown,
             dictionary: false,
+            string_prototype_atom: None,
         },
         Kind::StoreNamedProperty {
             plan: super::ir::NamedStorePlan::Programs,

@@ -454,6 +454,9 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::LoadFunctionBag | Kind::LoadFunctionBagCell(_) => {
             Effects::reads(&[H::FunctionBags])
         }
+        Kind::LoadNamedProperty { string_prototype_atom: Some(atom), .. } => {
+            Effects::reads(&[H::MapWords, H::ChainFacts, H::Field(*atom)])
+        }
         Kind::LoadNamedProperty { .. } => Effects::reads(&[H::Heap, H::Dependencies]),
         Kind::LoadGuardedMethod {
             receiver_proved,

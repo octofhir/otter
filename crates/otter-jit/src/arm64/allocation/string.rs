@@ -380,16 +380,14 @@ pub(crate) fn emit_latin1_packet(
     publish_probed(ops, r, placement);
 }
 
-/// `W(count)` units of the sequential Latin-1 string `source` from unit
-/// `W(from)`, carved as a young sequential Latin-1 string: `X(r.candidate)`
-/// holds it. The caller proved the source's representation, the range and a
-/// count in 2..=24; a full buffer misses before any write. `from`, `count` and
-/// `source` survive.
+/// Copy bytes starting at `X(from)` into a young sequential Latin-1
+/// string, returned in `X(r.candidate)`. The caller proved the source
+/// range and a count in 2..=24. A full buffer misses before any write; no
+/// path collects while the raw source address is live.
 pub(crate) fn emit_substring_latin1(
     ops: &mut Assembler,
     context: u8,
     p: JitStringLayout,
-    source: AllocationValue,
     [from, count]: [u8; 2],
     r: LabRegisters,
     slow: DynamicLabel,
@@ -401,10 +399,8 @@ pub(crate) fn emit_substring_latin1(
         ; and WSP(r.size), W(r.size), !align
         ; mov w16, W(count));
     initialize_flat(ops, context, p, r, YOUNG, p.seq_latin1_tag, slow);
-    emit_value(ops, 16, source);
     dynasm!(ops ; .arch aarch64
-        ; add x16, x16, p.string_body_size
-        ; add x16, x16, W(from), uxtw
+        ; mov x16, X(from)
         ; add XSP(r.scratch), XSP(r.candidate), p.string_body_size
         ; mov w17, W(count));
     emit_copy_bytes(ops, r.scratch);

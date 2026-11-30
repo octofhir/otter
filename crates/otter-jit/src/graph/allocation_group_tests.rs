@@ -54,7 +54,13 @@ fn consecutive_shells_keep_original_ids_first_eager_state_and_tagged_projections
         })
         .collect();
     assert_eq!(ids.len(), 9);
-    licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
+    licm::hoist_invariants(
+        &mut built.graph,
+        &mut built.layout,
+        &built.loop_headers,
+        &v,
+        &built.inline_views,
+    );
     allocation_groups::fold(&mut built.graph, &built.layout, &v, &built.inline_views);
     assert_eq!(built.graph.allocation_groups.len(), 1);
     let group = &built.graph.allocation_groups[0];

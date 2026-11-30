@@ -129,8 +129,8 @@ impl Codegen<'_> {
 
     /// A registry builtin's allocating entry on the node's three operand
     /// words; a miss resumes the call it reduced. `slice` and `substring`
-    /// of a sequential Latin-1 string with Int32 or absent bounds and a short
-    /// result carve it from the nursery buffer first.
+    /// of sequential or sliced Latin-1 storage with Int32 or absent bounds
+    /// and a short result carve it from the nursery buffer first.
     pub(in crate::graph::x86_64) fn emit_native_alloc_leaf(
         &mut self,
         node: NodeId,
@@ -167,6 +167,7 @@ impl Codegen<'_> {
         let done = self.ops.new_dynamic_label();
         let [source, start, end] = values;
         let len = regs.scratch;
+        let latin1 = self.ops.new_dynamic_label();
         crate::x86_64::allocation::emit_value(&mut self.ops, regs.buffer, source);
         crate::x86_64::values::emit_load_u64(
             &mut self.ops,
@@ -177,9 +178,18 @@ impl Codegen<'_> {
             ; test Rq(regs.buffer), r10 ; jnz =>slow
             ; test Rq(regs.buffer), Rq(regs.buffer) ; jz =>slow
             ; cmp BYTE [Rq(regs.buffer)], p.string_type_tag as i8 ; jne =>slow
-            ; cmp BYTE [Rq(regs.buffer) + p.string_repr_byte as i32], p.seq_latin1_tag as i8
-            ; jne =>slow
-            ; mov Rd(len), [Rq(regs.buffer) + p.string_len_byte as i32]);
+            ; mov Rd(len), [Rq(regs.buffer) + p.string_len_byte as i32]
+            ; movzx r11d, BYTE [Rq(regs.buffer) + p.string_repr_byte as i32]
+            ; cmp r11d, i32::from(p.seq_latin1_tag) ; je =>latin1
+            ; cmp r11d, i32::from(p.sliced_latin1_tag) ; jne =>slow
+            ; mov r10d, [Rq(regs.buffer) + p.sliced_parent_byte as i32]
+            ; mov r11d, [Rq(regs.buffer) + p.sliced_start_byte as i32]
+            ; add r10, r11);
+        crate::x86_64::values::emit_load_u64(&mut self.ops, 11, 0xffff_ffff_0000_0000);
+        dynasm!(self.ops ; .arch x64
+            ; and Rq(regs.buffer), r11
+            ; add Rq(regs.buffer), r10
+            ; =>latin1);
         // Each bound: absent is its default, an Int32 itself, anything else
         // takes the entry.
         for (register, value, default) in [(from, start, None), (count, end, Some(len))] {
@@ -224,16 +234,17 @@ impl Codegen<'_> {
                 ; cmp Rq(from), Rq(count) ; cmovg Rq(from), Rq(count) ; cmovg Rq(count), r10
                 ; sub Rq(count), Rq(from));
         }
-        // A one-unit result is already rooted by the isolate's Latin-1
-        // table. Preserve the source for the collecting miss.
+        // `from` becomes a raw address after the slice-relative bounds
+        // have been normalized. Only a non-collecting LAB fit reads it.
         dynasm!(self.ops ; .arch x64
-            ; cmp Rq(count), 1 ; jb =>slow ; je =>unit
-            ; cmp Rq(count), i32::from(p.short_concat_latin1) ; ja =>slow);
+            ; cmp Rd(count), 1 ; jb =>slow
+            ; cmp Rd(count), i32::from(p.short_concat_latin1) ; ja =>slow
+            ; lea Rq(from), [Rq(regs.buffer) + Rq(from) + p.string_body_size as i32]
+            ; cmp Rd(count), 1 ; je =>unit);
         crate::x86_64::allocation::emit_substring_latin1(
             &mut self.ops,
             15,
             p,
-            source,
             [from, count],
             regs,
             slow,
@@ -244,7 +255,7 @@ impl Codegen<'_> {
             ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
             ; mov r10, [r10 + crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET as i32]
             ; test r10, r10 ; jz =>slow
-            ; movzx r11d, BYTE [Rq(regs.buffer) + Rq(from) + p.string_body_size as i32]
+            ; movzx r11d, BYTE [Rq(from)]
             ; mov Rq(destination), [r10 + r11 * 8] ; jmp =>done
             ; =>slow);
         self.emit_probe_allocation(node, descriptor, values, Some(destination))?;

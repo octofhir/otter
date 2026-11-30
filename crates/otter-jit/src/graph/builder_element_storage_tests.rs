@@ -364,7 +364,13 @@ fn loop_bases_move_to_the_preheader_across_the_no_alloc_poll() {
                 .find(|&base| built.graph.node(base).pc == 1)
                 .expect("own header base");
             assert_eq!(built.graph.node(header_base).block, Some(header));
-            licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
+            licm::hoist_invariants(
+                &mut built.graph,
+                &mut built.layout,
+                &built.loop_headers,
+                &view,
+                &built.inline_views,
+            );
             assert_eq!(bases(&built), old_bases);
             assert_ne!(
                 built.graph.node(header_base).block,

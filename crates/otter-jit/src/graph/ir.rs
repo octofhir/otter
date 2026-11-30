@@ -748,12 +748,14 @@ pub(crate) enum Kind {
     /// leaves holder and chain guards in place. Eager deopt when no
     /// selected program matches. `dictionary` marks a selection with a
     /// dictionary-mode receiver's key-table probe, which needs two more
-    /// temporaries.
+    /// temporaries. A `string_prototype_atom` plan only reads data owned by the
+    /// primitive String receiver's prototype; success proves its type.
     LoadNamedProperty {
         byte_pc: u32,
         programs: SmallVec<[u32; 4]>,
         receiver: NamedLoadReceiver,
         dictionary: bool,
+        string_prototype_atom: Option<u32>,
     },
     /// Store input1 into the named property of receiver input0 through the
     /// feedback programs of the store site at `byte_pc`: an existing

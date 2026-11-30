@@ -247,7 +247,13 @@ pub(crate) fn compile(
     truncation::wrap_truncated_arithmetic(&mut built.graph, &built.layout);
     exact_integer_arithmetic::lower(&mut built.graph, &built.layout, built.osr_entry);
     check_cancellation(cancellation)?;
-    licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
+    licm::hoist_invariants(
+        &mut built.graph,
+        &mut built.layout,
+        &built.loop_headers,
+        view,
+        &built.inline_views,
+    );
     check_cancellation(cancellation)?;
     redundancy::eliminate(
         &mut built.graph,
@@ -298,7 +304,13 @@ pub(crate) fn compile(
         built.osr_entry,
     );
     if packed_appends || narrowed_loads {
-        licm::hoist_invariants(&mut built.graph, &mut built.layout, &built.loop_headers);
+        licm::hoist_invariants(
+            &mut built.graph,
+            &mut built.layout,
+            &built.loop_headers,
+            view,
+            &built.inline_views,
+        );
         redundancy::eliminate(
             &mut built.graph,
             &built.layout,

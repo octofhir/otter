@@ -15,7 +15,7 @@
 
 use super::dominators::Dominators;
 use super::ir::{BlockId, Graph, Kind, NodeId};
-use otter_vm::binary::typed_array::TYPED_ARRAY_BODY_TYPE_TAG;
+use otter_vm::jit::JitElementReceiver;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -27,8 +27,8 @@ pub(super) fn reuse_types(graph: &mut Graph, layout: &[BlockId]) {
             if matches!(
                 data.kind,
                 Kind::CheckElements {
-                    type_tag: TYPED_ARRAY_BODY_TYPE_TAG,
-                    guards: [_, None],
+                    receiver: JitElementReceiver::Map(_),
+                    guards: [None, None],
                     holes: None,
                     cached_base: Some(_),
                 }

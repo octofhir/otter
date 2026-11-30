@@ -1950,23 +1950,20 @@ impl<'a> Codegen<'a> {
                     ; cbnz w16, =>exit);
             }
             Kind::CheckElements {
-                type_tag,
+                receiver: layout,
                 guards,
                 holes,
                 cached_base,
             } => {
                 let receiver = Self::gp(input(0));
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
-                let (type_tag, guards, holes, cached_base) =
-                    (*type_tag, *guards, *holes, *cached_base);
+                let (guards, holes, cached_base) = (*guards, *holes, *cached_base);
                 dynasm!(self.ops
                     ; .arch aarch64
                     ; tst X(receiver), #0xfffe_0000_0000_0007
                     ; b.ne =>exit
-                    ; ldrb w17, [X(receiver)]
-                    ; cmp w17, u32::from(type_tag)
-                    ; b.ne =>exit
                 );
+                self.emit_body_guard(receiver, layout.guard(), exit);
                 for guard in guards.iter().flatten() {
                     self.emit_body_guard(receiver, *guard, exit);
                 }

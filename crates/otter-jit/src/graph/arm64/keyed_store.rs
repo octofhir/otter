@@ -497,7 +497,8 @@ impl Codegen<'_> {
             ; ldr X(kind), [X(receiver), view.length_byte]
             ; cmp XSP(kind), W(index), uxtw
             ; b.ls =>refused
-            ; ldr W(kind), [X(receiver), view.kind_byte]
+            ; ldr W(kind), [X(receiver), otter_vm::jit::JIT_MAP_WORD_BYTE]
+            ; lsr W(kind), W(kind), JitTypedArrayStorage::KIND_SHIFT
         );
     }
 

@@ -478,7 +478,8 @@ impl Codegen<'_> {
             ; cmp BYTE [r10], 0 ; jne =>refused
             ; mov r10d, Rd(index)
             ; cmp QWORD [Rq(receiver) + view.length_byte as i32], r10 ; jbe =>refused
-            ; mov Rd(kind), [Rq(receiver) + view.kind_byte as i32]
+            ; mov Rd(kind), [Rq(receiver) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32]
+            ; shr Rd(kind), JitTypedArrayStorage::KIND_SHIFT as i8
         );
     }
 

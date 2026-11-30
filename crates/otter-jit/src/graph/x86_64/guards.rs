@@ -97,7 +97,7 @@ impl Codegen<'_> {
                     ; cmp BYTE [r10], 0 ; jne =>exit);
             }
             Kind::CheckElements {
-                type_tag,
+                receiver: layout,
                 guards,
                 holes,
                 cached_base,
@@ -105,7 +105,14 @@ impl Codegen<'_> {
                 let receiver = input(0);
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
                 self.emit_cell_guard(receiver, exit);
-                dynasm!(self.ops ; .arch x64 ; cmp BYTE [Rq(receiver)], type_tag as i8 ; jne =>exit);
+                let shape = layout.guard();
+                match shape.width {
+                    JitGuardWidth::Byte => dynasm!(self.ops ; .arch x64
+                        ; cmp BYTE [Rq(receiver) + shape.byte as i32], shape.expect as i8 ; jne =>exit),
+                    JitGuardWidth::Word32 => dynasm!(self.ops ; .arch x64
+                        ; cmp DWORD [Rq(receiver) + shape.byte as i32], shape.expect as i32 ; jne =>exit),
+                    JitGuardWidth::Word64 => unreachable!("immutable receiver layout word"),
+                }
                 for guard in guards.into_iter().flatten() {
                     self.emit_body_guard(receiver, guard, exit);
                 }

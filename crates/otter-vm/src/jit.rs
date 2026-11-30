@@ -2242,8 +2242,6 @@ impl JitArrayStorage {
 pub struct JitTypedArrayStorage {
     /// The typed view cell tag.
     pub type_tag: u8,
-    /// `u32` [`crate::binary::TypedArrayKind`] of the view.
-    pub kind_byte: u32,
     /// `u64` element count.
     pub length_byte: u32,
     /// Cached element base: non-null only for a view over a fixed-length
@@ -2253,6 +2251,9 @@ pub struct JitTypedArrayStorage {
 }
 
 impl JitTypedArrayStorage {
+    /// Shift to extract the element kind from the checked view's map word.
+    pub const KIND_SHIFT: u32 = otter_gc::cell_map::CellMap::VARIANT_SHIFT;
+
     /// The VM's current typed view layout.
     #[must_use]
     pub const fn current() -> Self {
@@ -2260,23 +2261,56 @@ impl JitTypedArrayStorage {
         let header = std::mem::size_of::<otter_gc::GcHeader>() as u32;
         Self {
             type_tag: view::TYPED_ARRAY_BODY_TYPE_TAG,
-            kind_byte: header + view::TYPED_ARRAY_BODY_KIND_OFFSET as u32,
             length_byte: header + view::TYPED_ARRAY_BODY_LENGTH_OFFSET as u32,
             data_byte: header + view::TYPED_ARRAY_BODY_DATA_OFFSET as u32,
         }
     }
 }
 
+/// The immutable layout proof of an indexed receiver.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum JitElementReceiver {
+    /// No access was described.
+    #[default]
+    Unsupported,
+    /// GC cell type, for ordinary arrays with mutable storage.
+    Header(u8),
+    /// Exact immutable value map, including a typed view's element kind.
+    Map(u32),
+}
+
+impl JitElementReceiver {
+    /// The one body-word comparison before reading any layout-specific fields.
+    #[must_use]
+    pub const fn guard(self) -> JitBodyGuard {
+        match self {
+            Self::Header(tag) => JitBodyGuard {
+                byte: 0,
+                width: JitGuardWidth::Byte,
+                expect: tag as u32,
+                mask: JitBodyGuard::WHOLE,
+            },
+            Self::Map(map) => JitBodyGuard {
+                byte: JIT_MAP_WORD_BYTE,
+                width: JitGuardWidth::Word32,
+                expect: map,
+                mask: JitBodyGuard::WHOLE,
+            },
+            Self::Unsupported => panic!("element receiver proof is absent"),
+        }
+    }
+}
+
 /// One receiver family's indexed-element storage, as the guard program reads it.
 ///
-/// Every element-bearing body answers the same questions — which cell tag it
-/// carries, what instance state invalidates the layout, where its live element
+/// Every element-bearing body answers the same questions: how to prove its
+/// layout, what instance state invalidates that layout, where its live element
 /// count lives, where its element base lives, and how one element is stored —
 /// so the address program is written once and the family is data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JitElementAccess {
-    /// Expected receiver `GcHeader::type_tag`.
-    pub type_tag: u8,
+    /// The receiver's immutable layout comparison.
+    pub receiver: JitElementReceiver,
     /// Instance state that must hold before the offsets below are trusted.
     /// Read in order; an absent entry ends the list.
     pub guards: [Option<JitBodyGuard>; 2],
@@ -2361,7 +2395,7 @@ impl JitElementAccess {
     pub fn packed_double_array() -> Self {
         let header = std::mem::size_of::<otter_gc::GcHeader>() as u32;
         Self {
-            type_tag: crate::array::ARRAY_BODY_TYPE_TAG,
+            receiver: JitElementReceiver::Header(crate::array::ARRAY_BODY_TYPE_TAG),
             guards: [
                 Some(JitBodyGuard::clear(
                     header + crate::array::ARRAY_BODY_DENSE_OWN_GUARD_OFFSET as u32,
@@ -2407,7 +2441,7 @@ impl JitElementAccess {
             return false;
         };
         let header = std::mem::size_of::<otter_gc::GcHeader>() as u32;
-        self.type_tag == crate::array::ARRAY_BODY_TYPE_TAG
+        self.receiver == JitElementReceiver::Header(crate::array::ARRAY_BODY_TYPE_TAG)
             && self.element == JitElementRepr::Float64
             && matches!(
                 self.base,
@@ -3351,6 +3385,18 @@ mod layout_tests {
             let declared = table.map_word(tag);
             if tag == crate::object::OBJECT_BODY_TYPE_TAG {
                 assert_eq!(declared, MapWord::Shape);
+            } else if tag == crate::binary::TYPED_ARRAY_BODY_TYPE_TAG {
+                for kind in 0..=crate::binary::TypedArrayKind::Float16 as u32 {
+                    let kind = crate::binary::TypedArrayKind::from_u32(kind).unwrap();
+                    let map = kind.cell_map().word();
+                    assert!(declared.holds(map), "{kind:?} needs a map word");
+                    assert!(!MapWord::Shape.holds(map));
+                    assert_eq!(kind.cell_map().variant(), kind as u32);
+                    assert!(
+                        (0..=u8::MAX)
+                            .all(|other| other == tag || !MapWord::of_type(other).holds(map))
+                    );
+                }
             } else if internal.contains(&tag) {
                 assert_eq!(declared, MapWord::Internal, "{name}");
             } else {

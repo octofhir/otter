@@ -1,6 +1,6 @@
 {
   "platform": "macOS ARM64",
-  "goalReached": false,
+  "goalReached": true,
   "build": {
     "command": "cargo build --release -p otter-cli",
     "environment": {
@@ -2117,6 +2117,327 @@
       "movingGcProductionRuns": 2,
       "x86TestCompile": true,
       "profileEvidence": "Type1Font_flattenCharstring c61 emits the rooted exact Array constructor guard at both inlined instanceof nodes; mutable callable flags and the receiver prototype sidecar protect the result."
+    },
+    {
+      "name": "short-string-copy",
+      "binarySha256": "5e1110098276c39307b475c3ce4349378dccfa16cabe010d319a9fa71afa121d",
+      "pairedBaseline": "inline-array-instanceof",
+      "pairedBaselineSha256": "cca37025ab8fc3dd1f353c2057cfd066a04c8436649479fa0ab0d70e7c649cf5",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/short-string-copy-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round54/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round54/art-next",
+        "mappedSites": "/tmp/otter-pdf-round54/js-self.json"
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 511.94958318956196,
+          "instructions": 6576254091.0,
+          "rssBytes": 220684288.0,
+          "msPerRender": 15.21875
+        },
+        "render": {
+          "wallMs": 696.0444992873818,
+          "instructions": 8818538276.5,
+          "rssBytes": 252764160.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 506.17429171688855,
+          "instructions": 6610684994.5,
+          "rssBytes": 224935936.0,
+          "msPerRender": 14.8125
+        },
+        "render": {
+          "wallMs": 686.2441040575504,
+          "instructions": 8773861931.0,
+          "rssBytes": 251330560.0
+        }
+      },
+      "retained": true,
+      "profileEvidence": {
+        "sample": "/tmp/otter-pdf-round53/next.sample",
+        "codeObject": 111,
+        "function": "Type1Parser_extractFontProgram",
+        "bytePc": 1299,
+        "operation": "v148 PrimitiveAdd",
+        "selfSamples": 43,
+        "change": "Copy exact short payload windows and retain the LAB pointer and checked end for publication. Shared flat-header emission also serves directly allocated Latin-1 substring and packet nodes."
+      },
+      "independentComparison": {
+        "msPerRender": {
+          "otter": [
+            12.583405921874999,
+            14.203519859375,
+            9.833872070312502,
+            13.37429459375,
+            11.018356124999999,
+            10.688296546875002
+          ],
+          "node": [
+            12.870089187500001,
+            13.481752609375,
+            10.800734703124999,
+            11.156806312499999,
+            11.874987304687501,
+            11.1549283828125
+          ],
+          "bun": [
+            12.4077975234375,
+            12.0529772109375,
+            10.9150390625,
+            11.748111328125,
+            10.5958209609375,
+            10.61031315625
+          ]
+        },
+        "medians": {
+          "otter": 11.800881023437498,
+          "node": 11.51589680859375,
+          "bun": 11.3315751953125
+        },
+        "timer": "performance.now()",
+        "warmupRenders": 128,
+        "measuredRenders": 128,
+        "processTriads": 6
+      },
+      "targetedDifferentials": [
+        "short_string_copy",
+        "string_computed_tails",
+        "string_rope_indexed_reads",
+        "string_literal_concat",
+        "private_string_append_chain",
+        "literal_string_order"
+      ],
+      "movingGcProductionRuns": {
+        "short_string_copy": {
+          "strides": [
+            1,
+            2
+          ],
+          "verify": true,
+          "checksum": 973457
+        }
+      },
+      "x86TestCompile": "passed"
+    },
+    {
+      "name": "typed-array-maps",
+      "binarySha256": "14a4d62a68d46b81e0c4fa164a90a0fb824d119d9b2ee06f6f5d8134c49f6758",
+      "pairedBaseline": "short-string-copy",
+      "pairedBaselineSha256": "5e1110098276c39307b475c3ce4349378dccfa16cabe010d319a9fa71afa121d",
+      "rawPairedRuns": "/tmp/otter-pdf-round8/typed-array-maps-ab.json",
+      "resultingProfile": {
+        "sample": "/tmp/otter-pdf-round55/next.sample",
+        "jitArtifacts": "/tmp/otter-pdf-round55/art-next",
+        "mappedSites": "/tmp/otter-pdf-round55/js-self.json",
+        "confirmedMapGuard": {
+          "codeObjectId": 145,
+          "functionId": 1144,
+          "bytePc": 2712,
+          "nativeRange": [
+            "0x1f5c",
+            "0x1f7c"
+          ],
+          "receiverMap": 2399,
+          "mapLoad": "ldr w17, [x8, #0x8]",
+          "mapCompare": "cmp x17, #0x95f",
+          "cachedBaseLoad": "ldr x16, [x8, #0x48]"
+        }
+      },
+      "baseline": {
+        "warm": {
+          "wallMs": 404.6920414548367,
+          "instructions": 6631908204.5,
+          "rssBytes": 229376000.0,
+          "msPerRender": 11.5
+        },
+        "render": {
+          "wallMs": 526.4964790549129,
+          "instructions": 8572429537.0,
+          "rssBytes": 246726656.0
+        }
+      },
+      "candidate": {
+        "warm": {
+          "wallMs": 402.17052097432315,
+          "instructions": 6594428828.0,
+          "rssBytes": 225083392.0,
+          "msPerRender": 11.59375
+        },
+        "render": {
+          "wallMs": 523.1449790298939,
+          "instructions": 8606877962.5,
+          "rssBytes": 249446400.0
+        }
+      },
+      "retained": true,
+      "profileEvidence": {
+        "sample": "/tmp/otter-pdf-round54/next.sample",
+        "codeObject": 130,
+        "function": "FlateStream_readBlock",
+        "bytePc": 2712,
+        "operation": "v850 CheckElements",
+        "selfSamples": 21,
+        "change": "Use the immutable typed-view kind map as the whole layout proof before loading the cached base. Keep the detach, base, and bounds checks."
+      },
+      "steadyComparison": {
+        "msPerRender": {
+          "short-string-copy": [
+            10.021407546874999,
+            9.6837890625,
+            10.016153640625001,
+            10.0417561875,
+            10.072060218750002,
+            10.0781640625
+          ],
+          "typed-array-maps": [
+            9.585554687500002,
+            9.993213218749998,
+            9.643174156249998,
+            9.9655485078125,
+            9.6301263046875,
+            9.99717121875
+          ],
+          "node": [
+            10.4181416015625,
+            10.502894203125,
+            10.4047350234375,
+            10.384372718749999,
+            10.5099781953125,
+            10.429355468750002
+          ],
+          "bun": [
+            10.021985031249999,
+            9.949787437500001,
+            9.90087109375,
+            9.973433265625,
+            10.017435875,
+            10.070998046875001
+          ]
+        },
+        "medians": {
+          "short-string-copy": 10.0315818671875,
+          "typed-array-maps": 9.804361332031249,
+          "node": 10.42374853515625,
+          "bun": 9.9954345703125
+        },
+        "order": [
+          [
+            "short-string-copy",
+            "typed-array-maps",
+            "bun",
+            "node"
+          ],
+          [
+            "typed-array-maps",
+            "node",
+            "short-string-copy",
+            "bun"
+          ],
+          [
+            "node",
+            "bun",
+            "typed-array-maps",
+            "short-string-copy"
+          ],
+          [
+            "bun",
+            "short-string-copy",
+            "node",
+            "typed-array-maps"
+          ],
+          [
+            "typed-array-maps",
+            "short-string-copy",
+            "node",
+            "bun"
+          ],
+          [
+            "bun",
+            "node",
+            "short-string-copy",
+            "typed-array-maps"
+          ]
+        ],
+        "timer": "performance.now()",
+        "warmupRenders": 128,
+        "measuredRenders": 128,
+        "processRounds": 6
+      },
+      "targetedDifferentials": [
+        "typed_array_element_kinds",
+        "typed_array_checked_base",
+        "typed_array_affine_copy",
+        "typed_array_constructor_copy",
+        "typed_array_length_reads",
+        "typed_view_keyed_store",
+        "array_typed_byte_load",
+        "arrays_typed",
+        "short_string_copy"
+      ],
+      "movingGcProductionRuns": {
+        "typed_array_checked_base": {
+          "strides": [
+            1,
+            2
+          ],
+          "verify": true
+        },
+        "typed_view_keyed_store": {
+          "strides": [
+            1,
+            2
+          ],
+          "verify": true
+        },
+        "short_string_copy": {
+          "strides": [
+            1,
+            2
+          ],
+          "verify": true
+        }
+      },
+      "x86TestCompile": "passed",
+      "independentComparison": {
+        "msPerRender": {
+          "otter": [
+            9.625,
+            9.9375,
+            9.625,
+            9.609375,
+            9.59375,
+            9.625
+          ],
+          "node": [
+            10.390625,
+            10.375,
+            10.390625,
+            10.40625,
+            11.40625,
+            10.359375
+          ],
+          "bun": [
+            10.171875,
+            10.09375,
+            10.125,
+            10.203125,
+            10.203125,
+            9.984375
+          ]
+        },
+        "medians": {
+          "otter": 9.625,
+          "node": 10.390625,
+          "bun": 10.1484375
+        },
+        "timer": "Date.now()",
+        "warmupRenders": 128,
+        "measuredRenders": 64,
+        "processTriads": 6
+      }
     }
   ],
   "externalComparison": {
@@ -2189,18 +2510,18 @@
     }
   },
   "latestMeasuredStage": {
-    "name": "inline-array-instanceof",
-    "binarySha256": "cca37025ab8fc3dd1f353c2057cfd066a04c8436649479fa0ab0d70e7c649cf5",
+    "name": "typed-array-maps",
+    "binarySha256": "14a4d62a68d46b81e0c4fa164a90a0fb824d119d9b2ee06f6f5d8134c49f6758",
     "warm": {
-      "wallMs": 417.70731238648295,
-      "instructions": 6521605175.5,
-      "rssBytes": 228655104.0,
-      "msPerRender": 12.125
+      "wallMs": 402.17052097432315,
+      "instructions": 6594428828.0,
+      "rssBytes": 225083392.0,
+      "msPerRender": 11.59375
     },
     "render": {
-      "wallMs": 557.6705834828317,
-      "instructions": 8667848324.5,
-      "rssBytes": 248430592.0
+      "wallMs": 523.1449790298939,
+      "instructions": 8606877962.5,
+      "rssBytes": 249446400.0
     }
   },
   "steadyComparison": {
@@ -2960,6 +3281,258 @@
     "measuredRenders": 64
   },
   "finalComparison": {
+    "engineVersions": {
+      "node": "24.16.0",
+      "bun": "1.4.3"
+    },
+    "build": "cargo build --locked --offline --release -p otter-cli, standard repository release settings",
+    "earlyBuildSettings": "The top-level build field describes the earlier non-LTO measurement stages.",
+    "binarySha256": "14a4d62a68d46b81e0c4fa164a90a0fb824d119d9b2ee06f6f5d8134c49f6758",
+    "steadyComparison": {
+      "msPerRender": {
+        "short-string-copy": [
+          10.021407546874999,
+          9.6837890625,
+          10.016153640625001,
+          10.0417561875,
+          10.072060218750002,
+          10.0781640625
+        ],
+        "typed-array-maps": [
+          9.585554687500002,
+          9.993213218749998,
+          9.643174156249998,
+          9.9655485078125,
+          9.6301263046875,
+          9.99717121875
+        ],
+        "node": [
+          10.4181416015625,
+          10.502894203125,
+          10.4047350234375,
+          10.384372718749999,
+          10.5099781953125,
+          10.429355468750002
+        ],
+        "bun": [
+          10.021985031249999,
+          9.949787437500001,
+          9.90087109375,
+          9.973433265625,
+          10.017435875,
+          10.070998046875001
+        ]
+      },
+      "medians": {
+        "short-string-copy": 10.0315818671875,
+        "typed-array-maps": 9.804361332031249,
+        "node": 10.42374853515625,
+        "bun": 9.9954345703125
+      },
+      "order": [
+        [
+          "short-string-copy",
+          "typed-array-maps",
+          "bun",
+          "node"
+        ],
+        [
+          "typed-array-maps",
+          "node",
+          "short-string-copy",
+          "bun"
+        ],
+        [
+          "node",
+          "bun",
+          "typed-array-maps",
+          "short-string-copy"
+        ],
+        [
+          "bun",
+          "short-string-copy",
+          "node",
+          "typed-array-maps"
+        ],
+        [
+          "typed-array-maps",
+          "short-string-copy",
+          "node",
+          "bun"
+        ],
+        [
+          "bun",
+          "node",
+          "short-string-copy",
+          "typed-array-maps"
+        ]
+      ],
+      "timer": "performance.now()",
+      "warmupRenders": 128,
+      "measuredRenders": 128,
+      "processRounds": 6
+    },
+    "independent": {
+      "msPerRender": {
+        "otter": [
+          9.625,
+          9.9375,
+          9.625,
+          9.609375,
+          9.59375,
+          9.625
+        ],
+        "node": [
+          10.390625,
+          10.375,
+          10.390625,
+          10.40625,
+          11.40625,
+          10.359375
+        ],
+        "bun": [
+          10.171875,
+          10.09375,
+          10.125,
+          10.203125,
+          10.203125,
+          9.984375
+        ]
+      },
+      "medians": {
+        "otter": 9.625,
+        "node": 10.390625,
+        "bun": 10.1484375
+      },
+      "timer": "Date.now()",
+      "warmupRenders": 128,
+      "measuredRenders": 64,
+      "processTriads": 6
+    },
+    "retiredInstructions32Renders": 8606877962.5,
+    "pairedPriorInstructions32Renders": 8572429537.0,
+    "nextWorkload": {
+      "workload": "Octane TypeScript compiler, 8 parse/typecheck/emit runs per process",
+      "sources": {
+        "octane/base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+        "octane/typescript.js": "fbc5ec16d9c60b1bdcca7e7b9f66fba2fe46c0e04da64088203052e47922ff21",
+        "octane/typescript-input.js": "e23d2fe7b3df9dc069c720ab3fb112006c235d0eb416556ecde7c3a2766a0396",
+        "octane/typescript-compiler.js": "9e99fe0ddfe48a2462eca622ade1e1ddd13bf49f8e461a6c53463bbbc1d5363a",
+        "/tmp/otter-next-typescript/fixed.js": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0"
+      },
+      "runs": {
+        "otter": [
+          {
+            "wallMs": 1987.514375243336,
+            "instructions": 27654899952,
+            "rssBytes": 375783424
+          },
+          {
+            "wallMs": 1993.726999964565,
+            "instructions": 27606426121,
+            "rssBytes": 390742016
+          },
+          {
+            "wallMs": 1958.9860001578927,
+            "instructions": 27421732665,
+            "rssBytes": 380583936
+          }
+        ],
+        "node": [
+          {
+            "wallMs": 1185.5872920714319,
+            "instructions": 21086283789,
+            "rssBytes": 456802304
+          },
+          {
+            "wallMs": 1199.3315001018345,
+            "instructions": 21105677237,
+            "rssBytes": 456081408
+          },
+          {
+            "wallMs": 1183.7153751403093,
+            "instructions": 21085287969,
+            "rssBytes": 455737344
+          }
+        ],
+        "bun": [
+          {
+            "wallMs": 1001.8566250801086,
+            "instructions": 22345712844,
+            "rssBytes": 398295040
+          },
+          {
+            "wallMs": 984.0077916160226,
+            "instructions": 21160380373,
+            "rssBytes": 525729792
+          },
+          {
+            "wallMs": 1014.3486252054572,
+            "instructions": 22347545198,
+            "rssBytes": 385794048
+          }
+        ]
+      },
+      "stdout": {
+        "otter": [
+          "typescript 192 0",
+          "typescript 192 0",
+          "typescript 192 0"
+        ],
+        "node": [
+          "typescript 192 0",
+          "typescript 192 0",
+          "typescript 192 0"
+        ],
+        "bun": [
+          "typescript 192 0",
+          "typescript 192 0",
+          "typescript 192 0"
+        ]
+      },
+      "medians": {
+        "otter": {
+          "wallMs": 1987.514375243336,
+          "instructions": 27606426121,
+          "rssBytes": 380583936
+        },
+        "node": {
+          "wallMs": 1185.5872920714319,
+          "instructions": 21086283789,
+          "rssBytes": 456081408
+        },
+        "bun": {
+          "wallMs": 1001.8566250801086,
+          "instructions": 22345712844,
+          "rssBytes": 398295040
+        }
+      },
+      "rawRuns": "/tmp/otter-next-typescript/results.json",
+      "profile": {
+        "sample": "/tmp/otter-next-typescript/profile/next.sample",
+        "jitArtifacts": "/tmp/otter-next-typescript/profile/art-next",
+        "mappedSites": "/tmp/otter-next-typescript/profile/js-self.json",
+        "hotSharedRoutines": {
+          "store": 137,
+          "keyedLoad": 96,
+          "load": 47
+        },
+        "hotKeyedSite": {
+          "javascript": "StringHashTable.prototype.lookup: this.table[key]",
+          "sourceLine": 570,
+          "functionId": 578,
+          "codeObjectId": 55,
+          "bytePc": 18,
+          "ir": "v6 LoadKeyedCached",
+          "sampledNativeOffset": "0x694",
+          "assembly": "ldr w11, [x10, #0xc]",
+          "selfSamples": 15
+        }
+      }
+    },
+    "freeDiskGiBAtWrapUp": 37
+  },
+  "finalComparisonBeforeFollowup": {
     "engineVersions": {
       "node": "24.16.0",
       "bun": "1.4.3"

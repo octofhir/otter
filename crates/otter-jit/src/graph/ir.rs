@@ -616,7 +616,7 @@ pub(crate) enum Kind {
     /// kinds for numeric storage that may have holes. A typed view also
     /// produces its checked cached element base as a `Word`.
     CheckElements {
-        type_tag: u8,
+        receiver: otter_vm::jit::JitElementReceiver,
         guards: [Option<JitBodyGuard>; 2],
         holes: Option<JitHoleBitmap>,
         /// For a typed view: the byte offset of its cached element base,

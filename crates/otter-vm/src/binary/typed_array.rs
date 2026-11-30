@@ -13,7 +13,13 @@
 //! # Contents
 //! - [`TypedArrayKind`] — element-type tag with read / write helpers.
 //! - [`JsTypedArray`] — cheap-to-clone view handle.
-//! - [`TypedArrayBody`] — internal storage.
+//! - [`TypedArrayBodyGc`] — internal storage.
+//!
+//! # Invariants
+//! - The first body word identifies both the cell family and its immutable
+//!   element kind. A moving collection preserves that word.
+//! - A non-null data cache requires a fixed-length local buffer. Generated
+//!   element access also proves the isolate's detach protector.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-typedarray-objects>
@@ -26,7 +32,7 @@ use crate::number::{NumberValue, bitwise};
 
 use super::array_buffer::JsArrayBuffer;
 
-/// One of the eleven concrete TypedArray element kinds.
+/// One of the concrete TypedArray element kinds.
 ///
 /// Discriminants are stable so the compiler can encode a kind as
 /// the leading [`Operand::ConstIndex`] payload of
@@ -65,6 +71,14 @@ pub enum TypedArrayKind {
 }
 
 impl TypedArrayKind {
+    const COUNT: u8 = Self::Float16 as u8 + 1;
+
+    /// The immutable cell map, identifying the typed view and element kind.
+    #[must_use]
+    pub const fn cell_map(self) -> otter_gc::cell_map::CellMap {
+        otter_gc::cell_map::CellMap::of_variant(TYPED_ARRAY_BODY_TYPE_TAG, self as u8)
+    }
+
     /// Parse a constructor name into a kind. Returns `None` for any
     /// other name; the dispatcher uses that to fall through.
     #[must_use]
@@ -447,19 +461,16 @@ pub const TYPED_ARRAY_BODY_TYPE_TAG: u8 = 0x2b;
 /// Mutators flip `expando` through [`otter_gc::GcHeap::with_payload`]
 /// (no interior mutability in GC bodies).
 ///
-/// `#[repr(C)]` so the baseline JIT can read `kind`, `byte_offset`,
-/// `length`, and the embedded `buffer` handle at fixed byte offsets
-/// ([`TYPED_ARRAY_BODY_KIND_OFFSET`] etc.) for inline element access —
-/// no interpreter round-trip. Field order is load-bearing; the offset
+/// `#[repr(C)]` so generated code can read the kind in the map word,
+/// `byte_offset`, `length`, and the embedded `buffer` handle for inline
+/// element access. Field order is load-bearing; the offset
 /// constants below are `offset_of!`-derived so they stay correct if it
 /// changes, and the JIT bakes them at compile time.
 #[derive(Debug)]
 #[repr(C)]
 pub struct TypedArrayBodyGc {
-    /// Map word: this value cell's type, at body offset 0.
-    pub(crate) map: otter_gc::cell_map::TypeMap<TYPED_ARRAY_BODY_TYPE_TAG>,
-    /// Element-type kind.
-    pub kind: TypedArrayKind,
+    /// Map word at body offset 0, with the immutable element kind.
+    map: otter_gc::cell_map::CellMap,
     /// Backing buffer.
     pub buffer: JsArrayBuffer,
     /// Byte offset into the backing buffer at construction time.
@@ -505,10 +516,6 @@ impl otter_gc::trace::SeverRestoredPayload for TypedArrayBodyGc {
 /// JIT reads the embedded [`JsArrayBuffer`] storage discriminant +
 /// handle through this when inlining element access.
 pub const TYPED_ARRAY_BODY_BUFFER_OFFSET: usize = std::mem::offset_of!(TypedArrayBodyGc, buffer);
-/// Byte offset of [`TypedArrayBodyGc::kind`] (a `#[repr(u32)]`
-/// [`TypedArrayKind`]) from the body start. Guarded by the JIT against
-/// the element-access kind it specialized for.
-pub const TYPED_ARRAY_BODY_KIND_OFFSET: usize = std::mem::offset_of!(TypedArrayBodyGc, kind);
 /// Byte offset of [`TypedArrayBodyGc::byte_offset`] from the body
 /// start. Added to the buffer data pointer when the JIT addresses an
 /// element.
@@ -535,8 +542,10 @@ const _: () = assert!(std::mem::offset_of!(TypedArrayBodyGc, map) == 0);
 
 impl otter_gc::SafeTraceable for TypedArrayBodyGc {
     const TYPE_TAG: u8 = TYPED_ARRAY_BODY_TYPE_TAG;
-    const MAP_WORD: otter_gc::cell_map::MapWord =
-        otter_gc::cell_map::MapWord::of_type(TYPED_ARRAY_BODY_TYPE_TAG);
+    const MAP_WORD: otter_gc::cell_map::MapWord = otter_gc::cell_map::MapWord::Variants {
+        tag: TYPED_ARRAY_BODY_TYPE_TAG,
+        count: TypedArrayKind::COUNT,
+    };
 
     fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
         // Forward to the buffer's GC handle so the backing ArrayBuffer
@@ -558,6 +567,10 @@ impl otter_gc::SafeTraceable for TypedArrayBodyGc {
 }
 
 impl TypedArrayBodyGc {
+    fn kind(&self) -> TypedArrayKind {
+        TypedArrayKind::from_u32(self.map.variant()).expect("initialized typed array kind")
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         if let Some(value) = &self.custom_proto {
             crate::code_liveness::visit_value(value, visitor);
@@ -590,9 +603,8 @@ pub fn alloc_typed_array(
     // A view is as short-lived as the code that makes it: born young, it
     // dies in the next scavenge unless something keeps it.
     heap.alloc(TypedArrayBodyGc {
-        map: otter_gc::cell_map::TypeMap::NEW,
+        map: kind.cell_map(),
         buffer,
-        kind,
         byte_offset,
         length,
         length_tracking: false,
@@ -650,7 +662,7 @@ impl JsTypedArray {
     /// that recover the wrapper from a tagged `Value`.
     #[must_use]
     pub fn from_handle_with_heap(heap: &otter_gc::GcHeap, handle: TypedArrayHandle) -> Self {
-        let cached_kind = heap.read_payload(handle, |body| body.kind);
+        let cached_kind = heap.read_payload(handle, TypedArrayBodyGc::kind);
         Self {
             handle,
             cached_kind,

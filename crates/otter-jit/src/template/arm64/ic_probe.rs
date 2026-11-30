@@ -357,7 +357,10 @@ pub(crate) fn element_access_for(
     (view.cage_base != 0)
         .then(|| view.element_accesses.get(&byte_pc))
         .flatten()
-        .filter(|access| access.type_tag != 0 && access.holes.is_none())
+        .filter(|access| {
+            access.receiver != otter_vm::jit::JitElementReceiver::Unsupported
+                && access.holes.is_none()
+        })
 }
 
 /// Prove the receiver and immutable body guards for one in-body dense view.
@@ -384,13 +387,8 @@ where
     load_receiver(ops, 9)?;
     emit_cell_test(ops, 9, CellTest::IsNotCell, miss);
     // A cell value is its header's full address.
-    dynasm!(ops
-        ; .arch aarch64
-        ; mov x13, x9
-        ; ldrb w14, [x13]
-        ; cmp w14, access.type_tag as u32
-        ; b.ne =>miss
-    );
+    dynasm!(ops ; .arch aarch64 ; mov x13, x9);
+    emit_body_guard(ops, 13, access.receiver.guard(), miss);
     for guard in access.guards.iter().flatten() {
         emit_body_guard(ops, 13, *guard, miss);
     }
@@ -437,13 +435,8 @@ where
     load_receiver(ops, 9)?;
     emit_cell_test(ops, 9, CellTest::IsNotCell, miss);
     // A cell value is its header's full address.
-    dynasm!(ops
-        ; .arch aarch64
-        ; mov x13, x9
-        ; ldrb w14, [x13]
-        ; cmp w14, access.type_tag as u32
-        ; b.ne =>miss
-    );
+    dynasm!(ops ; .arch aarch64 ; mov x13, x9);
+    emit_body_guard(ops, 13, access.receiver.guard(), miss);
     for guard in access.guards.iter().flatten() {
         emit_body_guard(ops, 13, *guard, miss);
     }
@@ -1546,6 +1539,8 @@ pub(super) fn emit_body_guard(
         dynasm!(ops ; .arch aarch64 ; tbnz x14, bit, =>miss);
     } else if guard.expect == 0 {
         dynasm!(ops ; .arch aarch64 ; cbnz x14, =>miss);
+    } else if guard.expect < 4096 {
+        dynasm!(ops ; .arch aarch64 ; cmp x14, guard.expect ; b.ne =>miss);
     } else {
         emit_load_u64(ops, 12, u64::from(guard.expect));
         dynasm!(ops ; .arch aarch64 ; cmp x14, x12 ; b.ne =>miss);

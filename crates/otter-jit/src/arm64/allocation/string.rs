@@ -22,10 +22,12 @@
 //! insertion barrier for a white one while marking runs) before anything
 //! else runs. A tenured site read at run time misses before any write.
 //!
-//! The summed length and validated depth survive the LAB probe in reserved FP
-//! scratch. All string kinds initialize the common depth byte, zero for leaves.
-//! Same-width copies access only complete words and the exact tail, and
-//! Latin-1 widening initializes each full destination unit.
+//! Flat strings keep the length in GP scratch through the LAB probe and retain
+//! the probed buffer and new top through payload initialization. Cons and
+//! buffered strings carry length and depth through the probe in FP scratch.
+//! All string kinds initialize the common depth byte, zero for leaves.
+//! Bounded copies stay inside the initialized source payload. Latin-1
+//! widening initializes each full destination unit.
 //!
 //! # See also
 //! - `otter_vm::jit::JitStringLayout` owns the current physical string recipe.
@@ -43,6 +45,11 @@ use otter_vm::jit::{
 };
 
 const TENURE: u32 = otter_vm::jit::JIT_SITE_TENURE as u32;
+const YOUNG: ConcatPlacement = ConcatPlacement::Site(otter_vm::jit::JitAllocationSite {
+    id: 0,
+    record: 0,
+    mode: JitSiteMode::Young,
+});
 
 fn lab_offset(placement: ConcatPlacement) -> u32 {
     if placement.old() {
@@ -363,14 +370,11 @@ pub(crate) fn emit_latin1_packet(
     slow: DynamicLabel,
 ) {
     debug_assert!((2..=4).contains(&count));
-    let placement = ConcatPlacement::Site(otter_vm::jit::JitAllocationSite {
-        mode: JitSiteMode::Young,
-        ..Default::default()
-    });
+    let placement = YOUNG;
     let cell_bytes = (p.string_body_size + 4).next_multiple_of(otter_vm::jit::JIT_CELL_SIZE as u32);
     emit_load_u64(ops, r.size, u64::from(cell_bytes));
-    dynasm!(ops ; .arch aarch64 ; movz x16, u32::from(count) ; fmov d31, x16);
-    initialize(ops, context, p, r, placement, p.seq_latin1_tag, slow);
+    dynasm!(ops ; .arch aarch64 ; movz w16, u32::from(count));
+    initialize_flat(ops, context, p, r, placement, p.seq_latin1_tag, slow);
     emit_value(ops, 16, packed);
     dynasm!(ops ; .arch aarch64 ; str w16, [X(r.candidate), p.string_body_size]);
     publish_probed(ops, r, placement);
@@ -379,7 +383,7 @@ pub(crate) fn emit_latin1_packet(
 /// `W(count)` units of the sequential Latin-1 string `source` from unit
 /// `W(from)`, carved as a young sequential Latin-1 string: `X(r.candidate)`
 /// holds it. The caller proved the source's representation, the range and a
-/// short count; a full buffer misses before any write. `from`, `count` and
+/// count in 2..=24; a full buffer misses before any write. `from`, `count` and
 /// `source` survive.
 pub(crate) fn emit_substring_latin1(
     ops: &mut Assembler,
@@ -394,30 +398,17 @@ pub(crate) fn emit_substring_latin1(
     let align = otter_gc_cell_mask();
     dynasm!(ops ; .arch aarch64
         ; add WSP(r.size), WSP(count), p.string_body_size + align
-        ; and WSP(r.size), W(r.size), !align);
-    emit_bump_probe_in(ops, context, ALLOC_WINDOW_LAB_OFFSET, r, slow);
-    dynasm!(ops ; .arch aarch64 ; add x16, X(r.candidate), X(r.size) ; stur xzr, [x16, -8]);
-    emit_load_u64(ops, 16, p.young_header_word);
-    dynasm!(ops ; .arch aarch64 ; orr x16, x16, X(r.size), lsl u32::from(p.cell_size_shift)
-        ; str x16, [X(r.candidate)]);
-    emit_load_u64(ops, 16, p.map_atom_word);
-    // The length's word also holds the zero hash.
-    dynasm!(ops ; .arch aarch64 ; str x16, [X(r.candidate), 8]
-        ; mov W(r.scratch), W(count) ; str X(r.scratch), [X(r.candidate), p.string_len_byte]
-        ; movz w16, u32::from(p.seq_latin1_tag) ; str w16, [X(r.candidate), p.string_repr_byte]);
-    emit_value(ops, r.end, source);
+        ; and WSP(r.size), W(r.size), !align
+        ; mov w16, W(count));
+    initialize_flat(ops, context, p, r, YOUNG, p.seq_latin1_tag, slow);
+    emit_value(ops, 16, source);
     dynasm!(ops ; .arch aarch64
-        ; add XSP(r.end), XSP(r.end), p.string_body_size
-        ; add XSP(r.end), XSP(r.end), W(from), uxtw
-        ; add XSP(r.buffer), XSP(r.candidate), p.string_body_size
-        ; mov W(r.size), W(count));
-    emit_copy_bytes(ops, r);
-    let young = ConcatPlacement::Site(otter_vm::jit::JitAllocationSite {
-        id: 0,
-        record: 0,
-        mode: JitSiteMode::Young,
-    });
-    publish(ops, context, r, young);
+        ; add x16, x16, p.string_body_size
+        ; add x16, x16, W(from), uxtw
+        ; add XSP(r.scratch), XSP(r.candidate), p.string_body_size
+        ; mov w17, W(count));
+    emit_copy_bytes(ops, r.scratch);
+    publish_probed(ops, r, YOUNG);
 }
 
 fn classify(
@@ -446,8 +437,51 @@ fn initialize(
     kind: u8,
     slow: DynamicLabel,
 ) {
+    debug_assert!(kind == p.cons_tag || kind == p.buffered_tag);
     emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
-    dynasm!(ops ; .arch aarch64 ; add x16, X(r.candidate), X(r.size) ; stur xzr, [x16, -8]);
+    initialize_header(ops, context, p, r, placement);
+    // The zero-extended length also initializes the hash.
+    dynasm!(ops ; .arch aarch64 ; fmov x16,d31 ; mov W(r.scratch),w16
+        ; str X(r.scratch),[X(r.candidate),p.string_len_byte]
+        ; lsr x16,x16,#32 ; lsl w16,w16,#8
+        ; add w16,w16,u32::from(kind)
+        ; str w16,[X(r.candidate),p.string_repr_byte]);
+}
+
+/// The zero-extended length is in x16, which the probe preserves.
+fn initialize_flat(
+    ops: &mut Assembler,
+    context: u8,
+    p: JitStringLayout,
+    r: LabRegisters,
+    placement: ConcatPlacement,
+    kind: u8,
+    slow: DynamicLabel,
+) {
+    // The rounded cell always has a word after length/hash. Clearing that
+    // last word in initialize_header cannot overlap the length store.
+    debug_assert!(
+        p.string_body_size
+            .next_multiple_of(otter_vm::jit::JIT_CELL_SIZE as u32)
+            >= p.string_len_byte + 16
+    );
+    emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
+    dynasm!(ops ; .arch aarch64 ; str x16,[X(r.candidate),p.string_len_byte]);
+    initialize_header(ops, context, p, r, placement);
+    dynasm!(ops ; .arch aarch64 ; movz w16,u32::from(kind)
+        ; str w16,[X(r.candidate),p.string_repr_byte]);
+}
+
+/// Initialize the fixed header and last word before the representation
+/// and payload. The probed end already points just past the cell.
+fn initialize_header(
+    ops: &mut Assembler,
+    context: u8,
+    p: JitStringLayout,
+    r: LabRegisters,
+    placement: ConcatPlacement,
+) {
+    dynasm!(ops ; .arch aarch64 ; stur xzr, [X(r.end), -8]);
     emit_load_u64(ops, 16, placement.header_word(p.young_header_word));
     dynasm!(ops ; .arch aarch64 ; orr x16, x16, X(r.size), lsl u32::from(p.cell_size_shift)
         ; str x16,[X(r.candidate)]);
@@ -456,16 +490,6 @@ fn initialize(
     }
     emit_load_u64(ops, 16, p.map_atom_word);
     dynasm!(ops ; .arch aarch64 ; str x16,[X(r.candidate),8]);
-    // The low word is the length. Its zero extension also initializes the hash.
-    dynasm!(ops ; .arch aarch64 ; fmov x16,d31 ; mov W(r.scratch),w16
-        ; str X(r.scratch),[X(r.candidate),p.string_len_byte]);
-    if kind == p.cons_tag || kind == p.buffered_tag {
-        dynasm!(ops ; .arch aarch64 ; lsr x16,x16,#32 ; lsl w16,w16,#8
-            ; add w16,w16,u32::from(kind));
-    } else {
-        dynasm!(ops ; .arch aarch64 ; movz w16,u32::from(kind));
-    }
-    dynasm!(ops ; .arch aarch64 ; str w16,[X(r.candidate),p.string_repr_byte]);
 }
 
 fn publish(ops: &mut Assembler, context: u8, r: LabRegisters, placement: ConcatPlacement) {
@@ -503,6 +527,11 @@ fn publish_probed(ops: &mut Assembler, r: LabRegisters, placement: ConcatPlaceme
         }
     }
 }
+/// The cell-size rounding mask.
+const fn otter_gc_cell_mask() -> u32 {
+    (otter_vm::jit::JIT_CELL_SIZE - 1) as u32
+}
+
 /// A sequential result of the summed length in `W(r.scratch)`: Latin-1 when
 /// both sides are, else WTF-16.
 fn emit_flat(
@@ -515,6 +544,7 @@ fn emit_flat(
     latin: bool,
     slow: DynamicLabel,
 ) {
+    debug_assert!(p.short_concat_latin1 <= 24 && p.short_concat_flat <= 12);
     // Cell size: the fixed part and the units, rounded up to a cell.
     let align = otter_gc_cell_mask();
     if latin {
@@ -529,87 +559,101 @@ fn emit_flat(
     } else {
         p.seq_flat_tag
     };
-    dynasm!(ops ; .arch aarch64 ; fmov d31,X(r.scratch));
-    initialize(ops, context, p, r, placement, tag, slow);
-    dynasm!(ops ; .arch aarch64 ; fmov d31,X(r.candidate)
-        ; add XSP(r.buffer),XSP(r.candidate),p.string_body_size);
+    dynasm!(ops ; .arch aarch64 ; mov w16,W(r.scratch));
+    initialize_flat(ops, context, p, r, placement, tag, slow);
+    dynasm!(ops ; .arch aarch64 ; add XSP(r.scratch),XSP(r.candidate),p.string_body_size);
     for (input, count) in inputs.values.into_iter().zip(inputs.latin1_lengths) {
-        emit_value(ops, r.end, input);
+        emit_value(ops, 16, input);
         if count != 0 {
-            for offset in 0..u32::from(count) {
-                dynasm!(ops ; .arch aarch64 ; ldrb w16, [X(r.end), p.string_body_size + offset]);
-                if latin {
-                    dynasm!(ops ; .arch aarch64 ; strb w16, [X(r.buffer)], #1);
-                } else {
-                    dynasm!(ops ; .arch aarch64 ; strh w16, [X(r.buffer)], #2);
+            if latin {
+                emit_copy_packet(ops, p, r.scratch, count);
+            } else {
+                for offset in 0..u32::from(count) {
+                    dynasm!(ops ; .arch aarch64 ; ldrb w17,[x16,p.string_body_size + offset]
+                        ; strh w17,[X(r.scratch)],#2);
                 }
             }
             continue;
         }
-        dynasm!(ops ; .arch aarch64
-            ; ldr W(r.size), [X(r.end), p.string_len_byte]);
         if latin {
-            dynasm!(ops ; .arch aarch64
-                ; add XSP(r.end), XSP(r.end), p.string_body_size);
-            emit_copy_bytes(ops, r);
+            dynasm!(ops ; .arch aarch64 ; ldr w17,[x16,p.string_len_byte]
+                ; add x16,x16,p.string_body_size);
+            emit_copy_bytes(ops, r.scratch);
         } else {
             let wide = ops.new_dynamic_label();
             let next = ops.new_dynamic_label();
             dynasm!(ops ; .arch aarch64
-                ; ldrb w16, [X(r.end), p.string_repr_byte]
-                ; add XSP(r.end), XSP(r.end), p.string_body_size
-                ; cmp w16, u32::from(p.seq_flat_tag) ; b.eq =>wide);
-            emit_widen_latin1(ops, r);
-            dynasm!(ops ; .arch aarch64
-                ; b =>next ; =>wide
-                ; lsl W(r.size), W(r.size), #1);
-            emit_copy_bytes(ops, r);
+                ; ldrb w17,[x16,p.string_repr_byte]
+                ; cmp w17,u32::from(p.seq_flat_tag)
+                ; ldr w17,[x16,p.string_len_byte] ; add x16,x16,p.string_body_size
+                ; b.eq =>wide);
+            emit_widen_latin1(ops, r.scratch);
+            dynasm!(ops ; .arch aarch64 ; b =>next ; =>wide
+                ; lsl w17,w17,#1);
+            emit_copy_bytes(ops, r.scratch);
             dynasm!(ops ; .arch aarch64 ; =>next);
         }
     }
-    dynasm!(ops ; .arch aarch64 ; fmov X(r.candidate),d31);
-    publish(ops, context, r, placement);
+    publish_probed(ops, r, placement);
 }
-/// The cell-size rounding mask.
-const fn otter_gc_cell_mask() -> u32 {
-    (otter_vm::jit::JIT_CELL_SIZE - 1) as u32
+
+fn emit_copy_packet(ops: &mut Assembler, p: JitStringLayout, dest: u8, count: u8) {
+    match count {
+        1 => dynasm!(ops ; .arch aarch64 ; ldrb w17,[x16,p.string_body_size]
+            ; strb w17,[X(dest)],#1),
+        2 => dynasm!(ops ; .arch aarch64 ; ldrh w17,[x16,p.string_body_size]
+            ; strh w17,[X(dest)],#2),
+        3 => dynasm!(ops ; .arch aarch64 ; ldrh w17,[x16,p.string_body_size]
+            ; strh w17,[X(dest)],#2 ; ldrb w17,[x16,p.string_body_size + 2]
+            ; strb w17,[X(dest)],#1),
+        4 => dynasm!(ops ; .arch aarch64 ; ldr w17,[x16,p.string_body_size]
+            ; str w17,[X(dest)],#4),
+        _ => unreachable!("Latin-1 packet width"),
+    }
 }
-/// Copy a proved byte range in words, then an exact 4/2/1-byte tail.
-/// String data can be unaligned and neither endpoint is padded for a read.
-fn emit_copy_bytes(ops: &mut Assembler, r: LabRegisters) {
-    let words = ops.new_dynamic_label();
-    let tail = ops.new_dynamic_label();
+
+/// Copy up to 24 bytes from x16 to the fresh payload and advance its cursor.
+/// The first and last windows can overlap and agree byte for byte.
+fn emit_copy_bytes(ops: &mut Assembler, dest: u8) {
     dynasm!(ops ; .arch aarch64
-        ; cmp WSP(r.size), #8 ; b.lo =>tail
-        ; =>words
-        ; ldr x16, [X(r.end)], #8
-        ; str x16, [X(r.buffer)], #8
-        ; sub WSP(r.size), WSP(r.size), #8
-        ; cmp WSP(r.size), #8 ; b.hs =>words
-        ; =>tail
-        ; tbz W(r.size), #2, >halfword
-        ; ldr w16, [X(r.end)], #4
-        ; str w16, [X(r.buffer)], #4
-        ; halfword:
-        ; tbz W(r.size), #1, >byte
-        ; ldrh w16, [X(r.end)], #2
-        ; strh w16, [X(r.buffer)], #2
-        ; byte:
-        ; tbz W(r.size), #0, >done
-        ; ldrb w16, [X(r.end)], #1
-        ; strb w16, [X(r.buffer)], #1
+        ; cmp w17,#8 ; b.hs >block
+        ; cmp w17,#4 ; b.hs >words
+        ; cmp w17,#2 ; b.hs >halves
+        ; cbz w17,>done
+        ; ldrb w16,[x16] ; strb w16,[X(dest)],#1 ; b >done
+        ; halves:
+        ; ldr h31,[x16] ; str h31,[X(dest)]
+        ; sub w17,w17,#2
+        ; ldr h31,[x16,w17,uxtw] ; str h31,[X(dest),w17,uxtw]
+        ; add X(dest),X(dest),x17 ; add XSP(dest),XSP(dest),#2 ; b >done
+        ; words:
+        ; ldr s31,[x16] ; str s31,[X(dest)]
+        ; sub w17,w17,#4
+        ; ldr s31,[x16,w17,uxtw] ; str s31,[X(dest),w17,uxtw]
+        ; add X(dest),X(dest),x17 ; add XSP(dest),XSP(dest),#4 ; b >done
+        ; block:
+        ; cmp w17,#16 ; b.hs >quad
+        ; ldr d31,[x16] ; str d31,[X(dest)] ; b >last
+        ; quad:
+        ; ldr q31,[x16] ; str q31,[X(dest)]
+        ; last:
+        ; sub w17,w17,#8
+        ; ldr d31,[x16,w17,uxtw] ; str d31,[X(dest),w17,uxtw]
+        ; add X(dest),X(dest),x17 ; add XSP(dest),XSP(dest),#8
         ; done:);
 }
 
-/// Widen Latin-1 to WTF-16 without touching any neighboring byte.
-fn emit_widen_latin1(ops: &mut Assembler, r: LabRegisters) {
-    let loop_head = ops.new_dynamic_label();
-    let done = ops.new_dynamic_label();
+/// Widen up to twelve Latin-1 units into the fresh WTF-16 payload.
+fn emit_widen_latin1(ops: &mut Assembler, dest: u8) {
     dynasm!(ops ; .arch aarch64
-        ; cbz W(r.size), =>done
-        ; =>loop_head
-        ; ldrb w16, [X(r.end)], #1
-        ; strh w16, [X(r.buffer)], #2
-        ; subs W(r.size), WSP(r.size), #1 ; b.ne =>loop_head
-        ; =>done);
+        ; cmp w17,#8 ; b.lo >tail
+        ; ldr d31,[x16],#8 ; ushll v31.h8,v31.b8,#0
+        ; str q31,[X(dest)],#16 ; sub w17,w17,#8
+        ; tail:
+        ; cbz w17,>done
+        ; widen:
+        ; ldr b31,[x16],#1
+        ; str h31,[X(dest)],#2
+        ; subs w17,w17,#1 ; b.ne <widen
+        ; done:);
 }

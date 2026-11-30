@@ -1314,7 +1314,7 @@ impl Baker<'_> {
         let header = otter_gc::header::HEADER_SIZE as u32;
         let own = header + crate::array::ARRAY_BODY_DENSE_OWN_GUARD_OFFSET as u32;
         jit::JitElementAccess {
-            type_tag: crate::array::ARRAY_BODY_TYPE_TAG,
+            receiver: jit::JitElementReceiver::Header(crate::array::ARRAY_BODY_TYPE_TAG),
             guards: [
                 Some(if write {
                     jit::JitBodyGuard::clear(own, jit::JitGuardWidth::Byte)
@@ -1406,18 +1406,13 @@ impl Baker<'_> {
         let header = otter_gc::header::HEADER_SIZE as u32;
         let buffer_byte = header + view::TYPED_ARRAY_BODY_BUFFER_OFFSET as u32;
         jit::JitElementAccess {
-            type_tag: view::TYPED_ARRAY_BODY_TYPE_TAG,
+            receiver: jit::JitElementReceiver::Map(kind.cell_map().word()),
             guards: [
-                Some(jit::JitBodyGuard {
-                    byte: header + view::TYPED_ARRAY_BODY_KIND_OFFSET as u32,
-                    width: jit::JitGuardWidth::Word32,
-                    expect: kind as u32,
-                    mask: jit::JitBodyGuard::WHOLE,
-                }),
                 Some(jit::JitBodyGuard::clear(
                     header + view::TYPED_ARRAY_BODY_LENGTH_TRACKING_OFFSET as u32,
                     jit::JitGuardWidth::Byte,
                 )),
+                None,
             ],
             length_byte: header + view::TYPED_ARRAY_BODY_LENGTH_OFFSET as u32,
             length_width: jit::JitGuardWidth::Word64,

@@ -73,7 +73,7 @@
 
 use otter_bytecode::Op;
 use otter_bytecode::opcode_schema::ContextCoord;
-use otter_vm::jit::{JitElementAccess, JitElementBase, JitElementRepr};
+use otter_vm::jit::{JitElementAccess, JitElementBase, JitElementReceiver, JitElementRepr};
 use otter_vm::native_abi::ExitReason;
 use otter_vm::{JitCompileSnapshot, value::tag};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -5499,7 +5499,7 @@ impl<'a> Builder<'a> {
         };
         // A load whose absent indices read `undefined` in place keeps its
         // specialized access; any other site that met them stays generic.
-        if access.type_tag == 0
+        if access.receiver == JitElementReceiver::Unsupported
             || matches!(access.base, JitElementBase::None)
             || (self.view.out_of_bounds_element_sites.contains(&byte_pc) && !access.reads_absent)
             || self.exited_for(ExitReason::ShapeGuard)
@@ -5566,8 +5566,8 @@ impl<'a> Builder<'a> {
             self.add(Kind::CheckArrayBufferProtector, &[], Repr::None);
             self.add(
                 Kind::CheckElements {
-                    type_tag: access.type_tag,
-                    guards: [access.guards[0], None],
+                    receiver: access.receiver,
+                    guards: [None; 2],
                     holes: None,
                     cached_base: Some(cached_data_byte),
                 },
@@ -5588,7 +5588,7 @@ impl<'a> Builder<'a> {
                 if !self.strengthen_element_check(receiver, &known, &access) {
                     self.add(
                         Kind::CheckElements {
-                            type_tag: access.type_tag,
+                            receiver: access.receiver,
                             guards: access.guards,
                             holes: access.holes,
                             cached_base: None,
@@ -5603,7 +5603,7 @@ impl<'a> Builder<'a> {
             if !proved {
                 self.add(
                     Kind::CheckElements {
-                        type_tag: access.type_tag,
+                        receiver: access.receiver,
                         guards: access.guards,
                         holes: access.holes,
                         cached_base: None,
@@ -6062,7 +6062,7 @@ impl<'a> Builder<'a> {
     fn keyed_generic_site(&self, instruction: &Instruction) -> bool {
         let typed = matches!(
             self.view.element_accesses.get(&instruction.byte_pc),
-            Some(access) if access.type_tag != otter_vm::array::ARRAY_BODY_TYPE_TAG
+            Some(access) if access.receiver != JitElementReceiver::Header(otter_vm::array::ARRAY_BODY_TYPE_TAG)
         );
         self.inline.is_none() && self.view.cage_base != 0 && !typed
     }

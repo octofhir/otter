@@ -765,7 +765,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::CheckArrayBufferProtector,
         Kind::CheckArrayIndexProtector,
         Kind::CheckElements {
-            type_tag: 0,
+            receiver: otter_vm::jit::JitElementReceiver::Unsupported,
             guards: [None, None],
             holes: Some(holes),
             cached_base: None,

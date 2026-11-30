@@ -4,9 +4,9 @@
 //! byte offset [`MAP_WORD_OFFSET`] from the cell start, one word that
 //! identifies its layout. For an ordinary object the word is its hidden class
 //! (the compressed offset of its shape cell); for every other value cell it is
-//! a constant derived from the type tag. A shape check on a value of unknown
-//! type is therefore one load and one compare: no other cell's map word can
-//! equal a shape.
+//! derived from the type tag and optionally an immutable layout variant.
+//! A shape check on a value of unknown type is therefore one load and one
+//! compare: no other cell's map word can equal a shape.
 //!
 //! # Contents
 //!
@@ -20,10 +20,11 @@
 //! - A shape word is a nonzero cage offset of a live cell, so it is a
 //!   multiple of the cell alignment (8). A type map word has its low three
 //!   bits set, so it never equals a shape word or zero.
-//! - A body declaring [`MapWord::Type`] or [`MapWord::Shape`] keeps that word
+//! - A body with a declared value map keeps that word
 //!   at body offset 0 for its whole life; allocation checks it in debug
 //!   builds.
-//! - Type map words fit a 12-bit compare immediate.
+//! - An unqualified type map fits a 12-bit compare immediate. Variant maps
+//!   encode their ordinal above the tag and alignment bits.
 //! - The scavenger writes a forwarding offset over the map word of an
 //!   evacuated from-space cell. The copy keeps the original word, and no
 //!   mutator reads a from-space cell.
@@ -47,11 +48,26 @@ pub const TYPE_MAP_LOW_BITS: u32 = 0b111;
 pub struct CellMap(u32);
 
 impl CellMap {
-    /// The map word of every cell with type tag `tag`.
+    /// Shift of an immutable variant in a map word.
+    pub const VARIANT_SHIFT: u32 = u8::BITS + 3;
+
+    /// The map word of the default layout of type `tag`.
     #[inline]
     #[must_use]
     pub const fn of_type(tag: u8) -> Self {
         Self(((tag as u32) << 3) | TYPE_MAP_LOW_BITS)
+    }
+
+    /// The map word of one immutable layout within a cell type.
+    #[must_use]
+    pub const fn of_variant(tag: u8, variant: u8) -> Self {
+        Self(Self::of_type(tag).0 | ((variant as u32) << Self::VARIANT_SHIFT))
+    }
+
+    /// The immutable layout ordinal.
+    #[must_use]
+    pub const fn variant(self) -> u32 {
+        self.0 >> Self::VARIANT_SHIFT
     }
 
     /// The raw word as stored at [`MAP_WORD_OFFSET`].
@@ -97,6 +113,13 @@ pub enum MapWord {
     Shape,
     /// A value cell whose first word is this constant.
     Type(CellMap),
+    /// A value cell chooses one of `count` immutable layouts of this type.
+    Variants {
+        /// Cell type that owns the maps.
+        tag: u8,
+        /// Number of consecutive variants, starting at zero.
+        count: u8,
+    },
 }
 
 impl MapWord {
@@ -115,6 +138,10 @@ impl MapWord {
             Self::Internal => true,
             Self::Shape => word != 0 && word & TYPE_MAP_LOW_BITS == 0,
             Self::Type(map) => word == map.word(),
+            Self::Variants { tag, count } => {
+                word & ((1 << CellMap::VARIANT_SHIFT) - 1) == CellMap::of_type(tag).word()
+                    && CellMap(word).variant() < count as u32
+            }
         }
     }
 }

@@ -1,8 +1,10 @@
 //! Prove dense element bounds and unit-stride integer updates at loop entry.
 //!
 //! # Contents
-//! - Recognize ordered counted loops and their parallel Int32 inductions.
+//! - Recognize increasing and predecremented counted loops and their parallel
+//!   Int32 inductions, including bodies with guarded branches.
 //! - Check the first and last access to each invariant element length.
+//! - Classify invariant dense arrays for exact Int32 reads once at loop entry.
 //! - Start independent numeric loads ahead of the dependent arithmetic.
 //!
 //! # Invariants
@@ -44,11 +46,14 @@ struct Range {
 
 struct CountedLoop {
     entry: BlockId,
-    body: BlockId,
+    latch: BlockId,
+    blocks: SmallVec<[BlockId; 8]>,
     origin: u16,
-    counter: Induction,
-    limit: NodeId,
+    first: NodeId,
+    end: NodeId,
     inclusive: bool,
+    counter_update: Option<NodeId>,
+    stable_maps: bool,
 }
 
 pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader]) {
@@ -63,8 +68,22 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
         };
         let mut ranges: SmallVec<[Range; 4]> = SmallVec::new();
         let mut redundant: SmallVec<[(NodeId, Option<NodeId>); 8]> = SmallVec::new();
-        for &node in &graph.block(loop_.body).body {
+        let mut dense_reads: SmallVec<[(NodeId, Induction); 4]> = SmallVec::new();
+        for &node in loop_
+            .blocks
+            .iter()
+            .flat_map(|&block| &graph.block(block).body)
+        {
             let check = graph.node(node);
+            if loop_.stable_maps
+                && check.kind == Kind::LoadOwnInt32Element
+                && let [receiver, index] = check.inputs[..]
+                && available(graph, &dominators, receiver, loop_.entry)
+                && let Some(index) = induction(graph, header.block, loop_.latch, index)
+                && available(graph, &dominators, index.first, loop_.entry)
+            {
+                dense_reads.push((node, index));
+            }
             if check.kind != Kind::CheckBounds {
                 continue;
             }
@@ -76,11 +95,11 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
             }
             let (phi, offset, adjustment) = constant_offset(graph, index)
                 .map_or((index, 0, None), |(phi, offset)| (phi, offset, Some(index)));
-            let Some(index) = induction(graph, header.block, loop_.body, phi) else {
+            let Some(index) = induction(graph, header.block, loop_.latch, phi) else {
                 continue;
             };
             if !available(graph, &dominators, index.first, loop_.entry)
-                || adjustment.is_some_and(|value| graph.node(value).block != Some(loop_.body))
+                || adjustment.is_some_and(|value| graph.node(value).block != check.block)
             {
                 continue;
             }
@@ -100,7 +119,8 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
             }
             redundant.push((node, adjustment));
         }
-        if redundant.len() < 2 {
+        let multiple_blocks = loop_.blocks.len() > 1;
+        if redundant.len() < (if multiple_blocks { 1 } else { 2 }) && dense_reads.is_empty() {
             continue;
         }
         let state = super::licm::entry_state(graph, header);
@@ -119,10 +139,16 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
             Kind::CheckLoopTripCount {
                 inclusive: loop_.inclusive,
             },
-            &[loop_.counter.first, loop_.limit],
+            &[loop_.first, loop_.end],
             Repr::Word,
         );
-        prove_offset(graph, loop_.counter.update);
+        if let Some(update) = loop_.counter_update
+            && !ranges.is_empty()
+        {
+            // Each range guard consumes the trip count and rules out a
+            // counter wrap, even on the final backedge.
+            prove_offset(graph, update);
+        }
         for range in ranges {
             append_guard(
                 graph,
@@ -140,76 +166,144 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
         for adjustment in redundant.iter().filter_map(|&(_, adjustment)| adjustment) {
             prove_offset(graph, adjustment);
         }
-        graph
-            .block_mut(loop_.body)
-            .body
-            .retain(|node| redundant.iter().all(|(check, _)| node != check));
-        schedule_loads(graph, loop_.body);
+        for (read, index) in dense_reads {
+            super::checked_element_load::classify_dense_read(
+                graph,
+                loop_.entry,
+                read,
+                index.first,
+                trips,
+            );
+        }
+        for body in loop_.blocks {
+            graph
+                .block_mut(body)
+                .body
+                .retain(|node| redundant.iter().all(|(check, _)| node != check));
+            schedule_loads(graph, body);
+        }
     }
     (graph.position, graph.origin) = saved;
 }
 
 fn counted_loop(graph: &Graph, dom: &Dominators, header: BlockId) -> Option<CountedLoop> {
     let head = graph.block(header);
-    let branch = graph.node(head.control?);
+    let [entry, latch] = head.predecessors[..] else {
+        return None;
+    };
+    if graph.node(graph.block(latch).control?).kind != Kind::JumpLoop(header)
+        || graph.node(graph.block(entry).control?).kind != Kind::Jump(header)
+    {
+        return None;
+    }
+    let members = super::licm::loop_body(graph, header);
+    let mut condition_block = header;
+    let branch = loop {
+        let control = graph.node(graph.block(condition_block).control?);
+        let Kind::Jump(next) = control.kind else {
+            break control;
+        };
+        if next == header
+            || !members.contains(&next)
+            || graph.block(next).predecessors.as_slice() != [condition_block]
+        {
+            return None;
+        }
+        condition_block = next;
+    };
     let Kind::Branch {
-        kind: BranchKind::Int32(condition @ (Condition::Less | Condition::LessEqual)),
+        kind: BranchKind::Int32(condition),
         if_true: body,
         if_false,
     } = branch.kind
     else {
         return None;
     };
-    let [entry, back] = head.predecessors[..] else {
-        return None;
-    };
-    let inner = graph.block(body);
-    if body == header
-        || body == if_false
-        || back != body
-        || inner.predecessors.as_slice() != [header]
-        || graph.node(inner.control?).kind != Kind::JumpLoop(header)
-        || graph.node(graph.block(entry).control?).kind != Kind::Jump(header)
+    if !members.contains(&body)
+        || members.contains(&if_false)
+        || !dom.dominates(body, latch)
+        || graph.block(body).predecessors.as_slice() != [condition_block]
     {
         return None;
     }
-    let [counter, mut limit] = branch.inputs[..] else {
+    let [left, right] = branch.inputs[..] else {
         return None;
     };
-    let bound = graph.node(limit);
-    if bound.kind == Kind::Phi && bound.block == Some(header) && bound.inputs[1] == limit {
-        limit = bound.inputs[0];
+    let mut stable_maps = true;
+    for &node in members.iter().flat_map(|&block| &graph.block(block).body) {
+        let kind = &graph.node(node).kind;
+        let props = kind.properties();
+        if props.call || props.runs_js || props.may_collect {
+            return None;
+        }
+        for &write in effects::clobberize(kind).writes.iter() {
+            if write.overlaps(AbstractHeap::ElementStorage)
+                || write.overlaps(AbstractHeap::ArrayLengths)
+            {
+                return None;
+            }
+            stable_maps &= !write.overlaps(AbstractHeap::MapWords);
+        }
     }
-    if !available(graph, dom, limit, entry)
-        || head.body.iter().chain(&inner.body).any(|&node| {
-            let kind = &graph.node(node).kind;
-            let props = kind.properties();
-            props.call
-                || props.runs_js
-                || props.may_collect
-                || effects::clobberize(kind).writes.iter().any(|&write| {
-                    write.overlaps(AbstractHeap::ElementStorage)
-                        || write.overlaps(AbstractHeap::ArrayLengths)
-                })
-        })
-    {
+    let (first, end, inclusive, counter_update) = match condition {
+        Condition::Less | Condition::LessEqual => {
+            let counter = induction(graph, header, latch, left)?;
+            let mut limit = right;
+            let bound = graph.node(limit);
+            if bound.kind == Kind::Phi && bound.block == Some(header) && bound.inputs[1] == limit {
+                limit = bound.inputs[0];
+            }
+            (
+                counter.first,
+                limit,
+                condition == Condition::LessEqual,
+                Some(counter.update),
+            )
+        }
+        Condition::GreaterEqual if graph.node(right).kind == Kind::ConstInt32(0) => {
+            // `while (--remaining >= 0)` takes exactly the positive entry
+            // count. Leave the predecrement checked for an entry of MIN.
+            let (counter, -1) = constant_offset(graph, left)? else {
+                return None;
+            };
+            let phi = graph.node(counter);
+            let [count, update] = phi.inputs[..] else {
+                return None;
+            };
+            if phi.kind != Kind::Phi
+                || phi.repr != Repr::Int32
+                || phi.block != Some(header)
+                || update != left
+                || graph.node(update).block != Some(condition_block)
+            {
+                return None;
+            }
+            (right, count, false, None)
+        }
+        _ => return None,
+    };
+    if !available(graph, dom, first, entry) || !available(graph, dom, end, entry) {
         return None;
     }
-    let counter = induction(graph, header, body, counter)?;
-    if !available(graph, dom, counter.first, entry) {
-        return None;
-    }
+    let mut blocks: SmallVec<_> = members
+        .into_iter()
+        .filter(|&block| dom.dominates(body, block))
+        .collect();
+    blocks.sort_unstable();
     Some(CountedLoop {
         entry,
-        body,
+        latch,
+        blocks,
         origin: branch.origin,
-        counter,
-        limit,
-        inclusive: condition == Condition::LessEqual,
+        first,
+        end,
+        inclusive,
+        counter_update,
+        stable_maps,
     })
 }
 
-fn induction(graph: &Graph, header: BlockId, body: BlockId, phi: NodeId) -> Option<Induction> {
+fn induction(graph: &Graph, header: BlockId, latch: BlockId, phi: NodeId) -> Option<Induction> {
     let node = graph.node(phi);
     if node.kind != Kind::Phi || node.repr != Repr::Int32 || node.block != Some(header) {
         return None;
@@ -217,7 +311,7 @@ fn induction(graph: &Graph, header: BlockId, body: BlockId, phi: NodeId) -> Opti
     let [first, update] = node.inputs[..] else {
         return None;
     };
-    (graph.node(update).block == Some(body) && constant_offset(graph, update) == Some((phi, 1)))
+    (graph.node(update).block == Some(latch) && constant_offset(graph, update) == Some((phi, 1)))
         .then_some(Induction { phi, first, update })
 }
 

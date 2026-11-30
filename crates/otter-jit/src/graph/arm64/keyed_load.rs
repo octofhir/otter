@@ -22,8 +22,8 @@
 //! - `otter_vm::jit::JitArrayStorage` for the storage this reads.
 
 use super::{
-    Codegen, CommittedArgument, DynamicLabel, NodeId, THREAD_OFFSET, VALUE_HOLE, VALUE_UNDEFINED,
-    abi,
+    Codegen, CommittedArgument, DynamicLabel, NodeId, Repr, THREAD_OFFSET, VALUE_HOLE,
+    VALUE_UNDEFINED, abi,
 };
 use crate::Unsupported;
 use crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET;
@@ -35,10 +35,16 @@ use otter_vm::jit::{JitArrayStorage, JitTypedArrayStorage};
 const PARKED_BYTES: u32 = 16;
 
 impl Codegen<'_> {
-    /// Read only scalar layout facts. The later loop load rereads the base.
+    /// Classify the stable array over the exact signed index range. The
+    /// later load rereads the backing base and still checks each value.
     pub(super) fn emit_dense_int32_read_mode(&mut self, node: NodeId) {
         let assigned = self.allocation.node(node);
-        let (array, bound) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let (array, first, trips) = (
+            Self::gp(assigned.inputs[0]),
+            Self::gp(assigned.inputs[1]),
+            Self::gp(assigned.inputs[2]),
+        );
+        let word_count = self.graph.node(self.graph.node(node).inputs[2]).repr == Repr::Word;
         let destination = Self::gp(assigned.result.expect("dense read mode"));
         let storage = JitArrayStorage::current();
         let fallback = self.ops.new_dynamic_label();
@@ -48,9 +54,21 @@ impl Codegen<'_> {
             ; ldrb w16, [X(array)] ; cmp w16, u32::from(storage.type_tag) ; b.ne =>fallback
             ; ldrb w16, [X(array), storage.own_guard_byte]
             ; tbnz w16, storage.own_exotic_bit, =>fallback
+            ; tbnz W(first), #31, =>fallback);
+        if word_count {
+            dynasm!(self.ops ; .arch aarch64
+                ; cmp XSP(trips), #0 ; b.le =>fallback
+                ; add x17, XSP(trips), W(first), sxtw);
+        } else {
+            dynasm!(self.ops ; .arch aarch64
+                ; cmp WSP(trips), #0 ; b.le =>fallback
+                ; sxtw x17, W(trips) ; add x17, x17, W(first), sxtw);
+        }
+        dynasm!(self.ops ; .arch aarch64
             ; ldr w16, [X(array), storage.length_byte]
-            ; cmp W(bound), w16 ; b.hi =>fallback
+            ; cmp x17, x16 ; b.hi =>fallback
             ; ldrb w16, [X(array), storage.numeric.kind_byte]
+            ; cmp w16, u32::from(storage.numeric.packed_kind) ; b.eq >direct
             ; cmp w16, u32::from(storage.packed_int32_kind) ; b.eq >direct
             ; cmp w16, u32::from(storage.tagged_kind) ; b.ne =>fallback
             ; direct: ; mov W(destination), w16 ; b =>done
@@ -70,9 +88,15 @@ impl Codegen<'_> {
         let storage = JitArrayStorage::current();
         let fallback = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
+        let exit = self.eager_exit(node, super::DeoptReason::WrongType);
         dynasm!(self.ops ; .arch aarch64
             ; cbz W(mode), =>fallback
             ; ldr x16, [X(array), storage.base_byte]
+            ; cmp WSP(mode), u32::from(storage.numeric.packed_kind) ; b.ne >word
+            ; ldr d31, [x16, W(index), uxtw #3]
+            ; fjcvtzs w17, d31 ; b.ne =>exit
+            ; mov W(destination), w17 ; b =>done
+            ; word:
             ; ldr x17, [x16, W(index), uxtw #3]
             ; cmp WSP(mode), u32::from(storage.tagged_kind) ; b.ne >integer
             ; asr x16, x17, #49 ; cmn x16, #1 ; b.ne =>fallback
@@ -89,7 +113,6 @@ impl Codegen<'_> {
         let assigned = self.allocation.node(node);
         let (array, index) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
         let (base, word) = (assigned.gp_temps[0], assigned.gp_temps[1]);
-        let exact = assigned.fp_temps[0];
         let destination = Self::gp(assigned.result.expect("int32 element"));
         let storage = JitArrayStorage::current();
         let numeric = storage.numeric;
@@ -127,11 +150,8 @@ impl Codegen<'_> {
         self.emit_tagged_to_float(word, 31, exit);
         dynasm!(self.ops ; .arch aarch64
             ; =>narrow
-            // A bit-exact round trip also rejects -0, NaN and saturation.
-            ; fcvtzs W(word), d31
-            ; scvtf D(exact), W(word)
-            ; fmov x16, d31 ; fmov x17, D(exact)
-            ; cmp x16, x17 ; b.ne =>exit
+            // Z is set only for an exact signed conversion, excluding -0.
+            ; fjcvtzs W(word), d31 ; b.ne =>exit
             ; mov W(destination), W(word) ; b =>done
             ; =>typed
             ; cmp w17, u32::from(JitTypedArrayStorage::current().type_tag) ; b.ne =>exit);

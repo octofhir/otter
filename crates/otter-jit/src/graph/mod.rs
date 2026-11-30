@@ -288,7 +288,6 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     straighten::merge(&mut built.graph, &mut built.layout, osr_entry.as_slice());
     check_cancellation(cancellation)?;
-    field_bits::preserve_tags(&mut built.graph, &built.layout);
     dead_values::remove(&mut built.graph, &built.layout);
     let narrowed_loads =
         checked_element_load::fuse(&mut built.graph, &built.layout, view, &built.inline_views);
@@ -349,6 +348,7 @@ pub(crate) fn compile(
         &built.inline_views,
     );
     write_barriers::elide_immediates(&mut built.graph, &built.layout);
+    field_bits::preserve_tags(&mut built.graph, &built.layout);
     if !dependencies.is_empty() {
         dependency_checks::place_on_incoming_paths(&mut built.graph, &built.layout);
     }

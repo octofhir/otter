@@ -28,17 +28,23 @@ use otter_vm::value::tag;
 use super::{Codegen, CommittedArgument, abi};
 use crate::{
     Unsupported,
-    graph::ir::{Kind, NodeId},
+    graph::ir::{Kind, NodeId, Repr},
 };
 
 /// Bytes the table path parks the two operands in.
 const PARKED_BYTES: u32 = 16;
 
 impl Codegen<'_> {
-    /// Read only scalar layout facts. The loop reloads the relocated base.
+    /// Classify the stable array over the exact signed index range. The
+    /// later load rereads the backing base and still checks each value.
     fn emit_dense_int32_read_mode(&mut self, node: NodeId) {
         let assigned = self.allocation.node(node);
-        let (array, bound) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
+        let (array, first, trips) = (
+            Self::gp(assigned.inputs[0]),
+            Self::gp(assigned.inputs[1]),
+            Self::gp(assigned.inputs[2]),
+        );
+        let word_count = self.graph.node(self.graph.node(node).inputs[2]).repr == Repr::Word;
         let destination = Self::gp(assigned.result.expect("dense read mode"));
         let storage = JitArrayStorage::current();
         let fallback = self.ops.new_dynamic_label();
@@ -48,8 +54,20 @@ impl Codegen<'_> {
             ; cmp BYTE [Rq(array)], storage.type_tag as i8 ; jne =>fallback
             ; test BYTE [Rq(array) + storage.own_guard_byte as i32], (1 << storage.own_exotic_bit) as i8
             ; jnz =>fallback
-            ; cmp Rd(bound), [Rq(array) + storage.length_byte as i32] ; ja =>fallback
+            ; test Rd(first), Rd(first) ; js =>fallback
+            ; movsxd r10, Rd(first));
+        if word_count {
+            dynasm!(self.ops ; .arch x64
+                ; test Rq(trips), Rq(trips) ; jle =>fallback ; add r10, Rq(trips));
+        } else {
+            dynasm!(self.ops ; .arch x64
+                ; test Rd(trips), Rd(trips) ; jle =>fallback ; movsxd r11, Rd(trips) ; add r10, r11);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; mov r11d, [Rq(array) + storage.length_byte as i32]
+            ; cmp r10, r11 ; ja =>fallback
             ; movzx r10d, BYTE [Rq(array) + storage.numeric.kind_byte as i32]
+            ; cmp r10d, i32::from(storage.numeric.packed_kind) ; je >direct
             ; cmp r10d, i32::from(storage.packed_int32_kind) ; je >direct
             ; cmp r10d, i32::from(storage.tagged_kind) ; jne =>fallback
             ; direct: ; mov Rd(destination), r10d ; jmp =>done
@@ -69,10 +87,18 @@ impl Codegen<'_> {
         let storage = JitArrayStorage::current();
         let fallback = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
+        let exit = self.eager_exit(node, crate::graph::ir::DeoptReason::WrongType);
+        let word = assigned.gp_temps[1];
         dynasm!(self.ops ; .arch x64
             ; test Rd(mode), Rd(mode) ; jz =>fallback
             ; mov r10, [Rq(array) + storage.base_byte as i32]
-            ; mov r11d, Rd(index) ; mov r11, [r10 + r11 * 8]
+            ; mov r11d, Rd(index)
+            ; cmp Rd(mode), i32::from(storage.numeric.packed_kind) ; jne >word
+            ; movsd xmm15, [r10 + r11 * 8]);
+        self.emit_exact_element_int32(word, exit);
+        dynasm!(self.ops ; .arch x64
+            ; mov Rd(destination), Rd(word) ; jmp =>done
+            ; word: ; mov r11, [r10 + r11 * 8]
             ; cmp Rd(mode), i32::from(storage.tagged_kind) ; jne >integer
             ; mov r10, r11 ; sar r10, 49 ; cmp r10, -1 ; jne =>fallback
             ; integer: ; mov Rd(destination), r11d ; =>done);
@@ -88,7 +114,6 @@ impl Codegen<'_> {
         let assigned = self.allocation.node(node);
         let (array, index) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
         let (base, word) = (assigned.gp_temps[0], assigned.gp_temps[1]);
-        let exact = assigned.fp_temps[0];
         let destination = Self::gp(assigned.result.expect("int32 element"));
         let storage = JitArrayStorage::current();
         let numeric = storage.numeric;
@@ -121,11 +146,9 @@ impl Codegen<'_> {
             ; mov Rd(destination), Rd(word) ; jmp =>done
             ; boxed_double:);
         super::scalar::conversions::emit_tagged_number_to_float(&mut self.ops, word, 15, exit);
+        dynasm!(self.ops ; .arch x64 ; =>narrow);
+        self.emit_exact_element_int32(word, exit);
         dynasm!(self.ops ; .arch x64
-            ; =>narrow
-            ; cvttsd2si Rd(word), xmm15 ; cvtsi2sd Rx(exact), Rd(word)
-            ; movq r10, xmm15 ; movq r11, Rx(exact)
-            ; cmp r10, r11 ; jne =>exit
             ; mov Rd(destination), Rd(word) ; jmp =>done
             ; =>typed
             ; cmp BYTE [Rq(array)], JitTypedArrayStorage::current().type_tag as i8 ; jne =>exit);
@@ -140,6 +163,13 @@ impl Codegen<'_> {
             ; =>packed_int
             ; mov r10d, Rd(index) ; mov Rd(destination), [Rq(base) + r10 * 8]
             ; =>done);
+    }
+
+    fn emit_exact_element_int32(&mut self, word: u8, exit: DynamicLabel) {
+        dynasm!(self.ops ; .arch x64
+            ; cvttsd2si Rd(word), xmm15 ; movq r10, xmm15
+            ; cvtsi2sd xmm15, Rd(word) ; movq r11, xmm15
+            ; cmp r10, r11 ; jne =>exit);
     }
 
     pub(super) fn emit_keyed_load(&mut self, node: NodeId) -> Result<bool, Unsupported> {

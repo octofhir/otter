@@ -449,13 +449,8 @@ pub(super) fn classify_reads(graph: &mut Graph, layout: &[BlockId], headers: &[L
             })
             .collect::<SmallVec<[NodeId; 2]>>();
         for read in reads {
-            let data = graph.node(read);
-            let source = data.inputs[0];
-            (graph.position, graph.origin) = (data.pc, data.origin);
-            let mode = graph.add_node(Kind::DenseInt32ReadMode, &[source, bound], Repr::Int32);
-            graph.node_mut(mode).block = Some(entry);
-            graph.block_mut(entry).body.push(mode);
-            graph.node_mut(read).inputs.push(mode);
+            let first = graph.node(index).inputs[0];
+            super::checked_element_load::classify_dense_read(graph, entry, read, first, bound);
         }
     }
 }

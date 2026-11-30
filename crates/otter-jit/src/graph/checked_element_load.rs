@@ -3,12 +3,15 @@
 //! # Contents
 //! - Recognize keyed loads with exact Int32 or Number-to-Int32 users.
 //! - Preserve the load's source state and the original Number in later states.
+//! - Attach loop-entry dense layout facts to a guarded own-element read.
 //!
 //! # Invariants
 //! A successful machine read is an own data property of a supported receiver
 //! and yields the exact Int32 Number. Every other case exits before Get, so
 //! prototype and proxy effects execute only through the original operation.
 //! The tagged form in a frame state is reconstructed from the raw Int32.
+//! Loop classification requires invariant array layout and the complete
+//! unit-stride index range. An unsupported layout uses the full read.
 
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -17,6 +20,31 @@ use otter_vm::{JitCompileSnapshot, native_abi::ExitReason};
 
 use super::ir::{BlockId, Graph, Kind, NodeId, Repr};
 use super::metadata::source_view;
+
+/// Classify the source array in a loop preheader. The caller has established
+/// that the array's layout cannot change and that this read advances from
+/// `first` by one for each of the loop's `trips`.
+pub(super) fn classify_dense_read(
+    graph: &mut Graph,
+    entry: BlockId,
+    read: NodeId,
+    first: NodeId,
+    trips: NodeId,
+) {
+    let data = graph.node(read);
+    let source = data.inputs[0];
+    let position = (graph.position, graph.origin);
+    (graph.position, graph.origin) = (data.pc, data.origin);
+    let mode = graph.add_node(
+        Kind::DenseInt32ReadMode,
+        &[source, first, trips],
+        Repr::Int32,
+    );
+    graph.node_mut(mode).block = Some(entry);
+    graph.block_mut(entry).body.push(mode);
+    graph.node_mut(read).inputs.push(mode);
+    (graph.position, graph.origin) = position;
+}
 
 pub(super) fn fuse(
     graph: &mut Graph,

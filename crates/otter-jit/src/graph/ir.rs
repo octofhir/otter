@@ -832,8 +832,10 @@ pub(crate) enum Kind {
     /// Exact Int32 Number from an in-range own data element. A shape,
     /// bounds or value miss exits before the computed property read.
     LoadOwnInt32Element,
-    /// Stable dense Int32/Tagged storage kind of input0 for indices below
-    /// input1 in a read-only loop. Zero requests the ordinary element read.
+    /// Stable dense Int32/Float64/Tagged storage kind of input0 over the
+    /// unit-stride range starting at input1 for input2 iterations. The
+    /// trip count is a signed Int32 or widened Word. Zero requests the
+    /// ordinary element read.
     DenseInt32ReadMode,
     /// Whether the receiver, start, ownership and exact callable allow
     /// reuse for a final Array slice. The byte PC selects its traced cell.
@@ -1993,7 +1995,7 @@ impl Kind {
             },
             Self::LoadArrayExpando(_) | Self::LoadFunctionBag => simple(1, ResultPolicy::Register),
             Self::LoadFunctionBagCell(_) => simple(0, ResultPolicy::Register),
-            Self::DenseInt32ReadMode => simple(2, ResultPolicy::Register),
+            Self::DenseInt32ReadMode => simple(3, ResultPolicy::Register),
             Self::CanReuseArraySlice(_) => simple(4, ResultPolicy::Register),
             Self::PrivateArraySlice => Constraints {
                 inputs: registers(2),
@@ -2006,7 +2008,7 @@ impl Kind {
                 inputs: registers(input_count),
                 result: ResultPolicy::Register,
                 gp_temps: 2,
-                fp_temps: 1,
+                fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::StorePackedAppend { string_copy } => Constraints {

@@ -57,3 +57,45 @@ console.log(copy[61] === previous, Number.isNaN(copy[63]), copy[64]);
 // though the destination index is valid. The interpreter advances to Double.
 finalIncrement(doubles, last, 0x7fffffff, 0x7fffffff, 1);
 console.log(Number.isNaN(last[1]));
+
+// The inlined stores and branch join leave one latch. A short or exotic
+// source must keep the original range, read order and first-iteration state.
+function copyFields(values, dest, start, end) {
+    for (let index = start; index < end; ++index) {
+        const item = values[index];
+        if (item.side === 0) {
+            dest.left = item.value;
+            dest.visits += 1;
+        } else {
+            dest.right = item.value;
+            dest.visits += 2;
+        }
+        if (item.stop === 1) return index;
+    }
+    return end;
+}
+function Entry(side, value, stop) {
+    this.side = side;
+    this.value = value;
+    this.stop = stop;
+}
+function Destination() {
+    this.left = 0;
+    this.right = 0;
+    this.visits = 0;
+}
+const entries = Array.from({ length: 16 }, (_, i) => new Entry(i & 1, i * 17, 0));
+const fields = new Destination();
+for (let round = 0; round < 1300; ++round) copyFields(entries, fields, 1, entries.length);
+console.log(fields.left, fields.right, fields.visits);
+entries[2].stop = 1;
+console.log(copyFields(entries, fields, 1, 0x7fffffff), fields.visits);
+entries[2].stop = 0;
+let entryReads = 0;
+Object.defineProperty(entries, "3", {
+    get() {
+        ++entryReads;
+        return new Entry(1, -32, 1);
+    },
+});
+console.log(copyFields(entries, fields, 1, 7), fields.left, fields.right, fields.visits, entryReads);

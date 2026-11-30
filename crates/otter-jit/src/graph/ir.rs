@@ -630,6 +630,17 @@ pub(crate) enum Kind {
     /// Eager deopt unless the int32 index input0 lies in `0..input1`, where
     /// input1 is a `Word` element count.
     CheckBounds,
+    /// Signed difference between a counted loop's limit and first value.
+    /// An inclusive limit also proves that the last increment fits Int32.
+    CheckLoopTripCount {
+        inclusive: bool,
+    },
+    /// Prove `first + offset` is in bounds on each of `trips` iterations
+    /// and that the increment for the final backedge fits Int32.
+    CheckLoopIndexRange {
+        min_offset: i64,
+        max_offset: i64,
+    },
     /// Proves that cached typed-view bases still name live backing stores.
     CheckArrayBufferProtector,
     /// No inherited indexed property can intercept an ordinary Array addition.
@@ -1339,6 +1350,8 @@ impl Kind {
             | Self::CheckNotNullish { .. }
             | Self::CheckShapes { .. }
             | Self::CheckBounds
+            | Self::CheckLoopTripCount { .. }
+            | Self::CheckLoopIndexRange { .. }
             | Self::LoadOwnInt32Element
             | Self::CheckArrayBufferProtector
             | Self::CheckArrayIndexProtector
@@ -1933,6 +1946,8 @@ impl Kind {
             Self::CheckBounds | Self::CheckElementPresent | Self::CheckHoleyElementPresent(_) => {
                 simple(2, ResultPolicy::None)
             }
+            Self::CheckLoopTripCount { .. } => simple(2, ResultPolicy::Register),
+            Self::CheckLoopIndexRange { .. } => simple(3, ResultPolicy::None),
             Self::StoreElement(_) | Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
             Self::CopyUint8Step { .. } => simple(8, ResultPolicy::Register),
             Self::CheckFunctionPrototypeCall(_) | Self::CheckGuardedMethod(_) => Constraints {

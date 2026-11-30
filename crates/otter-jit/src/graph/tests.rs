@@ -762,6 +762,11 @@ fn every_kind() -> Vec<super::ir::Kind> {
             cell_proved: false,
         },
         Kind::CheckBounds,
+        Kind::CheckLoopTripCount { inclusive: true },
+        Kind::CheckLoopIndexRange {
+            min_offset: 0,
+            max_offset: 1,
+        },
         Kind::CheckArrayBufferProtector,
         Kind::CheckArrayIndexProtector,
         Kind::CheckElements {
@@ -1077,6 +1082,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckFieldTypes(_)
         | K::CheckShapes { .. }
         | K::CheckBounds
+        | K::CheckLoopTripCount { .. }
+        | K::CheckLoopIndexRange { .. }
         | K::LoadOwnInt32Element
         | K::DenseInt32ReadMode
         | K::PrivateArraySlice

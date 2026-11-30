@@ -441,7 +441,7 @@ fn insert_preheader(
 
 /// The interpreter state at the loop header as the pre-header enters it:
 /// the back edge's state with each phi bound to the pre-header's input.
-fn entry_state(graph: &mut Graph, header: &LoopHeader) -> FrameStateId {
+pub(super) fn entry_state(graph: &mut Graph, header: &LoopHeader) -> FrameStateId {
     let back_edge = graph.frame_state(header.state).clone();
     let registers = back_edge
         .registers

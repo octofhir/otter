@@ -251,6 +251,8 @@ fn proves_inputs(kind: &Kind) -> bool {
         | Kind::LoadElementOrUndefined
         | Kind::CheckHoleyElementPresent(_)
         | Kind::CheckBounds
+        | Kind::CheckLoopTripCount { .. }
+        | Kind::CheckLoopIndexRange { .. }
         | Kind::LoadOwnInt32Element
         | Kind::CheckNumber
         | Kind::CheckString
@@ -362,6 +364,8 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::CheckString
         | Kind::CheckNotNullish { .. }
         | Kind::CheckBounds
+        | Kind::CheckLoopTripCount { .. }
+        | Kind::CheckLoopIndexRange { .. }
         | Kind::CheckNative(..)
         | Kind::CheckFunction { .. }
         | Kind::LoadClassConstructor

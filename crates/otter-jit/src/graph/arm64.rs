@@ -607,6 +607,18 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn add_loop_index_offset(&mut self, offset: i64) {
+        match offset {
+            0 => {}
+            1..=4095 => dynasm!(self.ops ; .arch aarch64 ; add x16, x16, offset as u32),
+            -4095..=-1 => dynasm!(self.ops ; .arch aarch64 ; sub x16, x16, (-offset) as u32),
+            _ => {
+                self.load_immediate(17, offset as u64);
+                dynasm!(self.ops ; .arch aarch64 ; add x16, x16, x17);
+            }
+        }
+    }
+
     /// The int32 constant at `location`, if it is one.
     /// The value of `node`'s input `index` when it is an int32 constant.
     /// `w16` = `W(dividend)` / `divisor` truncated toward zero
@@ -1935,6 +1947,45 @@ impl<'a> Codegen<'a> {
                     ; cmp XSP(length), W(index), sxtw
                     ; b.ls =>exit
                 );
+            }
+            Kind::CheckLoopTripCount { inclusive } => {
+                let inclusive = *inclusive;
+                let (first, limit) = (Self::gp(input(0)), Self::gp(input(1)));
+                let trips = Self::gp(result.expect("a loop trip count"));
+                if inclusive {
+                    let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+                    dynasm!(self.ops ; .arch aarch64
+                        ; cmn WSP(limit), #1 ; b.vs =>exit);
+                }
+                dynasm!(self.ops ; .arch aarch64
+                    ; sxtw x16, W(limit) ; sub XSP(trips), x16, W(first), sxtw);
+                if inclusive {
+                    dynasm!(self.ops ; .arch aarch64 ; add XSP(trips), XSP(trips), #1);
+                }
+            }
+            Kind::CheckLoopIndexRange {
+                min_offset,
+                max_offset,
+            } => {
+                let (first, trips, length) =
+                    (Self::gp(input(0)), Self::gp(input(1)), Self::gp(input(2)));
+                let (min_offset, max_offset) = (*min_offset, *max_offset);
+                let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+                let done = self.ops.new_dynamic_label();
+                dynasm!(self.ops ; .arch aarch64
+                    ; cmp XSP(trips), #0 ; b.le =>done
+                    ; sxtw x16, W(first));
+                self.add_loop_index_offset(min_offset);
+                dynasm!(self.ops ; .arch aarch64
+                    ; cmp x16, #0 ; b.lt =>exit
+                    ; add x16, XSP(trips), W(first), sxtw
+                    ; cmp x16, w16, sxtw ; b.ne =>exit);
+                self.add_loop_index_offset(max_offset - 1);
+                if max_offset > 1 {
+                    dynasm!(self.ops ; .arch aarch64 ; cmp x16, w16, sxtw ; b.ne =>exit);
+                }
+                dynasm!(self.ops ; .arch aarch64
+                    ; cmp x16, X(length) ; b.hs =>exit ; =>done);
             }
             Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);

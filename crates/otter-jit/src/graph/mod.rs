@@ -100,6 +100,7 @@ pub(crate) mod ir;
 pub(crate) mod keyed_indices;
 mod licm;
 pub(crate) mod liveness;
+mod loop_element_ranges;
 mod loop_string_append;
 pub(crate) mod metadata;
 pub(crate) mod moves;
@@ -321,6 +322,7 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     backedge_fuel::carry_in_registers(&mut built.graph, &mut built.layout, &built.loop_headers);
     typed_copy_loop::batch(&mut built.graph, &built.loop_headers);
+    loop_element_ranges::hoist(&mut built.graph, &built.layout, &built.loop_headers);
     closure_sinking::sink(&mut built.graph, &built.layout, view);
     string_dispatch::group(
         &mut built.graph,

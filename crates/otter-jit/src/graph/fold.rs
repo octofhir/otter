@@ -14,6 +14,8 @@
 //! - [`fold`] — fold every constant node and decided branch of `layout`,
 //!   drop the blocks no entry reaches any more, and keep the loop headers
 //!   current.
+//! - Fold Float64 literal arithmetic and reuse an already rounded result of
+//!   multiplication or division by positive one.
 //!
 //! # Invariants
 //! - Only operations that cannot deopt, throw or read memory fold, with the
@@ -50,6 +52,36 @@ fn int32(graph: &Graph, node: NodeId) -> Option<i32> {
         Kind::ConstInt32(value) => Some(value),
         _ => None,
     }
+}
+
+fn float64(graph: &Graph, node: NodeId) -> Option<f64> {
+    match graph.node(node).kind {
+        Kind::ConstFloat64(bits) => Some(f64::from_bits(bits)),
+        _ => None,
+    }
+}
+
+/// A positive unit factor preserves signed zero and an already quiet NaN.
+/// Raw element loads can contain a signaling NaN and still need arithmetic.
+fn float64_identity(graph: &Graph, node: NodeId) -> Option<NodeId> {
+    let data = graph.node(node);
+    let [left, right] = data.inputs[..] else {
+        return None;
+    };
+    let value = match data.kind {
+        Kind::Float64Mul | Kind::Float64Div if float64(graph, right) == Some(1.0) => left,
+        Kind::Float64Mul if float64(graph, left) == Some(1.0) => right,
+        _ => return None,
+    };
+    matches!(
+        graph.node(value).kind,
+        Kind::Int32ToFloat64
+            | Kind::Float64Add
+            | Kind::Float64Sub
+            | Kind::Float64Mul
+            | Kind::Float64Div
+    )
+    .then_some(value)
 }
 
 fn holds(condition: Condition, a: i32, b: i32) -> bool {
@@ -117,6 +149,23 @@ fn folded(graph: &Graph, node: NodeId) -> Option<Kind> {
         Kind::Int32SubWrapping => Kind::ConstInt32(operand(0)?.wrapping_sub(operand(1)?)),
         Kind::Int32ShiftLeft => Kind::ConstInt32(operand(0)?.wrapping_shl(operand(1)? as u32 & 31)),
         Kind::Int32ShiftRight => Kind::ConstInt32(operand(0)? >> (operand(1)? as u32 & 31)),
+        Kind::Float64Add | Kind::Float64Sub | Kind::Float64Mul | Kind::Float64Div => {
+            let (left, right) = (
+                float64(graph, data.inputs[0])?,
+                float64(graph, data.inputs[1])?,
+            );
+            let result = match data.kind {
+                Kind::Float64Add => left + right,
+                Kind::Float64Sub => left - right,
+                Kind::Float64Mul => left * right,
+                Kind::Float64Div => left / right,
+                _ => unreachable!(),
+            };
+            if result.is_nan() {
+                return None;
+            }
+            Kind::ConstFloat64(result.to_bits())
+        }
         _ => return None,
     })
 }
@@ -251,6 +300,10 @@ pub(crate) fn fold(
             if let Some(kind) = folded(graph, node) {
                 let constant = graph.constant(kind);
                 replaced.insert(node, constant);
+                continue;
+            }
+            if let Some(value) = float64_identity(graph, node) {
+                replaced.insert(node, value);
                 continue;
             }
             kept.push(node);

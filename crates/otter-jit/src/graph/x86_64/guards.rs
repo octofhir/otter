@@ -37,6 +37,18 @@ use crate::{
 };
 
 impl Codegen<'_> {
+    fn add_loop_index_offset(&mut self, offset: i64) {
+        if offset == 0 {
+            return;
+        }
+        if let Ok(immediate) = i32::try_from(offset) {
+            dynasm!(self.ops ; .arch x64 ; add r10, immediate);
+        } else {
+            self.load_immediate(11, offset as u64);
+            dynasm!(self.ops ; .arch x64 ; add r10, r11);
+        }
+    }
+
     pub(super) fn emit_guard(&mut self, node: NodeId) -> Result<bool, Unsupported> {
         let assigned = self.allocation.node(node).clone();
         let input = |index| Self::gp(assigned.inputs[index]);
@@ -82,6 +94,40 @@ impl Codegen<'_> {
             Kind::CheckBounds => {
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
                 dynasm!(self.ops ; .arch x64 ; movsxd r10, Rd(input(0)) ; cmp r10, Rq(input(1)) ; jae =>exit);
+            }
+            Kind::CheckLoopTripCount { inclusive } => {
+                let trips = Self::gp(assigned.result.expect("a loop trip count"));
+                if inclusive {
+                    let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+                    dynasm!(self.ops ; .arch x64 ; cmp Rd(input(1)), i32::MAX ; je =>exit);
+                }
+                dynasm!(self.ops ; .arch x64
+                    ; movsxd r10, Rd(input(0)) ; movsxd r11, Rd(input(1))
+                    ; sub r11, r10);
+                if inclusive {
+                    dynasm!(self.ops ; .arch x64 ; inc r11);
+                }
+                dynasm!(self.ops ; .arch x64 ; mov Rq(trips), r11);
+            }
+            Kind::CheckLoopIndexRange {
+                min_offset,
+                max_offset,
+            } => {
+                let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
+                let done = self.ops.new_dynamic_label();
+                dynasm!(self.ops ; .arch x64
+                    ; test Rq(input(1)), Rq(input(1)) ; jle =>done
+                    ; movsxd r10, Rd(input(0)));
+                self.add_loop_index_offset(min_offset);
+                dynasm!(self.ops ; .arch x64
+                    ; test r10, r10 ; js =>exit
+                    ; movsxd r10, Rd(input(0))
+                    ; add r10, Rq(input(1)) ; cmp r10, i32::MAX ; jg =>exit);
+                self.add_loop_index_offset(max_offset - 1);
+                if max_offset > 1 {
+                    dynasm!(self.ops ; .arch x64 ; cmp r10, i32::MAX ; jg =>exit);
+                }
+                dynasm!(self.ops ; .arch x64 ; cmp r10, Rq(input(2)) ; jae =>exit ; =>done);
             }
             Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);

@@ -6,6 +6,8 @@
 //! - A loop whose only back edge sits in a dead arm stops being a loop.
 //! - A branch below one edge of a dominating branch on the same condition
 //!   takes that edge; one below a merge of both edges stays.
+//! - Float constant folding preserves signed zero. Unit multiplication
+//!   elides arithmetic only when its input has already been rounded.
 //!
 //! # Invariants
 //! The graphs are built in the pass's input form: placed blocks, explicit
@@ -25,6 +27,55 @@ fn control(graph: &mut Graph, block: BlockId, kind: Kind, inputs: &[NodeId]) {
     let node = graph.add_node(kind, inputs, Repr::None);
     graph.node_mut(node).block = Some(block);
     graph.block_mut(block).control = Some(node);
+}
+
+#[test]
+fn fold_float64_units_preserves_signed_zero_and_raw_inputs() {
+    let mut graph = Graph::default();
+    let block = graph.new_block();
+    let one = graph.constant(Kind::ConstFloat64(1.0f64.to_bits()));
+    let minus_zero = graph.constant(Kind::ConstFloat64((-0.0f64).to_bits()));
+    let four = graph.constant(Kind::ConstFloat64(4.0f64.to_bits()));
+    let raw = place(
+        &mut graph,
+        block,
+        Kind::InitialRegister(0),
+        &[],
+        Repr::Float64,
+    );
+    let rounded = place(
+        &mut graph,
+        block,
+        Kind::Float64Mul,
+        &[raw, one],
+        Repr::Float64,
+    );
+    let scaled = place(
+        &mut graph,
+        block,
+        Kind::Float64Mul,
+        &[one, rounded],
+        Repr::Float64,
+    );
+    let zero = place(
+        &mut graph,
+        block,
+        Kind::Float64Div,
+        &[minus_zero, four],
+        Repr::Float64,
+    );
+    let result = place(
+        &mut graph,
+        block,
+        Kind::Float64Add,
+        &[scaled, zero],
+        Repr::Float64,
+    );
+    control(&mut graph, block, Kind::Return, &[result]);
+
+    assert_eq!(fold(&mut graph, &mut vec![block], &mut vec![]), 2);
+    assert_eq!(graph.block(block).body, [raw, rounded, result]);
+    assert_eq!(graph.node(result).inputs.as_slice(), [rounded, minus_zero]);
 }
 
 #[test]

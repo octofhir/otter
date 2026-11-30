@@ -669,7 +669,7 @@ impl CodeBlock {
             array_instanceof: None,
             forward_apply_native_ref: None,
             property_programs: rustc_hash::FxHashMap::default(),
-            proved_store_programs: rustc_hash::FxHashMap::default(),
+            proved_store_programs: Default::default(),
             own_receiver_plan: None,
             property_action_cache: None,
             property_accesses: rustc_hash::FxHashMap::default(),

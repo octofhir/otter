@@ -230,10 +230,11 @@ fn emit_store_probe(
     let stored = ops.new_dynamic_label();
     let miss = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
-    // Five pushes over the return address leave the stack 16-byte aligned
-    // for the barriers' cold calls.
+    // Five pushes align the stack for cold calls. The aligned scratch
+    // area preserves the IC address while its register becomes a bank temp.
     dynasm!(ops ; .arch x64
         ; push rax ; push rcx ; push rdi ; push r8 ; push r9
+        ; sub rsp, 16 ; mov [rsp], Rq(PROBE_SLOT)
         ; mov Rq(STORE_SLOT), Rq(PROBE_SLOT));
     property_ic::emit_slot_store(
         ops,
@@ -264,6 +265,7 @@ fn emit_store_probe(
         [0, 7, 8, 1],
         None,
         false,
+        Some(0),
         miss,
         table_stored,
         table_appended,
@@ -298,6 +300,7 @@ fn emit_store_probe(
         ; =>miss
         ; mov Rd(PROBE_STATUS), 1
         ; =>done
+        ; add rsp, 16
         ; pop r9 ; pop r8 ; pop rdi ; pop rcx ; pop rax
         ; ret);
 }
@@ -510,6 +513,7 @@ fn emit_keyed_load(
         [1, 7, 8, 0],
         Some(0),
         true,
+        None,
         miss,
         loaded,
         loaded,
@@ -527,6 +531,7 @@ fn emit_keyed_load(
         [1, 7, 8, 0],
         Some(0),
         false,
+        None,
         generic,
         loaded,
         loaded,
@@ -755,6 +760,7 @@ fn emit_keyed_load_probe(
         [1, 7, 8, 0],
         Some(PROBE_KEYED_RESULT),
         true,
+        None,
         miss,
         loaded,
         loaded,
@@ -772,6 +778,7 @@ fn emit_keyed_load_probe(
         [1, 7, 8, 0],
         Some(PROBE_KEYED_RESULT),
         false,
+        None,
         miss,
         loaded,
         loaded,
@@ -868,6 +875,7 @@ fn emit_keyed_store(
         [0, 7, 8, 1],
         None,
         true,
+        None,
         miss,
         stored,
         appended,
@@ -886,6 +894,7 @@ fn emit_keyed_store(
         [0, 7, 8, 1],
         None,
         false,
+        None,
         miss,
         stored,
         appended,
@@ -981,6 +990,7 @@ fn emit_load_handlers(
         [1, 7, 8, 0],
         Some(0),
         false,
+        None,
         miss,
         loaded,
         loaded,
@@ -1112,6 +1122,7 @@ fn emit_store(
         [0, 7, 8, 1],
         None,
         false,
+        Some(0),
         miss,
         stored,
         appended,

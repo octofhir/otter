@@ -98,7 +98,6 @@ impl Fixture {
             load_action_byte: 12,
             store_action_byte: 13,
             load_slot_byte: 14,
-            store_slot_byte: 16,
             load_writable_byte: 18,
             load_word_byte: 20,
             store_word_byte: 24,
@@ -314,6 +313,7 @@ impl Fixture {
             otter_vm::jit::PropertyStoreAction::AddOwn as u8,
         );
         self.table_u16(self.entry + 16, slot);
+        self.table_u32(self.entry + 24, self.word(slot));
         self.table_u32(self.entry + 36, self.address(TARGET) as u32);
         self.table_u64(self.entry + 56, TARGET_ID);
         self.table_u64(
@@ -353,6 +353,7 @@ impl Fixture {
             [1, 2, 8, 9],
             load.then_some(0),
             false,
+            None,
             miss,
             done,
             appended,

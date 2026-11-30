@@ -3685,8 +3685,7 @@ impl<'a> Builder<'a> {
             let view: &'a JitCompileSnapshot = self.view;
             match self.known_shapes(object).as_deref() {
                 Some(&[shape]) => view
-                    .proved_store_programs
-                    .get(&(byte_pc, shape))
+                    .proved_store_program(byte_pc, shape)
                     .map(std::slice::from_ref),
                 _ => None,
             }

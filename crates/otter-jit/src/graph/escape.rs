@@ -720,7 +720,10 @@ fn store_effect(
     shape: u32,
     fresh: bool,
 ) -> Option<(usize, u32)> {
-    let program = receiver_program(view, byte_pc, shape)?;
+    let program = receiver_program(view, byte_pc, shape).or_else(|| {
+        view.proved_store_program(byte_pc, shape)
+            .map(|program| &program.ops[..])
+    })?;
     let mut slot = None;
     let mut next = shape;
     for op in program {
@@ -762,11 +765,6 @@ fn receiver_program(
         .map(|program| &program.ops[..])
         .find(|ops| {
             matches!(ops.first(), Some(JitCacheIrOp::GuardShape { object: 0, shape: guarded }) if *guarded == shape)
-        })
-        .or_else(|| {
-            view.proved_store_programs
-                .get(&(byte_pc, shape))
-                .map(|program| &program.ops[..])
         })
 }
 

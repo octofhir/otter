@@ -251,7 +251,7 @@ fn emit_store_probe(
         [PROBE_STORE_RECEIVER, PROBE_STORE_VALUE],
         [15, 11, 13, 14],
         false,
-        Some(property_actions::SiteFill::Named(PROBE_STORE_SLOT)),
+        Some(PROBE_STORE_SLOT),
         miss,
     );
     // Both paths leave the compressed child (zero for an overwrite) in
@@ -792,7 +792,7 @@ fn emit_keyed_store(
         ; mov X(STORE_SLOT), X(STORE_RECEIVER)
         ; b =>stored
         ; =>object);
-    emit_table_store(ops, relocations, view, stored, miss);
+    emit_table_store(ops, relocations, view, None, stored, miss);
     dynasm!(ops ; .arch aarch64
         ; =>miss
         ; movz x1, 1
@@ -808,11 +808,12 @@ fn emit_table_store(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
     view: &JitCompileSnapshot,
+    named_site: Option<u8>,
     stored: DynamicLabel,
     miss: DynamicLabel,
 ) {
     let primitive = ops.new_dynamic_label();
-    property_actions::emit_store(
+    property_actions::emit_site_store(
         ops,
         relocations,
         view,
@@ -820,6 +821,7 @@ fn emit_table_store(
         [STORE_RECEIVER, STORE_VALUE],
         [15, 11, 13, 14],
         false,
+        named_site,
         miss,
     );
     // Both paths leave the compressed child (zero for an overwrite) in w11.
@@ -1018,7 +1020,7 @@ fn emit_store(
         ; =>megamorphic
         ; ldr w3, [X(STORE_SLOT), IC.atom_byte]
     );
-    emit_table_store(ops, relocations, view, stored, miss);
+    emit_table_store(ops, relocations, view, Some(STORE_SLOT), stored, miss);
     dynasm!(ops ; .arch aarch64
         ; =>miss
         ; mov x0, x20

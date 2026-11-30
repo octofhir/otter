@@ -11,9 +11,9 @@
 //! # Contents
 //! - `bake_own_receiver_plan` names the receiver the body's own construct
 //!   entry allocates, when one steady family fixes it.
-//! - `bake_proved_stores_tree` collects the receiver shapes the compiled tree
-//!   can prove (construct roots and their interned descendants) and bakes,
-//!   for every megamorphic store site of every body, one program per shape.
+//! - `bake_proved_stores_tree` discovers exact store atoms and receiver
+//!   families across the source tree, including guarded method bodies.
+//! - Each shape/atom recipe is prepared once and shared by the source views.
 //!
 //! # Invariants
 //! - A program is exactly the one a monomorphic site would hold for that
@@ -22,13 +22,20 @@
 //!   child. Every shape and validity cell it names enters the compile roots.
 //!   As for exported programs, a prototype-role shape, or a shape that
 //!   cannot grow for an append, gets none.
-//! - Programs are keyed by `(byte PC, shape)` beside the site's own: a tier
-//!   uses one only for a receiver proved to have that shape.
+//! - The directory keys programs by `(atom, shape)`. Each source uses its
+//!   own byte PC to name the atom, and keeps its own field ownership records.
 //! - Nothing here allocates on the GC heap or changes any shape or table.
 //!
 //! # See also
 //! - [`crate::object::shape_store`] resolves one store.
 //! - `crate::property_ic` builds the same programs from installed handlers.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Baker;
 use crate::constructor_layout::ConstructorFamilyOwner;
@@ -39,10 +46,12 @@ use crate::object::{
     shape_interner::ShapeInterner, shape_store,
 };
 use crate::property_atom::{AtomId, AtomizedPropertyKey, PropertyAtom};
-use otter_bytecode::Op;
 
-/// Shapes one compiled tree may prove and bake store programs for.
-const MAX_PROVED_SHAPES: usize = 64;
+/// Enough of one family to follow ordinary constructor field chains.
+const MAX_SHAPES_PER_ROOT: usize = 24;
+const MAX_PROVED_SHAPES: usize = 384;
+/// Bound the product of discovered shapes and distinct source keys.
+const MAX_KEY_PROBES: usize = 16384;
 
 impl Baker<'_> {
     /// The receiver `fid`'s own construct entry allocates: the plan of its
@@ -89,67 +98,33 @@ impl Baker<'_> {
         view.own_receiver_plan = Some(plan);
     }
 
-    /// Bake [`JitCompileSnapshot::proved_store_programs`] across the whole
-    /// compiled tree rooted at `view`.
+    /// Prepare one recipe directory for the original body and all its inline
+    /// sources. Every site selects by its own live atom and proved shape.
     pub(super) fn bake_proved_stores_tree(
         &mut self,
         view: &mut JitCompileSnapshot,
         context: &crate::ExecutionContext,
     ) {
+        let mut demands = BTreeMap::new();
         let mut roots = Vec::new();
-        collect_roots(view, &mut roots);
-        let shapes = self.descendant_shapes(&roots);
-        if shapes.is_empty() {
+        collect_demands(view, context, &mut demands, &mut roots);
+        if demands.is_empty() {
             return;
         }
-        self.bake_proved_stores(view, context, &shapes);
-    }
-
-    fn bake_proved_stores(
-        &mut self,
-        view: &mut JitCompileSnapshot,
-        context: &crate::ExecutionContext,
-        shapes: &[ShapeHandle],
-    ) {
-        // Each body names its keys in its own chunk's constant pool.
-        let Ok(owner) = context.for_function(view.code_block.id) else {
-            return;
-        };
-        let sites: Vec<(u32, u32)> = view
-            .instructions
-            .iter()
-            .filter(|instruction| instruction.op(&view.code_block) == Op::StoreProperty)
-            .filter(|instruction| {
-                view.property_accesses
-                    .get(&instruction.byte_pc)
-                    .is_some_and(|access| access.shared)
-            })
-            .filter_map(|instruction| {
-                Some((
-                    instruction.byte_pc,
-                    instruction.const_index(&view.code_block, 1)?,
-                ))
-            })
-            .collect();
-        for (byte_pc, name_index) in sites {
-            let Some(key) = owner.property_atom_for_function(view.code_block.id, name_index) else {
-                continue;
-            };
-            for &shape in shapes {
+        let shape_budget = MAX_PROVED_SHAPES.min(MAX_KEY_PROBES / demands.len());
+        let shapes = self.descendant_shapes(&roots, shape_budget);
+        let mut programs = FxHashMap::<u32, FxHashMap<u32, JitCacheIrProgram>>::default();
+        for shape in shapes {
+            for (&atom, name) in &demands {
+                let key =
+                    AtomizedPropertyKey::new(PropertyAtom::new(AtomId::from_global(atom)), name);
                 if let Some((token, program)) = self.proved_store_program(shape, key) {
-                    view.proved_store_programs.insert((byte_pc, token), program);
+                    programs.entry(atom).or_default().insert(token, program);
                 }
             }
         }
-        for callee in view.inline_callees.values_mut() {
-            self.bake_proved_stores(std::sync::Arc::make_mut(&mut callee.body), context, shapes);
-        }
-        for methods in view.method_targets.values_mut() {
-            for method in methods {
-                if let Some(body) = &mut method.body {
-                    self.bake_proved_stores(std::sync::Arc::make_mut(body), context, shapes);
-                }
-            }
+        if !programs.is_empty() {
+            install_programs(view, &Arc::new(programs));
         }
     }
 
@@ -220,37 +195,46 @@ impl Baker<'_> {
         ))
     }
 
-    /// `roots` and their interned descendants, breadth first, at most
-    /// [`MAX_PROVED_SHAPES`] of them.
-    fn descendant_shapes(&mut self, roots: &[u32]) -> Vec<ShapeHandle> {
-        let mut shapes: Vec<ShapeHandle> = Vec::new();
-        for &token in roots {
-            // SAFETY: every root token is a shape this session's baker
-            // rooted for the compilation.
-            let shape = unsafe { ShapeHandle::from_offset(token) };
-            if !shape.is_null() && !shapes.contains(&shape) {
-                shapes.push(shape);
-            }
-        }
-        let mut next = 0;
-        while next < shapes.len() && shapes.len() < MAX_PROVED_SHAPES {
-            for child in ShapeInterner::children_of(&self.env.heap, shapes[next]) {
-                if shapes.len() == MAX_PROVED_SHAPES {
+    /// Admit a bounded prefix of each receiver family. Process one shape per
+    /// family per round so a wide family can't spend the entire budget.
+    fn descendant_shapes(&self, roots: &[u32], budget: usize) -> Vec<ShapeHandle> {
+        let unique: BTreeSet<_> = roots.iter().copied().filter(|&token| token != 0).collect();
+        let mut seen = FxHashSet::default();
+        let mut queues: Vec<_> = unique
+            .into_iter()
+            .map(|token| {
+                // SAFETY: the session's baker already rooted this shape token.
+                VecDeque::from([unsafe { ShapeHandle::from_offset(token) }])
+            })
+            .collect();
+        let mut result = Vec::new();
+        for _ in 0..MAX_SHAPES_PER_ROOT {
+            for queue in &mut queues {
+                while let Some(shape) = queue.pop_front() {
+                    if !seen.insert(shape) {
+                        continue;
+                    }
+                    if result.len() == budget {
+                        return result;
+                    }
+                    result.push(shape);
+                    queue.extend(ShapeInterner::children_of(&self.env.heap, shape));
                     break;
                 }
-                if !shapes.contains(&child) {
-                    shapes.push(child);
-                }
             }
-            next += 1;
         }
-        shapes
+        result
     }
 }
 
-/// Receiver shapes the tree may prove: its own construct entry's root and
-/// every receiver an allocation plan of a construct site in it creates.
-fn collect_roots(view: &JitCompileSnapshot, roots: &mut Vec<u32>) {
+type Programs = Arc<FxHashMap<u32, FxHashMap<u32, JitCacheIrProgram>>>;
+
+fn collect_demands(
+    view: &JitCompileSnapshot,
+    context: &crate::ExecutionContext,
+    names: &mut BTreeMap<u32, String>,
+    roots: &mut Vec<u32>,
+) {
     if let Some(plan) = view.own_receiver_plan {
         roots.push(plan.prototype_root);
     }
@@ -259,8 +243,47 @@ fn collect_roots(view: &JitCompileSnapshot, roots: &mut Vec<u32>) {
             roots.extend([plan.prototype_root, plan.receiver_shape]);
         }
     }
-    for callee in view.inline_callees.values() {
-        collect_roots(&callee.body, roots);
+    if let Ok(owner) = context.for_function(view.code_block.id) {
+        for (instruction, site) in view.shared_named_store_sites() {
+            if names.contains_key(&site.atom) {
+                continue;
+            }
+            if let Some(key) = instruction
+                .const_index(&view.code_block, 1)
+                .and_then(|index| owner.property_atom_for_function(view.code_block.id, index))
+                .filter(|key| key.atom().id().raw() == site.atom)
+            {
+                names.insert(site.atom, key.name().to_owned());
+            }
+        }
     }
-    roots.retain(|&token| token != 0);
+    for callee in view.inline_callees.values() {
+        collect_demands(&callee.body, context, names, roots);
+    }
+    for methods in view.method_targets.values() {
+        for method in methods {
+            if let Some(body) = &method.body {
+                collect_demands(body, context, names, roots);
+            }
+        }
+    }
+}
+
+fn install_programs(view: &mut JitCompileSnapshot, programs: &Programs) {
+    if view
+        .shared_named_store_sites()
+        .any(|(_, site)| programs.contains_key(&site.atom))
+    {
+        view.proved_store_programs = programs.clone();
+    }
+    for callee in view.inline_callees.values_mut() {
+        install_programs(Arc::make_mut(&mut callee.body), programs);
+    }
+    for methods in view.method_targets.values_mut() {
+        for method in methods {
+            if let Some(body) = &mut method.body {
+                install_programs(Arc::make_mut(body), programs);
+            }
+        }
+    }
 }

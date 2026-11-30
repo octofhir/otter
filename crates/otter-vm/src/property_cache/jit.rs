@@ -43,8 +43,6 @@ pub struct JitPropertyActionCache {
     pub store_action_byte: u32,
     /// Logical u16 load slot, independent of the store slot.
     pub load_slot_byte: u32,
-    /// Logical u16 own-overwrite or append slot.
-    pub store_slot_byte: u32,
     /// Compressed defining store owner: zero for shaped Top or a VM-only
     /// dictionary append whose null target generated probes reject.
     pub store_owner_byte: u32,
@@ -52,8 +50,8 @@ pub struct JitPropertyActionCache {
     pub load_writable_byte: u32,
     /// u32 [`super::slot_word`] of the load slot in its holder's layout.
     pub load_word_byte: u32,
-    /// u32 [`super::slot_word`] of the own-overwrite slot, with its covered
-    /// value classes.
+    /// u32 [`super::slot_word`] of the overwrite or append slot in the receiver's
+    /// current geometry. Overwrites also carry the covered value classes.
     pub store_word_byte: u32,
     /// Weak compressed holder shape offset.
     pub holder_shape_byte: u32,
@@ -93,7 +91,6 @@ impl PropertyActionCache {
             load_action_byte: offset_of!(PropertyActionEntry, load_action) as u32,
             store_action_byte: offset_of!(PropertyActionEntry, store_action) as u32,
             load_slot_byte: offset_of!(PropertyActionEntry, load_slot) as u32,
-            store_slot_byte: offset_of!(PropertyActionEntry, store_slot) as u32,
             store_owner_byte: offset_of!(PropertyActionEntry, store_owner) as u32,
             load_writable_byte: offset_of!(PropertyActionEntry, load_writable) as u32,
             load_word_byte: offset_of!(PropertyActionEntry, load_word) as u32,

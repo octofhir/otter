@@ -1192,10 +1192,17 @@ fn own_construct_receiver_proves_root_and_selects_its_store_program() {
             prototype_root: 128,
         });
         if proved {
-            view.proved_store_programs
-                .insert((2, 128), transition_program(128, FieldLocation::inline(0)));
+            view.seed_proved_store_for_test(
+                7,
+                128,
+                transition_program(128, FieldLocation::inline(0)),
+            );
         }
-        let programs: Vec<_> = view.proved_store_programs.values().cloned().collect();
+        let programs: Vec<_> = view
+            .proved_store_program(2, 128)
+            .into_iter()
+            .cloned()
+            .collect();
         view.property_programs.insert(u32::MAX, programs);
         seed_top_fields(&mut view);
         view.property_programs.remove(&u32::MAX);

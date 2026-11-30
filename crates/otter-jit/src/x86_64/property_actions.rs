@@ -92,6 +92,7 @@ fn emit_set_address(
 ///
 /// `temps[1]` contains the compressed child on `appended`; the caller emits its
 /// canonical child barrier before joining its ordinary value-barrier path.
+/// The optional named site address lives in the caller's fixed stack word.
 /// `destination` may alias the receiver on a load, after every holder guard.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_action_probe(
@@ -106,6 +107,7 @@ pub(crate) fn emit_action_probe(
     [shape, identity, entry, base]: [u8; 4],
     destination: Option<u8>,
     own_only: bool,
+    site_stack_byte: Option<i32>,
     miss: DynamicLabel,
     done: DynamicLabel,
     appended: DynamicLabel,
@@ -161,6 +163,31 @@ pub(crate) fn emit_action_probe(
     dynasm!(ops ; .arch x64
         ; mov Rq(identity), [Rq(shape) + cache.shape_id_byte as i32]);
 
+    let selected = ops.new_dynamic_label();
+    use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
+    if let Some(site) = site_stack_byte {
+        debug_assert_eq!(IC.site_cache_entry_bytes, 16);
+        let scan = ops.new_dynamic_label();
+        dynasm!(ops ; .arch x64
+            ; mov Rq(base), [rsp + site]
+            ; mov Rq(base), [Rq(base) + IC.site_cache_byte as i32]
+            ; test Rq(base), Rq(base) ; jz =>scan
+            ; mov Rd(entry), Rd(identity) ; and Rd(entry), (IC.site_cache_entries - 1) as i32
+            ; shl Rd(entry), 4 ; add Rq(base), Rq(entry)
+            ; mov Rq(entry), [Rq(base) + 8] ; test Rq(entry), Rq(entry) ; jz =>scan);
+        emit_load_symbol_u64(
+            ops,
+            relocations,
+            11,
+            cache.table_addr as u64,
+            RelocationTarget::PropertyActionCacheTable,
+        );
+        dynasm!(ops ; .arch x64
+            ; lea Rq(entry), [Rq(entry) + r11 - 1]
+            ; cmp [Rq(entry) + cache.receiver_shape_id_byte as i32], Rq(identity) ; jne =>scan
+            ; cmp [Rq(entry) + cache.atom_byte as i32], Rd(atom) ; je =>selected
+            ; =>scan);
+    }
     emit_set_address(ops, relocations, cache, [identity, atom], entry);
     let way = ops.new_dynamic_label();
     let next = ops.new_dynamic_label();
@@ -176,6 +203,25 @@ pub(crate) fn emit_action_probe(
         ; add Rq(entry), cache.entry_bytes as i32
         ; dec Rd(base) ; jnz =>way ; jmp =>miss
         ; =>found);
+    if let Some(site) = site_stack_byte {
+        dynasm!(ops ; .arch x64
+            ; mov Rq(base), [rsp + site]
+            ; mov Rq(base), [Rq(base) + IC.site_cache_byte as i32]
+            ; test Rq(base), Rq(base) ; jz =>selected);
+        emit_load_symbol_u64(
+            ops,
+            relocations,
+            11,
+            cache.table_addr as u64,
+            RelocationTarget::PropertyActionCacheTable,
+        );
+        dynasm!(ops ; .arch x64
+            ; mov r10, Rq(entry) ; sub r10, r11 ; inc r10
+            ; mov r11d, Rd(identity) ; and r11d, (IC.site_cache_entries - 1) as i32
+            ; shl r11d, 4 ; add Rq(base), r11
+            ; mov [Rq(base) + 8], r10);
+    }
+    dynasm!(ops ; .arch x64 ; =>selected);
     // A projected storage object answers its own slots only: its chain is
     // not the source receiver's.
     if own_only {
@@ -280,11 +326,10 @@ pub(crate) fn emit_action_probe(
                 ; mov Rq(base), r10
                 ; mov r10, [Rq(base) + cache.shape_id_byte as i32]
                 ; cmp r10, [Rq(entry) + cache.target_shape_id_byte as i32] ; jne =>miss
-                ; mov Rd(identity), [Rq(entry) + cache.target_shape_byte as i32]);
-            dynasm!(ops ; .arch x64 ; movzx Rd(identity), WORD [Rq(entry) + cache.store_slot_byte as i32]);
-            emit_slot_storage(ops, view, receiver, identity, base, miss);
+                ; mov Rd(identity), [Rq(entry) + cache.store_word_byte as i32]
+                ; test Rd(identity), Rd(identity) ; jz =>miss);
+            emit_word_store(ops, view, receiver, value, identity, base, miss);
             dynasm!(ops ; .arch x64
-                ; mov [Rq(base) + Rq(identity) * 8], Rq(value)
                 ; mov BYTE [Rq(shape) + view.shape_stable_byte as i32], 0
                 ; mov Rd(identity), [Rq(entry) + cache.target_shape_byte as i32]
                 ; mov [Rq(receiver) + view.object_shape_byte as i32], Rd(identity)
@@ -474,24 +519,7 @@ fn emit_word_store(
     dynasm!(ops ; .arch x64 ; mov [Rq(base) + Rq(word)], Rq(value) ; =>done);
 }
 
-/// `slot` becomes relative to the currently selected live bank.
-fn emit_slot_storage(
-    ops: &mut Assembler,
-    view: &JitCompileSnapshot,
-    holder: u8,
-    slot: u8,
-    base: u8,
-    miss: DynamicLabel,
-) {
-    emit_load_u64(ops, 10, 0xffff_ffff_0000_0000);
-    dynasm!(ops ; .arch x64
-        ; and r10, Rq(holder)
-        ; mov r11d, [Rq(holder) + view.object_shape_byte as i32] ; add r11, r10);
-    emit_slot_storage_of_shape(ops, view, holder, 11, slot, base, miss);
-}
-
-/// [`emit_slot_storage`] of `holder` whose current shape's address is already
-/// in `shape`.
+/// Resolve a flat slot through the holder's live banks and known shape.
 pub(super) fn emit_slot_storage_of_shape(
     ops: &mut Assembler,
     view: &JitCompileSnapshot,

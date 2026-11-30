@@ -380,6 +380,14 @@ impl PropertyActionCache {
                     word | covered_classes(entry.store_owner)
                 }
             }
+            PropertyStoreAction::AddOwn if !entry.target_shape.is_null() => {
+                // A shaped transition can commit only in the receiver's
+                // current banks. The child retains its exact source shape.
+                slot_word(
+                    object::shape_body::parent_of(entry.target_shape),
+                    entry.store_slot,
+                )
+            }
             _ => 0,
         };
         self.entries[index].set(entry);

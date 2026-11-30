@@ -50,11 +50,18 @@ impl Baker<'_> {
     /// Prepare defining cells for every own property and native birth field.
     pub(super) fn bake_field_types(&mut self, view: &mut JitCompileSnapshot) {
         let mut locations = BTreeSet::new();
-        let programs = view
-            .property_programs
-            .values()
-            .flatten()
-            .chain(view.proved_store_programs.values());
+        let store_atoms: BTreeSet<_> = if view.proved_store_programs.is_empty() {
+            BTreeSet::new()
+        } else {
+            view.shared_named_store_sites()
+                .map(|(_, site)| site.atom)
+                .collect()
+        };
+        let proved = store_atoms
+            .iter()
+            .filter_map(|atom| view.proved_store_programs.get(atom))
+            .flat_map(|shapes| shapes.values());
+        let programs = view.property_programs.values().flatten().chain(proved);
         {
             for program in programs {
                 let operand = u8::from(matches!(

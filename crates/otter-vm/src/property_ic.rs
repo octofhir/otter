@@ -930,21 +930,19 @@ pub struct PropertyIcLayout {
     /// Power-of-two entry count of a site cache.
     pub site_cache_entries: u32,
     /// Bytes per site cache entry: the `u64` shape identity, then the
-    /// `u64` slot word.
+    /// `u64` load slot word or named store row locator.
     pub site_cache_entry_bytes: u32,
 }
 
 /// Entries of a named megamorphic site's own direct-mapped cache.
 pub const SITE_CACHE_ENTRIES: usize = 32;
 
-/// One entry of a site cache: a receiver shape identity and the shared
-/// table's slot word for the site's atom on it
-/// ([`crate::property_cache::slot_word`]); a keyed site's word carries the
-/// key's atom in its high half and its entries are indexed by the identity
-/// XOR the atom. Shape identities are never
-/// reused, so an entry never needs invalidation: the words it copies are
-/// immutable per shape except for a store's covered value classes, which
-/// only widen, so a copy is at worst narrower than the table's row.
+/// One site cache entry selected using the immutable receiver shape identity.
+/// Loads record the identity and own slot word. Keyed loads also carry
+/// the atom in the high half and index entries by identity XOR atom.
+/// Named stores record a byte offset plus one into the shared action table.
+/// Every store hit rechecks the row's full key and uses its live action.
+/// Table entries can move between ways, expire, or change store authority.
 #[repr(C)]
 pub struct SiteCacheEntry {
     shape_id: AtomicU64,

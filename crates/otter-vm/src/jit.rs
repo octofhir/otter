@@ -722,12 +722,11 @@ pub struct JitCompileSnapshot {
     /// representable or the site is absent and uses its committed cold edge.
     /// A `CallMethodValue` site's programs describe its method lookup.
     pub property_programs: rustc_hash::FxHashMap<u32, Vec<JitCacheIrProgram>>,
-    /// Store programs of megamorphic named store sites for one receiver
-    /// shape each, keyed by `(byte PC, receiver shape)`: what the store does to
-    /// an object of exactly that shape, from the shape's interned transitions
-    /// and live chain alone. A tier runs one only on a receiver proved to have
-    /// that shape; any other receiver keeps the site's shared probe.
-    pub proved_store_programs: rustc_hash::FxHashMap<(u32, u32), JitCacheIrProgram>,
+    /// Exact-shape named store programs keyed by (atom, receiver shape).
+    /// The compiled tree shares this directory. Source byte PCs still select
+    /// their own atoms and own guard failure state.
+    pub(crate) proved_store_programs:
+        std::sync::Arc<rustc_hash::FxHashMap<u32, rustc_hash::FxHashMap<u32, JitCacheIrProgram>>>,
     /// The receiver this body's own construct entry allocates for its one
     /// steady base-constructor family: the entry proves the family and fits
     /// the plan's empty root receiver inline, and `this` has that root shape.
@@ -2582,6 +2581,45 @@ impl JitTestInstruction {
 }
 
 impl JitCompileSnapshot {
+    /// The store program for this source's megamorphic site and proved shape.
+    #[must_use]
+    pub fn proved_store_program(&self, byte_pc: u32, shape: u32) -> Option<&JitCacheIrProgram> {
+        let site = self
+            .property_accesses
+            .get(&byte_pc)
+            .filter(|site| site.shared)?;
+        self.proved_store_programs.get(&site.atom)?.get(&shape)
+    }
+
+    /// Install one exact-shape store program in a backend fixture.
+    #[doc(hidden)]
+    pub fn seed_proved_store_for_test(
+        &mut self,
+        atom: u32,
+        shape: u32,
+        program: JitCacheIrProgram,
+    ) {
+        std::sync::Arc::make_mut(&mut self.proved_store_programs)
+            .entry(atom)
+            .or_default()
+            .insert(shape, program);
+    }
+
+    /// Named stores delegated to the shared table, with their source atom.
+    pub(crate) fn shared_named_store_sites(
+        &self,
+    ) -> impl Iterator<Item = (&JitInstructionMetadata, &JitPropertyAccess)> {
+        self.instructions.iter().filter_map(|instruction| {
+            if instruction.op(&self.code_block) != otter_bytecode::Op::StoreProperty {
+                return None;
+            }
+            self.property_accesses
+                .get(&instruction.byte_pc)
+                .filter(|site| site.shared)
+                .map(|site| (instruction, site))
+        })
+    }
+
     /// Build a feedback-free snapshot for backend lowering tests.
     ///
     /// Production compilation always starts at
@@ -2700,7 +2738,7 @@ impl JitCompileSnapshot {
             array_instanceof: None,
             forward_apply_native_ref: None,
             property_programs: rustc_hash::FxHashMap::default(),
-            proved_store_programs: rustc_hash::FxHashMap::default(),
+            proved_store_programs: Default::default(),
             own_receiver_plan: None,
             property_action_cache: None,
             property_accesses: rustc_hash::FxHashMap::default(),

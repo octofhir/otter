@@ -193,7 +193,7 @@ fn prepare(arena: &mut [u64], view: &mut JitCompileSnapshot, proof: &AtomicU32) 
     put(arena, row + 18, true);
     // Slot 0 lies in the holder's inline bank.
     put(arena, row + 20, view.field_layout.inline_values_byte);
-    put(arena, row + 24, 0u32);
+    put(arena, row + 24, view.field_layout.inline_values_byte + 8);
     put_offset(arena, row + 28, HOLDER_SHAPE);
     put_offset(arena, row + 32, ROOT);
     put_offset(arena, row + 36, CHILD);
@@ -213,7 +213,6 @@ fn prepare(arena: &mut [u64], view: &mut JitCompileSnapshot, proof: &AtomicU32) 
         load_action_byte: 12,
         store_action_byte: 13,
         load_slot_byte: 14,
-        store_slot_byte: 16,
         load_writable_byte: 18,
         load_word_byte: 20,
         store_word_byte: 24,
@@ -378,7 +377,7 @@ fn emitted_actions_keep_inherited_reads_append_slots_and_pre_effect_misses_indep
             3 => proof.store(0, std::sync::atomic::Ordering::Relaxed),
             6 => put(&mut arena, CHILD + SHAPE_ID_BYTE as usize, 123u64),
             7 => {
-                put(&mut arena, ROW + 16, 2u16);
+                put(&mut arena, ROW + 24, otter_vm::jit::slot_word::SLAB);
                 put(
                     &mut arena,
                     RECEIVER + view.field_layout.slab_handle_byte as usize,
@@ -692,4 +691,72 @@ fn own_hits_fill_the_keyed_site_cache_under_the_key_atom() {
     // slot word with the atom in its high half.
     assert_eq!(table[14], 7);
     assert_eq!(table[15], u64::from(view.field_layout.inline_values_byte));
+}
+
+#[test]
+fn named_store_revalidates_a_displaced_action_row() {
+    use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
+
+    let proof = AtomicU32::new(1);
+    let mut arena = vec![0u64; 640];
+    let mut view = snapshot();
+    prepare(&mut arena, &mut view, &proof);
+    let mut table = vec![0u64; 2 * IC.site_cache_entries as usize];
+    let mut site = vec![0u64; IC.site_cache_byte as usize / 8 + 1];
+    site[IC.site_cache_byte as usize / 8] = table.as_mut_ptr() as u64;
+
+    let mut ops = Assembler::new().unwrap();
+    let entry = ops.offset();
+    let miss = ops.new_dynamic_label();
+    dynasm!(ops ; .arch aarch64 ; mov x12, x0 ; mov w14, wzr);
+    emit_site_store(
+        &mut ops,
+        &mut RelocationCapture::default(),
+        &view,
+        14,
+        [12, 1],
+        [10, 11, 13, 15],
+        false,
+        Some(2),
+        miss,
+    );
+    dynasm!(ops ; .arch aarch64 ; movz x0, 1 ; ret ; =>miss ; mov x0, xzr ; ret);
+    let code =
+        CompiledCode::new(&crate::CodeMemory::new(), ops.finalize().unwrap(), entry).unwrap();
+    // SAFETY: the fixture and its site table remain allocated through the
+    // synchronous call. The emitted leaf uses the platform argument ABI.
+    let call: extern "C" fn(u64, u64, *const u64) -> u64 =
+        unsafe { std::mem::transmute(code.entry_ptr()) };
+    let store = |arena: &mut [u64]| {
+        call(
+            address(arena, RECEIVER),
+            Value::number_i32(999).to_bits(),
+            site.as_ptr(),
+        )
+    };
+
+    assert_eq!(store(&mut arena), 1);
+    assert_eq!(table[15], ROW as u64 + 1);
+    prepare(&mut arena, &mut view, &proof);
+    arena.copy_within(ROW / 8..(ROW + 80) / 8, 0);
+    // Same receiver shape, different atom. The stale locator alone is
+    // insufficient to authorize this row.
+    put(&mut arena, ROW + 8, 123u32);
+    put(&mut arena, ROW + 24, view.field_layout.inline_values_byte);
+    assert_eq!(store(&mut arena), 1);
+    assert_eq!(table[15], 1);
+    assert_eq!(
+        get::<u64>(
+            &arena,
+            RECEIVER + view.field_layout.inline_values_byte as usize
+        ),
+        Value::number_i32(11).to_bits(),
+    );
+    assert_eq!(
+        get::<u64>(
+            &arena,
+            RECEIVER + view.field_layout.inline_values_byte as usize + 8
+        ),
+        Value::number_i32(999).to_bits(),
+    );
 }

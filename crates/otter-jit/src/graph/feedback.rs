@@ -567,9 +567,7 @@ pub(crate) fn store_node_programs(
     proved: bool,
 ) -> Option<&[otter_vm::JitCacheIrProgram]> {
     if proved {
-        let program = view
-            .proved_store_programs
-            .get(&(byte_pc, receiver_shape?))?;
+        let program = view.proved_store_program(byte_pc, receiver_shape?)?;
         return Some(std::slice::from_ref(program));
     }
     view.property_programs.get(&byte_pc).map(Vec::as_slice)

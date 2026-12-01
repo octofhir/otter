@@ -1,11 +1,80 @@
 //! asm.js expressions (§6.8–6.11): typing, heap access, operators, calls
 //! and coercions.
 //!
+//! # Contents
+//! - Validate scalar operations and lower cheap, effect-free choices to select.
+//! - Factor heap alignment into the unaligned base of integer address sums.
+//!
 //! # Invariants
 //! - Heap loads past the heap yield the typed-array miss value and stores
 //!   past it are dropped; integer division never traps.
+//! - A conditional's test runs first. Only total, effect-free arms may both run.
 
 use super::*;
+
+fn alignment_mask(shift: u32) -> i32 {
+    -(1i32 << shift)
+}
+
+fn known_aligned(expression: &Expression<'_>, shift: u32) -> bool {
+    let expression = unparenthesized(expression);
+    if let Some(value) = unsigned_literal(expression) {
+        return value.trailing_zeros() >= shift;
+    }
+    let Expression::BinaryExpression(binary) = expression else {
+        return false;
+    };
+    match binary.operator {
+        BinaryOperator::ShiftLeft => unsigned_literal(unparenthesized(&binary.right))
+            .is_some_and(|count| count % 32 >= shift),
+        BinaryOperator::BitwiseAnd => [&binary.left, &binary.right].into_iter().any(|operand| {
+            unsigned_literal(unparenthesized(operand))
+                .is_some_and(|bits| bits.trailing_zeros() >= shift)
+        }),
+        _ => false,
+    }
+}
+
+/// The cost of both alternatives should be at most one simple scalar
+/// expression apiece. The regular expression validator still checks types.
+fn cheap_value(expression: &Expression<'_>) -> bool {
+    fn atom(expression: &Expression<'_>) -> bool {
+        matches!(
+            unparenthesized(expression),
+            Expression::Identifier(_) | Expression::NumericLiteral(_)
+        )
+    }
+    match unparenthesized(expression) {
+        Expression::UnaryExpression(unary) => atom(&unary.argument),
+        Expression::BinaryExpression(binary) => {
+            matches!(
+                binary.operator,
+                BinaryOperator::Addition
+                    | BinaryOperator::Subtraction
+                    | BinaryOperator::ShiftLeft
+                    | BinaryOperator::ShiftRight
+                    | BinaryOperator::ShiftRightZeroFill
+                    | BinaryOperator::BitwiseAnd
+                    | BinaryOperator::BitwiseOR
+                    | BinaryOperator::BitwiseXOR
+            ) && atom(&binary.left)
+                && atom(&binary.right)
+        }
+        expression => atom(expression),
+    }
+}
+
+fn conditional_type(consequent: AsmType, alternate: AsmType) -> Result<(AsmType, ValType)> {
+    if consequent.is_a(AsmType::INT) && alternate.is_a(AsmType::INT) {
+        Ok((AsmType::INT, ValType::I32))
+    } else if consequent.is_a(AsmType::DOUBLE) && alternate.is_a(AsmType::DOUBLE) {
+        Ok((AsmType::DOUBLE, ValType::F64))
+    } else if consequent.is_a(AsmType::FLOAT) && alternate.is_a(AsmType::FLOAT) {
+        Ok((AsmType::FLOAT, ValType::F32))
+    } else {
+        fail("type mismatch in ternary operator")
+    }
+}
 
 impl<'m, 'a> FunctionTranslator<'m, 'a> {
     // -- 6.8 Expressions ----------------------------------------------------
@@ -68,21 +137,25 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
             }
             Expression::ConditionalExpression(conditional) => {
                 self.expect(&conditional.test, AsmType::INT)?;
+                let (yes, no) = (&conditional.consequent, &conditional.alternate);
+                if cheap_value(yes) && cheap_value(no) {
+                    let test = self.temp(ValType::I32);
+                    self.emit(Instruction::LocalSet(test));
+                    let consequent = self.expression(yes)?;
+                    let alternate = self.expression(no)?;
+                    let (ty, _) = conditional_type(consequent, alternate)?;
+                    self.emit(Instruction::LocalGet(test));
+                    self.emit(Instruction::Select);
+                    self.release(ValType::I32, test);
+                    return Ok(ty);
+                }
                 let at = self.ops.len();
                 self.emit(Instruction::If(BlockType::Empty));
-                let consequent = self.expression(&conditional.consequent)?;
+                let consequent = self.expression(yes)?;
                 self.emit(Instruction::Else);
-                let alternate = self.expression(&conditional.alternate)?;
+                let alternate = self.expression(no)?;
                 self.emit(Instruction::End);
-                let (ty, val) = if consequent.is_a(AsmType::INT) && alternate.is_a(AsmType::INT) {
-                    (AsmType::INT, ValType::I32)
-                } else if consequent.is_a(AsmType::DOUBLE) && alternate.is_a(AsmType::DOUBLE) {
-                    (AsmType::DOUBLE, ValType::F64)
-                } else if consequent.is_a(AsmType::FLOAT) && alternate.is_a(AsmType::FLOAT) {
-                    (AsmType::FLOAT, ValType::F32)
-                } else {
-                    return fail("type mismatch in ternary operator");
-                };
+                let (ty, val) = conditional_type(consequent, alternate)?;
                 self.ops[at] = Op::Wasm(Instruction::If(BlockType::Result(val)));
                 Ok(ty)
             }
@@ -181,15 +254,33 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
             {
                 return fail("expected heap access shift to match view");
             }
-            let ty = self.expression(&shift.left)?;
-            self.emit(Instruction::I32Const(!(size as i32 - 1)));
-            self.emit(Instruction::I32And);
-            ty
+            self.aligned_address(&shift.left, size.trailing_zeros())?
         };
         if !index.is_a(AsmType::INTISH) {
             return fail("expected intish index");
         }
         Ok((view, None))
+    }
+
+    fn aligned_address(&mut self, expression: &'a Expression<'a>, shift: u32) -> Result<AsmType> {
+        if let Expression::BinaryExpression(binary) = unparenthesized(expression)
+            && matches!(
+                binary.operator,
+                BinaryOperator::Addition | BinaryOperator::Subtraction
+            )
+        {
+            return self.additive(binary.operator, &binary.left, &binary.right, Some(shift));
+        }
+        let ty = self.expression(expression)?;
+        if !known_aligned(expression, shift) {
+            self.mask_address(shift);
+        }
+        Ok(ty)
+    }
+
+    fn mask_address(&mut self, shift: u32) {
+        self.emit(Instruction::I32Const(alignment_mask(shift)));
+        self.emit(Instruction::I32And);
     }
 
     pub(super) fn heap_load(
@@ -463,7 +554,7 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
                     fail("expected doubles, floats, signed or unsigned")
                 }
             }
-            B::Addition | B::Subtraction => self.additive(operator, left, right),
+            B::Addition | B::Subtraction => self.additive(operator, left, right, None),
             B::ShiftLeft | B::ShiftRight | B::ShiftRightZeroFill => {
                 self.intish_operands(left, right)?;
                 Ok(match operator {
@@ -600,9 +691,11 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
         operator: BinaryOperator,
         left: &'a Expression<'a>,
         right: &'a Expression<'a>,
+        alignment: Option<u32>,
     ) -> Result<AsmType> {
         let a = self.expression(left)?;
         let left_terms = self.terms_of(left);
+        let right_begin = self.ops.len();
         let b = self.expression(right)?;
         let terms = left_terms.saturating_add(self.terms_of(right));
         let addition = operator == BinaryOperator::Addition;
@@ -625,11 +718,34 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
                 return fail("more than 2^20 additive values");
             }
             self.additive_terms = terms;
+            let mut mask_sum = None;
+            if let Some(shift) = alignment {
+                // A displacement divisible by the access width cannot affect
+                // the low bits, including when the i32 sum wraps. Align the
+                // other operand before adding, often once outside its loop.
+                match (known_aligned(left, shift), known_aligned(right, shift)) {
+                    (true, true) => {}
+                    (true, false) if addition => self.mask_address(shift),
+                    (false, true) => {
+                        self.ops.splice(
+                            right_begin..right_begin,
+                            [
+                                Op::Wasm(Instruction::I32Const(alignment_mask(shift))),
+                                Op::Wasm(Instruction::I32And),
+                            ],
+                        );
+                    }
+                    (_, false) => mask_sum = Some(shift),
+                }
+            }
             self.emit(if addition {
                 Instruction::I32Add
             } else {
                 Instruction::I32Sub
             });
+            if let Some(shift) = mask_sum {
+                self.mask_address(shift);
+            }
             Ok(AsmType::INTISH)
         } else {
             fail("illegal types for + or -")

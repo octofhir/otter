@@ -179,11 +179,7 @@ pub(super) fn case_value(test: &Expression<'_>) -> Result<i32> {
 /// An integer `+`/`-` node or integer negation, possibly parenthesized: its
 /// `intish` value is an exact sum of `int`s.
 pub(super) fn additive_chain(expression: &Expression<'_>) -> bool {
-    let mut expression = expression;
-    while let Expression::ParenthesizedExpression(inner) = expression {
-        expression = &inner.expression;
-    }
-    match expression {
+    match unparenthesized(expression) {
         Expression::BinaryExpression(binary) => {
             matches!(
                 binary.operator,
@@ -193,6 +189,13 @@ pub(super) fn additive_chain(expression: &Expression<'_>) -> bool {
         Expression::UnaryExpression(unary) => unary.operator == UnaryOperator::UnaryNegation,
         _ => false,
     }
+}
+
+pub(super) fn unparenthesized<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    while let Expression::ParenthesizedExpression(inner) = expression {
+        expression = &inner.expression;
+    }
+    expression
 }
 
 /// An additive operand that is an `int`, or the `intish` result of a nested

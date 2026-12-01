@@ -2,6 +2,10 @@
 //! statements, emitted as buffered wasm with blocks for every loop, label
 //! and switch (a block stack).
 //!
+//! # Contents
+//! - Validate statements, local variables, function signatures and control.
+//! - Common identical arms of contiguous integer dispatch tests.
+//!
 //! # Invariants
 //! - `break` targets the innermost loop or switch block, or the labeled
 //!   one; `continue` the innermost or labeled loop.
@@ -9,6 +13,7 @@
 
 use super::*;
 
+mod control_select;
 mod expression;
 
 // ---------------------------------------------------------------------------
@@ -273,10 +278,24 @@ impl<'m, 'a> FunctionTranslator<'m, 'a> {
                 Ok(())
             }
             Statement::IfStatement(statement) if label.is_none() => {
-                self.expect(&statement.test, AsmType::INT)?;
+                let alternate = if let Some((local, first, span, alternate)) =
+                    self.common_integer_arms(statement)
+                {
+                    self.emit(Instruction::LocalGet(local));
+                    if first != 0 {
+                        self.emit(Instruction::I32Const(first));
+                        self.emit(Instruction::I32Sub);
+                    }
+                    self.emit(Instruction::I32Const(span));
+                    self.emit(Instruction::I32LeU);
+                    alternate
+                } else {
+                    self.expect(&statement.test, AsmType::INT)?;
+                    statement.alternate.as_ref()
+                };
                 self.begin(BlockKind::Other, None, Instruction::If(BlockType::Empty));
                 self.statement(&statement.consequent)?;
-                if let Some(alternate) = &statement.alternate {
+                if let Some(alternate) = alternate {
                     self.emit(Instruction::Else);
                     self.statement(alternate)?;
                 }

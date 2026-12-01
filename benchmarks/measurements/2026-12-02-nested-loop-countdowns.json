@@ -1,0 +1,224 @@
+{
+  "platform": "macOS 26.5 (25F71), Apple arm64",
+  "beforeCodeRevision": "64d80279d95b1b487d2e0ae8fd7a1ad55f512e2f",
+  "beforeBinarySha256": "f05796c20fa613fc109a30636cde2a1a08ee34da61f1f8dea87300a9db60cfbf",
+  "candidateBinarySha256": "56f180e5e756831e9641f6280edbbe303f81a975933f43d8851ddb04052ba813",
+  "profile": {
+    "source": "FlateStream_readBlock calls FlateStream_getCode inside its decoding loop.",
+    "functionId": 1144,
+    "osrLogicalPc": 232,
+    "beforeIsolateSamples": 2819,
+    "beforeGeneratedLeafSamples": 1480,
+    "beforeInnerExitPublicationSamples": 33,
+    "beforeMachineSites": "The publication includes ldxr at +0x1900 and stxr at +0x1908. Sampled PCs fall on cbz at +0x1904, stxr at +0x1908 and b at +0x1910 after instruction alignment.",
+    "before": {
+      "bundle": "jit-0149-optimizing-f1144-c148",
+      "codeBytes": 24736,
+      "innerEntryBlock": 45,
+      "innerHeaderBlock": 169,
+      "innerLatchBlock": 178,
+      "innerExitBlock": 179,
+      "fuelRegions": [
+        {
+          "kind": "instruction",
+          "startOffset": 6300,
+          "endOffset": 6308,
+          "block": 45,
+          "functionId": 1144,
+          "logicalPc": 13,
+          "bytePc": 132,
+          "operationIndex": 1296,
+          "operation": "v1296 LoadBackedgeFuel"
+        },
+        {
+          "kind": "instruction",
+          "startOffset": 6396,
+          "endOffset": 6424,
+          "block": 179,
+          "functionId": 1144,
+          "logicalPc": 13,
+          "bytePc": 132,
+          "operationIndex": 1298,
+          "operation": "v1298 StoreBackedgeFuel"
+        }
+      ],
+      "codeCounts": {
+        "LoadBackedgeFuel": 16,
+        "StoreBackedgeFuel": 16,
+        "DecrementBackedgeFuel": 16,
+        "CopyUint8Step": 3
+      }
+    },
+    "after": [
+      {
+        "bundle": "jit-0147-optimizing-f1144-c134",
+        "codeBytes": 24904,
+        "innerEntryBlock": 45,
+        "innerHeaderBlock": 169,
+        "innerLatchBlock": 178,
+        "innerExitBlock": 179,
+        "fuelRegions": [],
+        "codeCounts": {
+          "LoadBackedgeFuel": 11,
+          "StoreBackedgeFuel": 17,
+          "DecrementBackedgeFuel": 21,
+          "CopyUint8Step": 3
+        }
+      }
+    ],
+    "result": "The inner entry and exit no longer read or publish fuel. Word phis feed nested polls directly, with publication before observers and at normal exits. All three typed-copy batches survive."
+  },
+  "checks": {
+    "checkedGraphUnitTests": 3,
+    "releaseRuntimeTests": 22,
+    "workloadModeAndGcComparisons": 27,
+    "stressStrides": [
+      0,
+      1,
+      4
+    ],
+    "interruptionProbe": "Warmed nested-loop fixture reached the timed turn and reported timeout in interpreter, Template and production modes.",
+    "x86_64": "Compiled otter-vm and otter-jit with tests for x86_64-apple-darwin."
+  },
+  "comparisons": {
+    "first": {
+      "driverSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietPairs": 7,
+      "contendedPairs": 1,
+      "medians": {
+        "previous": {
+          "wallMs": 133.9621669612825,
+          "instructions": 1975442234,
+          "rssBytes": 108593152,
+          "footprintBytes": 90851008,
+          "setupMs": 7.952832999999998,
+          "firstMs": 72.198583
+        },
+        "otter": {
+          "wallMs": 128.1965421512723,
+          "instructions": 1956928102,
+          "rssBytes": 107823104,
+          "footprintBytes": 90343168,
+          "setupMs": 7.670083000000005,
+          "firstMs": 68.64666700000001
+        }
+      },
+      "pairedWallWins": 6,
+      "pairedCandidateRatios": {
+        "wallMs": 0.9621419909260979,
+        "instructions": 0.9929071031117763,
+        "footprintBytes": 0.9956404135930542,
+        "firstMs": 0.9542384924645959
+      }
+    },
+    "short": {
+      "driverSha256": "5fae9c0ec01280e7d3fffc388fac63afe191cd8bccb983487bbbe9cb98fd7f8f",
+      "quietPairs": 7,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 773.1308327056468,
+          "instructions": 11253578427,
+          "rssBytes": 233406464,
+          "footprintBytes": 215746624,
+          "msPerRender": 9.910372406249998
+        },
+        "otter": {
+          "wallMs": 776.1924169026315,
+          "instructions": 11194924873,
+          "rssBytes": 226656256,
+          "footprintBytes": 209225728,
+          "msPerRender": 9.34756640625
+        }
+      },
+      "pairedWallWins": 3,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0390798315696543,
+        "instructions": 0.9910343716430114,
+        "footprintBytes": 0.9714465056936418,
+        "msPerRender": 0.9388184372606382
+      }
+    },
+    "long": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 7,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1856.4069997519255,
+          "instructions": 28362032528,
+          "rssBytes": 418578432,
+          "footprintBytes": 393169344,
+          "msPerRender": 9.70702646875
+        },
+        "otter": {
+          "wallMs": 1809.9903329275548,
+          "instructions": 27319510101,
+          "rssBytes": 407994368,
+          "footprintBytes": 380996096,
+          "msPerRender": 9.543674916666665
+        }
+      },
+      "pairedWallWins": 5,
+      "pairedCandidateRatios": {
+        "wallMs": 0.9785402628867473,
+        "instructions": 0.9943482559844345,
+        "footprintBytes": 0.972659106829506,
+        "msPerRender": 0.9875725168983316
+      }
+    },
+    "long-confirm": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 6,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1893.3775837067515,
+          "instructions": 27772044124.5,
+          "rssBytes": 416079872.0,
+          "footprintBytes": 391031296.0,
+          "msPerRender": 9.689441406250001
+        },
+        "otter": {
+          "wallMs": 1857.259603915736,
+          "instructions": 27707252594.0,
+          "rssBytes": 411869184.0,
+          "footprintBytes": 386279904.0,
+          "msPerRender": 9.600131078124999
+        }
+      },
+      "pairedWallWins": 4,
+      "pairedCandidateRatios": {
+        "wallMs": 0.991452058104288,
+        "instructions": 0.9989648832474901,
+        "footprintBytes": 1.0002521213038635,
+        "msPerRender": 0.994296592962123
+      }
+    },
+    "type-control": {
+      "driverSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietPairs": 5,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1983.6860410869122,
+          "instructions": 25236084379,
+          "rssBytes": 367558656,
+          "footprintBytes": 343230848
+        },
+        "otter": {
+          "wallMs": 1990.938208065927,
+          "instructions": 25312339218,
+          "rssBytes": 366280704,
+          "footprintBytes": 343804288
+        }
+      },
+      "pairedWallWins": 1,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0045519740949034,
+        "instructions": 1.0000722535786006,
+        "footprintBytes": 0.9877422950121675
+      }
+    }
+  }
+}

@@ -8,7 +8,9 @@
 //! test the register, and writes the count back where it leaves.
 //!
 //! # Contents
-//! - [`carry_in_registers`] — rewrite every eligible loop.
+//! - [`carry_in_registers`] — rewrite every eligible individual loop before
+//!   loop specialization. [`super::backedge_fuel_regions`] then connects
+//!   nested countdowns across the surrounding optimized loop.
 //!
 //! # Invariants
 //! - An innermost loop may carry its countdown across non-reentrant probes
@@ -46,7 +48,7 @@ pub(crate) fn carry_in_registers(
         let header = header.block;
         let body = loop_body(graph, header);
         if let Some(plan) = plan(graph, header, &body) {
-            rewrite(graph, layout, header, &body, &plan);
+            rewrite(graph, layout, header, &plan);
         }
     }
 }
@@ -61,7 +63,7 @@ struct Plan {
     exits: SmallVec<[(BlockId, BlockId); 4]>,
 }
 
-fn uses_shared_fuel(kind: &Kind) -> bool {
+pub(super) fn uses_shared_fuel(kind: &Kind) -> bool {
     let properties = kind.properties();
     if properties.runs_js || properties.can_throw || properties.lazy_deopt {
         return true;
@@ -155,7 +157,7 @@ fn plan(graph: &Graph, header: BlockId, body: &FxHashSet<BlockId>) -> Option<Pla
     })
 }
 
-fn place(graph: &mut Graph, block: BlockId, node: NodeId, at_start: bool) {
+pub(super) fn place(graph: &mut Graph, block: BlockId, node: NodeId, at_start: bool) {
     graph.node_mut(node).block = Some(block);
     let body = &mut graph.block_mut(block).body;
     if at_start {
@@ -165,13 +167,7 @@ fn place(graph: &mut Graph, block: BlockId, node: NodeId, at_start: bool) {
     }
 }
 
-fn rewrite(
-    graph: &mut Graph,
-    layout: &mut Vec<BlockId>,
-    header: BlockId,
-    body: &FxHashSet<BlockId>,
-    plan: &Plan,
-) {
+fn rewrite(graph: &mut Graph, layout: &mut Vec<BlockId>, header: BlockId, plan: &Plan) {
     let control = graph.block(header).control.expect("a loop header ends");
     graph.position = graph.node(control).pc;
     graph.origin = 0;
@@ -200,54 +196,54 @@ fn rewrite(
     graph.node_mut(phi).inputs = inputs;
     for &(source, target) in &plan.exits {
         let store = graph.add_node(Kind::StoreBackedgeFuel, &[phi], Repr::None);
-        let shared = graph
-            .block(target)
-            .predecessors
-            .iter()
-            .any(|predecessor| !body.contains(predecessor));
-        let shared = shared
-            || plan
-                .exits
-                .iter()
-                .filter(|&&(other, exit)| exit == target && other != source)
-                .count()
-                > 0;
-        if !shared {
-            place(graph, target, store, true);
-            continue;
-        }
-        // The target is also entered from elsewhere: the write gets a block
-        // of its own on this edge.
-        let landing = graph.new_block();
-        place(graph, landing, store, false);
-        let jump = graph.add_node(Kind::Jump(target), &[], Repr::None);
-        graph.node_mut(jump).block = Some(landing);
-        graph.block_mut(landing).control = Some(jump);
-        graph.block_mut(landing).predecessors = [source].into_iter().collect();
-        let control = graph.block(source).control.expect("an exit ends its block");
-        match &mut graph.node_mut(control).kind {
-            Kind::Jump(next) if *next == target => *next = landing,
-            Kind::Branch {
-                if_true, if_false, ..
-            } => {
-                if *if_true == target {
-                    *if_true = landing;
-                } else if *if_false == target {
-                    *if_false = landing;
-                }
-            }
-            other => unreachable!("an exit edge ends in {other:?}"),
-        }
-        for predecessor in &mut graph.block_mut(target).predecessors {
-            if *predecessor == source {
-                *predecessor = landing;
-                break;
-            }
-        }
-        let position = layout
-            .iter()
-            .position(|&block| block == target)
-            .expect("an exit target is laid out");
-        layout.insert(position, landing);
+        place_on_exit(graph, layout, source, target, store);
     }
+}
+
+pub(super) fn place_on_exit(
+    graph: &mut Graph,
+    layout: &mut Vec<BlockId>,
+    source: BlockId,
+    target: BlockId,
+    store: NodeId,
+) {
+    if graph.block(target).predecessors.as_slice() == [source] {
+        place(graph, target, store, true);
+        return;
+    }
+    // The target is entered from elsewhere. Keep the phi input order by
+    // substituting the landing block for this edge's original predecessor.
+    let landing = graph.new_block();
+    place(graph, landing, store, false);
+    let jump = graph.add_node(Kind::Jump(target), &[], Repr::None);
+    graph.node_mut(jump).block = Some(landing);
+    graph.block_mut(landing).control = Some(jump);
+    graph.block_mut(landing).predecessors = [source].into_iter().collect();
+    let control = graph.block(source).control.expect("an exit ends its block");
+    match &mut graph.node_mut(control).kind {
+        Kind::Jump(next) if *next == target => *next = landing,
+        Kind::Branch {
+            if_true, if_false, ..
+        } => {
+            if *if_true == target {
+                *if_true = landing;
+            } else {
+                debug_assert_eq!(*if_false, target);
+                *if_false = landing;
+            }
+        }
+        other => unreachable!("an exit edge ends in {other:?}"),
+    }
+    let predecessor = graph
+        .block_mut(target)
+        .predecessors
+        .iter_mut()
+        .find(|predecessor| **predecessor == source)
+        .expect("target names the exit's source");
+    *predecessor = landing;
+    let position = layout
+        .iter()
+        .position(|&block| block == target)
+        .expect("an exit target is laid out");
+    layout.insert(position, landing);
 }

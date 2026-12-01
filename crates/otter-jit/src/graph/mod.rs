@@ -75,6 +75,7 @@ mod array_char_codes;
 mod array_literals;
 mod array_mutation;
 mod backedge_fuel;
+mod backedge_fuel_regions;
 mod branch_fold;
 mod branch_thread;
 pub(crate) mod builder;
@@ -379,6 +380,7 @@ pub(crate) fn compile(
     if !dependencies.is_empty() {
         dependency_checks::place_on_incoming_paths(&mut built.graph, &built.layout);
     }
+    backedge_fuel_regions::carry_nested(&mut built.graph, &mut built.layout, &built.loop_headers);
     check_cancellation(cancellation)?;
     // Loop preheaders and late edge splits can leave their old header values
     // forwarding one incoming definition. Collapse them before physical edge

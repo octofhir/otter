@@ -191,7 +191,7 @@ impl DenseSplice {
             }
             target.set_range(self.start, items);
             target.set_len(new_len);
-            body.adopt_slab(slab, new_len);
+            body.adopt_slab(slab);
             body.set_length(new_len);
         });
         heap.record_write(self.array, &slab);

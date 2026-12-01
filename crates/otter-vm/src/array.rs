@@ -365,13 +365,12 @@ impl ArrayBody {
         self.dense_cap.get() as usize
     }
 
-    /// Adopt `slab` as this array's dense storage, with its first `len`
-    /// values already written.
+    /// Adopt an initialized slab and publish its cached length and layout.
     #[inline]
-    pub(crate) fn adopt_slab(&mut self, slab: elements::ElementSlabHandle, len: usize) {
+    pub(crate) fn adopt_slab(&mut self, slab: elements::ElementSlabHandle) {
         self.slab = slab;
+        self.dense_len.set(elements::len_of_live(slab) as u32);
         self.refresh_element_cache();
-        self.set_dense_len(len);
     }
 
     /// Publish a new live length to both the slab and the cache.
@@ -858,9 +857,7 @@ pub(crate) fn from_elements_old_for_fixture(
     )?;
     let mut body = ArrayBody::default();
     body.set_length(length);
-    body.adopt_slab(slab, 0);
-    copy_values_into(&mut body, &collected);
-    record_slab_contents(heap, slab, length);
+    body.adopt_slab(slab);
     heap.alloc_old(body)
 }
 
@@ -909,9 +906,7 @@ pub(crate) fn from_values_with_roots(
         ..Default::default()
     };
     body.set_length(length);
-    body.adopt_slab(slab, 0);
-    copy_values_into(&mut body, collected);
-    record_slab_contents(heap, slab, length);
+    body.adopt_slab(slab);
     alloc_body_with_adopted_elements(heap, body, placement, external_visit)
 }
 
@@ -954,36 +949,36 @@ pub(crate) fn slice_plain_dense(
             external_visit,
         ));
     }
-    let source_slot = std::ptr::from_mut(source).cast::<RawGc>();
+    let mut source_slab = heap.read_payload(*source, |body| body.slab);
+    let array_slot = std::ptr::from_mut(source).cast::<RawGc>();
+    let slab_slot = std::ptr::addr_of_mut!(source_slab);
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
-        visitor(source_slot);
+        visitor(array_slot);
+        visitor(slab_slot.cast::<RawGc>());
     };
-    let slab = match elements::alloc_element_slab(
-        heap,
-        count,
-        kind,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-    ) {
+    // SAFETY: the visitor updates the source slab handle on any movement.
+    // The initializer fills the entire exactly sized destination.
+    let slab = match unsafe {
+        elements::alloc_initialized_slab(
+            heap,
+            count,
+            kind,
+            otter_gc::SitePlacement::Young(0),
+            &mut visit,
+            |target| {
+                let from = elements::body_of(*slab_slot).expect("a sliced array keeps its slab");
+                target.clear_bitmap_suffix(0);
+                target.copy_hole_free_range(&*from, start, count);
+            },
+        )
+    } {
         Ok(slab) => slab,
         Err(error) => return Some(Err(error)),
     };
-    // The allocation may have moved the source and its slab: read both again.
-    let source_slab = heap.read_payload(*source, |body| body.slab);
-    let target = elements::body_of(slab).expect("fresh element slab");
-    let from = elements::body_of(source_slab).expect("a sliced array keeps its slab");
-    // SAFETY: the fresh slab is reachable only through `slab`; the source
-    // slab is a distinct live cell nothing else borrows here.
-    unsafe { (*target).copy_hole_free_range(&*from, start, count) };
-    record_slab_contents(heap, slab, count);
-    let mut body = ArrayBody {
-        ..Default::default()
-    };
+    let mut body = ArrayBody::default();
     body.set_length(count);
-    body.adopt_slab(slab, 0);
-    body.set_dense_len(count);
-    body.refresh_element_cache();
+    body.adopt_slab(slab);
     Some(alloc_body_with_adopted_elements(
         heap,
         body,
@@ -1094,7 +1089,13 @@ fn slab_from_values(
         }
     };
     let kind = initial_dense_kind(values);
-    elements::alloc_element_slab(heap, count, kind, placement, &mut visit)
+    // SAFETY: `visit` rewrites the values in this same slice on movement.
+    // The initializer fills the reserved capacity exactly.
+    unsafe {
+        elements::alloc_initialized_slab(heap, count, kind, placement, &mut visit, |slab| {
+            slab.initialize_values(std::slice::from_raw_parts(base, count));
+        })
+    }
 }
 
 /// Dense kind of a boilerplate slab holding `values`.
@@ -1124,21 +1125,6 @@ fn dense_kind_for_value(value: Value) -> DenseElementKind {
     } else {
         DenseElementKind::Tagged
     }
-}
-
-/// Copy `values` into a body that has already adopted a slab big enough
-/// for them.
-fn copy_values_into(body: &mut ArrayBody, values: &[Value]) {
-    debug_assert!(body.dense_capacity() >= values.len());
-    if let Some(slab) = body.slab_body_mut() {
-        for (index, value) in values.iter().copied().enumerate() {
-            slab.set(index, value);
-        }
-    }
-    body.set_dense_len(values.len());
-    // One refresh for the whole copy: a numeric slab that took a tagged value
-    // changed kind in place.
-    body.refresh_element_cache();
 }
 
 /// Allocate an [`ArrayBody`] whose dense element slab has already been
@@ -1208,9 +1194,7 @@ fn from_elements_with_source_old_for_fixture(
         ..Default::default()
     };
     body.set_length(length);
-    body.adopt_slab(slab, 0);
-    copy_values_into(&mut body, &collected);
-    record_slab_contents(heap, slab, length);
+    body.adopt_slab(slab);
     heap.alloc_old(body)
 }
 
@@ -1275,9 +1259,7 @@ pub(crate) fn from_elements_with_source_and_roots(
         ..Default::default()
     };
     body.set_length(length);
-    body.adopt_slab(slab, 0);
-    copy_values_into(&mut body, &collected);
-    record_slab_contents(heap, slab, length);
+    body.adopt_slab(slab);
     alloc_body_with_adopted_elements(heap, body, otter_gc::SitePlacement::Young(0), &mut visit)
 }
 
@@ -2776,9 +2758,8 @@ where
 
 /// Remember every value a freshly filled slab holds.
 ///
-/// Construction and growth copy values in behind the mutator's back, so
-/// the edges they create need recording in one pass afterwards: one bulk
-/// barrier, which outside marking is done once the slab is remembered.
+/// Callers that fill a slab after allocation record the resulting edges in
+/// one bulk barrier, which outside marking stops once the slab is remembered.
 fn record_slab_contents(heap: &mut GcHeap, slab: elements::ElementSlabHandle, len: usize) {
     if slab.is_null() || elements::kind_of(slab) != DenseElementKind::Tagged {
         return;
@@ -2809,8 +2790,8 @@ fn dense_growth_capacity(current: usize, target: usize) -> usize {
 /// the array being written. So callers reserve first — which roots the
 /// array across the allocation — and then mutate.
 ///
-/// Capacity doubles, so a run of appends pays for growth a logarithmic
-/// number of times.
+/// Capacity grows geometrically. An already declared length can bound the
+/// slack when it still leaves enough room for amortized growth.
 fn reserve_dense_capacity(
     arr: &mut JsArray,
     heap: &mut otter_gc::GcHeap,
@@ -2818,68 +2799,50 @@ fn reserve_dense_capacity(
     preferred_kind: DenseElementKind,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let (current_capacity, live_len, current_kind) = heap.read_payload(*arr, |body| {
-        (body.dense_capacity(), body.dense_len(), body.dense_kind())
-    });
+    let (current_capacity, length, current_kind, mut source_slab) =
+        heap.read_payload(*arr, |body| {
+            (
+                body.dense_capacity(),
+                body.length(),
+                body.dense_kind(),
+                body.slab,
+            )
+        });
     if target_len <= current_capacity {
         return Ok(());
     }
-    let grown = dense_growth_capacity(current_capacity, target_len.max(live_len));
+    let required = target_len.max(elements::len_of_live(source_slab));
+    let mut grown = dense_growth_capacity(current_capacity, required);
+    let minimum_growth = current_capacity.saturating_add((current_capacity / 8).max(16));
+    if length >= required.max(minimum_growth) {
+        grown = grown.min(length);
+    }
     let target_kind = current_kind.join(preferred_kind);
     debug_assert_ne!(target_kind, DenseElementKind::Empty);
 
-    // The array roots the outgoing slab, and the slab roots every value in
-    // it, so rooting the array is enough to carry the elements being
-    // copied across this allocation.
-    let owner_slot = std::ptr::addr_of_mut!(*arr);
+    let owner_slot = std::ptr::from_mut(arr).cast::<RawGc>();
+    let slab_slot = std::ptr::addr_of_mut!(source_slab);
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor(owner_slot);
+        visitor(slab_slot.cast::<RawGc>());
     };
-    let slab = elements::alloc_element_slab(
-        heap,
-        grown,
-        target_kind,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-    )?;
-
-    let owner = *arr;
-    heap.with_payload(owner, |body| {
-        let old_slab = elements::body_of(body.slab);
-        let new_slab = elements::body_of(slab).expect("fresh element slab");
-        // A prefix of the same kind moves as a block.
-        if let Some(old_slab) = old_slab
-            && live_len != 0
-            // SAFETY: both handles remain live through the owner payload.
-            && unsafe { (*old_slab).kind() == (*new_slab).kind() && (*old_slab).len() == live_len }
-        {
-            // SAFETY: distinct live slabs; the new one is private and fresh.
-            unsafe { (*new_slab).copy_prefix_from(&*old_slab) };
-            unsafe { (*new_slab).set_len(live_len) };
-            body.adopt_slab(slab, live_len);
-            return true;
-        }
-        for index in 0..live_len {
-            // SAFETY: both handles remain live through the owner payload;
-            // `index` lies in the old prefix and the new capacity is `grown`.
-            let value = unsafe {
-                (*old_slab.expect("non-empty prefix has a slab"))
-                    .get(index)
-                    .expect("live dense slot")
-            };
-            unsafe { (*new_slab).set(index, value) };
-        }
-        // SAFETY: every word in the copied prefix is now initialized.
-        unsafe { (*new_slab).set_len(live_len) };
-        body.adopt_slab(slab, live_len);
-        true
-    });
-    // The slab handle was installed by a raw payload write, and the values
-    // were copied in behind the mutator's back, so record both edges the
-    // barrier would have.
-    heap.record_write(owner, &slab);
-    record_slab_contents(heap, slab, live_len);
+    // SAFETY: the visitor keeps both the owner and the source slab current
+    // across GC, and the initializer writes the new tail in full.
+    let slab = unsafe {
+        elements::alloc_initialized_slab(
+            heap,
+            grown,
+            target_kind,
+            otter_gc::SitePlacement::Young(0),
+            &mut visit,
+            |target| {
+                target.initialize_prefix(elements::body_of(*slab_slot).map(|source| &*source));
+            },
+        )
+    }?;
+    heap.with_payload(*arr, |body| body.adopt_slab(slab));
+    heap.record_write(*arr, &slab);
     Ok(())
 }
 
@@ -2894,12 +2857,12 @@ pub(crate) fn ensure_private_elements(
     arr: JsArray,
     heap: &mut otter_gc::GcHeap,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let (slab, len) = heap.read_payload(arr, |body| (body.slab, body.dense_len()));
+    let slab = heap.read_payload(arr, |body| body.slab);
     if !elements::is_shared(slab) {
         return Ok(());
     }
     let copy = elements::copy_private_no_collect(heap, slab)?;
-    heap.with_payload(arr, |body| body.adopt_slab(copy, len));
+    heap.with_payload(arr, |body| body.adopt_slab(copy));
     // The handle was installed by a raw payload write.
     heap.record_write(arr, &copy);
     Ok(())

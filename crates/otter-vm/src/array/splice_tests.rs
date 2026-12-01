@@ -119,7 +119,7 @@ fn splice_regrays_the_actual_old_slab_before_finish_mark() {
             .unwrap();
         assert_eq!(
             unsafe { (*slab.as_header_ptr()).mark_color() },
-            MarkColor::Gray,
+            MarkColor::Regray,
             "relocation must re-gray the slab, not just its array shell"
         );
         heap.read_payload(array.get(), |body| {

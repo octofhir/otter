@@ -66,25 +66,9 @@ impl GcHeap {
                 .cast::<u8>()
                 .add(std::mem::size_of::<GcHeader>())
                 .cast::<T>();
-            if extra_bytes != 0 && tail == TrailingInit::Filled {
-                // The cell's last word holds any alignment padding; the
-                // initializer writes every trailing byte before it.
-                header_ptr
-                    .cast::<u8>()
-                    .add(aligned - CELL_SIZE)
-                    .cast::<u64>()
-                    .write_unaligned(0);
-            }
             std::ptr::write(header_ptr, GcHeader::new_young(T::TYPE_TAG, aligned as u32));
             std::ptr::write(payload_ptr, value);
-            if extra_bytes != 0 && tail == TrailingInit::Zeroed {
-                let tail = payload_ptr.cast::<u8>().add(std::mem::size_of::<T>());
-                std::ptr::write_bytes(
-                    tail,
-                    0,
-                    aligned - std::mem::size_of::<GcHeader>() - std::mem::size_of::<T>(),
-                );
-            }
+            tail.prepare(payload_ptr, aligned, extra_bytes);
             initialize(&mut *payload_ptr);
             crate::cell_map::debug_check_map_word(payload_ptr);
         }
@@ -235,7 +219,13 @@ impl GcHeap {
         extra_bytes: usize,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
-        self.alloc_trailing_with_roots_inner(value, extra_bytes, external_visit, |_| {})
+        self.alloc_trailing_with_roots_inner(
+            value,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            external_visit,
+            |_| {},
+        )
     }
 
     /// [`Self::alloc_trailing_with_roots`] that initializes the trailing
@@ -264,7 +254,13 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        self.alloc_trailing_with_roots_inner(value, extra_bytes, external_visit, initialize)
+        self.alloc_trailing_with_roots_inner(
+            value,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            external_visit,
+            initialize,
+        )
     }
 
     #[inline]
@@ -272,6 +268,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
+        tail: TrailingInit,
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -308,11 +305,18 @@ impl GcHeap {
                 aligned,
                 value,
                 extra_bytes,
-                TrailingInit::Zeroed,
+                tail,
                 initialize,
             ));
         }
-        self.alloc_trailing_slow(value, aligned, extra_bytes, external_visit, initialize)
+        self.alloc_trailing_slow(
+            value,
+            aligned,
+            extra_bytes,
+            tail,
+            external_visit,
+            initialize,
+        )
     }
 
     /// Allocation path behind an empty or exhausted buffer: bootstrap
@@ -325,6 +329,7 @@ impl GcHeap {
         mut value: T,
         aligned: usize,
         extra_bytes: usize,
+        tail: TrailingInit,
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -333,6 +338,7 @@ impl GcHeap {
                 value,
                 true,
                 extra_bytes,
+                tail,
                 external_visit,
                 initialize,
             );
@@ -413,7 +419,7 @@ impl GcHeap {
                     aligned,
                     value,
                     extra_bytes,
-                    TrailingInit::Zeroed,
+                    tail,
                     initialize,
                 ));
             }
@@ -511,16 +517,7 @@ impl GcHeap {
             if placed_in_old {
                 self.marking.record_old_birth(header_ptr);
             }
-            if extra_bytes != 0 {
-                // Trailing storage starts zeroed so a body can treat it as
-                // an array of empty slots without writing every one.
-                let tail = (payload_ptr as *mut u8).add(std::mem::size_of::<T>());
-                std::ptr::write_bytes(
-                    tail,
-                    0,
-                    aligned - std::mem::size_of::<GcHeader>() - std::mem::size_of::<T>(),
-                );
-            }
+            tail.prepare(payload_ptr, aligned, extra_bytes);
             // The cell is still unreachable: fill any trailing storage at its
             // final address before the barrier scan below reads it.
             initialize(&mut *payload_ptr);
@@ -529,10 +526,10 @@ impl GcHeap {
             // object, or the nursery-deadlock overflow), the `ptr::write`
             // bypassed the mutator write barrier. Any young children in the
             // payload are old→young edges the next scavenge can only find
-            // via the card table, so barrier every edge now (mirrors
-            // `alloc_old_with_roots_inner`). Young allocations need no card
-            // — the scavenger walks them directly.
-            if placed_in_old {
+            // via the remembered set, so barrier those edges now. A filled
+            // tail also owns insertion barriers during marking, even in young
+            // space. LAB publication is disabled while marking.
+            if placed_in_old || (is_marking && tail == TrailingInit::Filled) {
                 let marking = &mut self.marking;
                 let remembered = &mut self.remembered_parents;
                 T::trace_slots(payload_ptr, &mut |slot| {

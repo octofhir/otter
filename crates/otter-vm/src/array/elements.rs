@@ -9,7 +9,8 @@
 //! - [`DenseElementKind`] — the JIT-visible storage classification.
 //! - [`ElementSlabBody`] — fixed header followed by element words and,
 //!   for numeric slabs, a hole bitmap.
-//! - Root-aware allocation and raw-handle accessors used by `array`.
+//! - Root-aware allocation, including full initialization before publication,
+//!   and raw-handle accessors used by `array`.
 //! - Address-only rebasing after slot visits, including foreign image restore.
 //! - [`alloc_shared_slab`] and [`copy_private_no_collect`] — copy-on-write
 //!   boilerplate storage and its non-collecting copy-out.
@@ -571,32 +572,81 @@ impl ElementSlabBody {
         }
     }
 
-    /// Copy `source`'s whole live prefix into this fresh private slab of the
-    /// same kind, leaving what a `set` of each slot in order would: the
-    /// element words, and for numeric storage the hole bits and count; tagged
-    /// storage marks the copied range dirty. The caller publishes the length.
-    pub(crate) fn copy_prefix_from(&mut self, source: &ElementSlabBody) {
-        self.assert_private();
-        let len = source.len();
-        assert!(self.kind == source.kind && len <= self.capacity());
-        // SAFETY: both slabs hold at least `len` eight-byte element words,
-        // and a numeric slab's bitmap at least the words `len` bits need;
-        // distinct cells never overlap.
-        unsafe {
-            std::ptr::copy_nonoverlapping(source.data_ptr(), self.data_ptr(), len * 8);
+    /// Initialize a fresh slab from the source's live prefix. Copy unchanged
+    /// storage in bulk, including its hole bitmap, and clear only the spare
+    /// capacity. A representation change writes each new word once.
+    pub(super) fn initialize_prefix(&mut self, source: Option<&Self>) {
+        let len = source.map_or(0, Self::len);
+        debug_assert!(self.len() == 0 && len <= self.capacity());
+        let mut copied_bitmap_words = 0;
+        if let Some(source) = source.filter(|source| source.kind == self.kind) {
+            // SAFETY: distinct slabs with space for the source's live prefix.
+            unsafe {
+                std::ptr::copy_nonoverlapping(source.data_ptr(), self.data_ptr(), len * 8);
+                if self.kind.reserves_bitmap() {
+                    copied_bitmap_words = Self::bitmap_words_for(len);
+                    std::ptr::copy_nonoverlapping(
+                        source.bitmap_ptr(),
+                        self.bitmap_ptr(),
+                        copied_bitmap_words,
+                    );
+                    self.hole_count = source.hole_count;
+                }
+            }
+            if self.kind == DenseElementKind::Tagged {
+                self.mark_dirty_range(0, len);
+            }
+        } else if let Some(source) = source {
+            self.clear_bitmap_suffix(0);
+            for index in 0..len {
+                self.initialize_slot(index, source.get(index).expect("live source slot"));
+            }
             if self.kind.reserves_bitmap() {
-                std::ptr::copy_nonoverlapping(
-                    source.bitmap_ptr(),
-                    self.bitmap_ptr(),
-                    Self::bitmap_words_for(len),
-                );
+                copied_bitmap_words = Self::bitmap_words_for(self.capacity());
             }
         }
-        if self.kind.reserves_bitmap() {
-            self.hole_count = source.hole_count;
-        } else if self.kind == DenseElementKind::Tagged {
-            self.mark_dirty_range(0, len);
+        self.clear_bitmap_suffix(copied_bitmap_words);
+        // SAFETY: this fills exactly the remaining data words in the fresh tail.
+        unsafe {
+            std::ptr::write_bytes(
+                self.data_ptr().cast::<u64>().add(len),
+                0,
+                self.capacity() - len,
+            );
         }
+        self.set_len(len);
+    }
+
+    /// Fill an exactly sized slab with pre-classified boxed values.
+    pub(super) fn initialize_values(&mut self, values: &[Value]) {
+        debug_assert_eq!(self.capacity(), values.len());
+        self.clear_bitmap_suffix(0);
+        if self.kind == DenseElementKind::Tagged {
+            self.set_range(0, values);
+        } else {
+            for (index, value) in values.iter().copied().enumerate() {
+                self.initialize_slot(index, value);
+            }
+        }
+        self.set_len(values.len());
+    }
+
+    /// Clear the reserved bitmap words after a copied or initialized prefix.
+    pub(super) fn clear_bitmap_suffix(&mut self, first: usize) {
+        if self.kind.reserves_bitmap() {
+            let words = Self::bitmap_words_for(self.capacity());
+            // SAFETY: `first` is a word index within the reserved bitmap.
+            unsafe { std::ptr::write_bytes(self.bitmap_ptr().add(first), 0, words - first) };
+        }
+    }
+
+    /// Numeric holes still need deterministic data bytes in a fresh slab.
+    fn initialize_slot(&mut self, index: usize, value: Value) {
+        if self.kind.reserves_bitmap() && value.is_hole() {
+            // SAFETY: `index` is in the freshly allocated element capacity.
+            unsafe { self.data_ptr().cast::<u64>().add(index).write(0) };
+        }
+        self.set(index, value);
     }
 
     /// Mark mutations using element indices, without allocating or retaining
@@ -620,10 +670,10 @@ impl ElementSlabBody {
         self.len = len as u32;
     }
 
-    /// Fill a fresh private slab of `source`'s representation with the
+    /// Fill an empty slab of `source`'s representation with the
     /// `count` live slots of `source` from `start`, none of them a hole, and
     /// publish them: one word copy, no per-slot conversion.
-    pub(crate) fn copy_hole_free_range(&mut self, source: &Self, start: usize, count: usize) {
+    pub(super) fn copy_hole_free_range(&mut self, source: &Self, start: usize, count: usize) {
         self.assert_private();
         assert!(self.len == 0 && count <= self.capacity() && start + count <= source.len());
         if self.kind.reserves_bitmap() && source.kind.packed() == self.kind.packed() {
@@ -1041,26 +1091,39 @@ pub(crate) fn alloc_element_slab(
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
     debug_assert!(capacity != 0);
-    let slab = heap.alloc_trailing_at_site_with_roots_initialized(
+    heap.alloc_trailing_at_site_with_roots_initialized(
         ElementSlabBody::new(capacity, kind),
         ElementSlabBody::trailing_bytes(capacity, kind),
         placement,
         external_visit,
-        |body| {
-            if kind.reserves_bitmap() {
-                // SAFETY: the reserved numeric tail contains this bitmap;
-                // initialization precedes publication by the allocator.
-                unsafe {
-                    std::ptr::write_bytes(
-                        body.bitmap_ptr(),
-                        0,
-                        ElementSlabBody::bitmap_words_for(capacity),
-                    )
-                };
-            }
-        },
-    )?;
-    Ok(slab)
+        |_| {},
+    )
+}
+
+/// Allocate and fill a dense slab before the collector records its edges.
+///
+/// # Safety
+/// `initialize` must write the entire tail and set its live length before
+/// returning. Inputs read by the initializer must survive a moving GC.
+pub(super) unsafe fn alloc_initialized_slab(
+    heap: &mut otter_gc::GcHeap,
+    capacity: usize,
+    kind: DenseElementKind,
+    placement: otter_gc::SitePlacement,
+    external_visit: &mut RootSlotVisitor<'_>,
+    initialize: impl FnOnce(&mut ElementSlabBody),
+) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
+    debug_assert!(capacity != 0);
+    // SAFETY: the initializer contract is forwarded from the caller.
+    unsafe {
+        heap.alloc_filled_trailing_at_site_with_roots(
+            ElementSlabBody::new(capacity, kind),
+            ElementSlabBody::trailing_bytes(capacity, kind),
+            placement,
+            external_visit,
+            initialize,
+        )
+    }
 }
 
 /// Allocate a literal site's shared boilerplate slab holding `values`, in
@@ -1078,25 +1141,23 @@ pub(crate) fn alloc_shared_slab(
             unsafe { !(*raw.as_header_ptr()).is_young() }
         })
     }));
-    let slab = alloc_element_slab(
-        heap,
-        values.len(),
-        kind,
-        otter_gc::SitePlacement::Old,
-        external_visit,
-    )?;
-    let body = body_of(slab).expect("fresh element slab");
-    // SAFETY: the fresh slab is reachable only through this handle.
+    // SAFETY: every source cell is old and rooted by the caller; initialization
+    // fills the exact capacity before publishing the immutable slab.
     unsafe {
-        for (index, &value) in values.iter().enumerate() {
-            (*body).set(index, value);
-        }
-        (*body).set_len(values.len());
-        (*body).dirty_start = u32::MAX;
-        (*body).dirty_end = 0;
-        (*body).shared = 1;
+        alloc_initialized_slab(
+            heap,
+            values.len(),
+            kind,
+            otter_gc::SitePlacement::Old,
+            external_visit,
+            |body| {
+                body.initialize_values(values);
+                body.dirty_start = u32::MAX;
+                body.dirty_end = 0;
+                body.shared = 1;
+            },
+        )
     }
-    Ok(slab)
 }
 
 /// A private copy of the shared slab `source`, with its kind, holes and live

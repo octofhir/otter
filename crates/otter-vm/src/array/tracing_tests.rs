@@ -49,7 +49,7 @@ fn unreferenced_old_array_trace_does_not_read_its_stale_slab() {
             .cast::<u8>()
             .add(std::mem::size_of::<otter_gc::GcHeader>())
             .cast::<ArrayBody>();
-        (*body).adopt_slab(slab.get(), 0);
+        (*body).adopt_slab(slab.get());
         assert!(!(*garbage.as_header_ptr()).is_remembered());
         assert!((*slab.get().as_header_ptr()).is_young());
     }

@@ -11,7 +11,7 @@
 //! # See also
 //! - [`super::accounting`].
 
-use super::{GcHeap, RootSlotVisitor};
+use super::{GcHeap, RootSlotVisitor, TrailingInit};
 use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
@@ -37,7 +37,7 @@ impl GcHeap {
     #[inline]
     pub fn alloc_old<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        self.alloc_old_with_roots_inner(value, true, 0, &mut empty, |_| {})
+        self.alloc_old_with_roots_inner(value, true, 0, TrailingInit::Zeroed, &mut empty, |_| {})
     }
 
     /// Allocate a `T` directly in old-space while keeping caller-supplied
@@ -71,7 +71,14 @@ impl GcHeap {
         extra_bytes: usize,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
-        self.alloc_old_with_roots_inner(value, true, extra_bytes, external_visit, |_| {})
+        self.alloc_old_with_roots_inner(
+            value,
+            true,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            external_visit,
+            |_| {},
+        )
     }
 
     /// Allocate a `T` followed by `extra_bytes` of zeroed trailing storage
@@ -93,8 +100,14 @@ impl GcHeap {
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let out =
-            self.alloc_old_with_roots_inner(value, false, extra_bytes, &mut empty, initialize)?;
+        let out = self.alloc_old_with_roots_inner(
+            value,
+            false,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            &mut empty,
+            initialize,
+        )?;
         if self.max_heap_bytes != 0 {
             let aligned = align_up(
                 std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes,
@@ -136,7 +149,14 @@ impl GcHeap {
         extra_bytes: usize,
     ) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let out = self.alloc_old_with_roots_inner(value, false, extra_bytes, &mut empty, |_| {})?;
+        let out = self.alloc_old_with_roots_inner(
+            value,
+            false,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            &mut empty,
+            |_| {},
+        )?;
         if self.max_heap_bytes != 0 {
             self.drain_shared_external_releases();
             let aligned = align_up(
@@ -159,6 +179,7 @@ impl GcHeap {
         mut value: T,
         enforce_cap: bool,
         extra_bytes: usize,
+        tail: TrailingInit,
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -213,16 +234,7 @@ impl GcHeap {
             std::ptr::write(header_ptr, GcHeader::new(T::TYPE_TAG, aligned as u32));
             std::ptr::write(payload_ptr, value);
             self.marking.record_old_birth(header_ptr);
-            if extra_bytes != 0 {
-                // Trailing storage starts zeroed so a body can treat it as
-                // an array of empty slots without writing every one.
-                let tail = (payload_ptr as *mut u8).add(std::mem::size_of::<T>());
-                std::ptr::write_bytes(
-                    tail,
-                    0,
-                    aligned - std::mem::size_of::<GcHeader>() - std::mem::size_of::<T>(),
-                );
-            }
+            tail.prepare(payload_ptr, aligned, extra_bytes);
             // The cell is still unreachable. Populate any trailing storage in
             // its final address before the scan below records every outgoing
             // edge established by the initializer.
@@ -277,7 +289,14 @@ impl GcHeap {
         extra_bytes: usize,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
-        self.alloc_old_with_roots_inner(value, true, extra_bytes, external_visit, |_| {})
+        self.alloc_old_with_roots_inner(
+            value,
+            true,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            external_visit,
+            |_| {},
+        )
     }
 
     /// Allocate a variable old-space body and initialize its trailing storage
@@ -299,6 +318,13 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        self.alloc_old_with_roots_inner(value, true, extra_bytes, external_visit, initialize)
+        self.alloc_old_with_roots_inner(
+            value,
+            true,
+            extra_bytes,
+            TrailingInit::Zeroed,
+            external_visit,
+            initialize,
+        )
     }
 }

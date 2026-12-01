@@ -24,7 +24,7 @@
 //! - [`crate::pretenuring`] owns survival feedback and decisions.
 //! - [`crate::scavenger`] counts and clears site tags.
 
-use super::{GcHeap, RootSlotVisitor};
+use super::{GcHeap, RootSlotVisitor, TrailingInit};
 use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
@@ -72,11 +72,61 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_trailing_at_site(
+            value,
+            extra_bytes,
+            placement,
+            TrailingInit::Zeroed,
+            external_visit,
+            initialize,
+        )
+    }
+
+    /// Allocate a cell whose initializer writes all `extra_bytes` directly.
+    ///
+    /// The initializer runs after any collecting admission and before the
+    /// collector can read the new cell. The allocator zeroes alignment
+    /// padding and records initialized edges at publication.
+    ///
+    /// # Safety
+    /// `initialize` must write every trailing byte before returning. It must
+    /// use current handles from `external_visit` for any collected inputs.
+    ///
+    /// # Errors
+    /// Same as [`Self::alloc`].
+    pub unsafe fn alloc_filled_trailing_at_site_with_roots<T: Traceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        placement: SitePlacement,
+        external_visit: &mut RootSlotVisitor<'_>,
+        initialize: impl FnOnce(&mut T),
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_trailing_at_site(
+            value,
+            extra_bytes,
+            placement,
+            TrailingInit::Filled,
+            external_visit,
+            initialize,
+        )
+    }
+
+    fn alloc_trailing_at_site<T: Traceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        placement: SitePlacement,
+        tail: TrailingInit,
+        external_visit: &mut RootSlotVisitor<'_>,
+        initialize: impl FnOnce(&mut T),
+    ) -> Result<Gc<T>, OutOfMemory> {
         match placement {
             SitePlacement::Young(site) => {
                 let cell = self.alloc_trailing_with_roots_inner(
                     value,
                     extra_bytes,
+                    tail,
                     external_visit,
                     initialize,
                 )?;
@@ -94,7 +144,7 @@ impl GcHeap {
                 Ok(cell)
             }
             SitePlacement::Old => {
-                self.alloc_tenured_trailing(value, extra_bytes, external_visit, initialize)
+                self.alloc_tenured_trailing(value, extra_bytes, tail, external_visit, initialize)
             }
         }
     }
@@ -103,6 +153,7 @@ impl GcHeap {
         &mut self,
         mut value: T,
         extra_bytes: usize,
+        tail: TrailingInit,
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -114,7 +165,14 @@ impl GcHeap {
         if aligned <= LARGE_OBJECT_THRESHOLD
             && let Some(address) = self.old_lab.bump(aligned)
         {
-            return Ok(self.publish_old_lab_cell(address, aligned, value, extra_bytes, initialize));
+            return Ok(self.publish_old_lab_cell(
+                address,
+                aligned,
+                value,
+                extra_bytes,
+                tail,
+                initialize,
+            ));
         }
         let pending_value = std::ptr::addr_of_mut!(value);
         let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
@@ -135,9 +193,16 @@ impl GcHeap {
             let Some(address) = self.old_lab.bump(aligned) else {
                 unreachable!("a refilled old buffer holds the cell it was sized for");
             };
-            return Ok(self.publish_old_lab_cell(address, aligned, value, extra_bytes, initialize));
+            return Ok(self.publish_old_lab_cell(
+                address,
+                aligned,
+                value,
+                extra_bytes,
+                tail,
+                initialize,
+            ));
         }
-        self.alloc_old_with_roots_inner(value, true, extra_bytes, external_visit, initialize)
+        self.alloc_old_with_roots_inner(value, true, extra_bytes, tail, external_visit, initialize)
     }
 
     /// Write an old cell carved from the old buffer at `address`.
@@ -147,6 +212,7 @@ impl GcHeap {
         aligned: usize,
         value: T,
         extra_bytes: usize,
+        tail: TrailingInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
         let offset = address as u32;
@@ -162,14 +228,7 @@ impl GcHeap {
                 .cast::<T>();
             std::ptr::write(header_ptr, GcHeader::new(T::TYPE_TAG, aligned as u32));
             std::ptr::write(payload_ptr, value);
-            if extra_bytes != 0 {
-                let tail = payload_ptr.cast::<u8>().add(std::mem::size_of::<T>());
-                std::ptr::write_bytes(
-                    tail,
-                    0,
-                    aligned - std::mem::size_of::<GcHeader>() - std::mem::size_of::<T>(),
-                );
-            }
+            tail.prepare(payload_ptr, aligned, extra_bytes);
             initialize(&mut *payload_ptr);
             crate::cell_map::debug_check_map_word(payload_ptr);
             self.marking.record_old_lab_birth(header_ptr);

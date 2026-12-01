@@ -87,6 +87,37 @@ fn young_slab_relocation_refreshes_old_owner_cache_and_traces_children() {
 }
 
 #[test]
+fn tenured_slab_growth_remembers_copied_young_children() {
+    let mut heap = GcHeap::new().expect("heap");
+    heap.set_gc_stress(0, false);
+    // SAFETY: the heap outlives the scope and the old owner root.
+    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let owner = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("old array"));
+    let child = child_value(&mut heap, 619);
+    let before = child.as_raw_gc().expect("child handle");
+    array::push(owner.get(), &mut heap, child).expect("initial young slab");
+    let old_capacity = heap.read_payload(owner.get(), |body| body.dense_capacity());
+
+    heap.set_tenure_all(true);
+    array::set(owner.get(), &mut heap, old_capacity, Value::number_i32(7))
+        .expect("grow into old space");
+    heap.set_tenure_all(false);
+    let slab = heap.read_payload(owner.get(), |body| body.slab);
+    // SAFETY: the rooted owner keeps the new slab alive. Its copied child
+    // must already be remembered before any collection can reach it.
+    unsafe {
+        assert!((*slab.as_header_ptr()).is_old());
+        assert!((*slab.as_header_ptr()).is_remembered());
+    }
+    heap.collect_minor(EmptyRoots)
+        .expect("relocate copied child");
+    let child = array::get(owner.get(), &heap, 0);
+    assert_ne!(child.as_raw_gc(), Some(before));
+    assert_marker(&heap, child, 619);
+    heap.read_payload(owner.get(), |body| assert!(body.element_cache_is_current()));
+}
+
+#[test]
 fn remembered_appends_scan_linear_slots_through_growth() {
     const COUNT: usize = 1024;
     let mut heap = GcHeap::new().expect("heap");

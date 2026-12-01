@@ -559,6 +559,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         // RegExp statics and lastIndex are externally readable. Keep the
         // builtin's effect fence even though this lowering never calls JS.
         | Kind::RegExpCaptureLengthSum
+        | Kind::RegExpDeleteLength
         | Kind::Instanceof
         | Kind::CallJs { .. }
         | Kind::CallForward { .. }

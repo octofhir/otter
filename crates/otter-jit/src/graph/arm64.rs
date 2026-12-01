@@ -2591,6 +2591,13 @@ impl<'a> Codegen<'a> {
                     Self::gp(result.expect("capture sum")),
                 );
             }
+            Kind::RegExpDeleteLength => self.emit_isolate_leaf_method(
+                node,
+                otter_vm::runtime_stubs::REGEXP_DELETE_LENGTH,
+                abi::STUB_REGEXP_DELETE_LENGTH_ALLOC,
+                [Self::gp(input(0)), Self::gp(input(1))],
+                Self::gp(result.expect("deletion length result")),
+            ),
             Kind::BuiltinMethod(form) => {
                 let destination = Self::gp(result.expect("a result"));
                 if let crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard {

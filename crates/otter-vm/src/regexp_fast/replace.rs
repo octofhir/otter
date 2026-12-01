@@ -6,6 +6,7 @@
 //!   built with one exact-size allocation.
 //! - [`replace_direct`] — the same core with no native frame or handle
 //!   scope, for generated code and the String method's own fast path.
+//! - [`delete_length_leaf`] — the observed length without constructing runs.
 //! - `edits` stores compact ranges for a plain replacement.
 //! - Complete literals feed the edit plan directly, without match scratch.
 //! - `template` parses GetSubstitution once, then applies it to each match.
@@ -127,78 +128,67 @@ pub(crate) fn replace_direct(
     let size = units.len();
     let max_matches = if flags.global { usize::MAX } else { 1 };
     let mut next = 0usize;
-    let mut found = 0usize;
     let mut plan = if template.contains(u16::from(b'$')) {
         ReplacementPlan::Expanded(SmallVec::new())
     } else {
         ReplacementPlan::Plain(edits::Edits::new(size, template.len()))
     };
-    let literal = if let ReplacementPlan::Plain(edits) = &mut plan
-        && flags.global
-    {
-        match units {
-            CodeUnits::Latin1(bytes) => {
-                regex.visit_literal_matches(bytes, step_limit, |range| edits.push(range))
-            }
-            CodeUnits::Utf16(units) => {
-                regex.visit_literal_matches(units, step_limit, |range| edits.push(range))
-            }
-        }
-    } else {
-        None
-    };
-    let (steps, outcome) = if let Some((outcome, steps)) = literal {
-        (steps, outcome)
-    } else {
-        let names = regex.group_names();
-        let scratch = std::mem::take(interp.regex_scratch.get_mut());
-        let mut expansion = None;
-        let mut stream = MatchStream::new(regex, units, 0, false, step_limit, scratch);
-        let mut outcome = Ok(None);
-        while found < max_matches {
-            let slots = match stream.next() {
-                None => break,
-                Some(Err(error)) => {
-                    outcome = Err(error);
-                    break;
-                }
-                Some(Ok(slots)) => slots,
-            };
-            found += 1;
-            let range = slots.range();
-            debug_assert!(
-                range.start >= next,
-                "match stream advances past its last range"
-            );
-            let end = range.end;
-            match &mut plan {
-                ReplacementPlan::Plain(edits) => edits.push(range),
-                ReplacementPlan::Expanded(runs) => {
-                    if range.start > next {
-                        runs.push(run(SUBJECT, next..range.start));
+    let (steps, outcome) = match &mut plan {
+        ReplacementPlan::Plain(edits) => scan_plain(
+            regex,
+            units,
+            flags.global,
+            step_limit,
+            interp.regex_scratch.get_mut(),
+            |range| edits.push(range),
+        ),
+        ReplacementPlan::Expanded(runs) => {
+            let names = regex.group_names();
+            let scratch = std::mem::take(interp.regex_scratch.get_mut());
+            let mut expansion = None;
+            let mut stream = MatchStream::new(regex, units, 0, false, step_limit, scratch);
+            let mut found = 0;
+            let mut outcome = Ok(LastMatch::Missing);
+            while found < max_matches {
+                let slots = match stream.next() {
+                    None => break,
+                    Some(Err(error)) => {
+                        outcome = Err(error);
+                        break;
                     }
-                    expansion
-                        .get_or_insert_with(|| {
-                            template::Expansion::parse(template, slots.groups() - 1, names)
-                        })
-                        .append(runs, size, slots);
+                    Some(Ok(slots)) => slots,
+                };
+                found += 1;
+                outcome = Ok(LastMatch::Captured);
+                let range = slots.range();
+                debug_assert!(
+                    range.start >= next,
+                    "match stream advances past its last range"
+                );
+                if range.start > next {
+                    runs.push(run(SUBJECT, next..range.start));
                 }
+                expansion
+                    .get_or_insert_with(|| {
+                        template::Expansion::parse(template, slots.groups() - 1, names)
+                    })
+                    .append(runs, size, slots);
+                next = range.end;
             }
-            next = end;
+            let (scratch, steps) = stream.finish();
+            *interp.regex_scratch.get_mut() = scratch;
+            (steps, outcome)
         }
-        let (scratch, steps) = stream.finish();
-        *interp.regex_scratch.get_mut() = scratch;
-        (steps, outcome)
     };
     if let Err(error) = interp.charge_regex_backtrack_steps(steps) {
         return Some(Err(error));
     }
-    let Ok(literal_last) = outcome else {
+    let Ok(last) = outcome else {
         return Some(Err(interp.err_budget(
             "work budget exceeded in a regular expression search".into(),
         )));
     };
-    if found == 0 && literal_last.is_none() {
+    if matches!(last, LastMatch::Missing) {
         return Some(Ok(input));
     }
     let total = match &mut plan {
@@ -210,16 +200,7 @@ pub(crate) fn replace_direct(
             runs.iter().map(|run| run.len as usize).sum()
         }
     };
-    if regexp.legacy_features_enabled(&interp.gc_heap) {
-        if let Some(range) = literal_last {
-            interp
-                .regexp_legacy
-                .record_match(input, range, std::iter::empty());
-        } else {
-            let slots = interp.regex_scratch.get_mut().last_match(regex);
-            interp.regexp_legacy.record_slots(input, slots);
-        }
-    }
+    commit_legacy(interp, regexp, regex, input, last);
     interp.regex_scratch.get_mut().release_oversized();
     if total > MAX_STRING_UNITS {
         return Some(Err(interp.err_range("Invalid string length".into())));
@@ -231,6 +212,132 @@ pub(crate) fn replace_direct(
     };
     let result = splice_string_body(&mut interp.gc_heap, &mut sources, runs, &mut |_| {});
     Some(result.map(Value::string_gc).map_err(crate::VmError::from))
+}
+
+/// Compute the length of a proved RegExp replacement with an empty string.
+/// No actual result string or edit list is needed, and a refusal precedes
+/// the observable lastIndex and legacy state writes.
+pub(crate) fn delete_length_leaf(
+    interp: &mut crate::Interpreter,
+    receiver: Value,
+    input: Value,
+) -> Option<Value> {
+    if interp.work_budget.enforces_on_exceedance() || !interp.is_pristine_regexp_proved(receiver) {
+        return None;
+    }
+    let regexp = receiver.as_regexp()?;
+    let flags = regexp.flags(&interp.gc_heap);
+    if flags.sticky {
+        return None;
+    }
+    let subject = input.as_string(&interp.gc_heap)?.handle();
+    let units = crate::string::gc_body::contiguous_code_units(&interp.gc_heap, subject)?;
+    let length = units.len();
+    let limit = interp.regex_step_limit();
+    // SAFETY: the RegExp owns its nonmoving compiled pattern. The scan
+    // borrows only contiguous code units and does not collect.
+    let regex = unsafe { &*regexp.regex_ptr(&interp.gc_heap) };
+    let mut deleted = 0;
+    let (steps, result) = scan_plain(
+        regex,
+        units,
+        flags.global,
+        limit,
+        interp.regex_scratch.get_mut(),
+        |range| deleted += range.len(),
+    );
+    let last = result.ok()?;
+    interp.charge_regex_backtrack_steps(steps).ok()?;
+    if flags.global {
+        regexp.set_last_index(&interp.gc_heap, 0);
+    }
+    commit_legacy(interp, regexp, regex, input, last);
+    interp.regex_scratch.get_mut().release_oversized();
+    Some(Value::number_i32((length - deleted) as i32))
+}
+
+enum LastMatch {
+    Missing,
+    Literal(std::ops::Range<usize>),
+    Captured,
+}
+
+/// Scan a plain replacement with no substitutions. A first match uses
+/// the one-shot API. A global match visits each range with reusable scratch.
+fn scan_plain(
+    regex: &crate::regexp::engine::Regex,
+    units: CodeUnits<'_>,
+    global: bool,
+    step_limit: u64,
+    scratch: &mut otter_regex::MatchScratch,
+    mut visit: impl FnMut(std::ops::Range<usize>),
+) -> (u64, Result<LastMatch, otter_regex::ExecError>) {
+    if !global {
+        let (result, steps) = match units {
+            CodeUnits::Latin1(bytes) => regex.search_first(bytes, 0, false, step_limit, scratch),
+            CodeUnits::Utf16(units) => regex.search_first(units, 0, false, step_limit, scratch),
+        };
+        return (
+            steps,
+            result.map(|found| {
+                if found {
+                    visit(scratch.last_match(regex).range());
+                    LastMatch::Captured
+                } else {
+                    LastMatch::Missing
+                }
+            }),
+        );
+    }
+    let literal = match units {
+        CodeUnits::Latin1(bytes) => regex.visit_literal_matches(bytes, step_limit, &mut visit),
+        CodeUnits::Utf16(units) => regex.visit_literal_matches(units, step_limit, &mut visit),
+    };
+    if let Some((result, steps)) = literal {
+        return (
+            steps,
+            result.map(|last| last.map_or(LastMatch::Missing, LastMatch::Literal)),
+        );
+    }
+    let mut stream = MatchStream::new(regex, units, 0, false, step_limit, std::mem::take(scratch));
+    let mut last = LastMatch::Missing;
+    let result = loop {
+        match stream.next() {
+            None => break Ok(last),
+            Some(Err(error)) => break Err(error),
+            Some(Ok(slots)) => {
+                visit(slots.range());
+                last = LastMatch::Captured;
+            }
+        }
+    };
+    let (kept, steps) = stream.finish();
+    *scratch = kept;
+    (steps, result)
+}
+
+fn commit_legacy(
+    interp: &mut crate::Interpreter,
+    regexp: crate::regexp::JsRegExp,
+    regex: &crate::regexp::engine::Regex,
+    input: Value,
+    last: LastMatch,
+) {
+    if !regexp.legacy_features_enabled(&interp.gc_heap) {
+        return;
+    }
+    match last {
+        LastMatch::Missing => {}
+        LastMatch::Literal(range) => {
+            interp
+                .regexp_legacy
+                .record_match(input, range, std::iter::empty());
+        }
+        LastMatch::Captured => {
+            let slots = interp.regex_scratch.get_mut().last_match(regex);
+            interp.regexp_legacy.record_slots(input, slots);
+        }
+    }
 }
 
 /// A plain template changes spans; a substitution template mixes runs of

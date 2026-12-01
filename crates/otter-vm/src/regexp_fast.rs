@@ -41,7 +41,7 @@ mod matching;
 mod replace;
 
 pub(crate) use matching::{match_pristine, search};
-pub(crate) use replace::{replace, replace_direct};
+pub(crate) use replace::{delete_length_leaf, replace, replace_direct};
 
 use std::sync::Arc;
 
@@ -436,12 +436,7 @@ pub(crate) fn exec_leaf<const TEST: bool, const CAPTURE_LENGTHS: bool>(
     } else if CAPTURE_LENGTHS {
         let slots = interp.regex_scratch.get_mut().last_match(regex);
         let groups = slots.groups();
-        let mut sum = 0i32;
-        for index in 0..groups {
-            if let Some(range) = slots.group(index) {
-                sum = sum.checked_add(i32::try_from(range.len()).ok()?)?;
-            }
-        }
+        let sum = slots.capture_length_i32()?;
         interp.charge_native_loop_work(groups as u64).ok()?;
         Value::number_i32(sum)
     } else {

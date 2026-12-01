@@ -782,6 +782,9 @@ pub(crate) enum Kind {
     /// its captures' UTF-16 lengths, including group zero. The consumed array
     /// and strings never exist. Eagerly resume the original call on a miss.
     RegExpCaptureLengthSum,
+    /// Length after a pristine RegExp replaces its matches with the empty
+    /// string. Only the observed length and original RegExp effects remain.
+    RegExpDeleteLength,
     /// Read a named property of input0 through the selected feedback programs
     /// at `byte_pc`. Indices refer to the original source programs in their
     /// order. The live receiver proof can discharge receiver guards and
@@ -1532,7 +1535,7 @@ impl Kind {
                 effectful: true,
                 ..Properties::default()
             },
-            Self::RegExpCaptureLengthSum => Properties {
+            Self::RegExpCaptureLengthSum | Self::RegExpDeleteLength => Properties {
                 eager_deopt: true,
                 writes: true,
                 effectful: true,
@@ -1717,6 +1720,10 @@ impl Kind {
             Self::RegExpCaptureLengthSum => &[
                 abi::STUB_REGEXP_CAPTURE_LENGTH_SUM,
                 abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC,
+            ],
+            Self::RegExpDeleteLength => &[
+                abi::STUB_REGEXP_DELETE_LENGTH,
+                abi::STUB_REGEXP_DELETE_LENGTH_ALLOC,
             ],
             Self::BuiltinMethod(form) => {
                 use crate::intrinsic_calls::IntrinsicMethodForm as Form;
@@ -2214,7 +2221,9 @@ impl Kind {
                     fixed_gp_clobbers: probe.clobbers.iter().copied().collect(),
                 }
             }
-            Self::RegExpCaptureLengthSum => simple(2, ResultPolicy::Register),
+            Self::RegExpCaptureLengthSum | Self::RegExpDeleteLength => {
+                simple(2, ResultPolicy::Register)
+            }
             Self::BuiltinMethod(form) => {
                 use crate::intrinsic_calls::IntrinsicMethodForm;
                 if let IntrinsicMethodForm::ArraySpliceDiscard {

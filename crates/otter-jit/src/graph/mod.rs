@@ -116,6 +116,7 @@ mod range;
 mod redundancy;
 pub(crate) mod regalloc;
 mod regexp_captures;
+mod regexp_deletions;
 pub(crate) mod registers;
 pub(crate) mod rest_lists;
 mod select;
@@ -342,6 +343,7 @@ pub(crate) fn compile(
     typed_compare_loop::batch(&mut built.graph, &built.loop_headers);
     loop_element_ranges::hoist(&mut built.graph, &built.layout, &built.loop_headers);
     regexp_captures::reduce(&mut built);
+    regexp_deletions::reduce(&mut built.graph, &built.layout, view, &built.inline_views);
     closure_sinking::sink(&mut built.graph, &built.layout, view);
     string_dispatch::group(
         &mut built.graph,

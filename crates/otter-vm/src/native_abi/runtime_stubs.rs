@@ -1453,6 +1453,18 @@ runtime_stubs! {
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
         Status, NativePair, Probe;
 
+    /// Return the UTF-16 length of a pristine RegExp replacement with an
+    /// empty string, without making the replacement string.
+    STUB_REGEXP_DELETE_LENGTH = 149 => "regexp_delete_length",
+        LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
+        Never, NativePair, Probe;
+
+    /// The same deletion-length projection after rooting and flattening an
+    /// indirect subject.
+    STUB_REGEXP_DELETE_LENGTH_ALLOC = 150 => "regexp_delete_length_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
+        Status, NativePair, Probe;
+
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

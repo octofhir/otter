@@ -308,6 +308,9 @@ pub const fn isolate_leaf_stub2_by_id(id: RuntimeStubId) -> Option<IsolateLeafSt
     if id == crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM.id {
         return Some(REGEXP_CAPTURE_LENGTH_SUM);
     }
+    if id == crate::native_abi::STUB_REGEXP_DELETE_LENGTH.id {
+        return Some(REGEXP_DELETE_LENGTH);
+    }
     if id == STUB_INSTANCEOF_LEAF.id {
         return Some(INSTANCEOF_LEAF);
     }
@@ -330,6 +333,12 @@ pub const REGEXP_TEST_LEAF: IsolateLeafStub2 = IsolateLeafStub2 {
 pub const REGEXP_CAPTURE_LENGTH_SUM: IsolateLeafStub2 = IsolateLeafStub2 {
     descriptor: crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM,
     entry: regexp_capture_length_sum,
+};
+
+/// A proved empty-string replacement whose only result use reads its length.
+pub const REGEXP_DELETE_LENGTH: IsolateLeafStub2 = IsolateLeafStub2 {
+    descriptor: crate::native_abi::STUB_REGEXP_DELETE_LENGTH,
+    entry: regexp_delete_length,
 };
 
 /// The interpreter the thread's runtime activation publishes, while one is.
@@ -419,6 +428,23 @@ pub extern "C" fn regexp_capture_length_sum(
         Some(value) => NativeResultPair::success(value),
         None => NativeResultPair::miss(),
     }
+}
+
+/// A frame-free RegExp replacement that publishes only the resulting length.
+pub extern "C" fn regexp_delete_length(
+    thread: *const crate::native_abi::VmThread,
+    receiver_bits: u64,
+    subject_bits: u64,
+) -> NativeResultPair {
+    let Some(vm) = thread_interpreter(thread) else {
+        return NativeResultPair::miss();
+    };
+    crate::regexp_fast::delete_length_leaf(
+        vm,
+        Value::from_abi_bits(receiver_bits),
+        Value::from_abi_bits(subject_bits),
+    )
+    .map_or_else(NativeResultPair::miss, NativeResultPair::success)
 }
 
 /// Three-argument mutating leaf runtime stub ABI.
@@ -1174,6 +1200,12 @@ pub const REGEXP_CAPTURE_LENGTH_SUM_ALLOC: AllocValueStub = AllocValueStub {
     entry: Some(regexp::capture_length_sum_alloc),
 };
 
+/// The collecting subject preparation for the deletion-length projection.
+pub const REGEXP_DELETE_LENGTH_ALLOC: AllocValueStub = AllocValueStub {
+    descriptor: crate::native_abi::STUB_REGEXP_DELETE_LENGTH_ALLOC,
+    entry: Some(regexp::delete_length_alloc),
+};
+
 /// Collecting miss of a packed Latin-1 string allocation.
 pub const STRING_LATIN1_PACKET_ALLOC: AllocValueStub = AllocValueStub {
     descriptor: crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC,
@@ -1476,6 +1508,9 @@ pub const fn alloc_value_stub_by_id(id: RuntimeStubId) -> Option<AllocValueStub>
         id if id == crate::native_abi::STUB_STRING_CODE_AT_ALLOC.id => Some(STRING_CODE_AT_ALLOC),
         id if id == crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC.id => {
             Some(REGEXP_CAPTURE_LENGTH_SUM_ALLOC)
+        }
+        id if id == crate::native_abi::STUB_REGEXP_DELETE_LENGTH_ALLOC.id => {
+            Some(REGEXP_DELETE_LENGTH_ALLOC)
         }
         id if id == crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC.id => {
             Some(STRING_LATIN1_PACKET_ALLOC)

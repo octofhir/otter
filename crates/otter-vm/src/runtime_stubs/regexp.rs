@@ -1,8 +1,7 @@
-//! Collecting primitive-subject preparation for the RegExp projection.
+//! Collecting primitive-subject preparation for RegExp projections.
 //!
 //! # Contents
-//! - [`capture_length_sum_alloc`] flattens an indirect string and completes
-//!   the same checked capture-length sum as the noncollecting entry.
+//! - Flatten an indirect String for the capture sum or deletion length.
 //!
 //! # Invariants
 //! - The allocating Probe boundary roots both operands and the original
@@ -13,7 +12,7 @@
 //!   the original source operation without repeating a match's effects.
 //!
 //! # See also
-//! - [`crate::regexp_fast::exec_leaf`] owns matching and its commit.
+//! - `crate::regexp_fast` owns matching and its observable commit.
 
 use super::{
     NativeResultPair, RuntimeStubAllocContext, SafepointId, Value, alloc_context_mut,
@@ -28,10 +27,21 @@ pub(super) extern "C" fn capture_length_sum_alloc(
     unused: u64,
 ) -> NativeResultPair {
     let values = [receiver, subject, unused].map(Value::from_abi_bits);
-    record_alloc_value_stub_result(ctx, capture_length_sum(ctx, safepoint, values))
+    record_alloc_value_stub_result(ctx, flatten_projection::<false>(ctx, safepoint, values))
 }
 
-fn capture_length_sum(
+pub(super) extern "C" fn delete_length_alloc(
+    ctx: *mut RuntimeStubAllocContext,
+    safepoint: SafepointId,
+    receiver: u64,
+    subject: u64,
+    unused: u64,
+) -> NativeResultPair {
+    let values = [receiver, subject, unused].map(Value::from_abi_bits);
+    record_alloc_value_stub_result(ctx, flatten_projection::<true>(ctx, safepoint, values))
+}
+
+fn flatten_projection<const DELETE: bool>(
     ctx: *mut RuntimeStubAllocContext,
     safepoint: SafepointId,
     values: [Value; 3],
@@ -42,7 +52,10 @@ fn capture_length_sum(
     let Some(vm) = alloc_interpreter_mut(packet) else {
         return NativeResultPair::miss();
     };
-    if values[0].as_regexp().is_none() || vm.work_budget().enforces_on_exceedance() {
+    if values[0].as_regexp().is_none()
+        || vm.work_budget().enforces_on_exceedance()
+        || (DELETE && !vm.is_pristine_regexp_proved(values[0]))
+    {
         return NativeResultPair::miss();
     }
     let Some(subject) = values[1].as_string(&vm.gc_heap) else {
@@ -62,6 +75,12 @@ fn capture_length_sum(
     if subject.flatten_in_place(&mut vm.gc_heap).is_err() {
         return NativeResultPair::out_of_memory();
     }
-    crate::regexp_fast::exec_leaf::<false, true>(vm, roots.value(0), roots.value(1))
-        .map_or_else(NativeResultPair::miss, NativeResultPair::success)
+    let receiver = roots.value(0);
+    let subject = roots.value(1);
+    let result = if DELETE {
+        crate::regexp_fast::delete_length_leaf(vm, receiver, subject)
+    } else {
+        crate::regexp_fast::exec_leaf::<false, true>(vm, receiver, subject)
+    };
+    result.map_or_else(NativeResultPair::miss, NativeResultPair::success)
 }

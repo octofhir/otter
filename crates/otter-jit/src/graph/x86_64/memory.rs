@@ -50,6 +50,13 @@ impl Codegen<'_> {
                 [Self::gp(input(0)), Self::gp(input(1))],
                 output(),
             ),
+            Kind::RegExpDeleteLength => self.emit_isolate_leaf_method(
+                node,
+                otter_vm::runtime_stubs::REGEXP_DELETE_LENGTH,
+                abi::STUB_REGEXP_DELETE_LENGTH_ALLOC,
+                [Self::gp(input(0)), Self::gp(input(1))],
+                output(),
+            ),
             Kind::BuiltinMethod(form) => {
                 if let crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard {
                     inline_delete: Some(delete),

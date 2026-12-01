@@ -5,6 +5,7 @@
 //! - Owned snapshots remaining independent of subsequent matcher writes.
 //! - Kept lending captures surviving a terminal miss on either tier.
 //! - Progress marks excluded from lending, single and batch capture results.
+//! - Single-window searches retain the same captures and work count.
 //!
 //! # Invariants
 //! - The native tier's retained capacity never becomes a logical capture count.
@@ -16,6 +17,32 @@
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
 use super::*;
+
+#[test]
+fn complete_native_window_preserves_first_match_and_budget() {
+    let regex = Regex::compile_str("([ab]+)?(c)?", Flags::default()).unwrap();
+    let program = regex.program();
+    assert!(program.required_literal.is_none() && program.prefilter.is_none());
+    assert!((0..256).any(|_| regex.native.code::<u8>(program).is_some()));
+    let text = b"xabc";
+    let mut scratch = MatchScratch::default();
+    for (start, limit) in [(0, u64::MAX), (1, u64::MAX), (1, 2), (4, u64::MAX)] {
+        let mut oracle = regex.find_on_tier(text, start, ExecConfig { step_limit: limit }, None);
+        let result = oracle
+            .advance()
+            .map_or(Ok(false), |status| status.map(|()| true));
+        let sum =
+            (result == Ok(true)).then(|| MatchSlots(oracle.current_slots()).capture_length_i32());
+        assert_eq!(
+            regex.search_first(text, start, false, limit, &mut scratch),
+            (result, oracle.steps_executed()),
+        );
+        if let Some(sum) = sum {
+            assert_eq!(scratch.0.as_ref().unwrap().last, LastSlots::Native);
+            assert_eq!(scratch.last_match(&regex).capture_length_i32(), sum);
+        }
+    }
+}
 
 #[test]
 fn terminal_miss_preserves_the_last_successful_capture_bank() {

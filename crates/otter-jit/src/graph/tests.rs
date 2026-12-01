@@ -934,6 +934,8 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::NoteContextWrite(0),
         Kind::CheckNotHole,
         Kind::Instanceof,
+        Kind::RegExpCaptureLengthSum,
+        Kind::RegExpDeleteLength,
         Kind::ArrayPush(Some(0)),
         Kind::ArrayPushStringSpan,
         Kind::ArrayPushMany(0),
@@ -1120,6 +1122,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::StoreDoubleOwnField { .. }
         | K::LoadShapedProperty { .. }
         | K::RegExpCaptureLengthSum
+        | K::RegExpDeleteLength
         | K::LoadNamedProperty { .. }
         | K::StoreNamedProperty { .. }
         | K::StoreBodySlot(_)

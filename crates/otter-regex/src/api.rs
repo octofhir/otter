@@ -165,6 +165,33 @@ impl MatchSlots<'_> {
         self.group(0).unwrap_or(0..0)
     }
 
+    /// Sum the UTF-16 lengths in one pass, including the whole match and
+    /// ignoring nonparticipating groups. None if the sum will not fit Int32.
+    #[must_use]
+    pub fn capture_length_i32(self) -> Option<i32> {
+        let length = match self.0 {
+            Slots::Encoded(slots) => {
+                let mut total = 0u64;
+                for &[start, end] in slots.as_chunks::<2>().0 {
+                    if end != native::NONE {
+                        total = total.saturating_add(end.saturating_sub(start));
+                    }
+                }
+                total
+            }
+            Slots::Interpreted(slots) => {
+                let mut total = 0u64;
+                for &[start, end] in slots.as_chunks::<2>().0 {
+                    if let (Some(start), Some(end)) = (start, end) {
+                        total = total.saturating_add(end.saturating_sub(start) as u64);
+                    }
+                }
+                total
+            }
+        };
+        i32::try_from(length).ok()
+    }
+
     /// Every group's offsets as `u32` pairs, [`crate::NO_OFFSET`] for both
     /// ends of a group that did not participate.
     #[inline]
@@ -390,11 +417,15 @@ impl Regex {
                 steps,
             );
         }
-        if let Some(found) = self.native_once(text, start, anchored, step_limit, scratch) {
+        let execution = self.native_execution::<U>();
+        if let Execution::Native(code) = execution
+            && let Some(found) =
+                self.native_first_window(text, start, anchored, step_limit, scratch, code)
+        {
             return found;
         }
         let config = ExecConfig { step_limit };
-        let mut matches = self.find_units(text, start, config, std::mem::take(scratch));
+        let mut matches = self.begin_units(text, start, config, std::mem::take(scratch), execution);
         matches.anchored = anchored;
         let found = match matches.advance() {
             None => Ok(false),
@@ -426,38 +457,36 @@ impl Regex {
         })
     }
 
-    /// [`Self::search_first`] of a search the program's machine code
-    /// decides with one window: a sticky (`anchored`) search, or a
-    /// start-anchored program. `None` when machine code is unavailable or
-    /// the search admits several candidate starts. Literal scans enter first.
+    /// First-match search whose machine code can decide all candidates in
+    /// one window. Sticky and start-anchored searches admit one start.
+    /// Without a leading filter or required literal the whole remaining
+    /// subject is one window, so no iterator state is needed.
     #[inline]
-    fn native_once<U: Unit>(
+    fn native_first_window<U: Unit>(
         &self,
         text: &[U],
         start: usize,
         anchored: bool,
         step_limit: u64,
         scratch: &mut MatchScratch,
+        code: &NativeCode,
     ) -> Option<(Result<bool, ExecError>, u64)> {
         let program = &self.program;
-        if !(anchored || program.start_anchored) {
+        let exact = anchored || program.start_anchored;
+        if !exact && (program.required_literal.is_some() || program.prefilter.is_some()) {
             return None;
         }
-        let code = self.native.code::<U>(program)?;
-        code.prepare();
         let pos = search_start(text, start, program.unicode);
         let admitted = if anchored {
-            pos <= text.len()
-                && !(program.start_anchored && pos > 0)
-                && program.prefilter.as_ref().is_none_or(|pf| {
-                    pos < text.len() && pf.cp_may_start(decode_at(text, pos, program.unicode).0)
-                })
-        } else {
+            self.may_start_at(text, pos)
+        } else if program.start_anchored {
             pos == 0
                 && program
                     .prefilter
                     .as_ref()
                     .is_none_or(|pf| pos < text.len() && pf.cp_may_start(text[pos].into()))
+        } else {
+            pos <= text.len()
         };
         if !admitted {
             return Some((Ok(false), 0));
@@ -470,7 +499,7 @@ impl Regex {
             text,
             Window {
                 start: pos,
-                end: pos,
+                end: if exact { pos } else { text.len() },
                 filter: false,
             },
             &mut budget,
@@ -500,12 +529,30 @@ impl Regex {
         let literal = self.complete_literal();
         let execution = if let Some(literal) = literal {
             Execution::Literal(literal)
-        } else if let Some(code) = self.native.code::<U>(&self.program) {
-            code.prepare();
-            Execution::Native(code)
         } else {
-            Execution::Interpreted
+            self.native_execution::<U>()
         };
+        self.begin_units(text, start, config, scratch, execution)
+    }
+
+    #[inline]
+    fn native_execution<U: Unit>(&self) -> Execution<'_> {
+        self.native
+            .code::<U>(&self.program)
+            .map_or(Execution::Interpreted, |code| {
+                code.prepare();
+                Execution::Native(code)
+            })
+    }
+
+    fn begin_units<'r, 't, U: Unit>(
+        &'r self,
+        text: &'t [U],
+        start: usize,
+        config: ExecConfig,
+        scratch: MatchScratch,
+        execution: Execution<'r>,
+    ) -> Matches<'r, 't, U> {
         let mut scratch = scratch.0.unwrap_or_default();
         scratch.native_state = None;
         scratch.last = LastSlots::None;

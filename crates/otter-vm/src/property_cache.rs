@@ -14,7 +14,9 @@
 //! those actions have separate slots and nonreviving validity proofs. Generated
 //! probes do not allocate or reenter. Target shapes are traced in their actual
 //! entry words; holder references are weak and cleared by their own mark state
-//! before reuse. A runtime allocating replay releases all proof borrows and
+//! before reuse. An inherited load compares the live holder's exact shape
+//! handle; a shaped append checks its child's current parent. A runtime
+//! allocating replay releases all proof borrows and
 //! rereads the canonical child word after GC. Every miss precedes effects and
 //! enters the source operation once.
 //! Store owners are retained by their receiver or append child. Weak cleanup
@@ -178,9 +180,9 @@ pub enum PropertyStoreAction {
     AddOwn = 2,
 }
 
-/// The one physical scalar row read by generated and runtime probes.
+/// The one cache-line-sized scalar row read by generated and runtime probes.
 #[derive(Debug, Clone, Copy)]
-#[repr(C)]
+#[repr(C, align(64))]
 struct PropertyActionEntry {
     receiver_shape_id: ShapeId,
     atom: AtomId,
@@ -199,10 +201,10 @@ struct PropertyActionEntry {
     target_shape: object::ShapeHandle,
     store_owner: object::ShapeHandle,
     store_receiver: object::ShapeHandle,
-    holder_shape_id: ShapeId,
-    target_shape_id: ShapeId,
     load_validity: usize,
-    store_validity: usize,
+    /// For a shaped append, the retained chain validity address (or zero).
+    /// A null target uses this word for the runtime's dictionary layout id.
+    store_guard: u64,
 }
 
 impl PropertyActionEntry {
@@ -221,15 +223,13 @@ impl PropertyActionEntry {
         target_shape: object::ShapeHandle::null(),
         store_owner: object::ShapeHandle::null(),
         store_receiver: object::ShapeHandle::null(),
-        holder_shape_id: ShapeId::UNASSIGNED,
-        target_shape_id: ShapeId::UNASSIGNED,
         load_validity: 0,
-        store_validity: 0,
+        store_guard: 0,
     };
 
     fn hit(self) -> AtomOwnPropertyHit {
         AtomOwnPropertyHit {
-            shape_id: self.holder_shape_id,
+            shape_id: object::shape_body::id_of(self.holder_shape),
             shape: self.holder_shape,
             atom_id: self.atom,
             slot: self.load_slot,
@@ -244,7 +244,6 @@ impl PropertyActionEntry {
         self.load_writable = false;
         self.holder_shape = object::ShapeHandle::null();
         self.holder_root = object::ShapeHandle::null();
-        self.holder_shape_id = ShapeId::UNASSIGNED;
         self.load_validity = 0;
     }
 }
@@ -286,6 +285,9 @@ pub(crate) enum PropertyLoad {
 #[derive(Debug)]
 pub(crate) struct PropertyActionCache {
     entries: Box<[Cell<PropertyActionEntry>]>,
+    /// Next replacement for each full set. Unrelated inserts preserve the
+    /// addresses cached by sites, and replace at most one key and its owners.
+    victims: Box<[Cell<u8>]>,
     /// Proof owners of the rows that have any, by row index.
     owners: RefCell<rustc_hash::FxHashMap<u32, ActionOwners>>,
 }
@@ -299,6 +301,7 @@ impl Default for PropertyActionCache {
         let entries = unsafe { Box::new_zeroed_slice(SETS * WAYS).assume_init() };
         Self {
             entries,
+            victims: vec![Cell::new(0); SETS].into_boxed_slice(),
             owners: RefCell::new(rustc_hash::FxHashMap::default()),
         }
     }
@@ -313,21 +316,25 @@ impl PropertyActionCache {
             .unwrap_or_default()
     }
 
-    /// Give row `index` exactly `owners`.
-    fn put_owners(&self, index: usize, owners: ActionOwners) {
-        let mut table = self.owners.borrow_mut();
-        if owners.load.is_none() && owners.store.is_none() {
-            table.remove(&(index as u32));
-        } else {
-            table.insert(index as u32, owners);
-        }
-    }
-
     /// Change row `index`'s proof owners in place.
     fn update_owners(&self, index: usize, change: impl FnOnce(&mut ActionOwners)) {
-        let mut owners = self.take_owners(index);
-        change(&mut owners);
-        self.put_owners(index, owners);
+        use std::collections::hash_map::Entry;
+        match self.owners.borrow_mut().entry(index as u32) {
+            Entry::Occupied(mut entry) => {
+                let owners = entry.get_mut();
+                change(owners);
+                if owners.load.is_none() && owners.store.is_none() {
+                    entry.remove();
+                }
+            }
+            Entry::Vacant(entry) => {
+                let mut owners = ActionOwners::default();
+                change(&mut owners);
+                if owners.load.is_some() || owners.store.is_some() {
+                    entry.insert(owners);
+                }
+            }
+        }
     }
 
     /// Row `index`'s load proof.
@@ -359,8 +366,6 @@ impl PropertyActionCache {
         })
     }
 
-    /// Reuse an exact key, or move one complete row plus its proof owners.
-    /// Publication cannot interleave with generated probes or collection.
     /// Publish `entry` at `index` with its slot words resolved.
     fn publish(&self, index: usize, mut entry: PropertyActionEntry) {
         entry.load_word = match entry.load_action {
@@ -398,22 +403,22 @@ impl PropertyActionCache {
             return index;
         }
         let start = Self::set_start(shape, atom);
-        let vacate = (start..start + WAYS)
+        let index = (start..start + WAYS)
             .find(|&index| self.entries[index].get().receiver_shape_id == ShapeId::UNASSIGNED)
-            .unwrap_or(start + WAYS - 1);
-        self.entries[vacate].set(PropertyActionEntry::EMPTY);
-        self.take_owners(vacate);
-        for index in (start + 1..=vacate).rev() {
-            let owners = self.take_owners(index - 1);
-            self.put_owners(index, owners);
-            self.entries[index].set(self.entries[index - 1].get());
-        }
-        self.entries[start].set(PropertyActionEntry {
+            .unwrap_or_else(|| {
+                let victim = &self.victims[start / WAYS];
+                let way = usize::from(victim.get());
+                victim.set(((way + 1) % WAYS) as u8);
+                let index = start + way;
+                self.take_owners(index);
+                index
+            });
+        self.entries[index].set(PropertyActionEntry {
             receiver_shape_id: shape,
             atom,
             ..PropertyActionEntry::EMPTY
         });
-        start
+        index
     }
 
     fn entry_for(
@@ -451,10 +456,10 @@ impl PropertyActionCache {
                 PropertyProbe::Unresolvable
             };
         }
-        let hit = entry.hit();
-        let (hops, value) = match entry.load_action {
+        let (hops, value, hit) = match entry.load_action {
             PropertyLoadAction::OwnData => {
-                (0, object::load_own_data_slot_atom(obj, heap, key, hit))
+                let hit = entry.hit();
+                (0, object::load_own_data_slot_atom(obj, heap, key, hit), hit)
             }
             PropertyLoadAction::InheritedData
                 if validity.as_ref().is_some_and(|cell| cell.is_valid())
@@ -462,14 +467,13 @@ impl PropertyActionCache {
             {
                 let value = match object::shape_body::prototype_of(entry.holder_root) {
                     object::shape_body::ShapePrototype::Object(holder)
-                        if object::shape(holder, heap) == entry.holder_shape
-                            && object::shape_id(holder, heap) == entry.holder_shape_id =>
+                        if object::shape(holder, heap) == entry.holder_shape =>
                     {
                         Some(object::load_proven_data_slot(holder, heap, entry.load_slot))
                     }
                     _ => None,
                 };
-                (1, value)
+                (1, value, entry.hit())
             }
             _ => return PropertyProbe::Unknown,
         };
@@ -539,7 +543,6 @@ impl PropertyActionCache {
         if let Some(resolved) = resolved {
             entry.load_slot = resolved.hit.slot;
             entry.holder_shape = resolved.hit.shape;
-            entry.holder_shape_id = resolved.hit.shape_id;
             entry.holder_root = resolved.holder_root;
         }
         self.update_owners(index, |owners| owners.load = validity);
@@ -575,9 +578,7 @@ impl PropertyActionCache {
                 else {
                     return None;
                 };
-                if object::shape(holder, heap) != entry.holder_shape
-                    || object::shape_id(holder, heap) != entry.holder_shape_id
-                {
+                if object::shape(holder, heap) != entry.holder_shape {
                     return None;
                 }
                 let value = object::load_proven_data_slot(holder, heap, entry.load_slot);
@@ -636,7 +637,6 @@ impl PropertyActionCache {
 
             entry.load_writable = resolved.is_writable;
             entry.holder_shape = resolved.hit.shape;
-            entry.holder_shape_id = resolved.hit.shape_id;
             entry.holder_root = resolved.holder_root;
             if resolved.hops == 0 && resolved.is_writable {
                 let Some(owner) = object::field_type::observer_owner(
@@ -657,8 +657,7 @@ impl PropertyActionCache {
                 entry.store_slot = resolved.hit.slot;
 
                 entry.target_shape = object::ShapeHandle::null();
-                entry.target_shape_id = ShapeId::UNASSIGNED;
-                entry.store_validity = 0;
+                entry.store_guard = 0;
                 entry.store_owner = owner;
                 entry.store_receiver = resolved.hit.shape;
                 self.update_owners(index, |owners| owners.store = None);
@@ -693,7 +692,6 @@ impl PropertyActionCache {
             store_slot: hit.slot,
             load_writable: true,
             holder_shape: hit.shape,
-            holder_shape_id: hit.shape_id,
             store_owner: owner,
             store_receiver: hit.shape,
             ..PropertyActionEntry::EMPTY
@@ -745,14 +743,17 @@ impl PropertyActionCache {
         entry.store_slot = transition.slot;
 
         entry.target_shape = transition.to_shape.get();
-        entry.target_shape_id = transition.to_shape_id;
         entry.store_owner = owner;
         entry.store_receiver = object::ShapeHandle::null();
-        entry.store_validity = match &transition.kind {
-            object::StorePropertyTransitionKind::OwnAdd => 0,
-            object::StorePropertyTransitionKind::PrototypeChainMissing { validity }
-            | object::StorePropertyTransitionKind::PrototypeWritableData { validity } => {
-                validity.address()
+        entry.store_guard = if target.is_null() {
+            transition.to_shape_id.raw()
+        } else {
+            match &transition.kind {
+                object::StorePropertyTransitionKind::OwnAdd => 0,
+                object::StorePropertyTransitionKind::PrototypeChainMissing { validity }
+                | object::StorePropertyTransitionKind::PrototypeWritableData { validity } => {
+                    validity.address() as u64
+                }
             }
         };
         self.update_owners(index, |owners| owners.store = Some(transition.kind));
@@ -783,13 +784,18 @@ impl PropertyActionCache {
                 let Some(kind) = self.store_owner(index) else {
                     return Ok(None);
                 };
+                let target_id = if entry.target_shape.is_null() {
+                    ShapeId::from_raw(entry.store_guard)
+                } else {
+                    object::shape_body::id_of(entry.target_shape)
+                };
                 object::replay_store_property_transition(
                     obj,
                     heap,
                     key,
                     entry.receiver_shape_id,
                     entry.atom,
-                    entry.target_shape_id,
+                    target_id,
                     || self.entries[index].get().target_shape,
                     &kind,
                     entry.store_slot,
@@ -831,7 +837,13 @@ impl PropertyActionCache {
 
     /// Trace each append child at its actual scalar word, with no mirrored row.
     pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        for way in &self.entries {
+        // Every append retains its replay kind, even an unconditional own
+        // add. Own overwrites and loads have no child to trace.
+        for (&index, owners) in self.owners.borrow().iter() {
+            if owners.store.is_none() {
+                continue;
+            }
+            let way = &self.entries[index as usize];
             if !way.get().target_shape.is_null() {
                 // SAFETY: the initialized Cell owns this interior word for the
                 // entire fixed table lifetime. ShapeHandle and RawGc have the

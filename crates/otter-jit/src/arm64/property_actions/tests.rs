@@ -25,8 +25,9 @@ use std::sync::atomic::AtomicU32;
 const POISON: u64 = 0xbadc_0ffe_2468_1357;
 const CANARY: u64 = 0x51a7_6d9b_2468_1357;
 const SHAPE_ID_BYTE: u32 = 160;
+const ROW_BYTES: usize = 64;
 /// The matching (third) way of the table's one set.
-const ROW: usize = 160;
+const ROW: usize = 2 * ROW_BYTES;
 const RECEIVER: usize = 512;
 const HOLDER: usize = 1024;
 const RECEIVER_SHAPE: usize = 1536;
@@ -181,8 +182,8 @@ fn prepare(arena: &mut [u64], view: &mut JitCompileSnapshot, proof: &AtomicU32) 
     // in one component; only the third full key matches.
     put(arena, 0, 7u64);
     put(arena, 8, 123u32);
-    put(arena, 80, 123u64);
-    put(arena, 88, 0u32);
+    put(arena, ROW_BYTES, 123u64);
+    put(arena, ROW_BYTES + 8, 0u32);
     let row = ROW;
     put(arena, row, 7u64);
     put(arena, row + 8, 0u32);
@@ -199,13 +200,11 @@ fn prepare(arena: &mut [u64], view: &mut JitCompileSnapshot, proof: &AtomicU32) 
     put_offset(arena, row + 36, CHILD);
     put(arena, row + 40, 0u32);
     put(arena, row + 44, 0u32);
-    put(arena, row + 48, 8u64);
-    put(arena, row + 56, 9u64);
-    put(arena, row + 64, proof as *const AtomicU32 as usize);
-    put(arena, row + 72, proof as *const AtomicU32 as usize);
+    put(arena, row + 48, proof as *const AtomicU32 as usize);
+    put(arena, row + 56, proof as *const AtomicU32 as usize);
     view.property_action_cache = Some(JitPropertyActionCache {
         table_addr: arena.as_ptr() as usize,
-        entry_bytes: 80,
+        entry_bytes: ROW_BYTES as u32,
         set_mask: 0,
         ways: 4,
         receiver_shape_id_byte: 0,
@@ -220,10 +219,8 @@ fn prepare(arena: &mut [u64], view: &mut JitCompileSnapshot, proof: &AtomicU32) 
         holder_root_byte: 32,
         target_shape_byte: 36,
         store_owner_byte: 40,
-        holder_shape_id_byte: 48,
-        target_shape_id_byte: 56,
-        load_validity_byte: 64,
-        store_validity_byte: 72,
+        load_validity_byte: 48,
+        store_guard_byte: 56,
         shape_id_byte: SHAPE_ID_BYTE,
         hash_multiplier: 0x9e37_79b9_7f4a_7c15,
         hash_atom_shift: 32,
@@ -320,7 +317,6 @@ fn emitted_actions_keep_inherited_reads_append_slots_and_pre_effect_misses_indep
     put(&mut arena, ROW + 13, PropertyStoreAction::Unknown as u8);
     put(&mut arena, ROW + 18, false);
     put_offset(&mut arena, ROW + 28, RECEIVER_SHAPE);
-    put(&mut arena, ROW + 48, 7u64);
     let own = executable(&view, false, true);
     let before_own = arena.clone();
     assert_eq!(
@@ -373,9 +369,16 @@ fn emitted_actions_keep_inherited_reads_append_slots_and_pre_effect_misses_indep
         match failure {
             0 => put(&mut arena, ROW + 8, 10u32), // full key mismatch
             1 => put(&mut arena, ROW + 13, PropertyStoreAction::Unknown as u8),
-            2 => put(&mut arena, ROW + 36, 0u32), // runtime-only transition
+            2 => {
+                put(&mut arena, ROW + 36, 0u32);
+                put(&mut arena, ROW + 56, 3u64); // runtime-only layout id
+            }
             3 => proof.store(0, std::sync::atomic::Ordering::Relaxed),
-            6 => put(&mut arena, CHILD + SHAPE_ID_BYTE as usize, 123u64),
+            6 => put_offset(
+                &mut arena,
+                CHILD + view.shape_lookup.parent_byte as usize,
+                HOLDER_SHAPE,
+            ),
             7 => {
                 put(&mut arena, ROW + 24, otter_vm::jit::slot_word::SLAB);
                 put(
@@ -656,7 +659,6 @@ fn own_hits_fill_the_keyed_site_cache_under_the_key_atom() {
     put(&mut arena, ROW + 12, PropertyLoadAction::OwnData as u8);
     put(&mut arena, ROW + 13, PropertyStoreAction::Unknown as u8);
     put_offset(&mut arena, ROW + 28, RECEIVER_SHAPE);
-    put(&mut arena, ROW + 48, 7u64);
     let mut table = vec![0u64; 2 * IC.site_cache_entries as usize];
     let mut slot = vec![0u64; 64];
     slot[IC.site_cache_byte as usize / 8] = table.as_mut_ptr() as u64;
@@ -701,7 +703,7 @@ fn named_store_revalidates_a_displaced_action_row() {
     let mut arena = vec![0u64; 640];
     let mut view = snapshot();
     prepare(&mut arena, &mut view, &proof);
-    let mut table = vec![0u64; 2 * IC.site_cache_entries as usize];
+    let mut table = vec![0u64; IC.site_cache_entries as usize];
     let mut site = vec![0u64; IC.site_cache_byte as usize / 8 + 1];
     site[IC.site_cache_byte as usize / 8] = table.as_mut_ptr() as u64;
 
@@ -736,15 +738,15 @@ fn named_store_revalidates_a_displaced_action_row() {
     };
 
     assert_eq!(store(&mut arena), 1);
-    assert_eq!(table[15], ROW as u64 + 1);
+    assert_eq!(table[7], address(&arena, ROW));
     prepare(&mut arena, &mut view, &proof);
-    arena.copy_within(ROW / 8..(ROW + 80) / 8, 0);
+    arena.copy_within(ROW / 8..(ROW + ROW_BYTES) / 8, 0);
     // Same receiver shape, different atom. The stale locator alone is
     // insufficient to authorize this row.
     put(&mut arena, ROW + 8, 123u32);
     put(&mut arena, ROW + 24, view.field_layout.inline_values_byte);
     assert_eq!(store(&mut arena), 1);
-    assert_eq!(table[15], 1);
+    assert_eq!(table[7], address(&arena, 0));
     assert_eq!(
         get::<u64>(
             &arena,

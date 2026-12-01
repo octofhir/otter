@@ -57,16 +57,13 @@ pub struct JitPropertyActionCache {
     pub holder_shape_byte: u32,
     /// Weak compressed holder instance-root shape offset.
     pub holder_root_byte: u32,
-    /// Exact holder u64 shape identity offset.
-    pub holder_shape_id_byte: u32,
     /// Traced compressed append child offset, zero for runtime-only recipes.
     pub target_shape_byte: u32,
-    /// Exact child u64 shape identity offset.
-    pub target_shape_id_byte: u32,
     /// Retained complete load-chain validity-word address offset.
     pub load_validity_byte: u32,
-    /// Retained append-chain validity-word address offset; zero means null chain.
-    pub store_validity_byte: u32,
+    /// Retained append-chain validity address, valid only with a nonnull
+    /// target. A zero word there means the source fixes a null chain.
+    pub store_guard_byte: u32,
     /// Header-inclusive immutable identity offset within a shape cell.
     pub shape_id_byte: u32,
     /// Multiplier of the key word: the receiver shape identity XOR the atom
@@ -98,11 +95,9 @@ impl PropertyActionCache {
 
             holder_shape_byte: offset_of!(PropertyActionEntry, holder_shape) as u32,
             holder_root_byte: offset_of!(PropertyActionEntry, holder_root) as u32,
-            holder_shape_id_byte: offset_of!(PropertyActionEntry, holder_shape_id) as u32,
             target_shape_byte: offset_of!(PropertyActionEntry, target_shape) as u32,
-            target_shape_id_byte: offset_of!(PropertyActionEntry, target_shape_id) as u32,
             load_validity_byte: offset_of!(PropertyActionEntry, load_validity) as u32,
-            store_validity_byte: offset_of!(PropertyActionEntry, store_validity) as u32,
+            store_guard_byte: offset_of!(PropertyActionEntry, store_guard) as u32,
             shape_id_byte: (otter_gc::header::HEADER_SIZE + crate::object::SHAPE_BODY_ID_OFFSET)
                 as u32,
             hash_multiplier: HASH_MULTIPLIER,
@@ -114,8 +109,8 @@ impl PropertyActionCache {
 
 const _: () = {
     assert!(SETS.is_power_of_two());
-    assert!(size_of::<PropertyActionEntry>() == 80);
-    assert!(std::mem::align_of::<PropertyActionEntry>() == 8);
+    assert!(size_of::<PropertyActionEntry>() == 64);
+    assert!(std::mem::align_of::<PropertyActionEntry>() == 64);
     assert!(size_of::<std::cell::Cell<PropertyActionEntry>>() == size_of::<PropertyActionEntry>());
     assert!(offset_of!(PropertyActionEntry, receiver_shape_id) == 0);
     assert!(offset_of!(PropertyActionEntry, atom) == 8);
@@ -131,9 +126,7 @@ const _: () = {
     assert!(offset_of!(PropertyActionEntry, target_shape) == 36);
     assert!(offset_of!(PropertyActionEntry, store_owner) == 40);
     assert!(offset_of!(PropertyActionEntry, store_receiver) == 44);
-    assert!(offset_of!(PropertyActionEntry, holder_shape_id) == 48);
-    assert!(offset_of!(PropertyActionEntry, target_shape_id) == 56);
-    assert!(offset_of!(PropertyActionEntry, load_validity) == 64);
-    assert!(offset_of!(PropertyActionEntry, store_validity) == 72);
+    assert!(offset_of!(PropertyActionEntry, load_validity) == 48);
+    assert!(offset_of!(PropertyActionEntry, store_guard) == 56);
     assert!(size_of::<crate::object::ShapeHandle>() == size_of::<otter_gc::raw::RawGc>());
 };

@@ -6,7 +6,7 @@
 //!   add-own stores; a dictionary-mode receiver's absent or inherited keys
 //!   behind a probe of its own key table.
 //! - Current shape-selected inline/slab bank resolution before any effect.
-//! - Named stores reuse a per-site row offset after rechecking the row's key.
+//! - Named stores reuse a per-site row address after rechecking the row's key.
 //!
 //! # Invariants
 //! Caller-declared GP temporaries and reserved x16/x17 are the only
@@ -148,32 +148,31 @@ fn key(
     // stay in place; shape state is immutable, so neither probe tests state.
     dynasm!(ops ; .arch aarch64 ; ldr X(slot), [X(holder), cache.shape_id_byte]);
     let selected = ops.new_dynamic_label();
+    let adjacent_key = cache.atom_byte == cache.receiver_shape_id_byte + 8
+        && cache.receiver_shape_id_byte.is_multiple_of(8)
+        && cache.receiver_shape_id_byte <= 504;
     if let Some(site) = site {
         let scan = ops.new_dynamic_label();
         use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
-        debug_assert_eq!(IC.site_cache_entry_bytes, 16);
+        debug_assert_eq!(IC.site_store_cache_entry_bytes, 8);
         dynasm!(ops ; .arch aarch64
             ; ldr X(base), [X(site), IC.site_cache_byte] ; cbz X(base), =>scan
             ; and XSP(entry), X(slot), #u64::from(IC.site_cache_entries - 1)
-            ; add X(base), X(base), X(entry), lsl #4
-            ; ldr X(entry), [X(base), #8] ; cbz X(entry), =>scan);
-        emit_load_symbol_u64(
-            ops,
-            relocations,
-            17,
-            cache.table_addr as u64,
-            RelocationTarget::PropertyActionCacheTable,
-        );
-        dynasm!(ops ; .arch aarch64
-            ; sub XSP(entry), XSP(entry), #1 ; add X(entry), x17, X(entry)
-            ; ldr x16, [X(entry), cache.receiver_shape_id_byte] ; cmp x16, X(slot) ; b.ne =>scan
-            ; ldr w17, [X(entry), cache.atom_byte] ; cmp w17, W(atom) ; b.eq =>selected
-            ; =>scan);
+            ; ldr X(entry), [X(base), X(entry), lsl #3] ; cbz X(entry), =>scan);
+        if adjacent_key {
+            dynasm!(ops ; .arch aarch64
+                ; ldp x16, x17, [X(entry), cache.receiver_shape_id_byte as i32]
+                ; cmp x16, X(slot) ; ccmp w17, W(atom), #0, eq);
+        } else {
+            dynasm!(ops ; .arch aarch64
+                ; ldr x16, [X(entry), cache.receiver_shape_id_byte] ; cmp x16, X(slot) ; b.ne =>scan
+                ; ldr w17, [X(entry), cache.atom_byte] ; cmp w17, W(atom));
+        }
+        dynasm!(ops ; .arch aarch64 ; b.eq =>selected ; =>scan);
     }
     emit_set_address(ops, relocations, cache, [slot, atom], entry);
     let found = ops.new_dynamic_label();
-    let paired = cache.atom_byte == cache.receiver_shape_id_byte + 8
-        && cache.receiver_shape_id_byte.is_multiple_of(8)
+    let paired = adjacent_key
         && cache.ways <= 8
         && (cache.ways - 1) * cache.entry_bytes + cache.receiver_shape_id_byte <= 504;
     if paired {
@@ -215,19 +214,9 @@ fn key(
     if let Some(site) = site {
         use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
         dynasm!(ops ; .arch aarch64
-            ; ldr X(base), [X(site), IC.site_cache_byte] ; cbz X(base), =>selected);
-        emit_load_symbol_u64(
-            ops,
-            relocations,
-            17,
-            cache.table_addr as u64,
-            RelocationTarget::PropertyActionCacheTable,
-        );
-        dynasm!(ops ; .arch aarch64
-            ; sub x16, X(entry), x17 ; add x16, x16, #1
+            ; ldr X(base), [X(site), IC.site_cache_byte] ; cbz X(base), =>selected
             ; and XSP(17), X(slot), #u64::from(IC.site_cache_entries - 1)
-            ; add X(base), X(base), x17, lsl #4
-            ; str x16, [X(base), #8]);
+            ; str X(entry), [X(base), x17, lsl #3]);
     }
     dynasm!(ops ; .arch aarch64 ; =>selected);
 }
@@ -269,7 +258,7 @@ fn emit_site_entry(
     fallback: DynamicLabel,
 ) {
     use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
-    debug_assert_eq!(IC.site_cache_entry_bytes, 16);
+    debug_assert_eq!(IC.site_load_cache_entry_bytes, 16);
     dynasm!(ops ; .arch aarch64
         ; tst X(receiver), #0xfffe_0000_0000_0007 ; b.ne =>fallback ; cbz X(receiver), =>fallback
         ; ldrb w16, [X(receiver)] ; cmp w16, #OBJECT_BODY_TYPE_TAG ; b.ne =>fallback
@@ -392,7 +381,7 @@ fn emit_site_fill(
     scratch: u8,
 ) {
     use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
-    debug_assert_eq!(IC.site_cache_entry_bytes, 16);
+    debug_assert_eq!(IC.site_load_cache_entry_bytes, 16);
     let mask = u64::from(IC.site_cache_entries - 1);
     match fill {
         SiteFill::Named(site) => dynasm!(ops ; .arch aarch64
@@ -628,12 +617,8 @@ pub(crate) fn emit_site_load(
         ; ldr W(base), [X(holder), view.object_shape_byte]
         ; ldr w16, [X(entry), cache.holder_shape_byte] ; cbz w16, =>miss
         ; cmp W(base), w16 ; b.ne =>miss
-        ; and x17, X(holder), #0xffff_ffff_0000_0000
-        ; add X(base), x17, X(base)
-        // The recorded holder was shaped with ordinary lookup, so its never
-        // reused shape id proves the holder's state as well as its layout.
-        ; ldr x16, [X(base), cache.shape_id_byte]
-        ; ldr x17, [X(entry), cache.holder_shape_id_byte] ; cmp x16, x17 ; b.ne =>miss
+        // Weak cleanup clears the recorded, immovable shape before reuse.
+        // Its live match proves both ordinary lookup and slot layout.
         ; ldr W(slot), [X(entry), cache.load_word_byte]);
     emit_word_load(ops, view, holder, slot, base, destination, miss);
     dynasm!(ops ; .arch aarch64
@@ -731,7 +716,7 @@ pub(crate) fn emit_store(
     );
 }
 
-/// [`emit_store`] with a row locator in the named store's slot cache.
+/// [`emit_store`] with a row address in the named store's slot cache.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_site_store(
     ops: &mut Assembler,
@@ -778,7 +763,10 @@ pub(crate) fn emit_site_store(
         ; ldrb w16, [X(entry), cache.store_action_byte]
         ; cmp w16, #PropertyStoreAction::OwnWritable as u32 ; b.eq =>own
         ; cmp w16, #PropertyStoreAction::AddOwn as u32 ; b.ne =>miss
-        ; ldr x16, [X(entry), cache.store_validity_byte] ; cbz x16, =>chain
+        // A null target is the VM-only dictionary replay. It has a layout
+        // id in the guard word instead of a validity address.
+        ; ldr W(base), [X(entry), cache.target_shape_byte] ; cbz W(base), =>miss
+        ; ldr x16, [X(entry), cache.store_guard_byte] ; cbz x16, =>chain
         ; ldr w16, [x16] ; cbz w16, =>miss
         // The recorded source shape was extensible, which its immutable
         // state keeps.
@@ -787,10 +775,9 @@ pub(crate) fn emit_site_store(
         // store fires it, before anything is written.
         ; ldrb w16, [X(holder), view.shape_watched_byte] ; tbnz w16, otter_vm::code_dependencies::ShapeFact::Stable.bit(), =>miss
         ; and x17, X(receiver), #0xffff_ffff_0000_0000
-        ; ldr W(base), [X(entry), cache.target_shape_byte] ; cbz W(base), =>miss
         ; add X(base), x17, X(base)
-        ; ldr x16, [X(base), cache.shape_id_byte]
-        ; ldr x17, [X(entry), cache.target_shape_id_byte] ; cmp x16, x17 ; b.ne =>miss
+        ; ldr w16, [X(base), view.shape_lookup.parent_byte]
+        ; cmp w16, W(holder) ; b.ne =>miss
         ; ldr W(slot), [X(entry), cache.store_word_byte] ; cbz W(slot), =>miss);
     emit_word_store(ops, view, receiver, value, slot, base, miss);
     dynasm!(ops ; .arch aarch64

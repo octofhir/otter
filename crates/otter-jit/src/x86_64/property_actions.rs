@@ -92,7 +92,7 @@ fn emit_set_address(
 ///
 /// `temps[1]` contains the compressed child on `appended`; the caller emits its
 /// canonical child barrier before joining its ordinary value-barrier path.
-/// The optional named site address lives in the caller's fixed stack word.
+/// The optional named store site address lives in the caller's fixed stack word.
 /// `destination` may alias the receiver on a load, after every holder guard.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_action_probe(
@@ -166,24 +166,15 @@ pub(crate) fn emit_action_probe(
     let selected = ops.new_dynamic_label();
     use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
     if let Some(site) = site_stack_byte {
-        debug_assert_eq!(IC.site_cache_entry_bytes, 16);
+        debug_assert!(matches!(access, PropertySourceAccess::Store));
+        debug_assert_eq!(IC.site_store_cache_entry_bytes, 8);
         let scan = ops.new_dynamic_label();
         dynasm!(ops ; .arch x64
             ; mov Rq(base), [rsp + site]
             ; mov Rq(base), [Rq(base) + IC.site_cache_byte as i32]
             ; test Rq(base), Rq(base) ; jz =>scan
             ; mov Rd(entry), Rd(identity) ; and Rd(entry), (IC.site_cache_entries - 1) as i32
-            ; shl Rd(entry), 4 ; add Rq(base), Rq(entry)
-            ; mov Rq(entry), [Rq(base) + 8] ; test Rq(entry), Rq(entry) ; jz =>scan);
-        emit_load_symbol_u64(
-            ops,
-            relocations,
-            11,
-            cache.table_addr as u64,
-            RelocationTarget::PropertyActionCacheTable,
-        );
-        dynasm!(ops ; .arch x64
-            ; lea Rq(entry), [Rq(entry) + r11 - 1]
+            ; mov Rq(entry), [Rq(base) + Rq(entry) * 8] ; test Rq(entry), Rq(entry) ; jz =>scan
             ; cmp [Rq(entry) + cache.receiver_shape_id_byte as i32], Rq(identity) ; jne =>scan
             ; cmp [Rq(entry) + cache.atom_byte as i32], Rd(atom) ; je =>selected
             ; =>scan);
@@ -207,19 +198,9 @@ pub(crate) fn emit_action_probe(
         dynasm!(ops ; .arch x64
             ; mov Rq(base), [rsp + site]
             ; mov Rq(base), [Rq(base) + IC.site_cache_byte as i32]
-            ; test Rq(base), Rq(base) ; jz =>selected);
-        emit_load_symbol_u64(
-            ops,
-            relocations,
-            11,
-            cache.table_addr as u64,
-            RelocationTarget::PropertyActionCacheTable,
-        );
-        dynasm!(ops ; .arch x64
-            ; mov r10, Rq(entry) ; sub r10, r11 ; inc r10
+            ; test Rq(base), Rq(base) ; jz =>selected
             ; mov r11d, Rd(identity) ; and r11d, (IC.site_cache_entries - 1) as i32
-            ; shl r11d, 4 ; add Rq(base), r11
-            ; mov [Rq(base) + 8], r10);
+            ; mov [Rq(base) + r11 * 8], Rq(entry));
     }
     dynasm!(ops ; .arch x64 ; =>selected);
     // A projected storage object answers its own slots only: its chain is
@@ -267,14 +248,8 @@ pub(crate) fn emit_action_probe(
                 ; cmp BYTE [Rq(shape)], crate::entry::OBJECT_BODY_TYPE_TAG as i8 ; jne =>miss
                 ; mov r10d, [Rq(shape) + view.object_shape_byte as i32]
                 ; test r10d, r10d ; jz =>miss
-                ; cmp r10d, [Rq(entry) + cache.holder_shape_byte as i32] ; jne =>miss);
-            emit_load_u64(ops, 11, 0xffff_ffff_0000_0000);
-            dynasm!(ops ; .arch x64
-                ; and r11, Rq(shape) ; add r10, r11
-                // The recorded holder was shaped with ordinary lookup, so its
-                // never reused shape id proves its state as well as its layout.
-                ; mov r10, [r10 + cache.shape_id_byte as i32]
-                ; cmp r10, [Rq(entry) + cache.holder_shape_id_byte as i32] ; jne =>miss
+                ; cmp r10d, [Rq(entry) + cache.holder_shape_byte as i32] ; jne =>miss
+                // Weak cleanup clears the recorded, immovable shape before reuse.
                 ; mov Rd(identity), [Rq(entry) + cache.load_word_byte as i32]);
             emit_word_load(ops, view, shape, identity, base, destination, miss);
             dynasm!(ops ; .arch x64
@@ -312,20 +287,20 @@ pub(crate) fn emit_action_probe(
                 // Code subscribed to the shape the receiver leaves: the
                 // runtime store fires it, before anything is written.
                 ; test BYTE [Rq(shape) + view.shape_watched_byte as i32], otter_vm::code_dependencies::ShapeFact::Stable as i8 ; jnz =>miss
-                ; mov r10, [Rq(entry) + cache.store_validity_byte as i32]
+                // A null child marks VM-only replay with a dictionary layout
+                // id in the guard word instead of a validity address.
+                ; mov Rd(base), [Rq(entry) + cache.target_shape_byte as i32]
+                ; test Rd(base), Rd(base) ; jz =>miss
+                ; mov r10, [Rq(entry) + cache.store_guard_byte as i32]
                 // A zero proof belongs only to canonical OwnAdd: the exact
                 // immutable receiver shape key already fixes its null chain.
                 ; test r10, r10 ; jz =>guards_done
                 ; cmp DWORD [r10], 0 ; je =>miss
-                ; =>guards_done
-                ; mov r10d, [Rq(entry) + cache.target_shape_byte as i32]
-                ; test r10d, r10d ; jz =>miss);
+                ; =>guards_done);
             emit_load_u64(ops, 11, 0xffff_ffff_0000_0000);
             dynasm!(ops ; .arch x64
-                ; and r11, Rq(receiver) ; add r10, r11
-                ; mov Rq(base), r10
-                ; mov r10, [Rq(base) + cache.shape_id_byte as i32]
-                ; cmp r10, [Rq(entry) + cache.target_shape_id_byte as i32] ; jne =>miss
+                ; and r11, Rq(receiver) ; add Rq(base), r11
+                ; cmp [Rq(base) + view.shape_lookup.parent_byte as i32], Rd(shape) ; jne =>miss
                 ; mov Rd(identity), [Rq(entry) + cache.store_word_byte as i32]
                 ; test Rd(identity), Rd(identity) ; jz =>miss);
             emit_word_store(ops, view, receiver, value, identity, base, miss);

@@ -32,9 +32,9 @@
 //!   allocator bookkeeping are excluded; this is not a total process RSS cap.
 //! - Existing GeneratedCodeBytes leases bound all retained mappings, including
 //!   active invalid bodies, to the isolate cap and the host account limit.
-//! - Each function has one current generation per native tier. A successful
-//!   install unlinks superseded same-tier bodies only after admission; active
-//!   mappings retain their root and deopt records until retirement.
+//! - Each function has one installed generation id per native tier, including
+//!   OSR bodies. Admission completes before this slot replaces a generation;
+//!   unlinked mappings retain their root and deopt records until retirement.
 //! - Dependency epochs are isolate-local and monotonic. Install and entry
 //!   selection require `expected == current`; invalidation marks Installed
 //!   code only when `expected < current` for the same `(kind, identity)`.
@@ -79,6 +79,9 @@ use crate::native_abi::{
     SafepointId, SafepointRecord,
 };
 use std::sync::Arc;
+
+const TEMPLATE_SLOT: usize = 0;
+const GRAPH_SLOT: usize = 1;
 
 #[cfg(test)]
 #[path = "jit_registry/reclamation_tests.rs"]
@@ -157,6 +160,9 @@ pub struct JitCodeRegistry {
     account: otter_resource::ResourceAccount,
     /// Installed code objects by unique code-object id.
     codes: rustc_hash::FxHashMap<u64, RegisteredCode>,
+    /// Installed Template and Graph ids by source function. Zero is vacant.
+    /// Invalid generations remain available only through their exact id.
+    installed: rustc_hash::FxHashMap<u32, [u64; 2]>,
     /// Invalidated generations still in [`Self::codes`]: the only candidates
     /// a retirement epoch has to look at.
     invalid_generations: Vec<u64>,
@@ -208,6 +214,7 @@ impl JitCodeRegistry {
             },
             account: otter_resource::ResourceAccount::default(),
             codes: rustc_hash::FxHashMap::default(),
+            installed: rustc_hash::FxHashMap::default(),
             invalid_generations: Vec::new(),
             entry_cells: rustc_hash::FxHashMap::default(),
             counting_generations: Vec::new(),
@@ -368,13 +375,15 @@ impl JitCodeRegistry {
             return Err(JitInstallError::InvalidCode);
         }
         let metadata = code.metadata();
-        let tier = code.native_frame_kind();
-        let mut flags = 0;
+        let (tier, mut flags) = match code.native_frame_kind() {
+            NativeFrameKind::Baseline => (TEMPLATE_SLOT, 0),
+            NativeFrameKind::Optimizing => (GRAPH_SLOT, CODE_ENTRY_OPTIMIZING_TIER),
+            NativeFrameKind::Interpreter | NativeFrameKind::Host => {
+                return Err(JitInstallError::InvalidCode);
+            }
+        };
         if code.safepoint_count() != 0 {
             flags |= CODE_ENTRY_HAS_SAFEPOINTS;
-        }
-        if code.native_frame_kind() == NativeFrameKind::Optimizing {
-            flags |= CODE_ENTRY_OPTIMIZING_TIER;
         }
         if param_count > register_count {
             return Err(JitInstallError::InvalidCode);
@@ -403,23 +412,15 @@ impl JitCodeRegistry {
             Some((entry_cell, param_count, register_count)),
             roots,
         )?;
-        // The VM owns one whole-body map slot per function and tier, including
-        // OSR bodies. Admission failure must preserve its previous generation;
-        // after success that superseded body can no longer be selected or
-        // resurrected by a later publication refresh. Active extents retain its
-        // invalid mapping through the usual lease/root-record boundary.
-        let superseded = self
-            .codes
-            .iter()
-            .filter_map(|(&id, registered)| {
-                (id != code_object_id
-                    && registered.state == CodeLifetimeState::Installed
-                    && registered.code.metadata().code_block_id == metadata.code_block_id
-                    && registered.code.native_frame_kind() == tier)
-                    .then_some(id)
-            })
-            .collect::<Vec<_>>();
-        self.invalidate_code_objects(superseded);
+        let function_id = metadata.code_block_id;
+        let previous = std::mem::replace(
+            &mut self.installed.entry(function_id).or_default()[tier],
+            code_object_id,
+        );
+        if previous != 0 {
+            self.unlink_generation(previous);
+        }
+        self.refresh_function_entry(function_id);
         Ok(())
     }
 
@@ -594,7 +595,6 @@ impl JitCodeRegistry {
             {
                 self.watch_generated_feedback(code_object_id);
             }
-            self.refresh_function_entry(function_id);
         }
         // Every fact held when it was verified above; from here a writer that
         // breaks one sets the generation's flag.
@@ -645,15 +645,22 @@ impl JitCodeRegistry {
     pub(crate) fn is_current_for_entry(&self, code: &dyn JitFunctionCode) -> bool {
         let metadata = code.metadata();
         self.codes.get(&metadata.id).is_some_and(|registered| {
-            registered.state == CodeLifetimeState::Installed
-                && std::ptr::eq::<dyn JitFunctionCode>(registered.code.as_ref(), code)
+            std::ptr::eq::<dyn JitFunctionCode>(registered.code.as_ref(), code)
                 && metadata.dependency_count as usize == registered.dependencies.len()
-                && Self::registered_is_current(&self.epochs, registered)
-                && self.entry_cells.get(&metadata.id).is_none_or(|entry| {
-                    let cell = &entry.cell;
-                    cell.entry_addr.load(std::sync::atomic::Ordering::Acquire) != 0
-                })
+                && self.registered_can_enter(metadata.id, registered)
         })
+    }
+
+    fn registered_can_enter(&self, id: u64, registered: &RegisteredCode) -> bool {
+        registered.state == CodeLifetimeState::Installed
+            && Self::registered_is_current(&self.epochs, registered)
+            && self.entry_cells.get(&id).is_none_or(|entry| {
+                entry
+                    .cell
+                    .entry_addr
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != 0
+            })
     }
 
     /// Whether the exact generation currently executing a native loop remains
@@ -662,7 +669,7 @@ impl JitCodeRegistry {
     pub(crate) fn is_current_generation(&self, code_object_id: u64) -> bool {
         self.codes
             .get(&code_object_id)
-            .is_some_and(|registered| self.is_current_for_entry(registered.code.as_ref()))
+            .is_some_and(|registered| self.registered_can_enter(code_object_id, registered))
     }
 
     /// Store the policy-owned absolute source-work wakeup without charging
@@ -764,17 +771,11 @@ impl JitCodeRegistry {
     /// for a deopt's retraining. Baseline generations and optimizing callers
     /// that spliced the body stay installed.
     pub(crate) fn invalidate_own_optimizing(&mut self, function_id: u32) -> Vec<u32> {
-        let seeds = self
-            .codes
-            .iter()
-            .filter_map(|(&code_object_id, registered)| {
-                (registered.state == CodeLifetimeState::Installed
-                    && registered.code.native_frame_kind() == NativeFrameKind::Optimizing
-                    && registered.code.metadata().code_block_id == function_id)
-                    .then_some(code_object_id)
-            })
-            .collect::<Vec<_>>();
-        self.invalidate_code_objects(seeds)
+        let code_id = self
+            .installed
+            .get(&function_id)
+            .map_or(0, |ids| ids[GRAPH_SLOT]);
+        self.invalidate_code_objects([code_id])
     }
 
     /// Route `function_id`'s stable cell to the interpreter while it retrains,
@@ -1271,44 +1272,65 @@ impl JitCodeRegistry {
     /// Select the best entry-capable installed generation for one function and
     /// publish it through the permanent function cell.
     fn refresh_function_entry(&mut self, function_id: u32) {
+        let Some(function_entry) = self.function_entry_cells.get(function_id) else {
+            return;
+        };
         if self.retraining.contains(&function_id) {
-            if let Some(function_entry) = self.function_entry_cells.get(function_id) {
-                function_entry.restore_interpreter();
-            }
+            function_entry.restore_interpreter();
             return;
         }
         let target = self
-            .codes
-            .iter()
-            .filter_map(|(&code_object_id, registered)| {
-                if registered.state != CodeLifetimeState::Installed
-                    || registered.code.metadata().code_block_id != function_id
-                    || registered.code.osr_only()
+            .installed
+            .get(&function_id)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find_map(|code_object_id| {
+                let registered = self.codes.get(code_object_id)?;
+                debug_assert_eq!(registered.state, CodeLifetimeState::Installed);
+                if registered.code.osr_only()
                     || !Self::registered_is_current(&self.epochs, registered)
                 {
                     return None;
                 }
-                let cell = &self.entry_cells.get(&code_object_id)?.cell;
+                let cell = &self.entry_cells.get(code_object_id)?.cell;
                 if cell.entry_addr.load(std::sync::atomic::Ordering::Acquire) == 0 {
                     return None;
                 }
-                let tier_priority =
-                    u8::from(registered.code.native_frame_kind() == NativeFrameKind::Optimizing);
-                Some((
-                    (tier_priority, code_object_id),
-                    std::ptr::from_ref(cell.as_ref()) as u64,
-                ))
-            })
-            .max_by_key(|(priority, _)| *priority)
-            .map_or(0, |(_, cell)| cell);
-        let Some(function_entry) = self.function_entry_cells.get(function_id) else {
-            return;
-        };
-        if target == 0 {
-            function_entry.restore_interpreter();
-        } else {
+                Some(std::ptr::from_ref(cell.as_ref()) as u64)
+            });
+        if let Some(target) = target {
             function_entry.publish(target);
+        } else {
+            function_entry.restore_interpreter();
         }
+    }
+
+    /// Unlink one exact installed generation. Callers coalesce publication
+    /// after their mutation, keeping an admitted replacement in its tier slot.
+    fn unlink_generation(&mut self, code_object_id: u64) -> Option<u32> {
+        let registered = self.codes.get_mut(&code_object_id)?;
+        if registered.state != CodeLifetimeState::Installed {
+            return None;
+        }
+        registered.state = CodeLifetimeState::Invalid;
+        self.invalid_generations.push(code_object_id);
+        let function_id = registered.code.metadata().code_block_id;
+        if let Some(entry) = self.entry_cells.get(&code_object_id) {
+            entry.cell.unlink();
+        }
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.installed.entry(function_id)
+        {
+            let ids = entry.get_mut();
+            if let Some(slot) = ids.iter_mut().find(|id| **id == code_object_id) {
+                *slot = 0;
+            }
+            if *ids == [0, 0] {
+                entry.remove();
+            }
+        }
+        Some(function_id)
     }
 
     /// Invalidate exact generations only. Stable function cells are refreshed
@@ -1317,15 +1339,8 @@ impl JitCodeRegistry {
     fn invalidate_code_objects(&mut self, seeds: impl IntoIterator<Item = u64>) -> Vec<u32> {
         let mut affected = std::collections::BTreeSet::new();
         for code_object_id in seeds {
-            if let Some(registered) = self.codes.get_mut(&code_object_id)
-                && registered.state == CodeLifetimeState::Installed
-            {
-                registered.state = CodeLifetimeState::Invalid;
-                self.invalid_generations.push(code_object_id);
-                affected.insert(registered.code.metadata().code_block_id);
-                if let Some(entry) = self.entry_cells.get(&code_object_id) {
-                    entry.cell.unlink();
-                }
+            if let Some(function_id) = self.unlink_generation(code_object_id) {
+                affected.insert(function_id);
             }
         }
         for &function_id in &affected {

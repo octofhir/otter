@@ -16,6 +16,8 @@
 //!   a dictionary-mode receiver's key-table read, or a typed view's
 //!   intrinsic `length`.
 //! - [`PropertyIcStats`] — aggregate counters for diagnostics and tests.
+//! - Megamorphic load caches carry an exact shape and own slot. Store caches
+//!   carry pointers into the fixed action table and revalidate its live key.
 //!
 //! # Invariants
 //! - Entries name shapes by compressed handle, weakly. The full collector's
@@ -929,30 +931,31 @@ pub struct PropertyIcLayout {
     pub site_cache_byte: u32,
     /// Power-of-two entry count of a site cache.
     pub site_cache_entries: u32,
-    /// Bytes per site cache entry: the `u64` shape identity, then the
-    /// `u64` load slot word or named store row locator.
-    pub site_cache_entry_bytes: u32,
+    /// Bytes per load entry: a `u64` shape identity and a `u64` slot word.
+    pub site_load_cache_entry_bytes: u32,
+    /// Bytes per store entry: one address-stable action-table row pointer.
+    pub site_store_cache_entry_bytes: u32,
 }
 
 /// Entries of a named megamorphic site's own direct-mapped cache.
 pub const SITE_CACHE_ENTRIES: usize = 32;
 
-/// One site cache entry selected using the immutable receiver shape identity.
-/// Loads record the identity and own slot word. Keyed loads also carry
-/// the atom in the high half and index entries by identity XOR atom.
-/// Named stores record a byte offset plus one into the shared action table.
-/// Every store hit rechecks the row's full key and uses its live action.
-/// Table entries can move between ways, expire, or change store authority.
+/// One load entry selected using the immutable receiver shape identity.
+/// Keyed loads also carry the atom in the high half of the slot word and
+/// index entries by identity XOR atom.
 #[repr(C)]
-pub struct SiteCacheEntry {
+struct SiteLoadCacheEntry {
     shape_id: AtomicU64,
     word: AtomicU64,
 }
 
-/// A megamorphic site's cache, indexed by the low bits of the receiver's
-/// shape identity (XOR the key's atom at a keyed site). Generated code alone fills and reads it, on
-/// the isolate thread.
-type SiteCache = [SiteCacheEntry; SITE_CACHE_ENTRIES];
+type SiteLoadCache = [SiteLoadCacheEntry; SITE_CACHE_ENTRIES];
+
+/// A named store caches the address of its last matching shared table row
+/// for each group of receiver shape IDs. The fixed table lives for the
+/// isolate lifetime. Generated code rechecks the full key and consumes the
+/// live action, so a rewritten or expired row cannot authorize a stale store.
+type SiteStoreCache = [AtomicU64; SITE_CACHE_ENTRIES];
 
 /// One named-property site: a `(feedback, extra)` slot pair with the
 /// polymorphic array inline.
@@ -982,8 +985,8 @@ pub struct PropertyIcSlot {
     /// One proof word dropped while a compiler thread was copying, released
     /// once none is.
     retired: AtomicU64,
-    /// The site cache of a megamorphic site; null otherwise.
-    site_cache: std::sync::atomic::AtomicPtr<SiteCache>,
+    /// One site cache, with layout selected by the immutable access kind.
+    site_cache: std::sync::atomic::AtomicPtr<()>,
     kind: PropertyIcKind,
 }
 
@@ -1010,7 +1013,8 @@ impl PropertyIcSlot {
         entry_validity_byte: std::mem::offset_of!(IcEntry, validity) as u32,
         site_cache_byte: std::mem::offset_of!(Self, site_cache) as u32,
         site_cache_entries: SITE_CACHE_ENTRIES as u32,
-        site_cache_entry_bytes: std::mem::size_of::<SiteCacheEntry>() as u32,
+        site_load_cache_entry_bytes: std::mem::size_of::<SiteLoadCacheEntry>() as u32,
+        site_store_cache_entry_bytes: std::mem::size_of::<AtomicU64>() as u32,
     };
 
     /// A cold slot of `kind`.
@@ -1046,12 +1050,21 @@ impl PropertyIcSlot {
         if !self.site_cache.load(Ordering::Relaxed).is_null() {
             return;
         }
-        let cache: Box<SiteCache> = Box::new(std::array::from_fn(|_| SiteCacheEntry {
-            shape_id: AtomicU64::new(0),
-            word: AtomicU64::new(0),
-        }));
-        self.site_cache
-            .store(Box::into_raw(cache), Ordering::Relaxed);
+        let cache = match self.kind {
+            PropertyIcKind::Load => Box::into_raw(Box::new(
+                [const {
+                    SiteLoadCacheEntry {
+                        shape_id: AtomicU64::new(0),
+                        word: AtomicU64::new(0),
+                    }
+                }; SITE_CACHE_ENTRIES],
+            ))
+            .cast(),
+            PropertyIcKind::Store => {
+                Box::into_raw(Box::new([const { AtomicU64::new(0) }; SITE_CACHE_ENTRIES])).cast()
+            }
+        };
+        self.site_cache.store(cache, Ordering::Relaxed);
     }
 
     /// Start rewriting the entries: the version turns odd.
@@ -2082,9 +2095,14 @@ impl Drop for PropertyIcSlot {
     fn drop(&mut self) {
         let cache = *self.site_cache.get_mut();
         if !cache.is_null() {
-            // SAFETY: the cache was boxed for this slot alone, and generated
-            // code that names the slot dies with it.
-            drop(unsafe { Box::from_raw(cache) });
+            // SAFETY: the cache was boxed for this slot with the layout
+            // chosen by its immutable kind. Code naming the slot dies with it.
+            unsafe {
+                match self.kind {
+                    PropertyIcKind::Load => drop(Box::from_raw(cache.cast::<SiteLoadCache>())),
+                    PropertyIcKind::Store => drop(Box::from_raw(cache.cast::<SiteStoreCache>())),
+                }
+            }
         }
         for entry in &self.entries {
             let word = entry.clear();
@@ -2099,7 +2117,8 @@ impl Drop for PropertyIcSlot {
 
 const _: () = {
     assert!(SITE_CACHE_ENTRIES.is_power_of_two());
-    assert!(std::mem::size_of::<SiteCacheEntry>() == 16);
+    assert!(std::mem::size_of::<SiteLoadCacheEntry>() == 16);
+    assert!(std::mem::size_of::<AtomicU64>() == 8);
     assert!(std::mem::size_of::<IcEntry>() == 32);
     assert!(std::mem::offset_of!(IcEntry, validity) == 24);
     assert!(std::mem::offset_of!(PropertyIcSlot, inline_shape) == 0);

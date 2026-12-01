@@ -82,10 +82,9 @@ impl MatchGroups for otter_regex::MatchSlots<'_> {
     }
 }
 
-/// Successive matches of one search, each read in place: a loop over them
-/// owns no capture storage and copies nothing per match. The last match's
-/// slots stay in the scratch [`Self::finish`] hands back, for the legacy
-/// statics.
+/// Successive matches of one search, each read in place. Matcher scratch
+/// retains the last successful capture slots across a terminal miss and
+/// [`Self::finish`] returns them for legacy statics.
 pub(crate) enum MatchStream<'r, 't> {
     Latin1(otter_regex::Matches<'r, 't, u8>),
     Utf16(otter_regex::Matches<'r, 't, u16>),

@@ -35,6 +35,8 @@
 //! - A search owns its matcher buffers; a host that passes a
 //!   [`MatchScratch`] in gets it back from [`Matches::into_scratch`], so
 //!   sharing a [`Regex`] never serializes matching.
+//! - [`Matches::next_slots`] preserves the last success before another
+//!   attempt can overwrite the current capture bank.
 //! - A complete literal scan writes its two result slots directly, without
 //!   matcher buffers or native compilation. Sticky failures charge the same
 //!   candidate attempt as the backtracker; unanchored scans charge only hits.
@@ -87,10 +89,9 @@ pub struct Regex {
 pub struct MatchScratch(Option<Box<Buffers>>);
 
 impl MatchScratch {
-    /// The group slots of the match [`Regex::search_first`] of `regex` last
-    /// found in these buffers, read in place: `[start, end)` per group,
-    /// group zero first. Empty when no search of `regex` matched here, or
-    /// another search ran since.
+    /// The group slots of the last match delivered by [`Regex::search_first`]
+    /// or [`Matches::next_slots`], read in place: `[start, end)` per group,
+    /// group zero first. Empty when that search found no match.
     #[inline]
     #[must_use]
     pub fn last_match(&self, regex: &Regex) -> MatchSlots<'_> {
@@ -107,6 +108,7 @@ impl MatchScratch {
             LastSlots::Interpreted => {
                 Slots::Interpreted(buffers.interpreter.captures().get(..count).unwrap_or(&[]))
             }
+            LastSlots::Retained => Slots::Encoded(buffers.retained.get(..count).unwrap_or(&[])),
         })
     }
 
@@ -114,9 +116,11 @@ impl MatchScratch {
     /// pathological subject does not pin them for the host.
     #[inline]
     pub fn release_oversized(&mut self) {
-        if self.0.as_ref().is_some_and(|buffers| {
-            buffers.native.is_oversized() || buffers.interpreter.is_oversized()
-        }) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|buffers| buffers.is_oversized())
+        {
             *self = Self::default();
         }
     }
@@ -177,12 +181,46 @@ struct Buffers {
     literal: [u64; 2],
     /// Which buffer holds the slots of the last match a kept search found.
     last: LastSlots,
+    /// The last successful capture slots when the work buffer is tried again.
+    retained: Vec<u64>,
     /// The native matcher's invariant inputs, prepared once on the first native
     /// window of a search and reused by every later window. Its raw pointers
     /// borrow the sibling `native` buffers (whose boxed home keeps its address
     /// for the whole search) plus the regex, code and subject the search
     /// borrows. A fresh search clears it before its first window.
     native_state: Option<State>,
+}
+
+impl Buffers {
+    fn is_oversized(&self) -> bool {
+        self.interpreter.is_oversized()
+            || self.native.is_oversized()
+            || self.retained.capacity() > 1024
+    }
+
+    fn retain_last(&mut self, program: &Program) {
+        match self.last {
+            LastSlots::Native => self.native.retain_captures(
+                &mut self.retained,
+                self.native_state
+                    .as_mut()
+                    .expect("prepared successful match"),
+                program.slot_count(),
+            ),
+            LastSlots::Interpreted => {
+                self.retained.clear();
+                let slots = &self.interpreter.captures()[..program.capture_slot_count()];
+                for pair in slots.as_chunks::<2>().0 {
+                    self.retained.extend(match *pair {
+                        [Some(start), Some(end)] => [start as u64, end as u64],
+                        _ => [native::NONE; 2],
+                    });
+                }
+            }
+            _ => return,
+        }
+        self.last = LastSlots::Retained;
+    }
 }
 
 /// The execution whose buffer holds the last kept match's slots.
@@ -193,6 +231,7 @@ enum LastSlots {
     Literal,
     Native,
     Interpreted,
+    Retained,
 }
 
 impl Regex {
@@ -362,11 +401,10 @@ impl Regex {
             Some(found) => found.map(|()| true),
         };
         let steps = matches.steps_executed;
-        *scratch = if found == Ok(true) {
-            matches.into_scratch_kept()
-        } else {
-            MatchScratch(Some(matches.scratch))
-        };
+        if found == Ok(true) {
+            matches.scratch.last = matches.execution.last_slots();
+        }
+        *scratch = matches.into_scratch_kept();
         (found, steps)
     }
 
@@ -470,6 +508,7 @@ impl Regex {
         };
         let mut scratch = scratch.0.unwrap_or_default();
         scratch.native_state = None;
+        scratch.last = LastSlots::None;
         Matches {
             regex: self,
             text,
@@ -551,6 +590,16 @@ enum Execution<'r> {
     Literal(&'r RequiredLiteral),
     Native(&'r NativeCode),
     Interpreted,
+}
+
+impl Execution<'_> {
+    fn last_slots(self) -> LastSlots {
+        match self {
+            Self::Literal(_) => LastSlots::Literal,
+            Self::Native(_) => LastSlots::Native,
+            Self::Interpreted => LastSlots::Interpreted,
+        }
+    }
 }
 
 /// Lending search over successive matches of a [`Regex`] in a subject of UTF-16
@@ -638,34 +687,45 @@ impl<U: Unit> Matches<'_, '_, U> {
         }
     }
 
-    /// The next match's slots, read in place until the search moves on:
-    /// `None` once no match remains.
+    /// The next match's slots, read in place until the search moves on.
+    /// A later miss preserves the last successful slots for
+    /// [`Self::into_scratch_kept`].
     #[inline]
     pub fn next_slots(&mut self) -> Option<Result<MatchSlots<'_>, ExecError>> {
+        if self.done {
+            return None;
+        }
+        self.scratch.retain_last(&self.regex.program);
         match self.advance()? {
-            Ok(()) => Some(Ok(MatchSlots(self.current_slots()))),
+            Ok(()) => {
+                if self.regex.program.group_count == 0
+                    && !matches!(self.execution, Execution::Literal(_))
+                {
+                    let range = self.current_slots().range();
+                    self.scratch.literal = [range.start as u64, range.end as u64];
+                    self.scratch.last = LastSlots::Literal;
+                    return Some(Ok(MatchSlots(Slots::Encoded(&self.scratch.literal))));
+                }
+                self.scratch.last = self.execution.last_slots();
+                Some(Ok(MatchSlots(self.current_slots())))
+            }
             Err(error) => Some(Err(error)),
         }
     }
 
-    /// End the search and hand its matcher buffers back with the last
-    /// match's slots kept in them, oversized or not, for
+    /// End the search and hand its matcher buffers back with the last match
+    /// delivered by [`Self::next_slots`] kept in them, oversized or not, for
     /// [`MatchScratch::last_match`]; the host hands oversized buffers back
     /// with [`MatchScratch::release_oversized`] once it has read them.
     #[must_use]
-    pub fn into_scratch_kept(mut self) -> MatchScratch {
-        self.scratch.last = match self.execution {
-            Execution::Literal(_) => LastSlots::Literal,
-            Execution::Native(_) => LastSlots::Native,
-            Execution::Interpreted => LastSlots::Interpreted,
-        };
+    pub fn into_scratch_kept(self) -> MatchScratch {
         MatchScratch(Some(self.scratch))
     }
 
     /// End the search and hand its matcher buffers back for the next one.
     #[must_use]
     pub fn into_scratch(self) -> MatchScratch {
-        if self.scratch.interpreter.is_oversized() || self.scratch.native.is_oversized() {
+        if self.scratch.is_oversized() {
             MatchScratch::default()
         } else {
             MatchScratch(Some(self.scratch))
@@ -685,6 +745,17 @@ impl<U: Unit> Matches<'_, '_, U> {
                 &mut self.scratch.native,
             ));
         }
+    }
+
+    #[inline]
+    fn native_window(&mut self, code: &NativeCode, window: Window, budget: &mut u64) -> Outcome {
+        self.prepared_native(code);
+        native::run_window(
+            code,
+            self.scratch.native_state.as_mut().unwrap(),
+            window,
+            budget,
+        )
     }
 
     /// [`Self::advance_native`] of a search with a single candidate start: a
@@ -707,7 +778,6 @@ impl<U: Unit> Matches<'_, '_, U> {
         if !admitted {
             return None;
         }
-        self.prepared_native(code);
         let window = Window {
             start: pos,
             end: pos,
@@ -715,12 +785,7 @@ impl<U: Unit> Matches<'_, '_, U> {
         };
         let remaining = self.config.step_limit.saturating_sub(self.steps_executed);
         let mut budget = remaining;
-        let outcome = native::run_window(
-            code,
-            self.scratch.native_state.as_mut().unwrap(),
-            window,
-            &mut budget,
-        );
+        let outcome = self.native_window(code, window, &mut budget);
         self.steps_executed = self.steps_executed.saturating_add(remaining - budget);
         match outcome {
             Outcome::Match => {
@@ -838,13 +903,7 @@ impl<U: Unit> Matches<'_, '_, U> {
             }
             let remaining = self.config.step_limit.saturating_sub(self.steps_executed);
             let mut budget = remaining;
-            self.prepared_native(code);
-            let outcome = native::run_window(
-                code,
-                self.scratch.native_state.as_mut().unwrap(),
-                window,
-                &mut budget,
-            );
+            let outcome = self.native_window(code, window, &mut budget);
             self.steps_executed = self.steps_executed.saturating_add(remaining - budget);
             match outcome {
                 Outcome::Match => {

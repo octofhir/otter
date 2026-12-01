@@ -3,6 +3,7 @@
 //! # Contents
 //! - A wide native search handing its buffers to narrower and empty-group ones.
 //! - Owned snapshots remaining independent of subsequent matcher writes.
+//! - Kept lending captures surviving a terminal miss on either tier.
 //! - Progress marks excluded from lending, single and batch capture results.
 //!
 //! # Invariants
@@ -15,6 +16,36 @@
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
 use super::*;
+
+#[test]
+fn terminal_miss_preserves_the_last_successful_capture_bank() {
+    fn check<U: Unit>(regex: &Regex, text: &[U]) {
+        let code = native::compile::<U>(regex.program()).expect("native capture fixture");
+        for tier in [None, Some(&code)] {
+            let mut search = regex.find_on_tier(text, 0, ExecConfig::default(), tier);
+            let first = search.next_slots().unwrap().unwrap();
+            assert_eq!(first.range(), 0..2);
+            assert_eq!(first.group(1), Some(0..1));
+            let second = search.next_slots().unwrap().unwrap();
+            assert_eq!(second.range(), 2..4);
+            assert_eq!(second.group(1), Some(2..3));
+            assert!(search.next_slots().is_none());
+            let mut scratch = search.into_scratch_kept();
+            let last = scratch.last_match(regex);
+            assert_eq!(last.range(), 2..4);
+            assert_eq!(last.group(1), Some(2..3));
+            assert_eq!(
+                regex.search_first(text, 4, false, u64::MAX, &mut scratch).0,
+                Ok(false)
+            );
+            assert_eq!(scratch.last_match(regex).groups(), 0);
+        }
+    }
+
+    let regex = Regex::compile_str("([ab])[cd]", Flags::default()).unwrap();
+    check(&regex, b"acbdba");
+    check(&regex, &"acbdba".encode_utf16().collect::<Vec<_>>());
+}
 
 #[test]
 fn retained_native_capture_capacity_never_leaks_into_a_narrower_pattern() {

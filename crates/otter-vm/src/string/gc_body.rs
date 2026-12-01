@@ -69,7 +69,7 @@ use otter_gc::raw::{RawGc, SlotVisitor};
 
 mod splice;
 
-pub(crate) use splice::{SpliceRun, splice_string_body};
+pub(crate) use splice::{SpliceRun, SpliceRuns, splice_string_body};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`JsStringBody`].
 pub const JS_STRING_BODY_TYPE_TAG: u8 = 0x20;

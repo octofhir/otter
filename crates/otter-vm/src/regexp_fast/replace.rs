@@ -6,7 +6,9 @@
 //!   built with one exact-size allocation.
 //! - [`replace_direct`] — the same core with no native frame or handle
 //!   scope, for generated code and the String method's own fast path.
-//! - `template` — parse GetSubstitution once, then apply it to each match.
+//! - `edits` stores compact ranges for a plain replacement.
+//! - Complete literals feed the edit plan directly, without match scratch.
+//! - `template` parses GetSubstitution once, then applies it to each match.
 //! - The functional replacer path: matches collected before any callback,
 //!   callback results assembled in an owned width-preserving buffer.
 //!
@@ -30,11 +32,12 @@ use smallvec::SmallVec;
 use crate::regexp::engine::MatchStream;
 use crate::runtime_cx::{NativeCtx, NativeScope};
 use crate::string::CodeUnits;
-use crate::string::gc_body::{SpliceRun, SubstringSource};
+use crate::string::gc_body::{SpliceRun, SpliceRuns, SubstringSource, splice_string_body};
 use crate::{Local, NativeError, Value};
 
 use super::slice;
 
+mod edits;
 mod template;
 
 #[cfg(test)]
@@ -84,7 +87,7 @@ pub(crate) fn replace(
                     interp, error, NAME,
                 ));
             }
-            // Contiguous operands decline only a result past the longest string.
+            // An unexpected representation or receiver still goes to the main error path.
             None => return Err(invalid_length()),
         };
         let result = scope.value(result);
@@ -95,9 +98,9 @@ pub(crate) fn replace(
 /// `RegExp.prototype[@@replace]` with the string `template` of a `receiver`
 /// the caller proved pristine and non-sticky, over the string `input`,
 /// without a native frame or handle scope. `None`, before any observable
-/// effect, unless the receiver is a non-sticky RegExp and both strings read
-/// contiguously, or when the result would pass the longest string. Only the
-/// result allocation can collect, and it roots both strings itself.
+/// effect when the receiver is sticky or either string is not contiguous.
+/// An oversized result raises RangeError here. Only the result allocation
+/// can collect, and it roots both strings itself.
 pub(crate) fn replace_direct(
     interp: &mut crate::Interpreter,
     receiver: Value,
@@ -118,9 +121,6 @@ pub(crate) fn replace_direct(
     // SAFETY: the pattern record is shared, never moves, and the body keeps
     // it alive; nothing collects before the stream has ended.
     let regex = unsafe { &*regexp.regex_ptr(heap) };
-    let names = regex.group_names();
-    let scratch = std::mem::take(interp.regex_scratch.get_mut());
-    let mut runs: SmallVec<[SpliceRun; 16]> = SmallVec::new();
     if flags.global {
         regexp.set_last_index(heap, 0);
     }
@@ -128,11 +128,33 @@ pub(crate) fn replace_direct(
     let max_matches = if flags.global { usize::MAX } else { 1 };
     let mut next = 0usize;
     let mut found = 0usize;
-    let (scratch, steps, outcome) = {
-        let plain = !template.contains(u16::from(b'$'));
+    let mut plan = if template.contains(u16::from(b'$')) {
+        ReplacementPlan::Expanded(SmallVec::new())
+    } else {
+        ReplacementPlan::Plain(edits::Edits::new(size, template.len()))
+    };
+    let literal = if let ReplacementPlan::Plain(edits) = &mut plan
+        && flags.global
+    {
+        match units {
+            CodeUnits::Latin1(bytes) => {
+                regex.visit_literal_matches(bytes, step_limit, |range| edits.push(range))
+            }
+            CodeUnits::Utf16(units) => {
+                regex.visit_literal_matches(units, step_limit, |range| edits.push(range))
+            }
+        }
+    } else {
+        None
+    };
+    let (steps, outcome) = if let Some((outcome, steps)) = literal {
+        (steps, outcome)
+    } else {
+        let names = regex.group_names();
+        let scratch = std::mem::take(interp.regex_scratch.get_mut());
         let mut expansion = None;
         let mut stream = MatchStream::new(regex, units, 0, false, step_limit, scratch);
-        let mut outcome = Ok(());
+        let mut outcome = Ok(None);
         while found < max_matches {
             let slots = match stream.next() {
                 None => break,
@@ -144,61 +166,78 @@ pub(crate) fn replace_direct(
             };
             found += 1;
             let range = slots.range();
-            let position = range.start;
-            if position > next {
-                runs.push(run(SUBJECT, next..position));
-            }
-            let mark = runs.len();
-            if plain {
-                if !template.is_empty() {
-                    runs.push(run(TEMPLATE, 0..template.len()));
+            debug_assert!(
+                range.start >= next,
+                "match stream advances past its last range"
+            );
+            let end = range.end;
+            match &mut plan {
+                ReplacementPlan::Plain(edits) => edits.push(range),
+                ReplacementPlan::Expanded(runs) => {
+                    if range.start > next {
+                        runs.push(run(SUBJECT, next..range.start));
+                    }
+                    expansion
+                        .get_or_insert_with(|| {
+                            template::Expansion::parse(template, slots.groups() - 1, names)
+                        })
+                        .append(runs, size, slots);
                 }
-            } else {
-                expansion
-                    .get_or_insert_with(|| {
-                        template::Expansion::parse(template, slots.groups() - 1, names)
-                    })
-                    .append(&mut runs, size, slots);
             }
-            if position >= next {
-                next = range.end;
-            } else {
-                runs.truncate(mark);
-            }
+            next = end;
         }
         let (scratch, steps) = stream.finish();
-        (scratch, steps, outcome)
+        *interp.regex_scratch.get_mut() = scratch;
+        (steps, outcome)
     };
-    *interp.regex_scratch.get_mut() = scratch;
     if let Err(error) = interp.charge_regex_backtrack_steps(steps) {
         return Some(Err(error));
     }
-    if outcome.is_err() {
+    let Ok(literal_last) = outcome else {
         return Some(Err(interp.err_budget(
             "work budget exceeded in a regular expression search".into(),
         )));
-    }
-    if found == 0 {
+    };
+    if found == 0 && literal_last.is_none() {
         return Some(Ok(input));
     }
-    if next < size {
-        runs.push(run(SUBJECT, next..size));
-    }
-    let total: usize = runs.iter().map(|run| run.len as usize).sum();
-    if total > MAX_STRING_UNITS {
-        return None;
-    }
+    let total = match &mut plan {
+        ReplacementPlan::Plain(edits) => edits.length(),
+        ReplacementPlan::Expanded(runs) => {
+            if next < size {
+                runs.push(run(SUBJECT, next..size));
+            }
+            runs.iter().map(|run| run.len as usize).sum()
+        }
+    };
     if regexp.legacy_features_enabled(&interp.gc_heap) {
-        let slots = interp.regex_scratch.get_mut().last_match(regex);
-        interp.regexp_legacy.record_slots(input, slots);
+        if let Some(range) = literal_last {
+            interp
+                .regexp_legacy
+                .record_match(input, range, std::iter::empty());
+        } else {
+            let slots = interp.regex_scratch.get_mut().last_match(regex);
+            interp.regexp_legacy.record_slots(input, slots);
+        }
     }
     interp.regex_scratch.get_mut().release_oversized();
-    let heap = &mut interp.gc_heap;
-    Some(
-        crate::string::gc_body::splice_string_body(heap, &mut sources, &runs, &mut |_| {})
-            .map(|result| Value::string(crate::string::JsString::from_handle(result, heap)))
-            .map_err(crate::VmError::from),
-    )
+    if total > MAX_STRING_UNITS {
+        return Some(Err(interp.err_range("Invalid string length".into())));
+    }
+    let runs = match &plan {
+        ReplacementPlan::Plain(edits) if edits.is_unchanged() => return Some(Ok(input)),
+        ReplacementPlan::Plain(edits) => SpliceRuns::Repeat(edits.ranges()),
+        ReplacementPlan::Expanded(runs) => SpliceRuns::Explicit(runs),
+    };
+    let result = splice_string_body(&mut interp.gc_heap, &mut sources, runs, &mut |_| {});
+    Some(result.map(Value::string_gc).map_err(crate::VmError::from))
+}
+
+/// A plain template changes spans; a substitution template mixes runs of
+/// the subject and several different ranges of the template.
+enum ReplacementPlan {
+    Plain(edits::Edits),
+    Expanded(SmallVec<[SpliceRun; 16]>),
 }
 
 fn run(source: u8, range: std::ops::Range<usize>) -> SpliceRun {

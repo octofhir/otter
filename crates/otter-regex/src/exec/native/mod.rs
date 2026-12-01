@@ -281,6 +281,21 @@ impl Scratch {
     pub(crate) fn captures(&self) -> &[u64] {
         &self.caps
     }
+
+    /// Keep the previous successful captures while the next window uses the
+    /// spare bank. Generated code reloads its capture base from `state`.
+    pub(crate) fn retain_captures(
+        &mut self,
+        retained: &mut Vec<u64>,
+        state: &mut State,
+        slots: usize,
+    ) {
+        if retained.len() < slots {
+            retained.resize(slots, NONE);
+        }
+        core::mem::swap(&mut self.caps, retained);
+        state.caps = self.caps.as_mut_ptr();
+    }
 }
 
 /// The candidate starts of one native search.

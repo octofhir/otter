@@ -3,6 +3,7 @@
 //! # Contents
 //! - Direct range publication from the existing width-preserving scan.
 //! - First-match scans admit candidates before acquiring matcher buffers.
+//! - Bulk literal scans visit disjoint ranges without matcher scratch.
 //! - Exact candidate work accounting for leftmost and sticky searches.
 //!
 //! # Invariants
@@ -19,6 +20,57 @@
 use super::*;
 
 impl Regex {
+    /// Visit all non-overlapping matches of a complete literal from offset
+    /// zero. The last successful range and number of candidate attempts are
+    /// returned without taking matcher scratch. Other patterns return `None`
+    /// without visiting anything.
+    pub fn visit_literal_matches<U: Unit>(
+        &self,
+        text: &[U],
+        step_limit: u64,
+        mut visit: impl FnMut(core::ops::Range<usize>),
+    ) -> Option<(Result<Option<core::ops::Range<usize>>, ExecError>, u64)> {
+        let literal = self.complete_literal()?;
+        let mut last = None;
+        let mut steps = 0u64;
+        let mut record = |start, end| {
+            steps += 1;
+            if steps > step_limit {
+                return false;
+            }
+            visit(start..end);
+            last = Some(start..end);
+            true
+        };
+        if let [unit] = literal.units() {
+            let Some(unit) = U::narrow(*unit) else {
+                return Some((Ok(None), 0));
+            };
+            let mut next = 0;
+            while let Some(offset) = U::position(&text[next..], unit) {
+                let start = next + offset;
+                next = (start + 32).min(text.len());
+                // Search over long gaps by vector and walk the short run
+                // after each hit without reentering the finder per unit.
+                for (offset, &candidate) in text[start..next].iter().enumerate() {
+                    let at = start + offset;
+                    if candidate == unit && !record(at, at + 1) {
+                        return Some((Err(ExecError::StepLimitExceeded), steps));
+                    }
+                }
+            }
+        } else {
+            let mut next = 0;
+            while let Some(start) = literal.find(text, next) {
+                next = start + literal.units().len();
+                if !record(start, next) {
+                    return Some((Err(ExecError::StepLimitExceeded), steps));
+                }
+            }
+        }
+        Some((Ok(last), steps))
+    }
+
     pub(super) fn literal_range<U: Unit>(
         &self,
         literal: &RequiredLiteral,

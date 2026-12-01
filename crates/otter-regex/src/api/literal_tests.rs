@@ -131,6 +131,48 @@ fn literal_completion_preserves_ranges_and_candidate_work() {
 }
 
 #[test]
+fn bulk_literals_preserve_disjoint_matches_and_exact_work_limits() {
+    fn check<U: Unit>(regex: &Regex, text: &[U]) {
+        for limit in [0, 1, 16, 32, u64::MAX] {
+            let (matches, error, steps) =
+                observe(regex.find_on_tier(text, 0, ExecConfig { step_limit: limit }, None));
+            let mut visited = Vec::new();
+            let (last, retired) = regex
+                .visit_literal_matches(text, limit, |range| visited.push(range))
+                .unwrap();
+            assert_eq!(retired, steps);
+            assert_eq!(
+                visited,
+                matches
+                    .into_iter()
+                    .map(|(range, _)| range)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(last, error.map_or_else(|| Ok(visited.pop()), Err));
+        }
+    }
+
+    let text = format!("{}{}{}", "b".repeat(115), "a".repeat(67), "ba".repeat(23));
+    for pattern in ["a", "aa", "Ā"] {
+        let regex = Regex::compile_str(pattern, Flags::default()).unwrap();
+        check(&regex, text.as_bytes());
+        check(
+            &regex,
+            &text
+                .encode_utf16()
+                .chain([0x0100, 0x0100])
+                .collect::<Vec<_>>(),
+        );
+    }
+    let regex = Regex::compile_str("(a)", Flags::default()).unwrap();
+    assert!(
+        regex
+            .visit_literal_matches(b"a", u64::MAX, |_| panic!("capture path"))
+            .is_none()
+    );
+}
+
+#[test]
 fn complete_proof_never_accepts_partial_or_observable_programs() {
     for (pattern, flags) in [
         ("", Flags::default()),

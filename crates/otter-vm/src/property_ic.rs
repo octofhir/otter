@@ -8,8 +8,8 @@
 //! generated code never changes when the feedback does.
 //!
 //! # Contents
-//! - [`PropertyIcSlot`] — the native slot: an inline own-field pair for the
-//!   generated fast path, the site state and key, and up to
+//! - [`PropertyIcSlot`] — the native slot: an own-field shape and byte
+//!   displacement for the Template fast path, the site state and key, and up to
 //!   [`PROFILED_PROPERTY_PIC_CAPACITY`] `(shape, handler)` entries.
 //! - [`IcHandler`] / [`IcHandlerKind`] — what to do once a shape matched:
 //!   own field, prototype field, nonexistent, own-field store, transition,
@@ -50,6 +50,8 @@
 //! - Every data slot accepts any valid Value word. Reads preserve its encoded
 //!   representation; stores observe its incoming physical category.
 //! - One VM thread writes a slot; generated code reads it on that thread.
+//!   A compiler's bank observation only limits the emitted fast path. The
+//!   site's live shape and displacement prove every access.
 //! - Megamorphic is terminal; its receivers use the isolate's shared action
 //!   table, which every resolution already records.
 //! - An entry owns one strong count of its chain proof (`validity` word).
@@ -896,8 +898,9 @@ pub(crate) enum InstallOutcome {
 pub struct PropertyIcLayout {
     /// `u32` shape of the first own-field entry, or [`EMPTY_SHAPE`].
     pub inline_shape_byte: u32,
-    /// `u32` [`FieldLocation`] key of that entry.
-    pub inline_field_byte: u32,
+    /// Signed byte displacement, nonnegative for the receiver and
+    /// complemented for the overflow slab.
+    pub inline_displacement_byte: u32,
     /// `u32` defining store owner, or zero for an absorbing Top summary.
     pub inline_owner_byte: u32,
     /// `u32` state: entry count in the low byte, then flags.
@@ -963,7 +966,7 @@ type SiteStoreCache = [AtomicU64; SITE_CACHE_ENTRIES];
 #[repr(C)]
 pub struct PropertyIcSlot {
     inline_shape: AtomicU32,
-    inline_field: AtomicU32,
+    inline_displacement: AtomicU32,
     inline_owner: AtomicU32,
     state: AtomicU32,
     atom: AtomicU32,
@@ -994,7 +997,7 @@ impl PropertyIcSlot {
     /// The layout generated code addresses.
     pub const LAYOUT: PropertyIcLayout = PropertyIcLayout {
         inline_shape_byte: std::mem::offset_of!(Self, inline_shape) as u32,
-        inline_field_byte: std::mem::offset_of!(Self, inline_field) as u32,
+        inline_displacement_byte: std::mem::offset_of!(Self, inline_displacement) as u32,
         inline_owner_byte: std::mem::offset_of!(Self, inline_owner) as u32,
 
         state_byte: std::mem::offset_of!(Self, state) as u32,
@@ -1022,7 +1025,7 @@ impl PropertyIcSlot {
     pub(crate) const fn new(kind: PropertyIcKind) -> Self {
         Self {
             inline_shape: AtomicU32::new(EMPTY_SHAPE),
-            inline_field: AtomicU32::new(0),
+            inline_displacement: AtomicU32::new(0),
             inline_owner: AtomicU32::new(0),
             state: AtomicU32::new(0),
             atom: AtomicU32::new(0),
@@ -1124,7 +1127,13 @@ impl PropertyIcSlot {
     /// A consistent copy of the live entries with each one's proof count
     /// taken, for a compiler thread; `None` when the mutator was rewriting
     /// them, which never waits for it.
-    fn consistent_entries(&self) -> Option<Vec<(IcEntry, Option<Arc<PrototypeValidity>>)>> {
+    fn consistent_entries(
+        &self,
+    ) -> Option<
+        smallvec::SmallVec<
+            [(IcEntry, Option<Arc<PrototypeValidity>>); PROFILED_PROPERTY_PIC_CAPACITY],
+        >,
+    > {
         self.readers.fetch_add(1, Ordering::Relaxed);
         std::sync::atomic::fence(Ordering::SeqCst);
         let result = (|| {
@@ -1133,24 +1142,21 @@ impl PropertyIcSlot {
                 return None;
             }
             let count = self.entry_count().min(PROFILED_PROPERTY_PIC_CAPACITY);
-            let copies: Vec<IcEntry> = self.entries[..count].iter().map(IcEntry::copy).collect();
+            let mut copies = self.entries[..count]
+                .iter()
+                .map(|entry| (entry.copy(), None))
+                .collect::<smallvec::SmallVec<[_; PROFILED_PROPERTY_PIC_CAPACITY]>>();
             std::sync::atomic::fence(Ordering::Acquire);
             if self.version.load(Ordering::Relaxed) != before {
                 return None;
             }
-            Some(
-                copies
-                    .into_iter()
-                    .map(|entry| {
-                        let word = entry.validity_word();
-                        // SAFETY: the copy is consistent, and a word an
-                        // entry drops while this runs is retired, not freed.
-                        let cell =
-                            (word != 0).then(|| unsafe { PrototypeValidity::clone_raw(word) });
-                        (entry, cell)
-                    })
-                    .collect(),
-            )
+            for (entry, cell) in &mut copies {
+                let word = entry.validity_word();
+                // SAFETY: the copy is consistent, and a word an
+                // entry drops while this runs is retired, not freed.
+                *cell = (word != 0).then(|| unsafe { PrototypeValidity::clone_raw(word) });
+            }
+            Some(copies)
         })();
         self.readers.fetch_sub(1, Ordering::Release);
         result
@@ -1354,23 +1360,53 @@ impl PropertyIcSlot {
             PropertyIcKind::Load => IcHandlerKind::OwnField,
             PropertyIcKind::Store => IcHandlerKind::StoreField,
         };
-        let entry = self.live().iter().find(|entry| {
-            entry.kind() == own && entry.projection() == PropertyStorageProjection::Receiver
+        let entry = self.live().iter().find_map(|entry| {
+            if entry.kind() != own || entry.projection() != PropertyStorageProjection::Receiver {
+                return None;
+            }
+            let field = FieldLocation::from_cache_key(entry.field.load(Ordering::Relaxed));
+            let layout = object::FieldLayout::current();
+            let base = if field.is_inline() {
+                layout.inline_values_byte
+            } else {
+                layout.slab_words_byte
+            };
+            let displacement = i32::try_from(base.checked_add(field.byte_offset())?).ok()?;
+            let word = if field.is_inline() {
+                displacement
+            } else {
+                !displacement
+            };
+            Some((entry, word as u32))
         });
         match entry {
-            Some(entry) => {
-                self.inline_field
-                    .store(entry.field.load(Ordering::Relaxed), Ordering::Relaxed);
+            Some((entry, word)) => {
+                self.inline_displacement.store(word, Ordering::Relaxed);
                 self.inline_owner
                     .store(entry.owner.load(Ordering::Relaxed), Ordering::Relaxed);
                 self.inline_shape.store(entry.shape(), Ordering::Relaxed);
             }
             None => {
                 self.inline_shape.store(EMPTY_SHAPE, Ordering::Relaxed);
-                self.inline_field.store(0, Ordering::Relaxed);
+                self.inline_displacement.store(0, Ordering::Relaxed);
                 self.inline_owner.store(0, Ordering::Relaxed);
             }
         }
+    }
+
+    /// A compiler-side preference only. The shape pair may change between
+    /// these reads or after compilation, so generated code rechecks the bank.
+    pub(crate) fn inline_field_bank(&self) -> Option<crate::jit::JitInlineFieldBank> {
+        use crate::jit::JitInlineFieldBank;
+        if self.inline_shape.load(Ordering::Relaxed) == EMPTY_SHAPE {
+            return None;
+        }
+        let displacement = self.inline_displacement.load(Ordering::Relaxed) as i32;
+        Some(if displacement < 0 {
+            JitInlineFieldBank::Slab
+        } else {
+            JitInlineFieldBank::Object
+        })
     }
 
     fn live(&self) -> &[IcEntry] {
@@ -2122,7 +2158,7 @@ const _: () = {
     assert!(std::mem::size_of::<IcEntry>() == 32);
     assert!(std::mem::offset_of!(IcEntry, validity) == 24);
     assert!(std::mem::offset_of!(PropertyIcSlot, inline_shape) == 0);
-    assert!(std::mem::offset_of!(PropertyIcSlot, inline_field) == 4);
+    assert!(std::mem::offset_of!(PropertyIcSlot, inline_displacement) == 4);
     assert!(std::mem::offset_of!(PropertyIcSlot, entries) == 32);
 };
 

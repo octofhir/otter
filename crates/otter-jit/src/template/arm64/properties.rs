@@ -1,17 +1,16 @@
 //! AArch64 named-property IC sites for the template compiler.
 //!
 //! # Contents
-//! - The inline own-field path: the receiver shape against the slot's
-//!   own-field pair, then the field read or write. Every other receiver
-//!   calls the code object's shared IC routine ([`super::shared_property`])
-//!   over the same slot, which ends in the committed runtime miss.
+//! - An observed own-field bank gets one inline address calculation, with
+//!   an exact live shape and bank guard. A cold site calls the shared IC
+//!   directly. Both use the same slot and committed runtime miss.
 //! - Exotic length reads, static intrinsic-prototype reads on non-ordinary
 //!   receivers (primitive strings, functions, collections), and the value
 //!   barrier after an inline store.
 //!
 //! # Invariants
-//! - Feedback is read from the site's native slot at run time, never baked:
-//!   generated code is unchanged when the slot's entries change.
+//! - The observed bank selects emission. The live slot still supplies the
+//!   shape, bank and displacement when the site executes.
 //! - The inline path cannot collect or reenter and carries no safepoint. A
 //!   field-summary membership miss uses a noncollecting metadata leaf. The
 //!   receiver pointer is recomputed from the rooted frame slot on every access.
@@ -20,8 +19,8 @@
 //!   collector could dangle.
 //! - Pointer-valued stores run the generational write barrier; primitive
 //!   stores skip it. Every slot stores the complete runtime `Value` word.
-//! - The active frame publishes and traces the complete register window, so
-//!   the shared routine reloads inputs from it and passes boxed values;
+//! - The active frame publishes and traces the complete register window.
+//!   The shared routine receives boxed values read from that window;
 //!   setters, proxies, exceptions, reentry and moving GC complete without
 //!   replay.
 //! - Every miss precedes effects.
@@ -32,13 +31,11 @@
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
 use otter_vm::JitCompileSnapshot;
-use otter_vm::jit::PROPERTY_IC_LAYOUT as IC;
+use otter_vm::jit::{JitInlineFieldBank, PROPERTY_IC_LAYOUT as IC};
 use otter_vm::native_abi as abi;
 
 use super::ic_probe;
-use super::values::{
-    CellTest, emit_cell_test, emit_load_reg, emit_load_symbol_u64, emit_store_reg,
-};
+use super::values::{CellTest, emit_cell_test, emit_load_symbol_u64, emit_store_reg};
 use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
 use crate::entry::{OBJECT_BODY_TYPE_TAG, Unsupported, reg_offset};
 
@@ -76,18 +73,17 @@ fn emit_slot_address(
 }
 
 /// Inline own-field selection: `X(receiver)` an ordinary object whose shape
-/// equals the slot's own-field pair. On a match `x16` is the field's bank
-/// base and `x14` its bank-relative index; otherwise branch to `miss`.
-/// Clobbers `x11`..`x17` except `X(receiver)` and `X(slot)`.
+/// equals the slot's own-field pair and the current displacement selects the
+/// expected bank. Returns the base register; w14 holds the byte displacement.
+/// Neither input is clobbered on a miss.
 fn emit_inline_own_field(
     ops: &mut Assembler,
     view: &JitCompileSnapshot,
     receiver: u8,
     slot: u8,
+    bank: JitInlineFieldBank,
     miss: DynamicLabel,
-) {
-    let inline = ops.new_dynamic_label();
-    let ready = ops.new_dynamic_label();
+) -> u8 {
     let layout = view.field_layout;
     emit_cell_test(ops, receiver, CellTest::IsNotCell, miss);
     dynasm!(ops ; .arch aarch64
@@ -99,20 +95,23 @@ fn emit_inline_own_field(
         ; ldp w13, w14, [X(slot), IC.inline_shape_byte as i32]
         ; cmp w15, w13
         ; b.ne =>miss
-        ; mov w15, w14
-        ; tbnz w14, 31, =>inline
-        ; and w14, w14, #otter_vm::object::FieldLocation::INDEX_MASK
-        ; ldr w16, [X(receiver), layout.slab_handle_byte]
-        ; cbz w16, =>miss
-        ; and x17, X(receiver), #0xffff_ffff_0000_0000
-        ; add x16, x17, x16
-        ; add x16, x16, #layout.slab_words_byte
-        ; b =>ready
-        ; =>inline
-        ; and w14, w14, #otter_vm::object::FieldLocation::INDEX_MASK
-        ; add x16, XSP(receiver), #layout.inline_values_byte
-        ; =>ready
     );
+    match bank {
+        JitInlineFieldBank::Object => {
+            dynasm!(ops ; .arch aarch64 ; tbnz w14, 31, =>miss);
+            receiver
+        }
+        JitInlineFieldBank::Slab => {
+            dynasm!(ops ; .arch aarch64
+                ; tbz w14, 31, =>miss
+                ; ldr w16, [X(receiver), layout.slab_handle_byte]
+                ; cbz w16, =>miss
+                ; and x17, X(receiver), #0xffff_ffff_0000_0000
+                ; add x16, x17, x16
+                ; mvn w14, w14);
+            16
+        }
+    }
 }
 
 /// Where a static intrinsic read leaves its value.
@@ -167,9 +166,11 @@ pub(super) fn emit_intrinsic_loads(
         ; cmp w16, OBJECT_BODY_TYPE_TAG
         ; b.eq =>skip
     );
-    for load in loads {
+    for (index, load) in loads.into_iter().enumerate() {
         let next = ops.new_dynamic_label();
-        dynasm!(ops ; .arch aarch64 ; ldr x9, [x19, obj_off]);
+        if index != 0 {
+            dynasm!(ops ; .arch aarch64 ; ldr x9, [x19, obj_off]);
+        }
         match load {
             IntrinsicLoad::ClosurePrototype => {
                 ic_probe::emit_closure_prototype_load(ops, view, 9, 9, next);
@@ -254,15 +255,13 @@ pub(super) fn emit_load_property(
     fatal: DynamicLabel,
 ) -> Result<(), Unsupported> {
     use super::shared_property::{LOAD_RECEIVER, LOAD_SLOT};
-    let ic_slot = view
+    let access = view
         .property_accesses
         .get(&byte_pc)
-        .map(|access| access.ic_slot)
-        .filter(|&slot| slot != 0 && view.cage_base != 0)
+        .filter(|access| access.ic_slot != 0 && view.cage_base != 0)
         .ok_or(Unsupported::OperandShape("named load without an IC slot"))?;
     let obj_off = reg_offset(object)?;
     let dst_off = reg_offset(dst)?;
-    let shared = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
 
     if array_length {
@@ -288,22 +287,17 @@ pub(super) fn emit_load_property(
         IntrinsicLoadOutput::Slot(dst_off),
         done,
     );
-    emit_slot_address(ops, relocations, view, byte_pc, ic_slot, LOAD_SLOT);
+    emit_slot_address(ops, relocations, view, byte_pc, access.ic_slot, LOAD_SLOT);
     dynasm!(ops ; .arch aarch64 ; ldr X(LOAD_RECEIVER), [x19, obj_off]);
-    emit_inline_own_field(ops, view, LOAD_RECEIVER, LOAD_SLOT, shared);
-    dynasm!(ops
-        ; .arch aarch64
-        ; ldr x9, [x16, x14, lsl #3]
-    );
-
-    dynasm!(ops ; .arch aarch64
-        ; str x9, [x19, dst_off]
-        ; b =>done
-        ; =>shared
-    );
-    // The inline miss is pre-effect; the routine re-proves the receiver from
-    // the published window.
-    emit_load_reg(ops, LOAD_RECEIVER, object)?;
+    if let Some(bank) = access.inline_field {
+        let shared = ops.new_dynamic_label();
+        let base = emit_inline_own_field(ops, view, LOAD_RECEIVER, LOAD_SLOT, bank, shared);
+        dynasm!(ops ; .arch aarch64
+            ; ldr x9, [X(base), w14, uxtw]
+            ; str x9, [x19, dst_off]
+            ; b =>done
+            ; =>shared);
+    }
     super::shared_property::emit_call(
         ops,
         relocations,
@@ -330,41 +324,32 @@ pub(super) fn emit_store_property(
     fatal: DynamicLabel,
 ) -> Result<(), Unsupported> {
     use super::shared_property::{STORE_RECEIVER, STORE_SLOT, STORE_VALUE};
-    let ic_slot = view
+    let access = view
         .property_accesses
         .get(&byte_pc)
-        .map(|access| access.ic_slot)
-        .filter(|&slot| slot != 0 && view.cage_base != 0)
+        .filter(|access| access.ic_slot != 0 && view.cage_base != 0)
         .ok_or(Unsupported::OperandShape("named store without an IC slot"))?;
     let obj_off = reg_offset(object)?;
     let src_off = reg_offset(value)?;
-    let shared = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
 
-    emit_slot_address(ops, relocations, view, byte_pc, ic_slot, STORE_SLOT);
+    emit_slot_address(ops, relocations, view, byte_pc, access.ic_slot, STORE_SLOT);
     dynasm!(ops ; .arch aarch64 ; ldr X(STORE_RECEIVER), [x19, obj_off]);
-    emit_inline_own_field(ops, view, STORE_RECEIVER, STORE_SLOT, shared);
-    dynasm!(ops
-        ; .arch aarch64
-        ; ldr X(STORE_VALUE), [x19, src_off]
-    );
-    dynasm!(ops ; .arch aarch64
-        ; str X(STORE_VALUE), [x16, x14, lsl #3]
-        ; ldr W(STORE_SLOT), [X(STORE_SLOT), IC.inline_owner_byte]
-    );
-    super::shared_property::emit_call(
-        ops,
-        relocations,
-        shared_probes,
-        crate::routines::Routine::StoreTail,
-    );
-    dynasm!(ops
-        ; .arch aarch64
-        ; b =>done
-        ; =>shared
-    );
-    emit_load_reg(ops, STORE_RECEIVER, object)?;
-    emit_load_reg(ops, STORE_VALUE, value)?;
+    dynasm!(ops ; .arch aarch64 ; ldr X(STORE_VALUE), [x19, src_off]);
+    if let Some(bank) = access.inline_field {
+        let shared = ops.new_dynamic_label();
+        let base = emit_inline_own_field(ops, view, STORE_RECEIVER, STORE_SLOT, bank, shared);
+        dynasm!(ops ; .arch aarch64
+            ; str X(STORE_VALUE), [X(base), w14, uxtw]
+            ; ldr W(STORE_SLOT), [X(STORE_SLOT), IC.inline_owner_byte]);
+        super::shared_property::emit_call(
+            ops,
+            relocations,
+            shared_probes,
+            crate::routines::Routine::StoreTail,
+        );
+        dynasm!(ops ; .arch aarch64 ; b =>done ; =>shared);
+    }
     super::shared_property::emit_call(
         ops,
         relocations,

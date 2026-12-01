@@ -316,8 +316,31 @@ fn generated_inline_pair_names_the_first_own_field_entry() {
         shape
     );
     assert_eq!(
-        slot.inline_field.load(std::sync::atomic::Ordering::Relaxed),
-        object::FieldLocation::inline(1).cache_key()
+        slot.inline_displacement
+            .load(std::sync::atomic::Ordering::Relaxed),
+        object::FieldLayout::current().inline_byte(object::FieldLocation::inline(1)),
+    );
+    assert_eq!(
+        slot.inline_field_bank(),
+        Some(crate::jit::JitInlineFieldBank::Object)
+    );
+}
+
+#[test]
+fn generated_inline_pair_encodes_the_overflow_cell_displacement() {
+    let slot = PropertyIcSlot::new(PropertyIcKind::Load);
+    let mut handler = IcHandler::fixture_load(128);
+    handler.field = object::FieldLocation::overflow(239);
+    slot.install(handler);
+    assert_eq!(
+        slot.inline_field_bank(),
+        Some(crate::jit::JitInlineFieldBank::Slab)
+    );
+    assert_eq!(
+        !slot
+            .inline_displacement
+            .load(std::sync::atomic::Ordering::Relaxed),
+        object::FieldLayout::current().slab_words_byte + 239 * 8,
     );
 }
 

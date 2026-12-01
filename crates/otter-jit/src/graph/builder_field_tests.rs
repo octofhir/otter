@@ -860,6 +860,7 @@ fn complete_shape_lookup_survives_old_shape_bails_but_backs_off_its_own_miss() {
             otter_vm::jit::JitPropertyAccess {
                 atom: 17,
                 shared: true,
+                inline_field: None,
                 ic_slot: 0,
             },
         );
@@ -1178,6 +1179,7 @@ fn own_construct_receiver_proves_root_and_selects_its_store_program() {
             otter_vm::jit::JitPropertyAccess {
                 atom: 7,
                 shared: true,
+                inline_field: None,
                 ic_slot: 0,
             },
         );

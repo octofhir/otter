@@ -1021,45 +1021,25 @@ impl Baker<'_> {
         view.property_action_cache = Some(self.env.property_action_cache);
         view.backedge_fuel_cell = self.env.fuel_cell;
         view.unit_string_table = self.env.unit_string_table;
-        let sites: Vec<_> = view
-            .instructions
-            .iter()
-            .filter(|instr| {
-                matches!(
-                    instr.op(&view.code_block),
-                    Op::LoadProperty
-                        | Op::HasNamedProperty
-                        | Op::StoreProperty
-                        | Op::CallMethodValue
-                )
-            })
-            .map(|instr| {
-                (
-                    instr.byte_pc,
-                    instr.instruction_pc(&view.code_block),
-                    instr.op(&view.code_block),
-                    match instr.op(&view.code_block) {
-                        Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => {
-                            instr.const_index(&view.code_block, 2)
-                        }
-                        Op::StoreProperty => instr.const_index(&view.code_block, 1),
-                        _ => None,
-                    },
-                )
-            })
-            .collect();
-        for (byte_pc, instruction_pc, op, name_index) in sites {
+        for instruction in &view.instructions {
+            use crate::property_ic::PropertyIcKind::{Load, Store};
+            let op = instruction.op(&view.code_block);
             // A method call's lookup shares the action cache.
-            let kind = if op == Op::StoreProperty {
-                crate::property_ic::PropertyIcKind::Store
-            } else {
-                crate::property_ic::PropertyIcKind::Load
+            let (kind, name_operand) = match op {
+                Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => (Load, 2),
+                Op::StoreProperty => (Store, 1),
+                _ => continue,
             };
-            let Some(key) = name_index.and_then(|name_index| {
-                context.property_atom_for_function(view.code_block.id, name_index)
-            }) else {
+            let Some(key) = instruction
+                .const_index(&view.code_block, name_operand)
+                .and_then(|name_index| {
+                    context.property_atom_for_function(view.code_block.id, name_index)
+                })
+            else {
                 continue;
             };
+            let byte_pc = instruction.byte_pc;
+            let instruction_pc = instruction.instruction_pc(&view.code_block);
             let slot = view
                 .code_block
                 .property_feedback_at(instruction_pc as usize, kind);
@@ -1074,6 +1054,7 @@ impl Baker<'_> {
                 jit::JitPropertyAccess {
                     atom,
                     shared,
+                    inline_field: slot.and_then(|slot| slot.native().inline_field_bank()),
                     ic_slot: slot.map_or(0, |slot| slot.native().address()),
                 },
             );
@@ -1136,21 +1117,15 @@ impl Baker<'_> {
     /// name key, with that key, which the generated access proves: a symbol
     /// by its atom, an integer index by its value.
     pub(crate) fn bake_keyed_name_sites(&mut self, view: &mut jit::JitCompileSnapshot) {
-        let sites: Vec<_> = view
-            .instructions
-            .iter()
-            .filter_map(|instr| {
-                let kind = match instr.op(&view.code_block) {
-                    Op::LoadElement => crate::property_ic::PropertyIcKind::Load,
-                    Op::StoreElement | Op::StoreElementStrict => {
-                        crate::property_ic::PropertyIcKind::Store
-                    }
-                    _ => return None,
-                };
-                Some((instr.byte_pc, instr.instruction_pc(&view.code_block), kind))
-            })
-            .collect();
-        for (byte_pc, instruction_pc, kind) in sites {
+        use crate::property_ic::PropertyIcKind::{Load, Store};
+        for instruction in &view.instructions {
+            let kind = match instruction.op(&view.code_block) {
+                Op::LoadElement => Load,
+                Op::StoreElement | Op::StoreElementStrict => Store,
+                _ => continue,
+            };
+            let byte_pc = instruction.byte_pc;
+            let instruction_pc = instruction.instruction_pc(&view.code_block);
             let Some(slot) = view
                 .code_block
                 .property_feedback_at(instruction_pc as usize, kind)
@@ -1182,6 +1157,7 @@ impl Baker<'_> {
                 jit::JitPropertyAccess {
                     atom,
                     shared: false,
+                    inline_field: None,
                     ic_slot: slot.native().address(),
                 },
             );

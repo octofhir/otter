@@ -92,24 +92,27 @@ impl Interpreter {
         slot.record_attempt();
         let name = atomized_key.name();
         let top_idx = stack.len() - 1;
-        let receiver =
+        let mut receiver =
             *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         slot.record_length_receiver(name, receiver);
-        match self.projected_load(slot, receiver, atomized_key) {
-            Some(LoadHit::Value(value)) => {
-                Self::finish_property_fast_path_value(&mut stack[top_idx], dst, value)
-                    .map_err(CommittedValueError::Fatal)?;
-                return Ok(true);
+        let object = receiver.as_object();
+        if object.is_none() {
+            match self.projected_load(slot, receiver, atomized_key) {
+                Some(LoadHit::Value(value)) => {
+                    Self::finish_property_fast_path_value(&mut stack[top_idx], dst, value)
+                        .map_err(CommittedValueError::Fatal)?;
+                    return Ok(true);
+                }
+                Some(LoadHit::Getter(getter)) => {
+                    return self.drive_getter(stack, context, obj_reg, dst, getter);
+                }
+                None => {}
             }
-            Some(LoadHit::Getter(getter)) => {
-                return self.drive_getter(stack, context, obj_reg, dst, getter);
-            }
-            None => {}
+            // Preparing an exotic lookup start can scavenge its receiver.
+            receiver =
+                *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         }
-        // Preparing a function's bag can scavenge; re-read the rooted register.
-        let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
-        if let Some(obj) = receiver.as_object() {
+        if let Some(obj) = object {
             // The site's handlers: one shape compare selects the entry.
             match slot.probe_load_hit(obj, &self.gc_heap) {
                 Some(LoadHit::Value(value)) => {

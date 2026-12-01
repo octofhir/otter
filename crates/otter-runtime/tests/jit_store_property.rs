@@ -7,13 +7,17 @@
 //! - Reentrant/allocating setters and throwing-setter effect/PC ordering.
 //!
 //! # Invariants
-//! - Every scenario executes the store after loop OSR has entered compiled code.
+//! - The matrix agrees with the interpreter. The reentrant setter is called
+//!   from a warmed Template store, whose source and committed entries are
+//!   verified separately from the matrix result.
 //! - Rejected store guards remain allocation-free, so fallback never observes
 //!   a receiver handle forwarded by RHS boxing.
 //! - A committed setter effect is observed exactly once; the opcode is never
 //!   replayed after an in-place slow transition.
 
-use otter_runtime::{JitSelection, Runtime, SourceInput};
+use otter_runtime::{
+    JitDebugEvent, JitDebugRequest, JitDebugTier, JitSelection, Runtime, SourceInput,
+};
 
 const SOURCE: &str = r#"
 let own = { x: 0 };
@@ -134,6 +138,8 @@ catch (e) { readonlyName = e.name; }
 proxyStore(proxy);
 exoticStore(exotic);
 primitiveStore();
+const warmReceiver = { x: 0 };
+for (let warm = 0; warm < 400; warm++) reentrantSetter(warmReceiver);
 reentrantSetter(reentryReceiver);
 delete Number.prototype.jitStore;
 
@@ -162,21 +168,44 @@ fn run(selection: JitSelection) -> (String, u64, u64) {
     let mut runtime = Runtime::builder()
         .jit_compile_threads(0)
         .jit_selection(selection)
+        .jit_debug(JitDebugRequest::events())
         .build()
         .expect("runtime");
-    let completion = runtime
+    let result = runtime
         .run_script(
             SourceInput::from_javascript(SOURCE.to_string()),
             "jit-store-property.js",
         )
-        .expect("store-property matrix")
-        .completion_string()
-        .to_owned();
-    let stats = runtime.execution_stats();
+        .expect("store-property matrix");
+    let report = result.jit_debug_report().expect("property store events");
+    assert!(!report.truncated());
+    let source = report.events().iter().find_map(|event| match event {
+        JitDebugEvent::CompilePrepared {
+            function_id,
+            function_name,
+            tier: JitDebugTier::Template,
+            ..
+        } if function_name == "reentrantSetter" => Some(*function_id),
+        _ => None,
+    });
+    let committed_stores = report
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            JitDebugEvent::PropertyStoreRuntime {
+                function_id,
+                property_name,
+                failed: false,
+                count,
+                ..
+            } if Some(*function_id) == source && property_name == "x" => Some(*count),
+            _ => None,
+        })
+        .sum();
     (
-        completion,
-        stats.jit_osr_attempts,
-        stats.jit_runtime_property_stubs,
+        result.completion_string().to_owned(),
+        runtime.execution_stats().jit_osr_attempts,
+        committed_stores,
     )
 }
 
@@ -190,8 +219,8 @@ fn store_property_misses_complete_in_place_with_interpreter_parity() {
     let (compiled, osr_attempts, property_stubs) = run(JitSelection::Template);
     assert_eq!(compiled, oracle);
     assert!(osr_attempts > 0, "store scenarios must request loop OSR");
-    assert!(
-        property_stubs > 0,
-        "compiled StoreProperty must execute its runtime transition"
+    assert_eq!(
+        property_stubs, 6,
+        "each compiled store through the setter commits at the original source"
     );
 }

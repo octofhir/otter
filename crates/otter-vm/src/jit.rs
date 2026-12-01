@@ -105,10 +105,22 @@ pub struct JitPropertyAccess {
     pub atom: u32,
     /// The site currently has terminal megamorphic property feedback.
     pub shared: bool,
+    /// Bank of the live own-field cache pair at compile time. Template may
+    /// emit just this bank's address calculation, guarded by the live word.
+    pub inline_field: Option<JitInlineFieldBank>,
     /// Address of the site's native IC slot
     /// ([`crate::property_ic::PropertyIcSlot`]); zero when the site owns none.
     /// The slot lives in the CodeBlock the generated code retains.
     pub ic_slot: u64,
+}
+
+/// The backing cell of a Template own-property displacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitInlineFieldBank {
+    /// Nonnegative byte displacement from the ordinary object.
+    Object,
+    /// Complemented byte displacement from the current overflow slab.
+    Slab,
 }
 
 mod literal_allocations;

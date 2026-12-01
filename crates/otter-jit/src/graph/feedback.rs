@@ -1009,6 +1009,7 @@ mod tests {
             otter_vm::jit::JitPropertyAccess {
                 atom: 1,
                 shared: false,
+                inline_field: None,
                 ic_slot: 0,
             },
         );

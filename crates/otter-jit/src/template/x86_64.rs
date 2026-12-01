@@ -25,7 +25,9 @@
 //! - Canonical indexed loads and stores through committed element descriptors.
 //! - Named-property CacheIR hits for existing slots and allocation-free shape
 //!   transitions, including receiver storage and write-barrier proofs, plus
-//!   guarded lookup through pinned intrinsic prototypes. PIC misses share the
+//!   guarded lookup through pinned intrinsic prototypes. An observed own-field
+//!   bank has one guarded inline displacement; cold sites enter the shared
+//!   PIC directly. PIC misses share the
 //!   VM property-action table with Graph before one committed runtime miss.
 //!   Defining field summaries widen through a noncollecting metadata leaf only
 //!   when an inline membership probe misses.
@@ -1590,19 +1592,18 @@ fn emit_committed_value2(
     }
 }
 
-/// `Rq(slot)` = the site's IC slot address.
+/// `Rq(slot)` = the site's IC slot address. Return the observed inline bank.
 fn emit_slot_address(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
     view: &JitCompileSnapshot,
     byte_pc: u32,
     slot: u8,
-) -> Result<(), Unsupported> {
-    let ic_slot = view
+) -> Result<Option<otter_vm::jit::JitInlineFieldBank>, Unsupported> {
+    let access = view
         .property_accesses
         .get(&byte_pc)
-        .map(|access| access.ic_slot)
-        .filter(|&slot| slot != 0 && view.cage_base != 0)
+        .filter(|access| access.ic_slot != 0 && view.cage_base != 0)
         .ok_or(Unsupported::OperandShape(
             "named property site without an IC slot",
         ))?;
@@ -1610,28 +1611,27 @@ fn emit_slot_address(
         ops,
         relocations,
         slot,
-        ic_slot,
+        access.ic_slot,
         RelocationTarget::PropertyIcSlot {
             function_id: view.code_block.id,
             byte_pc,
         },
     );
-    Ok(())
+    Ok(access.inline_field)
 }
 
-/// Inline own-field selection: an ordinary receiver whose shape equals the
-/// slot's own-field pair leaves the field's bank base in `r8` and
-/// bank-relative index in `rax`; anything else jumps to `miss`. Clobbers
-/// `r8`, `r10`, `r11`, `rax`.
+/// Confirm the shape and selected bank from the live own-field pair. Return
+/// the base register with its byte displacement in eax. The receiver and
+/// cache slot survive a miss.
 fn emit_inline_own_field(
     ops: &mut Assembler,
     view: &JitCompileSnapshot,
     receiver: u8,
     slot: u8,
+    bank: otter_vm::jit::JitInlineFieldBank,
     miss: DynamicLabel,
-) {
-    let inline = ops.new_dynamic_label();
-    let ready = ops.new_dynamic_label();
+) -> u8 {
+    use otter_vm::jit::JitInlineFieldBank;
     let layout = view.field_layout;
     let ic = otter_vm::jit::PROPERTY_IC_LAYOUT;
     emit_load_u64(ops, 10, NOT_CELL_MASK);
@@ -1641,19 +1641,24 @@ fn emit_inline_own_field(
         ; cmp BYTE [Rq(receiver)], OBJECT_BODY_TYPE_TAG as i8 ; jne =>miss
         ; mov r8d, [Rq(receiver) + view.object_shape_byte as i32]
         ; cmp r8d, [Rq(slot) + ic.inline_shape_byte as i32] ; jne =>miss
-        ; mov eax, [Rq(slot) + ic.inline_field_byte as i32]
-        ; test eax, eax ; js =>inline
-        ; and eax, otter_vm::object::FieldLocation::INDEX_MASK as i32
-        ; mov r8d, [Rq(receiver) + layout.slab_handle_byte as i32]
-        ; test r8d, r8d ; jz =>miss);
-    emit_load_u64(ops, 11, 0xffff_ffff_0000_0000);
-    dynasm!(ops ; .arch x64
-        ; and r11, Rq(receiver) ; add r8, r11
-        ; add r8, layout.slab_words_byte as i32 ; jmp =>ready
-        ; =>inline
-        ; and eax, otter_vm::object::FieldLocation::INDEX_MASK as i32
-        ; lea r8, [Rq(receiver) + layout.inline_values_byte as i32]
-        ; =>ready);
+        ; mov eax, [Rq(slot) + ic.inline_displacement_byte as i32]
+        ; test eax, eax);
+    match bank {
+        JitInlineFieldBank::Object => {
+            dynasm!(ops ; .arch x64 ; js =>miss);
+            receiver
+        }
+        JitInlineFieldBank::Slab => {
+            dynasm!(ops ; .arch x64
+                ; jns =>miss
+                ; mov r8d, [Rq(receiver) + layout.slab_handle_byte as i32]
+                ; test r8d, r8d ; jz =>miss);
+            emit_load_u64(ops, 11, 0xffff_ffff_0000_0000);
+            dynasm!(ops ; .arch x64
+                ; and r11, Rq(receiver) ; add r8, r11 ; not eax);
+            8
+        }
+    }
 }
 
 /// Route a shared routine's `NativeResultPair` status in `rdx`.
@@ -1683,23 +1688,24 @@ fn emit_store_property(
     fatal: DynamicLabel,
 ) -> Result<(), Unsupported> {
     use shared_property::{STORE_RECEIVER, STORE_SLOT, STORE_VALUE};
-    let shared = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
-    emit_slot_address(ops, relocations, view, byte_pc, STORE_SLOT)?;
-    emit_load_reg(ops, STORE_RECEIVER, object);
-    emit_inline_own_field(ops, view, STORE_RECEIVER, STORE_SLOT, shared);
-    emit_load_reg(ops, STORE_VALUE, value);
-    dynasm!(ops ; .arch x64 ; mov [r8 + rax * 8], Rq(STORE_VALUE));
-    dynasm!(ops ; .arch x64 ; mov Rd(STORE_SLOT), [Rq(STORE_SLOT) + otter_vm::jit::PROPERTY_IC_LAYOUT.inline_owner_byte as i32]);
-    shared_property::emit_call(
-        ops,
-        relocations,
-        shared_property,
-        crate::routines::Routine::StoreTail,
-    );
-    dynasm!(ops ; .arch x64 ; jmp =>done ; =>shared);
+    let bank = emit_slot_address(ops, relocations, view, byte_pc, STORE_SLOT)?;
     emit_load_reg(ops, STORE_RECEIVER, object);
     emit_load_reg(ops, STORE_VALUE, value);
+    if let Some(bank) = bank {
+        let shared = ops.new_dynamic_label();
+        let base = emit_inline_own_field(ops, view, STORE_RECEIVER, STORE_SLOT, bank, shared);
+        dynasm!(ops ; .arch x64
+            ; mov [Rq(base) + rax], Rq(STORE_VALUE)
+            ; mov Rd(STORE_SLOT), [Rq(STORE_SLOT) + otter_vm::jit::PROPERTY_IC_LAYOUT.inline_owner_byte as i32]);
+        shared_property::emit_call(
+            ops,
+            relocations,
+            shared_property,
+            crate::routines::Routine::StoreTail,
+        );
+        dynasm!(ops ; .arch x64 ; jmp =>done ; =>shared);
+    }
     shared_property::emit_call(
         ops,
         relocations,
@@ -1778,9 +1784,11 @@ fn emit_intrinsic_loads(
         ; cmp BYTE [rax], OBJECT_BODY_TYPE_TAG as i8
         ; je =>skip
     );
-    for load in loads {
+    for (index, load) in loads.into_iter().enumerate() {
         let next = ops.new_dynamic_label();
-        emit_load_reg(ops, 0, object);
+        if index != 0 {
+            emit_load_reg(ops, 0, object);
+        }
         match load {
             IntrinsicLoad::ClosurePrototype => emit_closure_prototype_load(ops, view, 0, 0, next),
             // An exotic body's own data slot; the prefix above proved a cell.
@@ -1870,20 +1878,18 @@ fn emit_load_property(
     fatal: DynamicLabel,
 ) -> Result<(), Unsupported> {
     use shared_property::{LOAD_RECEIVER, LOAD_SLOT};
-    let shared = ops.new_dynamic_label();
     let done = ops.new_dynamic_label();
     emit_intrinsic_loads(ops, relocations, view, byte_pc, object, false, done);
-    emit_slot_address(ops, relocations, view, byte_pc, LOAD_SLOT)?;
+    let bank = emit_slot_address(ops, relocations, view, byte_pc, LOAD_SLOT)?;
     emit_load_reg(ops, LOAD_RECEIVER, object);
-    emit_inline_own_field(ops, view, LOAD_RECEIVER, LOAD_SLOT, shared);
-    dynasm!(ops ; .arch x64
-        ; mov rax, [r8 + rax * 8]
-    );
-
-    dynasm!(ops ; .arch x64
-        ; jmp =>done
-        ; =>shared);
-    emit_load_reg(ops, LOAD_RECEIVER, object);
+    if let Some(bank) = bank {
+        let shared = ops.new_dynamic_label();
+        let base = emit_inline_own_field(ops, view, LOAD_RECEIVER, LOAD_SLOT, bank, shared);
+        dynasm!(ops ; .arch x64
+            ; mov rax, [Rq(base) + rax]
+            ; jmp =>done
+            ; =>shared);
+    }
     shared_property::emit_call(
         ops,
         relocations,

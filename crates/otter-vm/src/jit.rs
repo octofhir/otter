@@ -715,6 +715,9 @@ pub struct JitCompileSnapshot {
     /// isolate's life: a loop poll decrements it in place instead of reaching
     /// it through the thread record. `0` when not baked.
     pub backedge_fuel_cell: usize,
+    /// First entry of the isolate's immovable, traced Latin-1 unit string
+    /// table. Zero in snapshots without a live isolate.
+    pub unit_string_table: usize,
     /// Static heap-layout offsets for inline typed-array element access. Baked
     /// once at compile time from `otter-vm`'s `#[repr(C)]` body layouts so the
     /// emitter stays layout-agnostic.
@@ -2695,6 +2698,7 @@ impl JitCompileSnapshot {
             literal_allocations: JitLiteralAllocationPlans::default(),
             cage_base: 0,
             backedge_fuel_cell: 0,
+            unit_string_table: 0,
             array_layout: JitArrayLayout::default(),
             typed_array_length: JitTypedArrayLengthLayout::default(),
             element_accesses: rustc_hash::FxHashMap::default(),

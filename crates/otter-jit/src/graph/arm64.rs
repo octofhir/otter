@@ -2433,11 +2433,21 @@ impl<'a> Codegen<'a> {
                 let code = Self::gp(input(0));
                 let dst = Self::gp(result.expect("unit string result"));
                 let exit = self.eager_exit(node, DeoptReason::WrongType);
-                dynasm!(self.ops ; .arch aarch64
-                    ; and w16,W(code),#0xffff ; cmp w16,#255 ; b.hi =>exit
-                    ; ldr x17,[x20,THREAD_OFFSET]
-                    ; ldr x17,[x17,crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET]
-                    ; cbz x17,=>exit ; ldr X(dst),[x17,x16,lsl #3]);
+                let index = if self.graph.is_utf16_unit(self.graph.node(node).inputs[0]) {
+                    code
+                } else {
+                    dynasm!(self.ops ; .arch aarch64 ; and w17, W(code), #0xffff);
+                    17
+                };
+                dynasm!(self.ops ; .arch aarch64 ; cmp WSP(index), #255 ; b.hi =>exit);
+                crate::arm64::string_unit::emit_cached_unit(
+                    &mut self.ops,
+                    &mut self.relocations,
+                    self.view,
+                    index,
+                    dst,
+                    exit,
+                );
             }
             Kind::StringFromLatin1Packet(count) => self.emit_string_latin1_packet(node, *count)?,
             Kind::StringUnitOrSentinel => {

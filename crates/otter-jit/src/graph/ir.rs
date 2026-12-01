@@ -490,7 +490,8 @@ pub(crate) enum Kind {
     /// Primitive addition with a collecting string miss. Each true operand
     /// fact comes from an immutable literal or a dominating String proof.
     /// A third Int32 input authorizes reuse of a private Latin-1 append
-    /// accumulator when nonzero.
+    /// accumulator when nonzero. An optional fourth input is the raw indexed
+    /// code unit already proved Latin-1 by the boxed right operand.
     PrimitiveAdd {
         input_strings: [bool; 2],
     },
@@ -2635,6 +2636,17 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// The producer guarantees an unboxed code unit in 0..=65535.
+    pub(super) fn is_utf16_unit(&self, id: NodeId) -> bool {
+        matches!(
+            self.node(id).kind,
+            Kind::StringCharCodeAt {
+                code_point: false,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0 as usize]
     }

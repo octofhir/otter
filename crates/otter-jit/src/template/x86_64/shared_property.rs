@@ -458,6 +458,7 @@ fn emit_keyed_load(
     let not_string = ops.new_dynamic_label();
     crate::x86_64::string_unit::emit_unit_string_load(
         ops,
+        relocations,
         view,
         [KEYED_LOAD_RECEIVER, KEYED_LOAD_KEY],
         [7, 8],

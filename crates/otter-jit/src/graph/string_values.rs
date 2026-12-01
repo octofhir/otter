@@ -222,20 +222,13 @@ pub(super) fn lower_short_equality(
 /// The represented string has exactly the code unit already read from a
 /// JS string. Its Latin-1 boxing may leave before the comparison; the read
 /// itself has already proved this is a UTF-16 code unit.
-fn exact_unit(graph: &Graph, value: NodeId) -> Option<NodeId> {
+pub(super) fn exact_unit(graph: &Graph, value: NodeId) -> Option<NodeId> {
     let producer = graph.node(value);
     if producer.kind != Kind::StringFromCharCode {
         return None;
     }
     let unit = producer.inputs[0];
-    matches!(
-        graph.node(unit).kind,
-        Kind::StringCharCodeAt {
-            code_point: false,
-            ..
-        }
-    )
-    .then_some(unit)
+    graph.is_utf16_unit(unit).then_some(unit)
 }
 
 /// Width of a successful single-unit or packed Latin-1 producer. A merged

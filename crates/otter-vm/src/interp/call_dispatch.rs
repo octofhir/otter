@@ -503,7 +503,6 @@ impl Interpreter {
             .concat_cache
             .addr();
         thread.index_atoms = self.jit_index_atoms_addr() as u64;
-        thread.unit_strings = self.jit_unit_strings_addr() as u64;
         thread.typed_array_length_protector_cell =
             self.jit_typed_array_length_protector_addr() as u64;
         let marker = 0_u8;

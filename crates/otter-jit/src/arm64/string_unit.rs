@@ -11,8 +11,8 @@
 //!   the receiver, the key and the destination as they were.
 //! - Ropes, external strings and units above `0xff` miss: their completion
 //!   flattens or allocates in the runtime.
-//! - The shared unit strings are read through `VmThread::unit_strings`, an
-//!   old-space slab whose entries the collector rewrites in place.
+//! - Generated code reads the unit from the isolate's baked old-space table.
+//!   The collector rewrites the live slots in place.
 //!
 //! # See also
 //! - `otter_vm::string::JsString::unit_strings_addr` owns the table.
@@ -20,6 +20,8 @@
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
 use otter_vm::{JitCompileSnapshot, jit::JitStringLayout};
+
+use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
 
 /// `W(destination)` = the code unit of the string `X(receiver)` at the Int32
 /// index `W(index)`, unsigned-compared against its length. The receiver must
@@ -82,12 +84,13 @@ pub(crate) fn emit_in_bounds_code_unit(
 
 /// `X(destination)` = `X(receiver)[X(key)]` for a string receiver and a
 /// nonnegative Int32 key below its length whose code unit is Latin-1: the
-/// shared one-unit string (`x20` holds the live `JitCtx`). Any other
+/// shared one-unit string. Any other
 /// receiver, key or unit branches to `miss` with only the temporaries,
 /// x16 and x17 changed. `destination` is written last, so it may alias any
 /// operand.
 pub(crate) fn emit_unit_string_load(
     ops: &mut Assembler,
+    relocations: &mut RelocationCapture,
     view: &JitCompileSnapshot,
     [receiver, key]: [u8; 2],
     [index, base]: [u8; 2],
@@ -110,11 +113,31 @@ pub(crate) fn emit_unit_string_load(
     );
     // A negative key compares above every length.
     emit_code_unit(ops, view, [receiver, index, base], index, miss);
-    dynasm!(ops ; .arch aarch64
-        ; cmp WSP(index), #0xff ; b.hi =>miss
-        ; ldr x16, [x20, crate::entry::THREAD_OFFSET]
-        ; ldr x16, [x16, crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET]
-        ; cbz x16, =>miss
-        ; ldr X(destination), [x16, X(index), lsl #3]
+    dynasm!(ops ; .arch aarch64 ; cmp WSP(index), #0xff ; b.hi =>miss);
+    emit_cached_unit(ops, relocations, view, index, destination, miss);
+}
+
+/// Materialize a proved Latin-1 unit. The table is fixed for this isolate
+/// and its entries are live GC roots. Snapshots without it always miss.
+pub(crate) fn emit_cached_unit(
+    ops: &mut Assembler,
+    relocations: &mut RelocationCapture,
+    view: &JitCompileSnapshot,
+    index: u8,
+    destination: u8,
+    miss: DynamicLabel,
+) {
+    debug_assert_ne!(index, 16);
+    if view.unit_string_table == 0 {
+        dynasm!(ops ; .arch aarch64 ; b =>miss);
+        return;
+    }
+    crate::template::arm64::values::emit_load_symbol_u64(
+        ops,
+        relocations,
+        16,
+        view.unit_string_table as u64,
+        RelocationTarget::UnitStringTable,
     );
+    dynasm!(ops ; .arch aarch64 ; ldr X(destination), [x16, W(index), uxtw #3]);
 }

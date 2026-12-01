@@ -298,9 +298,11 @@ pub(crate) fn emit_reuse_latin1_tail(
     p: JitStringLayout,
     [left, right]: [AllocationValue; 2],
     count: u8,
+    unit: Option<u8>,
     r: LabRegisters,
     miss: DynamicLabel,
 ) {
+    debug_assert!(unit.is_none() || count == 1);
     emit_value(ops, r.buffer, left);
     dynasm!(ops ; .arch aarch64
         ; ldrb w16, [X(r.buffer), JIT_HEADER_FLAGS_BYTE]
@@ -345,17 +347,20 @@ pub(crate) fn emit_reuse_latin1_tail(
         ; adds W(r.scratch), WSP(r.scratch), u32::from(count) ; b.cs =>miss
         ; add XSP(r.end), XSP(r.candidate), p.string_body_size
         ; add X(r.end), X(r.end), x16);
-    emit_value(ops, 17, right);
-    if count == 1 {
-        dynasm!(ops ; .arch aarch64 ; ldrb w17, [x17, p.string_body_size] ; strb w17, [X(r.end)]);
+    if let Some(unit) = unit {
+        dynasm!(ops ; .arch aarch64 ; strb W(unit), [X(r.end)]);
     } else {
-        // A packet's producer initializes the whole word, including padding.
-        dynasm!(ops ; .arch aarch64 ; ldr w17, [x17, p.string_body_size]);
+        emit_value(ops, 17, right);
         match count {
-            2 => dynasm!(ops ; .arch aarch64 ; strh w17, [X(r.end)]),
+            1 => dynasm!(ops ; .arch aarch64
+                ; ldrb w17, [x17, p.string_body_size] ; strb w17, [X(r.end)]),
+            2 => dynasm!(ops ; .arch aarch64
+                ; ldrh w17, [x17, p.string_body_size] ; strh w17, [X(r.end)]),
             3 => dynasm!(ops ; .arch aarch64
+                ; ldr w17, [x17, p.string_body_size]
                 ; strh w17, [X(r.end)] ; lsr w17, w17, #16 ; strb w17, [X(r.end), #2]),
-            4 => dynasm!(ops ; .arch aarch64 ; str w17, [X(r.end)]),
+            4 => dynasm!(ops ; .arch aarch64
+                ; ldr w17, [x17, p.string_body_size] ; str w17, [X(r.end)]),
             _ => unreachable!("Latin-1 packet width"),
         }
     }
@@ -365,7 +370,7 @@ pub(crate) fn emit_reuse_latin1_tail(
         ; strb w16, [X(r.buffer), p.tail_len_byte]
         ; str X(r.scratch), [X(r.buffer), p.string_len_byte]);
     dynasm!(ops ; .arch aarch64 ; b =>done ; =>flat);
-    emit_reuse_flat_latin1(ops, p, right, count, r, miss);
+    emit_reuse_flat_latin1(ops, p, right, count, unit, r, miss);
     dynasm!(ops ; .arch aarch64 ; =>done);
 }
 
@@ -376,6 +381,7 @@ fn emit_reuse_flat_latin1(
     p: JitStringLayout,
     right: AllocationValue,
     count: u8,
+    unit: Option<u8>,
     r: LabRegisters,
     miss: DynamicLabel,
 ) {
@@ -388,8 +394,12 @@ fn emit_reuse_flat_latin1(
         ; cmp W(r.candidate), w16 ; b.hi =>miss
         ; add X(r.scratch), X(r.buffer), X(r.scratch)
         ; add XSP(r.scratch), XSP(r.scratch), p.string_body_size);
-    emit_value(ops, 16, right);
-    emit_copy_packet(ops, p, r.scratch, count);
+    if let Some(unit) = unit {
+        dynasm!(ops ; .arch aarch64 ; strb W(unit), [X(r.scratch)]);
+    } else {
+        emit_value(ops, 16, right);
+        emit_copy_packet(ops, p, r.scratch, count);
+    }
     dynasm!(ops ; .arch aarch64
         ; str X(r.candidate), [X(r.buffer), p.string_len_byte]);
 }

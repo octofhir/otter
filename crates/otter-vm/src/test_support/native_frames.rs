@@ -48,7 +48,6 @@ pub(crate) fn resume_prepared_frame(
     thread.array_buffer_detach_protector_cell = vm.jit_array_buffer_detach_protector_addr() as u64;
     thread.number_strings = vm.jit_number_strings_addr() as u64;
     thread.index_atoms = vm.jit_index_atoms_addr() as u64;
-    thread.unit_strings = vm.jit_unit_strings_addr() as u64;
     thread.typed_array_length_protector_cell = vm.jit_typed_array_length_protector_addr() as u64;
     thread.frame_cell = unsafe { std::ptr::from_mut(&mut (*ctx).native_frame) as u64 };
     let mut error = None;

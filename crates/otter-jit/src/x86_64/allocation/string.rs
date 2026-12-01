@@ -300,9 +300,11 @@ pub(crate) fn emit_reuse_latin1_tail(
     p: JitStringLayout,
     [left, right]: [AllocationValue; 2],
     count: u8,
+    unit: Option<u8>,
     r: LabRegisters,
     miss: DynamicLabel,
 ) {
+    debug_assert!(unit.is_none() || count == 1);
     emit_value(ops, r.buffer, left);
     dynasm!(ops ; .arch x64
         ; test BYTE [Rq(r.buffer) + JIT_HEADER_FLAGS_BYTE as i32], JIT_GC_YOUNG_FLAG as i8
@@ -346,17 +348,21 @@ pub(crate) fn emit_reuse_latin1_tail(
     dynasm!(ops ; .arch x64
         ; mov Rd(r.scratch), [Rq(r.buffer) + p.string_len_byte as i32]
         ; add Rd(r.scratch), i32::from(count) ; jc =>miss);
-    emit_value(ops, 11, right);
-    if count == 1 {
-        dynasm!(ops ; .arch x64
-            ; mov r11b, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11b);
+    if let Some(unit) = unit {
+        dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], Rb(unit));
     } else {
-        dynasm!(ops ; .arch x64 ; mov r11d, [r11 + data]);
+        emit_value(ops, 11, right);
         match count {
-            2 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11w),
-            3 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11w
-                ; shr r11d, 16 ; mov [Rq(r.candidate) + r10 + (data + 2)], r11b),
-            4 => dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate) + r10 + data], r11d),
+            1 => dynasm!(ops ; .arch x64
+                ; mov r11b, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11b),
+            2 => dynasm!(ops ; .arch x64
+                ; mov r11w, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11w),
+            3 => {
+                dynasm!(ops ; .arch x64 ; mov r11d, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11w
+                ; shr r11d, 16 ; mov [Rq(r.candidate) + r10 + (data + 2)], r11b)
+            }
+            4 => dynasm!(ops ; .arch x64
+                ; mov r11d, [r11 + data] ; mov [Rq(r.candidate) + r10 + data], r11d),
             _ => unreachable!("Latin-1 packet width"),
         }
     }
@@ -366,7 +372,7 @@ pub(crate) fn emit_reuse_latin1_tail(
         ; mov [Rq(r.buffer) + p.tail_len_byte as i32], r10b
         ; mov [Rq(r.buffer) + p.string_len_byte as i32], Rq(r.scratch));
     dynasm!(ops ; .arch x64 ; jmp =>done ; =>flat);
-    emit_reuse_flat_latin1(ops, p, right, count, r, miss);
+    emit_reuse_flat_latin1(ops, p, right, count, unit, r, miss);
     dynasm!(ops ; .arch x64 ; =>done);
 }
 
@@ -376,6 +382,7 @@ fn emit_reuse_flat_latin1(
     p: JitStringLayout,
     right: AllocationValue,
     count: u8,
+    unit: Option<u8>,
     r: LabRegisters,
     miss: DynamicLabel,
 ) {
@@ -388,8 +395,12 @@ fn emit_reuse_flat_latin1(
         ; lea Rd(r.candidate), [Rq(r.scratch) + count as i32]
         ; cmp Rd(r.candidate), r11d ; ja =>miss
         ; lea Rq(r.scratch), [Rq(r.buffer) + Rq(r.scratch) + data]);
-    emit_value(ops, 10, right);
-    emit_copy_packet(ops, data, r.scratch, count);
+    if let Some(unit) = unit {
+        dynasm!(ops ; .arch x64 ; mov [Rq(r.scratch)], Rb(unit));
+    } else {
+        emit_value(ops, 10, right);
+        emit_copy_packet(ops, data, r.scratch, count);
+    }
     dynasm!(ops ; .arch x64
         ; mov [Rq(r.buffer) + p.string_len_byte as i32], Rq(r.candidate));
 }

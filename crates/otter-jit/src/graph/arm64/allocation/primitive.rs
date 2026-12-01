@@ -246,13 +246,16 @@ impl Codegen<'_> {
         );
         dynasm!(self.ops ; .arch aarch64
             ; mov X(destination), X(regs.candidate) ; b =>done
-            ; =>unit
-            ; ldr x16, [x20, crate::entry::THREAD_OFFSET]
-            ; ldr x16, [x16, crate::entry::VM_THREAD_UNIT_STRINGS_OFFSET]
-            ; cbz x16, =>slow
-            ; ldrb w17, [X(from)]
-            ; ldr X(destination), [x16, x17, lsl #3] ; b =>done
-            ; =>slow);
+            ; =>unit ; ldrb w17, [X(from)]);
+        crate::arm64::string_unit::emit_cached_unit(
+            &mut self.ops,
+            &mut self.relocations,
+            self.view,
+            17,
+            destination,
+            slow,
+        );
+        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>slow);
         self.emit_probe_allocation(node, descriptor, values, Some(destination))?;
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         Ok(())
@@ -379,6 +382,9 @@ impl Codegen<'_> {
         );
         let a = self.allocation.node(node);
         let local_tail = a.inputs.get(2).copied().map(Self::gp);
+        let unit = matches!(self.graph.node(node).kind, Kind::PrimitiveAdd { .. })
+            .then(|| a.inputs.get(3).copied().map(Self::gp))
+            .flatten();
         let destination = Self::gp(a.result.expect("primitive result"));
         let regs = LabRegisters {
             buffer: a.gp_temps[0],
@@ -471,6 +477,7 @@ impl Codegen<'_> {
                 layout,
                 values,
                 latin1_lengths[1],
+                unit,
                 regs,
                 ordinary,
             );

@@ -54,6 +54,7 @@ pub(crate) struct BakeEnv {
     pub(crate) array_instanceof_fixed_prototype: bool,
     pub(crate) debug: crate::jit_debug::JitDebugRequest,
     pub(crate) fuel_cell: usize,
+    pub(crate) unit_string_table: usize,
     pub(crate) property_action_cache: jit::JitPropertyActionCache,
     pub(crate) machine_allocation_allowed: bool,
     /// Functions retraining when the compilation was prepared.
@@ -128,6 +129,7 @@ impl BakeEnv {
             array_instanceof_fixed_prototype: fixed_array_instanceof_prototype(vm),
             debug: vm.jit_debug.request(),
             fuel_cell: vm.interrupt.fuel_ptr() as usize,
+            unit_string_table: crate::JsString::unit_strings_addr(&vm.gc_heap) as usize,
             property_action_cache: vm.property_cache.jit_layout(),
             machine_allocation_allowed: vm.gc_heap.machine_allocation_allowed(),
             retraining: vm.optimizing_tier_policy.retraining_functions(),

@@ -20,7 +20,8 @@
 //!
 //! # Invariants
 //! - A routine embeds only isolate-wide facts: object, shape and string
-//!   layouts, the cage base, the shared action table and runtime stub entries.
+//!   layouts, the cage base, the shared action and unit string tables and
+//!   runtime stub entries.
 //!   Routine sets are keyed by the isolate-specific ones, so every code object
 //!   of an isolate calls the same routines.
 //! - A routine is placed before any code that calls it is emitted, so the
@@ -261,6 +262,7 @@ impl Routines {
 struct RoutineKey {
     cage_base: usize,
     action_cache: Option<otter_vm::jit::JitPropertyActionCache>,
+    unit_string_table: usize,
 }
 
 impl RoutineKey {
@@ -268,6 +270,7 @@ impl RoutineKey {
         Self {
             cage_base: view.cage_base,
             action_cache: view.property_action_cache,
+            unit_string_table: view.unit_string_table,
         }
     }
 }

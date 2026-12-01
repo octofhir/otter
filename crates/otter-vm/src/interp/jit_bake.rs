@@ -1020,6 +1020,7 @@ impl Baker<'_> {
     ) {
         view.property_action_cache = Some(self.env.property_action_cache);
         view.backedge_fuel_cell = self.env.fuel_cell;
+        view.unit_string_table = self.env.unit_string_table;
         let sites: Vec<_> = view
             .instructions
             .iter()

@@ -305,6 +305,7 @@ impl Codegen<'_> {
         let not_string = self.ops.new_dynamic_label();
         crate::arm64::string_unit::emit_unit_string_load(
             &mut self.ops,
+            &mut self.relocations,
             self.view,
             [receiver, key],
             [index, base],

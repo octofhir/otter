@@ -45,13 +45,6 @@ impl Interpreter {
         crate::isolate_names::IsolateNames::of(&self.gc_heap).index_atoms_addr()
     }
 
-    /// Address of the shared one-unit Latin-1 strings generated element
-    /// loads of a string read, or null before they are installed.
-    #[must_use]
-    pub fn jit_unit_strings_addr(&self) -> *const crate::Value {
-        crate::string::JsString::unit_strings_addr(&self.gc_heap)
-    }
-
     /// Decimal text of `f`, through the number-string cache: a number
     /// converted again while its entry stands reuses that string.
     fn cached_number_string(

@@ -77,6 +77,7 @@ const TARGET_PROTOTYPE_VALIDITY_CELL: u8 = 15;
 const TARGET_CLOSURE_CONTEXT_CELL: u8 = 22;
 const TARGET_CALL_COUNT_CELL: u8 = 23;
 const TARGET_ROUTINE: u8 = 24;
+const TARGET_UNIT_STRING_TABLE: u8 = 25;
 
 /// Whether a named-property probe serves a load or a store site.
 #[cfg(target_arch = "x86_64")]
@@ -193,6 +194,8 @@ pub(crate) enum RelocationTarget {
     },
     /// The isolate's back-edge fuel countdown, decremented by every loop poll.
     BackedgeFuelCell,
+    /// Fixed address of the isolate's traced Latin-1 unit string table.
+    UnitStringTable,
     /// The code-owned set-once flag the generation tests before relying on
     /// its shape-fact dependencies.
     DependencyFlag,
@@ -1694,6 +1697,7 @@ fn encode_target(target: &RelocationTarget, output: &mut Vec<u8>) -> Result<(), 
             put_u32(output, *pc);
         }
         RelocationTarget::BackedgeFuelCell => output.push(TARGET_BACKEDGE_FUEL_CELL),
+        RelocationTarget::UnitStringTable => output.push(TARGET_UNIT_STRING_TABLE),
         RelocationTarget::DependencyFlag => output.push(TARGET_DEPENDENCY_FLAG),
         RelocationTarget::Routine { routine } => {
             output.push(TARGET_ROUTINE);

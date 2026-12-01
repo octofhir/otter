@@ -526,6 +526,7 @@ fn symbolic_target(target: &RelocationTarget) -> String {
             format!("sourceWorkCell(function={function_id})")
         }
         RelocationTarget::BackedgeFuelCell => "backedgeFuelCell".to_string(),
+        RelocationTarget::UnitStringTable => "unitStringTable".to_string(),
         RelocationTarget::DependencyFlag => "dependencyFlag".to_string(),
         RelocationTarget::Routine { routine } => format!("routine({routine})"),
     }

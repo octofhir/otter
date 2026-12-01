@@ -21,7 +21,7 @@
 use super::builder::LoopHeader;
 use super::dominators::{Dominators, successors};
 use super::ir::{BlockId, Graph, Kind, NodeId, Repr};
-use super::string_values::fixed_latin1_width;
+use super::string_values::{exact_unit, fixed_latin1_width};
 use otter_vm::{JitCompileSnapshot, native_abi::ExitReason};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -109,10 +109,12 @@ pub(super) fn select(
         graph.node_mut(proof).block = Some(block);
         graph.block_mut(block).phis.push(proof);
         for (append, owned_in_iteration) in appends {
-            graph
-                .node_mut(append)
-                .inputs
-                .push(if owned_in_iteration { owned } else { proof });
+            // A boxed indexed read proved this UTF-16 unit fits a byte.
+            // Keep the boxed input for fallback and frame reconstruction.
+            let unit = exact_unit(graph, graph.node(append).inputs[1]);
+            let inputs = &mut graph.node_mut(append).inputs;
+            inputs.push(if owned_in_iteration { owned } else { proof });
+            inputs.extend(unit);
         }
     }
 }

@@ -1721,11 +1721,10 @@ mod tests {
     #[test]
     fn property_slot_publishes_stable_own_data_summary() {
         use crate::object;
-        use crate::property_atom::{AtomId, AtomizedPropertyKey, PropertyAtom};
 
         let mut heap = otter_gc::GcHeap::new().expect("heap");
         let obj = object::alloc_object_old_for_fixture(&mut heap).expect("object");
-        let key = AtomizedPropertyKey::new(PropertyAtom::new(AtomId::from_global(1)), "x");
+        let key = object::intern_fixture_key(&mut heap, "x");
         object::append_shaped_data_for_fixture(obj, &mut heap, key, Value::number_i32(1));
         assert!(!object::is_dictionary(obj, &heap));
         let resolved = crate::cache_ir::resolve_atom_data_slot(obj, &heap, key).expect("load stub");
@@ -1782,21 +1781,17 @@ mod tests {
     #[test]
     fn property_slot_owns_state_counters_and_epoch_until_codeblock_drop() {
         use crate::object;
-        use crate::property_atom::{AtomId, AtomizedPropertyKey, PropertyAtom};
 
         const NAMES: [&str; 5] = ["p0", "p1", "p2", "p3", "p4"];
-        let mut heap = otter_gc::GcHeap::new().expect("heap");
+        let mut heap = object::fixture_heap();
         // SAFETY: the scope belongs to the stationary heap and ends before it.
         let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
-        let x = AtomizedPropertyKey::new(PropertyAtom::new(AtomId::from_global(1)), "x");
+        let x = object::intern_fixture_key(&mut heap, "x");
         let mut handlers = Vec::new();
-        for (index, name) in NAMES.iter().enumerate() {
+        for name in NAMES {
             let obj = object::alloc_object_old_for_fixture(&mut heap).expect("object");
             let _root = roots.local(obj);
-            let distinct = AtomizedPropertyKey::new(
-                PropertyAtom::new(AtomId::from_global(10 + index as u32)),
-                name,
-            );
+            let distinct = object::intern_fixture_key(&mut heap, name);
             object::append_shaped_data_for_fixture(obj, &mut heap, distinct, Value::null());
             object::append_shaped_data_for_fixture(obj, &mut heap, x, Value::number_i32(1));
             let resolved = crate::cache_ir::resolve_atom_data_slot(obj, &heap, x).unwrap();

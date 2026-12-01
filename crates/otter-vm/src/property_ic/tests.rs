@@ -4,27 +4,17 @@ use crate::property_atom::{AtomId, AtomizedPropertyKey, PropertyAtom};
 use crate::{Value, jit::JitCacheIrOp};
 
 fn fresh_heap() -> otter_gc::GcHeap {
-    otter_gc::GcHeap::new().expect("init heap")
-}
-
-/// The fixture atom of each property name.
-fn atom_of(name: &str) -> u32 {
-    match name {
-        "own" => 6,
-        "x" => 7,
-        "y" => 8,
-        "z" => 9,
-        "a" => 10,
-        "b" => 11,
-        "c" => 12,
-        "d" => 13,
-        "e" => 14,
-        _ => panic!("fixture atom name"),
+    let mut heap = object::fixture_heap();
+    for name in ["own", "x", "y", "z", "a", "b", "c", "d", "e"] {
+        let _ = object::intern_fixture_key(&mut heap, name);
     }
+    heap
 }
 
-fn key<'a>(name: &'a str) -> AtomizedPropertyKey<'a> {
-    AtomizedPropertyKey::new(PropertyAtom::new(AtomId::from_global(atom_of(name))), name)
+fn key<'a>(heap: &otter_gc::GcHeap, name: &'a str) -> AtomizedPropertyKey<'a> {
+    let atom = crate::isolate_names::names(heap).lookup(name);
+    assert!(atom.is_string());
+    AtomizedPropertyKey::new(PropertyAtom::new(atom), name)
 }
 
 /// Actual shaped append, rather than raw construction's dictionary store.
@@ -34,7 +24,8 @@ fn shaped_data_fixture(
     name: &str,
     value: Value,
 ) {
-    object::append_shaped_data_for_fixture(object, heap, key(name), value);
+    let key = key(heap, name);
+    object::append_shaped_data_for_fixture(object, heap, key, value);
 }
 
 /// Install the real mapped-arguments lookup producer on an existing old
@@ -78,7 +69,8 @@ fn install_mapped_lookup(obj: &mut object::JsObject, heap: &mut otter_gc::GcHeap
 }
 
 fn own_load_handler(obj: object::JsObject, heap: &otter_gc::GcHeap, name: &str) -> IcHandler {
-    let resolved = crate::cache_ir::resolve_atom_data_slot(obj, heap, key(name)).expect("own data");
+    let resolved =
+        crate::cache_ir::resolve_atom_data_slot(obj, heap, key(heap, name)).expect("own data");
     IcHandler::load_resolved(object::keyed_shape(obj, heap), &resolved).expect("own handler")
 }
 
@@ -340,8 +332,8 @@ fn nonexistent_handler_answers_undefined_until_the_chain_gains_the_key() {
     let mut receiver = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _receiver_root = roots.local(receiver);
     assert!(object::set_prototype(&mut receiver, &mut heap, Some(proto)).unwrap());
-    let validity =
-        crate::cache_ir::resolve_absent_atom(receiver, &heap, key("x")).expect("absent chain");
+    let validity = crate::cache_ir::resolve_absent_atom(receiver, &heap, key(&heap, "x"))
+        .expect("absent chain");
     assert!(validity.is_some(), "an ordinary chain carries its proof");
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     slot.install(
@@ -354,7 +346,7 @@ fn nonexistent_handler_answers_undefined_until_the_chain_gains_the_key() {
             .unwrap()
     );
     assert_eq!(slot.probe_load(receiver, &heap), None, "proof died");
-    assert!(crate::cache_ir::resolve_absent_atom(receiver, &heap, key("x")).is_none());
+    assert!(crate::cache_ir::resolve_absent_atom(receiver, &heap, key(&heap, "x")).is_none());
 }
 
 #[test]
@@ -364,10 +356,10 @@ fn null_prototype_absence_needs_no_proof() {
     assert!(object::set_prototype(&mut obj, &mut heap, None).unwrap());
     shaped_data_fixture(obj, &mut heap, "y", Value::null());
     assert_eq!(
-        crate::cache_ir::resolve_absent_atom(obj, &heap, key("x")).map(|v| v.is_none()),
+        crate::cache_ir::resolve_absent_atom(obj, &heap, key(&heap, "x")).map(|v| v.is_none()),
         Some(true)
     );
-    assert!(crate::cache_ir::resolve_absent_atom(obj, &heap, key("y")).is_none());
+    assert!(crate::cache_ir::resolve_absent_atom(obj, &heap, key(&heap, "y")).is_none());
 }
 
 #[test]
@@ -388,7 +380,7 @@ fn direct_prototype_load_ic_rejects_dictionary_prototype() {
             .expect("fixture prototype transition")
     );
     let resolved =
-        crate::cache_ir::resolve_atom_data_slot(receiver, &heap, key("x")).expect("load ic");
+        crate::cache_ir::resolve_atom_data_slot(receiver, &heap, key(&heap, "x")).expect("load ic");
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     let handler = IcHandler::load_resolved(object::keyed_shape(receiver, &heap), &resolved)
         .expect("prototype handler");
@@ -426,10 +418,11 @@ fn direct_prototype_store_transition_rejects_dictionary_prototype() {
             .expect("fixture prototype transition")
     );
     let from_shape = object::keyed_shape(first, &heap);
+    let property = key(&heap, "x");
     let transition = object::capture_store_property_transition(
         first,
         &mut heap,
-        key("x"),
+        property,
         &Value::boolean(false),
     )
     .expect("store transition");
@@ -454,7 +447,7 @@ fn direct_prototype_store_transition_rejects_dictionary_prototype() {
     );
     assert!(
         !slot
-            .probe_store(second, &mut heap, key("x"), &Value::null())
+            .probe_store(second, &mut heap, property, &Value::null())
             .expect("store allocation")
     );
     assert_eq!(object::get_own(second, &heap, "x"), None);
@@ -467,13 +460,14 @@ fn dictionary_store_replay_assigns_distinct_structural_ids() {
     let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
     let mut ids = Vec::new();
     for name in ["x", "y"] {
+        let property = key(&heap, name);
         let sample = object::alloc_object_old_for_fixture(&mut heap).unwrap();
         let _sample_root = roots.local(sample);
         let source = object::keyed_shape(sample, &heap);
         let transition = object::capture_store_property_transition(
             sample,
             &mut heap,
-            key(name),
+            property,
             &Value::boolean(true),
         )
         .expect("captured dictionary append");
@@ -484,7 +478,7 @@ fn dictionary_store_replay_assigns_distinct_structural_ids() {
         let _receiver_root = roots.local(receiver);
         assert_eq!(object::keyed_shape(receiver, &heap), source);
         assert!(
-            slot.probe_store(receiver, &mut heap, key(name), &Value::boolean(false))
+            slot.probe_store(receiver, &mut heap, property, &Value::boolean(false))
                 .expect("dictionary replay")
         );
         assert!(object::is_dictionary(receiver, &heap));
@@ -541,8 +535,9 @@ fn deep_prototype_proof_is_shared_and_retires_on_shadowing() {
         object::set_prototype(&mut sibling, &mut heap, Some(first))
             .expect("fixture prototype transition")
     );
-    let resolved = crate::cache_ir::resolve_atom_data_slot(receiver, &heap, key("x")).unwrap();
-    let shared = crate::cache_ir::resolve_atom_data_slot(sibling, &heap, key("x")).unwrap();
+    let resolved =
+        crate::cache_ir::resolve_atom_data_slot(receiver, &heap, key(&heap, "x")).unwrap();
+    let shared = crate::cache_ir::resolve_atom_data_slot(sibling, &heap, key(&heap, "x")).unwrap();
     let old = resolved.validity.clone().unwrap();
     assert!(std::sync::Arc::ptr_eq(
         &old,
@@ -590,7 +585,7 @@ fn existing_own_store_candidate_rejects_non_writable_data() {
         )
         .expect("descriptor fixture allocation")
     );
-    assert!(IcHandler::store_existing(obj, &heap, key("x")).is_none());
+    assert!(IcHandler::store_existing(obj, &heap, key(&heap, "x")).is_none());
 }
 
 #[test]
@@ -605,7 +600,7 @@ fn opaque_lookup_state_rejects_ordinary_slot_attachment_and_replay() {
     let load = PropertyIcSlot::new(PropertyIcKind::Load);
     load.install(own_load_handler(obj, &heap, "x"));
     let store = PropertyIcSlot::new(PropertyIcKind::Store);
-    store.install(IcHandler::store_existing(obj, &heap, key("x")).unwrap());
+    store.install(IcHandler::store_existing(obj, &heap, key(&heap, "x")).unwrap());
 
     // The mapped-arguments producer changes immutable shape state; the
     // retained ordinary handlers cannot authorize that new lookup model.
@@ -613,12 +608,13 @@ fn opaque_lookup_state_rejects_ordinary_slot_attachment_and_replay() {
     install_mapped_lookup(&mut obj, &mut heap);
     assert_ne!(object::keyed_shape(obj, &heap), before);
 
-    assert!(crate::cache_ir::resolve_atom_data_slot(obj, &heap, key("x")).is_none());
-    assert!(IcHandler::store_existing(obj, &heap, key("x")).is_none());
+    assert!(crate::cache_ir::resolve_atom_data_slot(obj, &heap, key(&heap, "x")).is_none());
+    assert!(IcHandler::store_existing(obj, &heap, key(&heap, "x")).is_none());
     assert_eq!(load.probe_load(obj, &heap), None);
+    let property = key(&heap, "x");
     assert!(
         !store
-            .probe_store(obj, &mut heap, key("x"), &Value::boolean(false))
+            .probe_store(obj, &mut heap, property, &Value::boolean(false))
             .expect("store probe")
     );
     assert_eq!(object::get_own(obj, &heap, "x"), Some(Value::boolean(true)));
@@ -636,7 +632,7 @@ fn store_handlers_skip_prototype_role_receivers() {
     let _receiver_root = roots.local(receiver);
     assert!(object::set_prototype(&mut receiver, &mut heap, Some(proto)).unwrap());
     assert!(object::state(proto, &heap).is_prototype());
-    assert!(IcHandler::store_existing(proto, &heap, key("x")).is_none());
+    assert!(IcHandler::store_existing(proto, &heap, key(&heap, "x")).is_none());
 }
 
 fn proof_for_test(
@@ -921,8 +917,8 @@ fn full_collection_forgets_entries_naming_dead_shapes() {
         let _root = roots.local(obj);
         shaped_data_fixture(obj, &mut heap, "z", Value::null());
         shaped_data_fixture(obj, &mut heap, "own", Value::null());
-        let resolved =
-            crate::cache_ir::resolve_atom_data_slot(obj, &heap, key("own")).expect("own data");
+        let resolved = crate::cache_ir::resolve_atom_data_slot(obj, &heap, key(&heap, "own"))
+            .expect("own data");
         slot.install(IcHandler::load_resolved(object::keyed_shape(obj, &heap), &resolved).unwrap());
     }
     assert_eq!(slot.entry_count(), 1);
@@ -992,7 +988,7 @@ fn storage_projection_codec_and_own_array_domain_are_disjoint() {
     );
     let programs = slot
         .jit_programs(
-            atom_of("x"),
+            key(&heap, "x").atom().id().raw(),
             &mut (
                 |shape: crate::object::ShapeHandle| Some(shape.offset()),
                 |_: &std::sync::Arc<crate::object::prototype_validity::PrototypeValidity>| None,
@@ -1027,7 +1023,7 @@ fn projected_array_overwrite_uses_bag_field_authority() {
     let bag = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     shaped_data_fixture(bag, &mut heap, "x", Value::null());
     let slot = PropertyIcSlot::new(PropertyIcKind::Store);
-    let handler = IcHandler::store_existing(bag, &heap, key("x"))
+    let handler = IcHandler::store_existing(bag, &heap, key(&heap, "x"))
         .unwrap()
         .projected(Projection::ArrayExpando)
         .unwrap();
@@ -1037,7 +1033,7 @@ fn projected_array_overwrite_uses_bag_field_authority() {
     assert_eq!(object::load_proven_data_slot(bag, &heap, 0), Value::TRUE);
     let programs = slot
         .jit_programs(
-            atom_of("x"),
+            key(&heap, "x").atom().id().raw(),
             &mut (
                 |shape: crate::object::ShapeHandle| Some(shape.offset()),
                 |_: &std::sync::Arc<crate::object::prototype_validity::PrototypeValidity>| None,

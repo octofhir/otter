@@ -2,10 +2,9 @@
 //!
 //! A hidden class's keys are its transition chain: slot `i` is the key the
 //! `i`-th transition added. Walking that chain costs one dependent heap read
-//! per link, and a string-keyed lookup compares string contents per link.
-//! Once a lineage grows past [`SHAPE_KEYS_MIN`] keys its shapes name one flat
-//! table instead: entry `i` is slot `i`'s key, atom, spelling hash and
-//! attributes, and an atom index finds an entry in one probe. A shape with
+//! per link. Once a lineage grows past [`SHAPE_KEYS_MIN`] keys its shapes
+//! name one flat table: entry `i` holds slot `i`'s key, atom and attributes,
+//! and an atom index finds the slot without reading its key string. A shape with
 //! `n` keys reads entries `0..n` only.
 //!
 //! Along a transition chain, a child shares its parent's table when the
@@ -20,7 +19,7 @@
 //! - [`ShapeLookupLayout`] — the owned scalar contract consumed by both JITs.
 //! - [`ShapeKeysHandle`] — the handle a shape stores.
 //! - [`keys_for_child`] — the table a new child shape names.
-//! - [`ShapeKeysBody::slot_of_atom`] / [`ShapeKeysBody::slot_of_str`] /
+//! - [`ShapeKeysBody::slot_of_atom`] /
 //!   [`ShapeKeysBody::entry`] — reads bounded by a shape's key count.
 //! - [`set_last_owner`] / [`owner_of`] — the shape that added each slot, so
 //!   a write finds the slot's field summary without walking the chain.
@@ -51,7 +50,6 @@ use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::{RawGc, SlotVisitor};
 
 use crate::property_atom::AtomId;
-use crate::string::eq_str_in;
 
 use super::descriptor::PropertyFlags;
 
@@ -71,9 +69,6 @@ pub(crate) const SHAPE_KEYS_MIN: u32 = 8;
 pub(crate) struct KeyEntry {
     pub(crate) key: super::shape_body::ShapeKey,
     pub(crate) atom: AtomId,
-    /// Low bits of the spelling's interner hash
-    /// ([`crate::property_atom::spelling_hash`]).
-    pub(crate) hash: u32,
     pub(crate) flags: PropertyFlags,
     pub(crate) is_accessor: bool,
     /// The shape that added this slot; null until that shape exists.
@@ -159,26 +154,6 @@ impl ShapeKeysBody {
             }
             bucket = (bucket + 1) & self.mask();
         }
-    }
-
-    /// The slot spelled `key` (whose interner hash is `hash`) among the first
-    /// `count` entries.
-    #[must_use]
-    pub(crate) fn slot_of_str(
-        &self,
-        heap: &impl crate::heap_read::HeapRead,
-        key: &str,
-        hash: u32,
-        count: u32,
-    ) -> Option<u32> {
-        (0..count).find(|&slot| {
-            let entry = self.entry(slot);
-            entry.hash == hash
-                && entry
-                    .key
-                    .as_string()
-                    .is_some_and(|entry_key| eq_str_in(heap, entry_key, key))
-        })
     }
 
     /// Append `entry` at `len`, indexing its atom. The caller reserved the
@@ -388,7 +363,6 @@ mod tests {
         KeyEntry {
             key: super::super::shape_body::ShapeKey::NULL,
             atom: AtomId::from_global(atom),
-            hash: atom,
             flags: PropertyFlags::data_default(),
             is_accessor: false,
             owner: super::super::shape_body::ShapeHandle::null(),

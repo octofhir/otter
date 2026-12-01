@@ -13,7 +13,8 @@
 //! - Generic method-resolution errors after observable proxy/accessor effects.
 //!
 //! # Invariants
-//! - Every matrix runs through loop OSR in the production template tier.
+//! - Miss probes execute after normal-policy Template admission. The warmup
+//!   exercises scalar or own-slot inputs; the counters cover the probe only.
 //! - A throwing getter/coercion hook advances no later instruction and is
 //!   never replayed after its observable counter increment.
 //! - Interpreter and compiled completion values remain identical under GC,
@@ -108,6 +109,14 @@ function reentrantLoad(o) {
   return sum;
 }
 
+for (let i = 0; i < 1200; i++) {
+  inheritedLoad(own);
+  throwingLoad(own);
+  proxyLoad(own);
+  reentrantLoad(own);
+}
+throwProgress = 0;
+// Measure the observable miss paths.
 let throwName = "";
 let ownSum = ownLoad(own);
 let shapeSum = polymorphicLoad(shapes);
@@ -245,6 +254,13 @@ function primitiveNumeric(values) {
   return sum;
 }
 
+for (let i = 0; i < 1200; i++) {
+  subtractObject(9);
+  multiplyObject(2);
+  throwingCoercion(7);
+}
+throwProgress = 0;
+// Measure the observable miss paths.
 let throwName = "";
 let symbolType = "";
 let sub = subtractObject(numberObject);
@@ -332,6 +348,12 @@ function throwingIncrement(object) {
   }
 }
 
+for (let i = 0; i < 1200; i++) {
+  coerciveIncrement(5);
+  throwingIncrement(7);
+}
+throwProgress = 0;
+// Measure the observable miss paths.
 let throwName = "";
 let bigScore = bigNumeric(BigInt(9), BigInt(2), expected);
 let numberScore = uncommonNumbers(huge, expectedHuge);
@@ -372,6 +394,18 @@ fn run(source: &str, selection: JitSelection) -> (String, u64, u64, u64) {
         .jit_selection(selection)
         .build()
         .expect("runtime");
+    let (before, source) =
+        if let Some((warmup, probe)) = source.split_once("// Measure the observable miss paths.") {
+            runtime
+                .run_script(
+                    SourceInput::from_javascript(warmup.to_owned()),
+                    "jit-load-coercion-warmup.js",
+                )
+                .expect("normal-policy warmup");
+            (runtime.execution_stats(), probe)
+        } else {
+            (runtime.execution_stats(), source)
+        };
     let completion = runtime
         .run_script(
             SourceInput::from_javascript(source.to_string()),
@@ -384,8 +418,8 @@ fn run(source: &str, selection: JitSelection) -> (String, u64, u64, u64) {
     (
         completion,
         stats.jit_osr_attempts,
-        stats.jit_runtime_property_stubs,
-        stats.jit_reentrant_stub_transitions,
+        stats.jit_runtime_property_stubs - before.jit_runtime_property_stubs,
+        stats.jit_reentrant_stub_transitions - before.jit_reentrant_stub_transitions,
     )
 }
 

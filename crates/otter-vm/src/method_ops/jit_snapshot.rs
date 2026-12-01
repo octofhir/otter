@@ -28,6 +28,7 @@ use crate::jit::{
     JitBodyGuard, JitBodySlot, JitGuardWidth, JitGuardedMethodCall, JitGuardedReceiver,
     JitIntrinsicPrototype, JitMethodHolder,
 };
+use crate::property_atom::AtomizedPropertyKey;
 
 /// The 32-bit no-expando/no-override word every `Map` and `Set` body carries.
 pub(crate) fn collection_guard() -> JitBodyGuard {
@@ -169,9 +170,13 @@ impl Baker<'_> {
     /// plus the realm prototype's shape and method-slot identity is the whole
     /// guard. `%String.prototype%` is a String wrapper and never adopts a
     /// hidden class, so its slot layout is pinned by its dictionary id.
-    pub(crate) fn jit_primitive_method_call(&mut self, name: &str) -> Option<JitGuardedMethodCall> {
+    pub(crate) fn jit_primitive_method_call(
+        &mut self,
+        key: AtomizedPropertyKey<'_>,
+    ) -> Option<JitGuardedMethodCall> {
         let proto = self.env.string_prototype?;
-        let (hit, lookup) = crate::object::lookup_own_slot(proto, &self.env.heap, name);
+        let crate::object::AtomPropertyLookup { hit, lookup } =
+            crate::object::lookup_own_atom(proto, &self.env.heap, key);
         let hit = hit?;
         let method = match lookup {
             crate::object::PropertyLookup::Data { value, .. } => value,
@@ -217,12 +222,16 @@ impl Baker<'_> {
     pub(crate) fn jit_collection_method_call(
         &mut self,
         site: usize,
+        key: AtomizedPropertyKey<'_>,
         alloc_safepoint_id: crate::native_abi::SafepointId,
     ) -> Option<JitGuardedMethodCall> {
         let ic = match self.env.method_ic(site)? {
             MethodCallIc::Collection(ic) => ic,
             MethodCallIc::Array(_) | MethodCallIc::Ordinary(_) => return None,
         };
+        if ic.op.name() != key.name() {
+            return None;
+        }
         // A read that has a leaf entry never needs the allocating one: the leaf
         // family cannot collect, so it carries no safepoint and no root map.
         // A read resolves in the leaf family; an in-place write in the
@@ -254,7 +263,8 @@ impl Baker<'_> {
         // Shape preparation can replace dictionary metadata after this runtime
         // IC was observed. Compile the live own-name proof, including its slot,
         // rather than freezing the earlier dictionary identity into code.
-        let (hit, lookup) = crate::object::lookup_own_slot(proto, &self.env.heap, ic.op.name());
+        let crate::object::AtomPropertyLookup { hit, lookup } =
+            crate::object::lookup_own_atom(proto, &self.env.heap, key);
         let hit = hit?;
         let crate::object::PropertyLookup::Data { value: method, .. } = lookup else {
             return None;

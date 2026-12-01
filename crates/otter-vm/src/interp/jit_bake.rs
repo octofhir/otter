@@ -1479,13 +1479,16 @@ impl Baker<'_> {
                     .get(instruction_pc as usize)?
                     .const_index(&view.code_block, 2)?;
                 let key = context.property_atom_for_function(view.code_block.id, name_index)?;
+                if key.name() != "call" {
+                    return None;
+                }
                 let holds_intrinsic = self
                     .env
                     .function_prototype
-                    .and_then(|prototype| object::get_in(prototype, &self.env.heap, "call"))
+                    .and_then(|prototype| object::get_data_atom(prototype, &self.env.heap, key))
                     .and_then(|value| value.as_native_function())
                     .is_some_and(|native| native.is_vm_intrinsic_in(&self.env.heap, intrinsic));
-                if key.name() != "call" || !holds_intrinsic {
+                if !holds_intrinsic {
                     return None;
                 }
                 // The closure program is one of the name's prepared
@@ -1542,6 +1545,7 @@ impl Baker<'_> {
             })
             .collect();
         for (byte_pc, site, name_index) in sites {
+            let key = name_index.and_then(|index| context.property_atom_for_function(fid, index));
             // A call slot can stay empty when Template resolves the method
             // from its property cache. Private slice checks the loaded
             // callable even without target feedback.
@@ -1552,8 +1556,7 @@ impl Baker<'_> {
                     view.native_calls.get(&byte_pc),
                     None | Some(jit::JitNativeCall::Native)
                 )
-                && name_index.and_then(|name| context.string_constant_str_for_function(fid, name))
-                    == Some("slice")
+                && key.is_some_and(|key| key.name() == "slice")
                 && let Some(slice) = self.env.callable(jit::IntrinsicCallKind::ArraySlice)
             {
                 view.native_calls.insert(
@@ -1570,14 +1573,11 @@ impl Baker<'_> {
             // primitive — reaches its builtin through a pinned realm prototype
             // rather than a shape, so its feedback names the call directly.
             if let Some(mut call) = site
-                .and_then(|site| self.jit_collection_method_call(site, alloc_safepoint_id))
+                .and_then(|site| self.jit_collection_method_call(site, key?, alloc_safepoint_id))
                 .or_else(|| {
                     site.and_then(|site| self.jit_array_method_call(site, alloc_safepoint_id))
                 })
-                .or_else(|| {
-                    let name = context.string_constant_str_for_function(fid, name_index?)?;
-                    self.jit_primitive_method_call(name)
-                })
+                .or_else(|| self.jit_primitive_method_call(key?))
             {
                 if reserve_guarded_entry_safepoint(view, &mut call) {
                     view.guarded_method_calls.insert(byte_pc, call);
@@ -1676,9 +1676,10 @@ impl Baker<'_> {
             let Some(name_index) = instruction.const_index(&view.code_block, 1) else {
                 continue;
             };
-            let Some(name) = context.string_constant_str_for_function(fid, name_index) else {
+            let Some(key) = context.property_atom_for_function(fid, name_index) else {
                 continue;
             };
+            let name = key.name();
             if let Some((cell, _)) = self.env.global_lexical(name) {
                 view.global_lexical_loads.insert(
                     instruction.byte_pc,
@@ -1688,8 +1689,10 @@ impl Baker<'_> {
                 );
                 continue;
             }
-            let (Some(hit), crate::object::PropertyLookup::Data { .. }) =
-                crate::object::lookup_own_slot(self.env.global_this, &self.env.heap, name)
+            let crate::object::AtomPropertyLookup {
+                hit: Some(hit),
+                lookup: crate::object::PropertyLookup::Data { .. },
+            } = crate::object::lookup_own_atom(self.env.global_this, &self.env.heap, key)
             else {
                 continue;
             };
@@ -1787,9 +1790,10 @@ impl Baker<'_> {
             else {
                 continue;
             };
-            let Some(name) = context.string_constant_str_for_function(fid, name_index) else {
+            let Some(key) = context.property_atom_for_function(fid, name_index) else {
                 continue;
             };
+            let name = key.name();
             if let Some((cell, is_const)) = self.env.global_lexical(name) {
                 view.binding_hit_proofs.insert(
                     instruction.byte_pc,
@@ -1800,8 +1804,10 @@ impl Baker<'_> {
                 );
                 continue;
             }
-            let (Some(hit), crate::object::PropertyLookup::Data { flags, .. }) =
-                crate::object::lookup_own_slot(self.env.global_this, &self.env.heap, name)
+            let crate::object::AtomPropertyLookup {
+                hit: Some(hit),
+                lookup: crate::object::PropertyLookup::Data { flags, .. },
+            } = crate::object::lookup_own_atom(self.env.global_this, &self.env.heap, key)
             else {
                 continue;
             };
@@ -3115,7 +3121,11 @@ impl Baker<'_> {
             return None;
         };
         let key = context.property_atom(name_idx)?;
-        let slot = crate::object::shape_offset_of_str(&self.env.heap, shape, key.name())?;
+        let slot = crate::object::shape_body::shape_offset_of_atom(
+            &self.env.heap,
+            shape,
+            key.atom().id(),
+        )?;
         Some((
             self.bake_shape(shape)?,
             crate::object::field_location(shape, slot),

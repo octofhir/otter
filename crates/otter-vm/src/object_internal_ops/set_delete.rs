@@ -608,15 +608,13 @@ impl Interpreter {
             // non-writable slot rejects, an exotic prototype link
             // re-enters this funnel, and a data outcome writes with
             // receiver-phase semantics.
-            let outcome = if let VmPropertyKey::Symbol(sym) = key {
-                object::resolve_symbol_set(obj, &self.gc_heap, *sym)
-            } else {
-                object::resolve_set(
-                    obj,
-                    &self.gc_heap,
-                    key.string_name()
-                        .expect("non-symbol key has string spelling"),
-                )
+            let outcome = match key {
+                VmPropertyKey::Symbol(symbol) => {
+                    object::resolve_symbol_set(obj, &self.gc_heap, *symbol)
+                }
+                VmPropertyKey::Atom(key) => object::resolve_set_atomized(obj, &self.gc_heap, *key),
+                VmPropertyKey::String(name) => object::resolve_set(obj, &self.gc_heap, name),
+                VmPropertyKey::OwnedString(name) => object::resolve_set(obj, &self.gc_heap, name),
             };
             return match outcome {
                 object::SetOutcome::InvokeSetter { setter } => {

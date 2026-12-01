@@ -147,8 +147,7 @@ pub(crate) fn capture_store_property_transition(
     let dict_table = super::dict_keys_table_for_install(
         &mut obj,
         heap,
-        &dictionary_keys,
-        key.name(),
+        dictionary_keys.as_deref(),
         std::slice::from_mut(&mut stored),
     )
     .ok()?;
@@ -172,7 +171,7 @@ pub(crate) fn capture_store_property_transition(
         if let Some(table) = slot_meta_table {
             body.exotic_mut().slots = table;
         }
-        super::dict_push_key(body, key.name(), key_atom);
+        super::dict_push_key(body, key_atom);
         body.push_slot(index, SlotMeta::data_default(), stored);
         Some(StorePropertyTransition {
             from_shape_id,
@@ -401,8 +400,7 @@ pub(crate) fn replay_store_property_transition(
         dict_table = super::dict_keys_table_for_install(
             &mut obj,
             heap,
-            &dictionary_keys,
-            key.name(),
+            dictionary_keys.as_deref(),
             std::slice::from_mut(&mut stored),
         )?;
     }
@@ -430,7 +428,7 @@ pub(crate) fn replay_store_property_transition(
             if let Some(table) = slot_meta_table {
                 body.exotic_mut().slots = table;
             }
-            super::dict_push_key(body, key.name(), key_atom);
+            super::dict_push_key(body, key_atom);
         } else {
             debug_assert_eq!(to_shape_id, Some(target_shape_id));
             body.invalidate_prototype_proofs();
@@ -610,10 +608,7 @@ mod tests {
             roots.add_object(&mut first);
             roots.add_object(&mut second);
         }
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = super::super::intern_fixture_key(interp.gc_heap_mut(), "x");
         let transition = capture_store_property_transition(
             first,
             interp.gc_heap_mut(),

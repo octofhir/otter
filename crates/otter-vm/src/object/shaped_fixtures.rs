@@ -70,10 +70,7 @@ fn final_delete_retires_old_load_proof_and_restores_valid_parent_identity() {
     let mut heap = super::fixture_heap();
     let mut object = super::alloc_object_old_for_fixture(&mut heap).expect("old receiver");
     let parent = shape(object, &heap);
-    let key = crate::property_atom::AtomizedPropertyKey::new(
-        crate::property_atom::PropertyAtom::new(crate::property_atom::AtomId::from_global(7)),
-        "x",
-    );
+    let key = super::intern_fixture_key(&mut heap, "x");
     append_shaped_data_for_fixture(object, &mut heap, key, Value::boolean(true));
     let resolved =
         crate::cache_ir::resolve_atom_data_slot(object, &heap, key).expect("old own proof");

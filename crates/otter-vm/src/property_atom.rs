@@ -73,6 +73,11 @@ impl AtomId {
         Self(id)
     }
 
+    /// Whether the isolate's name table owns this atom's spelling.
+    pub(crate) const fn is_string(self) -> bool {
+        self.0 < SYMBOL_ATOM_BASE
+    }
+
     /// Raw global id, for keying isolate-owned side tables.
     #[must_use]
     pub(crate) const fn raw(self) -> u32 {
@@ -125,13 +130,6 @@ fn hash_units(units: impl Iterator<Item = u16>) -> u64 {
         hash = (hash.rotate_left(5) ^ u64::from(unit)).wrapping_mul(NAME_HASH_MULTIPLIER);
     }
     hash
-}
-
-/// The interner's hash of the code units `name` stands for: what a string of
-/// that content hashes to through [`NameUnits`].
-#[must_use]
-pub(crate) fn spelling_hash(name: &str) -> u64 {
-    NameInterner::hash_str(name)
 }
 
 impl NameUnits<'_> {

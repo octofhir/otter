@@ -77,7 +77,8 @@ pub(super) fn define_string(
     key: &str,
     mut descriptor: PartialPropertyDescriptor,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    let offset = heap.read_payload(*object, |body| body_offset_of(heap, body, key));
+    let atom = crate::isolate_names::names(heap).lookup(key);
+    let offset = heap.read_payload(*object, |body| body_offset_of_named_atom(heap, body, atom));
     let source = match resolve_string(*object, heap, key, &descriptor, offset) {
         Ok(resolved) => resolved,
         Err(outcome) => return Ok(outcome),
@@ -141,14 +142,17 @@ pub(super) fn define_string(
         let keys = dict_keys_table_for_install(
             object,
             heap,
-            &keys,
-            key,
+            keys.as_deref(),
             std::slice::from_mut(&mut stored),
         )?
         .map(|table| handles.local(table));
         let table = table.map(|table| table.get());
         let keys = keys.map(|table| table.get());
-        let key_atom = crate::isolate_names::names_mut(heap).intern(key);
+        let atom = if atom == AtomId::NONE {
+            crate::isolate_names::names_mut(heap).intern(key)
+        } else {
+            atom
+        };
         heap.with_payload(*object, |body| {
             body.enter_dictionary_mode(true);
             if let Some(table) = table {
@@ -157,7 +161,7 @@ pub(super) fn define_string(
             if let Some(keys) = keys {
                 body.exotic_mut().dictionary_keys = keys;
             }
-            dict_push_key(body, key, key_atom);
+            dict_push_key(body, atom);
             body.push_slot(index, meta, stored);
         });
         let sidecar = heap.read_payload(*object, |body| body.exotic.get());

@@ -119,6 +119,12 @@ mod descriptor_core;
 pub(crate) use descriptor_core::validate_descriptor_partial;
 mod descriptor_install;
 mod descriptor_mutation;
+mod dictionary;
+pub use dictionary::{DICT_KEYS_BODY_TYPE_TAG, DictionaryLayout};
+use dictionary::{
+    DictKeysBody, DictKeysHandle, body_of as dict_keys_body_of,
+    table_for_install as dict_keys_table_for_install,
+};
 mod field_location;
 pub mod field_type;
 mod ordinary_set;
@@ -160,7 +166,6 @@ pub(crate) use key_order::array_index_property_name;
 pub use lookup::{PropertyLookup, SetOutcome, SetRejectReason};
 pub(crate) use shape_body::ShapeBody;
 pub(crate) use shape_body::ShapeHandle;
-pub(crate) use shape_body::shape_offset_of_str;
 pub(crate) use shape_body::{
     SHAPE_BODY_ID_OFFSET, SHAPE_BODY_INLINE_CAPACITY_OFFSET, SHAPE_BODY_PROPERTY_COUNT_OFFSET,
     SHAPE_BODY_PROTOTYPE_OFFSET, SHAPE_BODY_STATE_OFFSET,
@@ -1290,423 +1295,6 @@ fn exotic_body_of(handle: ExoticHandle) -> Option<*mut ExoticSlots> {
     })
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`DictKeysBody`].
-pub const DICT_KEYS_BODY_TYPE_TAG: u8 = 0x3d;
-
-/// Handle to a dictionary-mode object's key table.
-pub(crate) type DictKeysHandle = otter_gc::Gc<DictKeysBody>;
-
-/// One dictionary key record: the key's atom, where its UTF-8 bytes sit in
-/// the table's byte arena, and the next entry in its hash chain.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DictKeyEntry {
-    byte_offset: u32,
-    byte_len: u32,
-    /// Next entry index in the same bucket, or `u32::MAX`.
-    next: u32,
-    /// The key's isolate-global atom; a chain walk compares only it.
-    atom: u32,
-}
-
-/// Header for a dictionary-mode object's insertion-ordered key table.
-///
-/// The trailing storage holds, in order: the bucket array (one `u32`
-/// head per bucket), the entry records, and a byte arena the keys'
-/// UTF-8 lives in, in one cell the page image carries whole. Keys hash by
-/// atom: an atom is permanent for its isolate and no collection changes
-/// it, so the chains never go stale, and a lookup compares `u32`s, never
-/// bytes. Every key is interned when it enters the table.
-///
-/// Slot offsets are entry indices: the table is append-only between
-/// wholesale rebuilds (delete compaction replaces the table), exactly
-/// like the `Vec` it replaces.
-#[repr(C, align(8))]
-pub struct DictKeysBody {
-    /// Entries the table can hold.
-    capacity: u32,
-    /// Entries written.
-    len: u32,
-    /// `bucket_count - 1`; bucket count is a power of two.
-    bucket_mask: u32,
-    /// Bytes of key arena capacity.
-    byte_capacity: u32,
-    /// Bytes of key arena used.
-    byte_len: u32,
-    _pad: u32,
-}
-
-/// End of a dictionary hash chain.
-const DICT_CHAIN_END: u32 = u32::MAX;
-
-/// Multiplier of the dictionary key hash.
-const DICT_KEY_HASH_MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
-
-/// Bucket hash of a dictionary key's atom: the high word of a Fibonacci
-/// product, which spreads consecutive ids.
-#[inline]
-fn dict_key_hash(atom: crate::property_atom::AtomId) -> u32 {
-    ((u64::from(atom.raw()).wrapping_mul(DICT_KEY_HASH_MULTIPLIER)) >> 32) as u32
-}
-
-/// The words generated code reads and writes a dictionary-mode object's own
-/// data properties through: its sidecar's key table and slot metadata, and
-/// the key table's hash. Offsets count from each cell's header. A dictionary
-/// shape owns no field summaries, so a value write observes nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DictionaryLayout {
-    /// The object body's compressed sidecar handle.
-    pub exotic_byte: u32,
-    /// The sidecar's compressed key table handle.
-    pub keys_byte: u32,
-    /// The sidecar's compressed slot metadata handle.
-    pub metas_byte: u32,
-    /// The key table's `u32` bucket mask.
-    pub mask_byte: u32,
-    /// The key table's first `u32` bucket head; the entry records follow
-    /// the `mask + 1` buckets.
-    pub buckets_byte: u32,
-    /// `log2` of an entry record's size.
-    pub entry_shift: u32,
-    /// An entry's `u32` next index in its chain, `u32::MAX` at the end.
-    pub entry_next_byte: u32,
-    /// An entry's `u32` key atom.
-    pub entry_atom_byte: u32,
-    /// The metadata table's first record.
-    pub metas_records_byte: u32,
-    /// A metadata record's size.
-    pub meta_bytes: u32,
-    /// A metadata record's accessor flag byte.
-    pub meta_accessor_byte: u32,
-    /// A metadata record's [`PropertyFlags`] byte.
-    pub meta_flags_byte: u32,
-    /// A metadata record's byte that is nonzero while a compiled proof reads
-    /// the slot's value.
-    pub meta_watched_byte: u32,
-    /// The bucket hash: the high word of the atom times this.
-    pub hash_multiplier: u64,
-}
-
-impl DictionaryLayout {
-    /// The VM's dictionary layout.
-    #[must_use]
-    pub const fn current() -> Self {
-        let header = otter_gc::header::HEADER_SIZE as u32;
-        assert!(std::mem::size_of::<DictKeyEntry>().is_power_of_two());
-        Self {
-            exotic_byte: header + std::mem::offset_of!(ObjectBody, exotic) as u32,
-            keys_byte: header + std::mem::offset_of!(ExoticSlots, dictionary_keys) as u32,
-            metas_byte: header + std::mem::offset_of!(ExoticSlots, slots) as u32,
-            mask_byte: header + std::mem::offset_of!(DictKeysBody, bucket_mask) as u32,
-            buckets_byte: header + std::mem::size_of::<DictKeysBody>() as u32,
-            entry_shift: std::mem::size_of::<DictKeyEntry>().trailing_zeros(),
-            entry_next_byte: std::mem::offset_of!(DictKeyEntry, next) as u32,
-            entry_atom_byte: std::mem::offset_of!(DictKeyEntry, atom) as u32,
-            metas_records_byte: header + std::mem::size_of::<SlotMetaBody>() as u32,
-            meta_bytes: std::mem::size_of::<SlotMeta>() as u32,
-            meta_accessor_byte: std::mem::offset_of!(SlotMeta, is_accessor) as u32,
-            meta_flags_byte: std::mem::offset_of!(SlotMeta, flags) as u32,
-            meta_watched_byte: std::mem::offset_of!(SlotMeta, watched) as u32,
-            hash_multiplier: DICT_KEY_HASH_MULTIPLIER,
-        }
-    }
-}
-
-impl DictKeysBody {
-    fn bucket_count_for(capacity: usize) -> usize {
-        capacity.max(1).next_power_of_two()
-    }
-
-    /// Trailing bytes for `capacity` entries and `byte_capacity` bytes
-    /// of key arena.
-    fn trailing_bytes(capacity: usize, byte_capacity: usize) -> usize {
-        Self::bucket_count_for(capacity) * std::mem::size_of::<u32>()
-            + capacity * std::mem::size_of::<DictKeyEntry>()
-            + byte_capacity
-    }
-
-    fn new(capacity: usize, byte_capacity: usize) -> Self {
-        Self {
-            capacity: u32::try_from(capacity).expect("dict key capacity exceeds u32"),
-            len: 0,
-            bucket_mask: u32::try_from(Self::bucket_count_for(capacity) - 1)
-                .expect("bucket count exceeds u32"),
-            byte_capacity: u32::try_from(byte_capacity).expect("dict key bytes exceed u32"),
-            byte_len: 0,
-            _pad: 0,
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        self.capacity as usize
-    }
-
-    fn len(&self) -> usize {
-        self.len as usize
-    }
-
-    fn bucket_count(&self) -> usize {
-        self.bucket_mask as usize + 1
-    }
-
-    fn buckets_ptr(&self) -> *mut u32 {
-        // SAFETY: the allocation reserved the bucket array immediately
-        // after this header.
-        unsafe {
-            (self as *const Self as *mut u8)
-                .add(std::mem::size_of::<Self>())
-                .cast()
-        }
-    }
-
-    fn entries_ptr(&self) -> *mut DictKeyEntry {
-        // SAFETY: the entry records follow the bucket array; both start
-        // 4-aligned inside an 8-aligned cell.
-        unsafe {
-            self.buckets_ptr()
-                .add(self.bucket_count())
-                .cast::<DictKeyEntry>()
-        }
-    }
-
-    fn bytes_ptr(&self) -> *mut u8 {
-        // SAFETY: the key arena follows the entry records.
-        unsafe { self.entries_ptr().add(self.capacity()).cast::<u8>() }
-    }
-
-    /// Point every bucket at nothing. Trailing storage is not zeroed.
-    fn init_buckets(&mut self) {
-        for i in 0..self.bucket_count() {
-            // SAFETY: `i < bucket_count`.
-            unsafe { *self.buckets_ptr().add(i) = DICT_CHAIN_END };
-        }
-    }
-
-    /// The key at entry `index`.
-    fn key_at(&self, index: usize) -> &str {
-        debug_assert!(index < self.len());
-        // SAFETY: the entry was written before the table became
-        // reachable, and its bytes are valid UTF-8 copied from a `&str`.
-        unsafe {
-            let entry = *self.entries_ptr().add(index);
-            let bytes = std::slice::from_raw_parts(
-                self.bytes_ptr()
-                    .add(entry.byte_offset as usize)
-                    .cast_const(),
-                entry.byte_len as usize,
-            );
-            std::str::from_utf8_unchecked(bytes)
-        }
-    }
-
-    /// The atom of the key at entry `index`.
-    fn atom_at(&self, index: usize) -> crate::property_atom::AtomId {
-        debug_assert!(index < self.len());
-        // SAFETY: the entry was written before the table became reachable.
-        crate::property_atom::AtomId::from_global(unsafe { (*self.entries_ptr().add(index)).atom })
-    }
-
-    /// Entry index of the key `atom`, or `None`.
-    #[inline]
-    fn find(&self, atom: crate::property_atom::AtomId) -> Option<u32> {
-        if atom == crate::property_atom::AtomId::NONE {
-            return None;
-        }
-        let bucket = (dict_key_hash(atom) & self.bucket_mask) as usize;
-        // SAFETY: `bucket < bucket_count`; buckets were initialised.
-        let mut current = unsafe { *self.buckets_ptr().add(bucket) };
-        while current != DICT_CHAIN_END {
-            // SAFETY: chain indices always name written entries.
-            let entry = unsafe { *self.entries_ptr().add(current as usize) };
-            if entry.atom == atom.raw() {
-                return Some(current);
-            }
-            current = entry.next;
-        }
-        None
-    }
-
-    /// Entry index of the key spelled `key`, read without the interner: a
-    /// walk of the entries.
-    fn find_spelling(&self, key: &str) -> Option<u32> {
-        (0..self.len())
-            .find(|&index| self.key_at(index) == key)
-            .map(|index| u32::try_from(index).expect("dictionary index exceeds u32"))
-    }
-
-    /// Append `key`, whose atom is `atom`. The caller must have reserved
-    /// entry and byte room: growth allocates, and a payload borrow has no
-    /// heap.
-    fn push(&mut self, key: &str, atom: crate::property_atom::AtomId) {
-        let index = self.len();
-        debug_assert!(
-            index < self.capacity(),
-            "dict key push without a reservation"
-        );
-        debug_assert!(
-            self.byte_len as usize + key.len() <= self.byte_capacity as usize,
-            "dict key bytes push without a reservation"
-        );
-        let byte_offset = self.byte_len;
-        // SAFETY: the reservation above covers `key.len()` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                key.as_ptr(),
-                self.bytes_ptr().add(byte_offset as usize),
-                key.len(),
-            );
-        }
-        self.byte_len += key.len() as u32;
-        debug_assert_ne!(atom, crate::property_atom::AtomId::NONE);
-        let bucket = (dict_key_hash(atom) & self.bucket_mask) as usize;
-        // SAFETY: `bucket < bucket_count`; `index < capacity`.
-        unsafe {
-            let head = *self.buckets_ptr().add(bucket);
-            self.entries_ptr().add(index).write(DictKeyEntry {
-                byte_offset,
-                byte_len: key.len() as u32,
-                next: head,
-                atom: atom.raw(),
-            });
-            *self.buckets_ptr().add(bucket) = index as u32;
-        }
-        self.len += 1;
-    }
-
-    /// Drop every entry and byte.
-    fn clear(&mut self) {
-        self.len = 0;
-        self.byte_len = 0;
-        self.init_buckets();
-    }
-}
-
-const _: () =
-    assert!(std::mem::size_of::<DictKeysBody>().is_multiple_of(std::mem::align_of::<u32>()));
-
-impl otter_gc::SafeTraceable for DictKeysBody {
-    const TYPE_TAG: u8 = DICT_KEYS_BODY_TYPE_TAG;
-
-    /// Deliberately empty: the table holds only key bytes and indices.
-    fn trace_slots_safe(&mut self, _v: &mut SlotVisitor<'_>) {}
-}
-
-/// The table payload behind `handle`, or `None` for a null handle.
-#[must_use]
-fn dict_keys_body_of(handle: DictKeysHandle) -> Option<*mut DictKeysBody> {
-    if handle.is_null() {
-        return None;
-    }
-    let header = handle.as_header_ptr();
-    // SAFETY: a non-null handle names a live cell whose payload is a
-    // `DictKeysBody` one header past the start.
-    Some(unsafe {
-        header
-            .cast::<u8>()
-            .add(std::mem::size_of::<otter_gc::GcHeader>())
-            .cast::<DictKeysBody>()
-    })
-}
-
-/// Allocate a key table holding `keys` (in order, each with its atom) with
-/// headroom for `extra_entries` more entries and `extra_bytes` more key
-/// bytes.
-fn dict_keys_table_from(
-    heap: &mut otter_gc::GcHeap,
-    keys: &[(String, crate::property_atom::AtomId)],
-    extra_entries: usize,
-    extra_bytes: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<DictKeysHandle, otter_gc::OutOfMemory> {
-    let capacity = (keys.len() + extra_entries).max(4);
-    let byte_capacity = (keys.iter().map(|(key, _)| key.len()).sum::<usize>() + extra_bytes)
-        .next_multiple_of(8)
-        .max(32);
-    let table: DictKeysHandle = heap.alloc_variable_with_roots(
-        DictKeysBody::new(capacity, byte_capacity),
-        DictKeysBody::trailing_bytes(capacity, byte_capacity),
-        external_visit,
-    )?;
-    // SAFETY: the handle names the table just allocated.
-    let body = dict_keys_body_of(table).expect("fresh table");
-    unsafe {
-        (*body).init_buckets();
-        for (key, atom) in keys {
-            (*body).push(key, *atom);
-        }
-    }
-    Ok(table)
-}
-
-/// Pre-build the key table a mutation is about to need.
-///
-/// `keys: Some(existing)` — the caller is demoting a shaped object and
-/// will install a table holding `existing` plus the key it is about to
-/// push. `keys: None` — the object is already dictionary-mode; make
-/// sure its table has room for one more `pending_key`, growing by copy
-/// when it does not. Either way, `Some(table)` out means the payload
-/// borrow must install it before pushing.
-fn dict_keys_table_for_install(
-    object: &mut JsObject,
-    heap: &mut otter_gc::GcHeap,
-    keys: &Option<Vec<String>>,
-    pending_key: &str,
-    pending: &mut [Value],
-) -> Result<Option<DictKeysHandle>, otter_gc::OutOfMemory> {
-    let object_slot = (object as *mut JsObject).cast::<otter_gc::raw::RawGc>();
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visitor(object_slot);
-        for index in 0..pending_len {
-            // SAFETY: `index < pending_len`, and the slice outlives this
-            // call; `Value` rewrites its embedded moving offset in place.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
-    };
-    if let Some(keys) = keys {
-        let keys: Vec<(String, crate::property_atom::AtomId)> = keys
-            .iter()
-            .map(|key| {
-                let atom = crate::isolate_names::names_mut(heap).intern(key);
-                (key.clone(), atom)
-            })
-            .collect();
-        let table = dict_keys_table_from(heap, &keys, 1, pending_key.len(), &mut visit)?;
-        return Ok(Some(table));
-    }
-    // Already dictionary-mode: grow the existing table when the pending
-    // key does not fit.
-    let current = heap.read_payload(*object, |body| {
-        body.exotic().map(|e| e.dictionary_keys).unwrap_or_default()
-    });
-    let (fits, existing) = match dict_keys_body_of(current) {
-        // SAFETY: a non-null handle names a live table.
-        Some(table) => unsafe {
-            let fits = (*table).len() < (*table).capacity()
-                && (*table).byte_len as usize + pending_key.len()
-                    <= (*table).byte_capacity as usize;
-            if fits {
-                (true, Vec::new())
-            } else {
-                let keys: Vec<(String, crate::property_atom::AtomId)> = (0..(*table).len())
-                    .map(|i| ((*table).key_at(i).to_owned(), (*table).atom_at(i)))
-                    .collect();
-                (false, keys)
-            }
-        },
-        None => (false, Vec::new()),
-    };
-    if fits {
-        return Ok(None);
-    }
-    let extra_entries = existing.len().max(4);
-    let extra_bytes =
-        (existing.iter().map(|(key, _)| key.len()).sum::<usize>() + pending_key.len()).max(32);
-    let table = dict_keys_table_from(heap, &existing, extra_entries, extra_bytes, &mut visit)?;
-    Ok(Some(table))
-}
-
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ErrorStackBody`].
 pub const ERROR_STACK_BODY_TYPE_TAG: u8 = 0x3e;
 
@@ -2806,19 +2394,6 @@ impl ObjectBody {
         self.dict_keys().and_then(|table| table.find(atom))
     }
 
-    /// Dictionary-mode slot offset of the key spelled `key`, from `heap`'s
-    /// interner, or by spelling where `heap` cannot read it.
-    fn dictionary_index_of(
-        &self,
-        heap: &impl crate::heap_read::HeapRead,
-        key: &str,
-    ) -> Option<u32> {
-        match heap.spelling_atom(key) {
-            Some(atom) => self.dictionary_index_get(atom),
-            None => self.dict_keys().and_then(|table| table.find_spelling(key)),
-        }
-    }
-
     /// `true` when per-slot metadata is materialized in [`ExoticSlots::slots`]
     /// and is the authoritative attribute source. Dictionary-mode objects
     /// materialize; the common shaped object
@@ -3414,6 +2989,12 @@ pub(crate) fn fixture_heap() -> GcHeap {
     let mut heap = GcHeap::new().expect("heap");
     fixture_root_shape(&mut heap).expect("null-prototype root");
     heap
+}
+
+#[cfg(test)]
+pub(crate) fn intern_fixture_key<'a>(heap: &mut GcHeap, name: &'a str) -> AtomizedPropertyKey<'a> {
+    let atom = crate::isolate_names::names_mut(heap).intern(name);
+    AtomizedPropertyKey::new(crate::property_atom::PropertyAtom::new(atom), name)
 }
 
 /// An empty `null`-prototype object for GC fixtures, on a heap with or
@@ -4198,41 +3779,33 @@ fn body_property_count(heap: &impl crate::heap_read::HeapRead, body: &ObjectBody
     body.dict_key_count()
 }
 
-pub(super) fn body_offset_of(
-    heap: &impl crate::heap_read::HeapRead,
-    body: &ObjectBody,
-    key: &str,
-) -> Option<u32> {
-    if !body.is_dictionary() {
-        debug_assert_object_shape_handle(body.shape, "property offset lookup");
-        return shape_body::shape_offset_of_str(heap, body.shape, key);
-    }
-    // O(1) dictionary lookup via the maintained index — a linear scan
-    // here makes bulk property addition O(n²).
-    body.dictionary_index_of(heap, key)
+pub(super) fn body_offset_of(heap: &GcHeap, body: &ObjectBody, key: &str) -> Option<u32> {
+    let atom = crate::isolate_names::names(heap).lookup(key);
+    body_offset_of_named_atom(heap, body, atom)
 }
 
-/// [`body_offset_of`] for an atomized key: a shaped object answers with one
-/// `u32` compare per shape-chain link and never touches a heap string, and
-/// dictionary storage, keyed by atom, with one per chain entry. A key
-/// whose spelling was never interned ([`crate::property_atom::AtomId::NONE`],
-/// the root shape's own marker) names no shaped property.
+fn body_offset_of_named_atom(
+    heap: &impl crate::heap_read::HeapRead,
+    body: &ObjectBody,
+    atom: AtomId,
+) -> Option<u32> {
+    if body.is_dictionary() {
+        return body.dictionary_index_get(atom);
+    }
+    debug_assert_object_shape_handle(body.shape, "property offset lookup");
+    shape_body::shape_offset_of_atom(heap, body.shape, atom)
+}
+
+#[cfg(test)]
 pub(super) fn body_offset_of_atom(
-    heap: &otter_gc::GcHeap,
+    heap: &impl crate::heap_read::HeapRead,
     body: &ObjectBody,
     key: AtomizedPropertyKey<'_>,
 ) -> Option<u32> {
-    if !body.is_dictionary() {
-        if key.atom().id() == crate::property_atom::AtomId::NONE {
-            return None;
-        }
-        debug_assert_object_shape_handle(body.shape, "property offset lookup");
-        return shape_body::shape_offset_of_atom(heap, body.shape, key.atom().id());
-    }
-    if key.symbol_handle().is_some() {
+    if body.is_dictionary() && key.symbol_handle().is_some() {
         return None;
     }
-    body.dictionary_index_get(key.atom().id())
+    body_offset_of_named_atom(heap, body, key.atom().id())
 }
 
 /// Number of own string-keyed properties recorded in a fast-mode
@@ -4262,13 +3835,13 @@ pub(crate) const MAX_NAMED_FAST_PROPERTIES: u32 = 1020;
 /// separately; the new offset is the pre-push length (slots and keys
 /// stay aligned), and the caller must have reserved room in the key
 /// table — growth allocates, and a payload borrow has no heap.
-pub(super) fn dict_push_key(body: &mut ObjectBody, key: &str, atom: crate::property_atom::AtomId) {
+pub(super) fn dict_push_key(body: &mut ObjectBody, atom: AtomId) {
     let exotic = body.exotic_mut();
     let table = dict_keys_body_of(exotic.dictionary_keys)
         .expect("dictionary key pushed without a reserved table");
     // SAFETY: a non-null handle names a live table; the sidecar borrow
     // rules out an aliasing read.
-    unsafe { (*table).push(key, atom) };
+    unsafe { (*table).push(atom) };
 }
 
 /// Clear all dictionary keys and the index together.
@@ -4298,14 +3871,14 @@ fn body_key_matches(
                     == Some(symbol)
             });
     }
-    let key = key.name();
+    let atom = key.atom().id();
     if !body.is_dictionary() {
         return u32::try_from(offset).ok().is_some_and(|offset| {
-            shape_body::shape_key_matches_str(heap, body.shape, offset, key)
+            shape_body::shape_offset_of_atom(heap, body.shape, atom) == Some(offset)
         });
     }
     body.dict_keys()
-        .is_some_and(|table| offset < table.len() && table.key_at(offset) == key)
+        .is_some_and(|table| offset < table.len() && table.atom_at(offset) == atom)
 }
 
 /// `true` when hidden-class ICs may cache this object's string-keyed slots.
@@ -4359,17 +3932,7 @@ pub fn get_own(obj: JsObject, heap: &otter_gc::GcHeap, key: &str) -> Option<Valu
 /// - <https://tc39.es/ecma262/#sec-ordinaryget>
 #[must_use]
 pub fn get(obj: JsObject, heap: &otter_gc::GcHeap, key: &str) -> Option<Value> {
-    get_in(obj, heap, key)
-}
-
-/// [`get`] over any heap reader.
-#[inline]
-pub(crate) fn get_in(
-    obj: JsObject,
-    heap: &impl crate::heap_read::HeapRead,
-    key: &str,
-) -> Option<Value> {
-    match lookup_in(obj, heap, key) {
+    match lookup(obj, heap, key) {
         PropertyLookup::Absent => None,
         PropertyLookup::Data { value, .. } => Some(value),
         PropertyLookup::Accessor { .. } => Some(Value::undefined()),
@@ -4384,27 +3947,24 @@ pub(crate) fn get_in(
 /// - <https://tc39.es/ecma262/#sec-ordinarygetownproperty>
 #[must_use]
 pub fn lookup_own(obj: JsObject, heap: &otter_gc::GcHeap, key: &str) -> PropertyLookup {
-    lookup_own_in(obj, heap, key)
+    let atom = crate::isolate_names::names(heap).lookup(key);
+    lookup_own_name(obj, heap, key, atom)
 }
 
-/// [`lookup_own`] over any heap reader.
-#[inline]
-pub(crate) fn lookup_own_in(
-    obj: JsObject,
-    heap: &impl crate::heap_read::HeapRead,
-    key: &str,
-) -> PropertyLookup {
-    heap.read_payload(obj, |body| match body_offset_of(heap, body, key) {
-        Some(offset) => {
-            let mut lookup = body.slot_lookup_at(heap, offset as usize);
-            if let Some(cell) = mapped_argument_cell(body, key)
-                && let PropertyLookup::Data { value, .. } = &mut lookup
-            {
-                *value = mapped_read(heap, cell);
+fn lookup_own_name(obj: JsObject, heap: &GcHeap, key: &str, atom: AtomId) -> PropertyLookup {
+    heap.read_payload(obj, |body| {
+        match body_offset_of_named_atom(heap, body, atom) {
+            Some(offset) => {
+                let mut lookup = body.slot_lookup_at(heap, offset as usize);
+                if let Some(cell) = mapped_argument_cell(body, key)
+                    && let PropertyLookup::Data { value, .. } = &mut lookup
+                {
+                    *value = mapped_read(heap, cell);
+                }
+                lookup
             }
-            lookup
+            None => PropertyLookup::Absent,
         }
-        None => PropertyLookup::Absent,
     })
 }
 
@@ -4412,7 +3972,7 @@ pub(crate) fn lookup_own_in(
 #[must_use]
 pub(crate) fn lookup_own_slot(
     obj: JsObject,
-    heap: &impl crate::heap_read::HeapRead,
+    heap: &GcHeap,
     key: &str,
 ) -> (Option<OwnPropertySlotHit>, PropertyLookup) {
     heap.read_payload(obj, |body| match body_offset_of(heap, body, key) {
@@ -4532,12 +4092,12 @@ pub(crate) fn lookup_dictionary_own(
 #[must_use]
 pub(crate) fn get_data_atom(
     obj: JsObject,
-    heap: &otter_gc::GcHeap,
+    heap: &impl crate::heap_read::HeapRead,
     key: AtomizedPropertyKey<'_>,
 ) -> Option<Value> {
     let mut current = obj;
     for _ in 0..PROTO_CHAIN_HARD_CAP {
-        if state(current, heap).is_opaque() {
+        if state_in(current, heap).is_opaque() {
             return None;
         }
         match lookup_own_atom(current, heap, key).lookup {
@@ -4545,7 +4105,7 @@ pub(crate) fn get_data_atom(
             PropertyLookup::Absent => {}
             PropertyLookup::Accessor { .. } => return None,
         }
-        match prototype_value(current, heap) {
+        match prototype_value_in(current, heap) {
             None => return Some(Value::undefined()),
             Some(prototype) => current = prototype.as_object()?,
         }
@@ -4762,32 +4322,23 @@ pub(crate) fn store_proven_data_slot(obj: JsObject, heap: &mut GcHeap, slot: u16
 /// - <https://tc39.es/ecma262/#sec-ordinaryget>
 #[must_use]
 pub fn lookup(obj: JsObject, heap: &otter_gc::GcHeap, key: &str) -> PropertyLookup {
-    lookup_in(obj, heap, key)
-}
-
-/// [`lookup`] over any heap reader.
-#[inline]
-pub(crate) fn lookup_in(
-    obj: JsObject,
-    heap: &impl crate::heap_read::HeapRead,
-    key: &str,
-) -> PropertyLookup {
-    match lookup_own_in(obj, heap, key) {
+    let atom = crate::isolate_names::names(heap).lookup(key);
+    match lookup_own_name(obj, heap, key, atom) {
         PropertyLookup::Absent => {}
         hit => return hit,
     }
-    let mut current = prototype_in(obj, heap);
+    let mut current = prototype(obj, heap);
     let mut hops = 0;
     while let Some(proto) = current {
         if hops >= PROTO_CHAIN_HARD_CAP {
             return PropertyLookup::Absent;
         }
         hops += 1;
-        match lookup_own_in(proto, heap, key) {
+        match lookup_own_name(proto, heap, key, atom) {
             PropertyLookup::Absent => {}
             hit => return hit,
         }
-        current = prototype_in(proto, heap);
+        current = prototype(proto, heap);
     }
     PropertyLookup::Absent
 }
@@ -6426,9 +5977,9 @@ pub fn delete(
     let offset = heap
         .read_payload(*obj, |body| body_offset_of(heap, body, key))
         .expect("conversion keeps the key");
-    let mut keys = heap.read_payload(*obj, |body| string_keys_in_shape_order(heap, body));
+    let mut keys = heap.read_payload(*obj, |body| string_atoms_in_slot_order(heap, body));
     keys.remove(offset as usize);
-    let table = dict_keys_table_for_install(obj, heap, &Some(keys), "", &mut [])?
+    let table = dict_keys_table_for_install(obj, heap, Some(&keys), &mut [])?
         .expect("Some keys prepare a replacement table");
     heap.with_payload(*obj, |body| {
         body.enter_dictionary_mode(false);
@@ -6489,7 +6040,7 @@ pub(crate) fn delete_if_same_data(
         .expect("conversion keeps the key");
 
     let replacement_keys = heap.read_payload(*obj, |body| {
-        let mut keys = string_keys_in_shape_order(heap, body);
+        let mut keys = string_atoms_in_slot_order(heap, body);
         let offset = offset as usize;
         if offset < keys.len() {
             keys.remove(offset);
@@ -6497,7 +6048,7 @@ pub(crate) fn delete_if_same_data(
         keys
     });
     let replacement_table =
-        dict_keys_table_for_install(obj, heap, &Some(replacement_keys), "", &mut [])?;
+        dict_keys_table_for_install(obj, heap, Some(&replacement_keys), &mut [])?;
     heap.with_payload(*obj, |body| {
         body.enter_dictionary_mode(false);
         body.remove_slot(offset as usize);
@@ -6713,7 +6264,7 @@ pub(crate) fn resolve_set_atomized(
     if let Some(symbol) = key.symbol_handle() {
         return resolve_symbol_set(obj, heap, JsSymbol::from_handle(heap, symbol));
     }
-    resolve_set_inner(obj, heap, key.name(), Some(key))
+    resolve_set_inner(obj, heap, key.name(), key.atom().id())
 }
 
 /// Resolve a `[[Set]]` against `obj` as receiver — walks the
@@ -6728,35 +6279,17 @@ pub(crate) fn resolve_set_atomized(
 /// - <https://tc39.es/ecma262/#sec-ordinaryset>
 /// - <https://tc39.es/ecma262/#sec-ordinarysetwithowndescriptor>
 pub fn resolve_set(obj: JsObject, heap: &otter_gc::GcHeap, key: &str) -> SetOutcome {
-    resolve_set_inner(obj, heap, key, None)
+    let atom = crate::isolate_names::names(heap).lookup(key);
+    resolve_set_inner(obj, heap, key, atom)
 }
 
 fn resolve_set_inner(
     obj: JsObject,
     heap: &otter_gc::GcHeap,
     key: &str,
-    atomized: Option<AtomizedPropertyKey<'_>>,
+    atom: AtomId,
 ) -> SetOutcome {
-    let lookup = |target: JsObject| {
-        heap.read_payload(target, |body| {
-            let offset = match atomized {
-                Some(atomized) => body_offset_of_atom(heap, body, atomized),
-                None => body_offset_of(heap, body, key),
-            };
-            match offset {
-                Some(offset) => {
-                    let mut found = body.slot_lookup_at(heap, offset as usize);
-                    if let Some(cell) = mapped_argument_cell(body, key)
-                        && let PropertyLookup::Data { value, .. } = &mut found
-                    {
-                        *value = mapped_read(heap, cell);
-                    }
-                    found
-                }
-                None => PropertyLookup::Absent,
-            }
-        })
-    };
+    let lookup = |target| lookup_own_name(target, heap, key, atom);
     // Walk own + prototype chain looking for an accessor or a
     // non-writable shadow.
     let own = lookup(obj);
@@ -7016,7 +6549,7 @@ pub struct Properties<'a> {
     /// Per-slot attributes are captured at build time (where the hidden class
     /// is reachable through the heap) so iteration needs no further shape walk
     /// and the common shaped object carries no per-slot metadata.
-    string_keys: Vec<(String, usize, PropertyFlags, bool)>,
+    string_keys: Vec<(&'a str, usize, PropertyFlags, bool)>,
 }
 
 impl<'a> Properties<'a> {
@@ -7032,13 +6565,13 @@ impl<'a> Properties<'a> {
             } else {
                 Value::undefined()
             };
-            (key.as_str(), value)
+            (*key, value)
         })
     }
 
     /// Iterate string keys in ordinary own-key order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.string_keys.iter().map(|(key, _, _, _)| key.as_str())
+        self.string_keys.iter().map(|(key, _, _, _)| *key)
     }
 
     /// Iterate symbol-keyed own properties in insertion order.
@@ -7061,7 +6594,7 @@ impl<'a> Properties<'a> {
                     return None;
                 }
                 if !*is_accessor {
-                    Some((key.as_str(), self.body.data_value(self.heap, *idx)))
+                    Some((*key, self.body.data_value(self.heap, *idx)))
                 } else {
                     None
                 }
@@ -7086,7 +6619,7 @@ impl<'a> Properties<'a> {
             if *is_accessor {
                 return None;
             }
-            out.push((key.clone(), u16::try_from(*idx).ok()?));
+            out.push(((*key).to_owned(), u16::try_from(*idx).ok()?));
         }
         Some(out)
     }
@@ -7096,7 +6629,7 @@ impl<'a> Properties<'a> {
     pub fn enumerable_keys(&self) -> impl Iterator<Item = &str> {
         self.string_keys
             .iter()
-            .filter_map(|(key, _, flags, _)| flags.enumerable().then_some(key.as_str()))
+            .filter_map(|(key, _, flags, _)| flags.enumerable().then_some(*key))
     }
 
     /// Iterate `(symbol, data-value)` pairs over enumerable
@@ -7152,26 +6685,27 @@ impl<'a> Properties<'a> {
     }
 }
 
-fn ordinary_string_key_entries(heap: &otter_gc::GcHeap, body: &ObjectBody) -> Vec<(String, usize)> {
-    let insertion_order = if !body.is_dictionary() {
-        shape_body::shape_keys_ordered(heap, body.shape)
-            .into_iter()
-            .filter_map(|(key, offset)| {
-                Some((
-                    JsString::from_handle(key.as_string()?, heap).to_key_spelling(heap),
-                    offset as usize,
-                ))
-            })
-            .collect()
-    } else {
-        body.dict_keys().map_or_else(Vec::new, |table| {
-            (0..table.len())
-                .map(|slot| (table.key_at(slot).to_string(), slot))
-                .collect()
-        })
+fn ordinary_string_key_entries<'a>(heap: &'a GcHeap, body: &ObjectBody) -> Vec<(&'a str, usize)> {
+    let names = crate::isolate_names::names(heap);
+    let spelling = |atom| {
+        names
+            .spelling(atom)
+            .expect("a string atom has its spelling")
+            .as_ref()
     };
-
-    order_string_key_entries(insertion_order)
+    let mut entries = Vec::with_capacity(body_property_count(heap, body));
+    if body.is_dictionary() {
+        if let Some(table) = body.dict_keys() {
+            for slot in 0..table.len() {
+                entries.push((spelling(table.atom_at(slot)), slot));
+            }
+        }
+    } else {
+        shape_body::visit_string_atoms(heap, body.shape, |atom, slot| {
+            entries.push((spelling(atom), slot as usize));
+        });
+    }
+    order_string_key_entries(entries)
 }
 
 /// Validate an update at a known slot and report its resulting layout.
@@ -7240,10 +6774,11 @@ pub(crate) fn dictionary_ordered_slot_attrs(
         Some(
             (0..count)
                 .map(|offset| {
-                    let key = body
-                        .dict_keys()
-                        .expect("counted keys imply a table")
-                        .key_at(offset)
+                    let table = body.dict_keys().expect("counted keys imply a table");
+                    let atom = table.atom_at(offset);
+                    let key = crate::isolate_names::names(heap)
+                        .spelling(atom)
+                        .expect("a dictionary key has its spelling")
                         .to_string();
                     let (flags, is_accessor) = body.slot_attrs(heap, offset);
                     (SlotName::Str(key), flags, is_accessor)
@@ -7320,32 +6855,25 @@ pub(crate) fn shape_ordered_slot_attrs(
         .collect()
 }
 
-fn string_keys_in_shape_order(heap: &otter_gc::GcHeap, body: &ObjectBody) -> Vec<String> {
-    if !body.is_dictionary() {
-        return shape_body::shape_keys_ordered(heap, body.shape)
-            .into_iter()
-            .filter_map(|(key, _)| {
-                Some(JsString::from_handle(key.as_string()?, heap).to_key_spelling(heap))
-            })
-            .collect();
+fn string_atoms_in_slot_order(heap: &GcHeap, body: &ObjectBody) -> Vec<AtomId> {
+    if body.is_dictionary() {
+        return body.dict_keys().map_or_else(Vec::new, |table| {
+            (0..table.len()).map(|index| table.atom_at(index)).collect()
+        });
     }
-    body.dict_keys().map_or_else(Vec::new, |table| {
-        (0..table.len())
-            .map(|i| table.key_at(i).to_string())
-            .collect()
-    })
+    shape_body::string_atoms_ordered(heap, body.shape)
 }
 
 fn dictionary_keys_for_shape_transition(
-    heap: &otter_gc::GcHeap,
+    heap: &GcHeap,
     obj: JsObject,
     existing_offset: Option<u32>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<AtomId>> {
     if existing_offset.is_some() {
         return None;
     }
     heap.read_payload(obj, |body| {
-        (!body.is_dictionary()).then(|| string_keys_in_shape_order(heap, body))
+        (!body.is_dictionary()).then(|| shape_body::string_atoms_ordered(heap, body.shape))
     })
 }
 
@@ -7453,7 +6981,7 @@ fn prepare_dictionary_tables(
     ensure_exotic_with_pending_values(obj, heap, pending)?;
     let (keys, metas) = heap.read_payload(*obj, |body| {
         (
-            string_keys_in_shape_order(heap, body),
+            string_atoms_in_slot_order(heap, body),
             materialized_slot_metas(heap, body),
         )
     });
@@ -7466,17 +6994,17 @@ fn prepare_dictionary_tables(
     unsafe {
         prepared.add_raw_slot(std::ptr::addr_of_mut!(slots).cast::<RawGc>());
     }
-    let keys = dict_keys_table_for_install(obj, heap, &Some(keys), "", pending)?
+    let keys = dict_keys_table_for_install(obj, heap, Some(&keys), pending)?
         .expect("Some keys always prepare a table");
     Ok(Some((slots, keys)))
 }
 
-fn order_string_key_entries(entries: Vec<(String, usize)>) -> Vec<(String, usize)> {
+fn order_string_key_entries(entries: Vec<(&str, usize)>) -> Vec<(&str, usize)> {
     let mut integer_indices = Vec::new();
     let mut string_keys = Vec::new();
 
     for (key, slot) in entries {
-        if let Some(array_index) = key_order::array_index_property_name(&key) {
+        if let Some(array_index) = key_order::array_index_property_name(key) {
             integer_indices.push((array_index, key, slot));
         } else {
             string_keys.push((key, slot));
@@ -7942,10 +7470,7 @@ mod tests {
     #[test]
     fn runtime_store_transition_invalidates_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(interp.gc_heap_mut(), "x");
         let first = interp
             .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
             .expect("first object");
@@ -8184,22 +7709,8 @@ mod tests {
         name: &str,
         value: Value,
     ) {
-        let atom = match name {
-            "own" => 6,
-            "x" => 7,
-            "y" => 8,
-            "z" => 9,
-            _ => panic!("fixture atom name"),
-        };
-        append_shaped_data_for_fixture(
-            object,
-            heap,
-            AtomizedPropertyKey::new(
-                crate::property_atom::PropertyAtom::new(AtomId::from_global(atom)),
-                name,
-            ),
-            value,
-        );
+        let key = intern_fixture_key(heap, name);
+        append_shaped_data_for_fixture(object, heap, key, value);
     }
 
     #[test]
@@ -8211,10 +7722,7 @@ mod tests {
         // Install the proof on an ordinary receiver; the replay target below
         // genuinely enters its own unshared dictionary layout.
         shaped_data_fixture(first, &mut heap, "own", Value::null());
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
         let transition =
             capture_store_property_transition(first, &mut heap, key, &Value::boolean(true))
                 .expect("transition install");
@@ -8266,10 +7774,7 @@ mod tests {
         let mut proto = alloc_object_old_for_fixture(&mut heap).unwrap();
         let mut first = alloc_object_old_for_fixture(&mut heap).unwrap();
         set_prototype(&mut first, &mut heap, Some(proto)).expect("set_prototype fixture");
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
         let transition =
             capture_store_property_transition(first, &mut heap, key, &Value::boolean(true))
                 .expect("transition install");
@@ -8316,10 +7821,7 @@ mod tests {
         let mut proto = alloc_object_old_for_fixture(&mut heap).unwrap();
         let mut first = alloc_object_old_for_fixture(&mut heap).unwrap();
         set_prototype(&mut first, &mut heap, Some(proto)).expect("set_prototype fixture");
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
         let transition =
             capture_store_property_transition(first, &mut heap, key, &Value::boolean(true))
                 .expect("transition install");
@@ -8358,10 +7860,7 @@ mod tests {
         // genuinely enters its own unshared dictionary layout.
         shaped_data_fixture(first, &mut heap, "own", Value::null());
         let source = shape(first, &heap);
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
         let transition =
             capture_store_property_transition(first, &mut heap, key, &Value::boolean(false))
                 .expect("transition install");
@@ -8428,10 +7927,7 @@ mod tests {
         shaped_data_fixture(proto, &mut heap, "x", Value::boolean(true));
         let mut first = alloc_object_old_for_fixture(&mut heap).unwrap();
         set_prototype(&mut first, &mut heap, Some(proto)).expect("set_prototype fixture");
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
         let transition =
             capture_store_property_transition(first, &mut heap, key, &Value::boolean(false))
                 .expect("transition install");
@@ -8481,10 +7977,7 @@ mod tests {
         );
         let mut receiver = alloc_object_old_for_fixture(&mut heap).unwrap();
         set_prototype(&mut receiver, &mut heap, Some(proto)).expect("set_prototype fixture");
-        let key = AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(AtomId::from_global(7)),
-            "x",
-        );
+        let key = intern_fixture_key(&mut heap, "x");
 
         assert!(
             capture_store_property_transition(receiver, &mut heap, key, &Value::null()).is_none()

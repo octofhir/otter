@@ -20,7 +20,7 @@
 //! - [`null_root`] selects the initial ordinary allocation root.
 //! - [`null_root_head`] / [`set_null_root`] own the cached capacity/state root
 //!   chain in one heap embedder slot, independent of allocation semantics.
-//! - [`shape_offset_of_atom`] / [`shape_offset_of_str`] / [`shape_slot_of_atom`]
+//! - [`shape_offset_of_atom`] / [`shape_slot_of_atom`]
 //!   / [`shape_key_at_offset`] / [`shape_slot_attrs`] — slot lookups: the
 //!   lineage's flat key table ([`super::shape_keys`]) once a shape has
 //!   [`super::shape_keys::SHAPE_KEYS_MIN`] keys, the parent chain below.
@@ -78,7 +78,7 @@ use otter_gc::raw::{RawGc, SlotVisitor};
 
 use crate::code_dependencies::{ShapeFact, ShapeWatchers};
 use crate::property_atom::AtomId;
-use crate::string::{JsStringHandle, eq_str, eq_str_in};
+use crate::string::JsStringHandle;
 
 use super::descriptor::PropertyFlags;
 use super::{LookupFact, ShapeId, ShapeState, next_shape_id};
@@ -876,8 +876,8 @@ pub(crate) fn alloc_child_shape_body_with_roots(
 
 /// The key table a child of `parent` adding `key` names (see
 /// [`super::shape_keys::keys_for_child`]). `key` is rewritten in place when
-/// a new table's allocation collects. A key or chain spelling that is not
-/// read in place builds no table: its hash would be unknown.
+/// a new table's allocation collects. The prefix is read only when the
+/// child cannot append to its parent's shared directory.
 fn child_keys(
     heap: &mut GcHeap,
     parent: ShapeHandle,
@@ -893,16 +893,9 @@ fn child_keys(
     if parent_count + 1 < SHAPE_KEYS_MIN {
         return Ok(ShapeKeysHandle::null());
     }
-    let Some(hash) = key.spelling_hash(heap) else {
-        return Ok(ShapeKeysHandle::null());
-    };
-    let Some(prefix) = chain_key_entries(heap, parent, parent_keys, parent_count) else {
-        return Ok(ShapeKeysHandle::null());
-    };
     let entry = KeyEntry {
         key: *key,
         atom,
-        hash: hash as u32,
         flags,
         is_accessor,
         owner: ShapeHandle::null(),
@@ -919,25 +912,24 @@ fn child_keys(
         heap,
         parent_keys,
         parent_count,
-        |_| prefix,
+        |heap| chain_key_entries(heap, parent, parent_keys, parent_count),
         entry,
         &mut visit,
     )
 }
 
 /// The keys of `shape`'s `count` slots in slot order: the first entries of
-/// its table, or its chain walked. `None` when a chain key's spelling is not
-/// read in place.
+/// its table, or its chain walked.
 fn chain_key_entries(
     heap: &GcHeap,
     mut shape: ShapeHandle,
     keys: super::shape_keys::ShapeKeysHandle,
     count: u32,
-) -> Option<Vec<super::shape_keys::KeyEntry>> {
+) -> Vec<super::shape_keys::KeyEntry> {
     if !keys.is_null() {
-        return Some(heap.read_payload(keys, |table| {
+        return heap.read_payload(keys, |table| {
             (0..count).map(|slot| table.entry(slot)).collect()
-        }));
+        });
     }
     let mut entries = Vec::with_capacity(count as usize);
     while !shape.is_null() {
@@ -946,7 +938,6 @@ fn chain_key_entries(
             entries.push(super::shape_keys::KeyEntry {
                 key: body.transition_key,
                 atom: body.transition_atom,
-                hash: body.transition_key.spelling_hash(heap)? as u32,
                 flags: body.own_flags,
                 is_accessor: body.own_is_accessor,
                 owner: shape,
@@ -956,7 +947,7 @@ fn chain_key_entries(
     }
     entries.reverse();
     debug_assert_eq!(entries.len(), count as usize);
-    Some(entries)
+    entries
 }
 
 /// Walk `shape`'s parent chain and return the slot for `key`.
@@ -994,12 +985,6 @@ pub(crate) fn shape_offset_of_key(
     None
 }
 
-/// Walk `shape`'s parent chain and return the slot for a UTF-8 property key.
-///
-/// This is the mutation-free bridge used by object helpers that do not have a
-/// mutable interpreter facade borrow. Hot paths should keep
-/// using the runtime cache; this helper lets legacy object code read ShapeBody
-/// state without interning or mutating side tables.
 /// Walk `shape`'s parent chain and return the slot for an interned atom.
 ///
 /// This is the lookup the whole named-property path runs: one `u32` compare
@@ -1007,11 +992,13 @@ pub(crate) fn shape_offset_of_key(
 /// [`AtomId::NONE`] matches no interned name, so the walk needs no root test.
 #[must_use]
 pub(crate) fn shape_offset_of_atom(
-    heap: &GcHeap,
+    heap: &impl crate::heap_read::HeapRead,
     mut shape: ShapeHandle,
     atom: AtomId,
 ) -> Option<u32> {
-    debug_assert_ne!(atom, AtomId::NONE, "the root atom names no property");
+    if atom == AtomId::NONE {
+        return None;
+    }
     if let Some((keys, count)) = keys_of(shape) {
         return heap.read_payload(keys, |table| table.slot_of_atom(atom, count));
     }
@@ -1020,29 +1007,6 @@ pub(crate) fn shape_offset_of_atom(
             (body.parent(), body.transition_atom(), body.own_offset())
         });
         if transition_atom == atom {
-            return Some(own_offset);
-        }
-        shape = parent;
-    }
-    None
-}
-
-pub(crate) fn shape_offset_of_str(
-    heap: &impl crate::heap_read::HeapRead,
-    mut shape: ShapeHandle,
-    key: &str,
-) -> Option<u32> {
-    if let Some((keys, count)) = keys_of(shape) {
-        let hash = crate::property_atom::spelling_hash(key) as u32;
-        return heap.read_payload(keys, |table| table.slot_of_str(heap, key, hash, count));
-    }
-    while !shape.is_null() {
-        let (parent, transition_key, own_offset) = heap.read_payload(shape, |body| {
-            (body.parent(), body.transition_key(), body.own_offset())
-        });
-        if let Some(transition_key) = transition_key.as_string()
-            && eq_str_in(heap, transition_key, key)
-        {
             return Some(own_offset);
         }
         shape = parent;
@@ -1319,17 +1283,6 @@ impl ShapeKey {
     pub(crate) fn as_symbol(self) -> Option<crate::symbol::SymbolHandle> {
         self.0.checked_cast::<crate::symbol::SymbolBody>()
     }
-
-    /// The interner hash a key table indexes this key's spelling by; zero
-    /// for a symbol, which no spelling looks up. `None` when a string's
-    /// spelling is not read in place.
-    #[must_use]
-    pub(crate) fn spelling_hash(self, heap: &GcHeap) -> Option<u64> {
-        match self.as_string() {
-            Some(key) => crate::string::gc_body::spelling_hash_in_place(heap, key),
-            None => Some(0),
-        }
-    }
 }
 
 /// One keyed slot of a shape: its offset and attributes.
@@ -1338,19 +1291,6 @@ pub(crate) struct ShapeSlot {
     pub(crate) offset: u32,
     pub(crate) flags: PropertyFlags,
     pub(crate) is_accessor: bool,
-}
-
-/// Validate a cached slot offset against a UTF-8 property key.
-#[must_use]
-pub(crate) fn shape_key_matches_str(
-    heap: &GcHeap,
-    shape: ShapeHandle,
-    offset: u32,
-    key: &str,
-) -> bool {
-    shape_key_at_offset(heap, shape, offset)
-        .and_then(ShapeKey::as_string)
-        .is_some_and(|actual| eq_str(heap, actual, key))
 }
 
 /// Return transition keys in ordinary insertion order with their slot offsets.
@@ -1373,6 +1313,42 @@ pub(crate) fn shape_keys_ordered(heap: &GcHeap, mut shape: ShapeHandle) -> Vec<(
     }
     reversed.reverse();
     reversed
+}
+
+/// Visit string atoms and their flat field indices in insertion order.
+pub(super) fn visit_string_atoms(
+    heap: &GcHeap,
+    mut shape: ShapeHandle,
+    mut visit: impl FnMut(AtomId, u32),
+) {
+    if let Some((keys, count)) = keys_of(shape) {
+        return heap.read_payload(keys, |table| {
+            for slot in 0..count {
+                let atom = table.entry(slot).atom;
+                if atom.is_string() {
+                    visit(atom, slot);
+                }
+            }
+        });
+    }
+    let mut reversed = smallvec::SmallVec::<[(AtomId, u32); 8]>::new();
+    while !shape.is_null() {
+        let body = body_of(shape);
+        if body.transition_atom.is_string() {
+            reversed.push((body.transition_atom, body.own_offset()));
+        }
+        shape = body.parent;
+    }
+    for (atom, slot) in reversed.into_iter().rev() {
+        visit(atom, slot);
+    }
+}
+
+/// Collect existing string atoms in slot order without visiting key payloads.
+pub(super) fn string_atoms_ordered(heap: &GcHeap, shape: ShapeHandle) -> Vec<AtomId> {
+    let mut atoms = Vec::with_capacity(shape_property_count(heap, shape) as usize);
+    visit_string_atoms(heap, shape, |atom, _| atoms.push(atom));
+    atoms
 }
 
 /// A live, non-null `shape`'s key table and key count, or `None` when its

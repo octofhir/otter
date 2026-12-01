@@ -459,8 +459,9 @@ fn finalized_shape_baker_refuses_unsupported_state_without_retaining_a_proof() {
         // Pinned primitive String holders are an explicit dictionary
         // proof domain with nonvirtual names, never an ordinary shape.
         for name in ["charCodeAt", "indexOf"] {
+            let key = vm.atomized_key(name);
             let call = super::Baker::new(&crate::interp::jit_bake_env::BakeEnv::capture(vm), None)
-                .jit_primitive_method_call(name)
+                .jit_primitive_method_call(key)
                 .expect("actual pinned String leaf proof");
             assert!(matches!(
                 call.holder,

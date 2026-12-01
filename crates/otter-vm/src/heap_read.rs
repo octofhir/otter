@@ -17,15 +17,14 @@
 //! - Shape tables are shared ([`crate::mutator_owned::MutatorCell`]); a view
 //!   reads them only while the mutator is not writing them, and reads
 //!   nothing when it is.
-//! - The name interner has no lock and only the mutator interns: a view
-//!   never reads it, and answers a spelling's atom as unknown.
+//! - Compiler reads use the isolate atoms already resolved by the mutator
+//!   when the relevant bytecode was linked. A view never reads the interner.
 //!
 //! # See also
 //! - `interp::jit_bake_env` — the view's holder.
 
 use crate::mutator_owned::MutatorCell;
 use crate::object::shape_interner::WeakShapeTables;
-use crate::property_atom::AtomId;
 
 /// What reading heap bodies needs.
 pub(crate) trait HeapRead {
@@ -46,10 +45,6 @@ pub(crate) trait HeapRead {
 
     /// The allocation-site records, whose registered entries never move.
     fn allocation_sites(&self) -> &otter_gc::pretenuring::SiteDirectory;
-
-    /// The atom spelled `name` ([`AtomId::NONE`] when none is), or `None`
-    /// when the interner cannot be read here.
-    fn spelling_atom(&self, name: &str) -> Option<AtomId>;
 }
 
 impl HeapRead for otter_gc::GcHeap {
@@ -74,11 +69,6 @@ impl HeapRead for otter_gc::GcHeap {
 
     fn allocation_sites(&self) -> &otter_gc::pretenuring::SiteDirectory {
         otter_gc::GcHeap::allocation_sites(self).directory_ref()
-    }
-
-    #[inline]
-    fn spelling_atom(&self, name: &str) -> Option<AtomId> {
-        Some(crate::isolate_names::names(self).lookup(name))
     }
 }
 
@@ -138,9 +128,5 @@ impl HeapRead for HeapView {
 
     fn allocation_sites(&self) -> &otter_gc::pretenuring::SiteDirectory {
         &self.allocation_sites
-    }
-
-    fn spelling_atom(&self, _name: &str) -> Option<AtomId> {
-        None
     }
 }

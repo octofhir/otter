@@ -3678,12 +3678,12 @@ fn array_pop_leaf_inner(heap: *mut otter_gc::GcHeap, recv_bits: u64) -> NativeRe
     NativeResultPair::success(crate::array::pop(arr, heap))
 }
 
-/// Leaf `Array.prototype.push` into spare dense capacity.
+/// Leaf `Array.prototype.push` without collection or a slab move.
 ///
 /// The caller proved the array-index accessor protector intact, so no
 /// prototype in the chain carries an indexed accessor the new index could
-/// reach. A full buffer, a non-dense tail or an attribute override misses and
-/// the site completes through ordinary dispatch, which may grow the buffer.
+/// reach. The most recent private young slab may grow within its own LAB.
+/// A refusal leaves the operation to ordinary dispatch.
 #[must_use]
 pub extern "C" fn array_push_leaf(
     heap: *mut otter_gc::GcHeap,
@@ -3704,7 +3704,7 @@ fn array_push_leaf_inner(
     let Some(arr) = Value::from_abi_bits(recv_bits).as_array() else {
         return NativeResultPair::miss();
     };
-    match crate::array::try_push_spare(arr, heap, Value::from_abi_bits(value_bits)) {
+    match crate::array::try_push_without_collection(arr, heap, Value::from_abi_bits(value_bits)) {
         Some(new_len) => NativeResultPair::success(Value::number_i32(new_len as i32)),
         None => NativeResultPair::miss(),
     }

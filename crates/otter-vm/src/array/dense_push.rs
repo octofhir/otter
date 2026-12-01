@@ -1,13 +1,13 @@
-//! Dense append publication and allocation-free ordinary-array push.
+//! Dense append publication and noncollecting ordinary-array push.
 //!
 //! # Contents
 //! - One slab append owner for reserved dense writes, including hole filling.
-//! - A guarded spare-capacity completion used by generated push and tail stores.
+//! - A guarded append that can extend the current young slab in place.
 //!
 //! # Invariants
 //! - The initialized slab prefix is published before the body's cached length.
-//! - An append cannot move the slab or change its capacity or receiver state;
-//!   only its live length and element kind need republishing.
+//! - A leaf append never moves the slab. In-place growth republishes its
+//!   capacity before the append publishes the initialized slot.
 //! - A leaf miss has no effects. A hit records both array and slab write barriers.
 //! - Callers prove the source-realm indexed-prototype protector before the leaf.
 //!
@@ -15,7 +15,10 @@
 //! - [`super::elements`] owns representation widening and dirty slot ranges.
 //! - [`crate::runtime_stubs::array_push_leaf`] owns the compiled result boundary.
 
-use super::{ArrayBody, JsArray, record_array_write};
+use super::{
+    ArrayBody, JsArray, MAX_DENSE_INDEX, dense_growth_capacity, dense_kind_for_value, elements,
+    record_array_write,
+};
 use crate::Value;
 use otter_gc::GcHeap;
 
@@ -42,22 +45,45 @@ impl ArrayBody {
 /// No sidecar means extensible, writable length, default prototype ownership,
 /// and no indexed descriptors, accessors, sparse elements, or captured JSON.
 /// The named expando cannot affect indexed writes after callable resolution.
-pub(crate) fn try_push_spare(arr: JsArray, heap: &mut GcHeap, value: Value) -> Option<usize> {
-    let length = heap.with_payload(arr, |body| {
+pub(crate) fn try_push_without_collection(
+    arr: JsArray,
+    heap: &mut GcHeap,
+    value: Value,
+) -> Option<usize> {
+    let (len, full) = heap.with_payload(arr, |body| {
         let len = body.length();
-        if !body.exotic.is_null()
-            || len != body.dense_len()
-            || len >= body.dense_capacity()
-            || len >= 1 << 20
-        {
+        if !body.exotic.is_null() || len != body.dense_len() || len >= MAX_DENSE_INDEX {
             return None;
+        }
+        if len >= body.dense_capacity() {
+            if body.dense_capacity() != len || len == 0 {
+                return None;
+            }
+            return Some((len, Some((body.slab, body.dense_kind()))));
         }
         body.push_dense(value);
         body.set_length(len + 1);
-        Some(body.length())
+        Some((len, None))
     })?;
+    if let Some((slab, kind)) = full {
+        if kind.join(dense_kind_for_value(value)) != kind
+            || !elements::try_extend_young_slab(
+                heap,
+                slab,
+                dense_growth_capacity(len, len + 1),
+                kind,
+            )
+        {
+            return None;
+        }
+        heap.with_payload(arr, |body| {
+            body.refresh_element_cache();
+            body.push_dense(value);
+            body.set_length(len + 1);
+        });
+    }
     record_array_write(heap, arr, &value);
-    Some(length)
+    Some(len + 1)
 }
 
 #[cfg(test)]

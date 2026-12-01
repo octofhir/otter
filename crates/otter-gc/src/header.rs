@@ -281,6 +281,19 @@ impl GcHeader {
         self.size_bytes
     }
 
+    /// Publish a larger size for the last cell of the mutator's young LAB.
+    ///
+    /// # Safety
+    ///
+    /// `this` is that cell, the complete extended payload is initialized,
+    /// and no other thread can walk or move it before the cursor is published.
+    #[inline]
+    pub(crate) unsafe fn set_young_lab_size(this: *mut Self, size_bytes: u32) {
+        // SAFETY: the mutator owns the cell's geometry. Address only the
+        // size word so the atomic flags may still be read by the marker.
+        unsafe { std::ptr::addr_of_mut!((*this).size_bytes).write(size_bytes) };
+    }
+
     /// Returns the payload size (total minus the header).
     #[inline]
     pub const fn payload_size(&self) -> u32 {

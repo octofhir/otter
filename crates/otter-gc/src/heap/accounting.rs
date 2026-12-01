@@ -517,13 +517,20 @@ impl GcHeap {
     /// per-type row and the row sums.
     #[inline(always)]
     pub(crate) fn count_runtime_alloc(&mut self, tag: u8, aligned: usize) {
+        self.count_runtime_growth(tag, aligned);
+        let row = &mut self.gc_stats.by_type[tag as usize];
+        row.live_count = row.live_count.wrapping_add(1);
+        row.alloc_count_total = row.alloc_count_total.wrapping_add(1);
+        self.rows_alloc_count = self.rows_alloc_count.wrapping_add(1);
+    }
+
+    /// Book newly used storage, including extension of an existing cell.
+    #[inline(always)]
+    pub(super) fn count_runtime_growth(&mut self, tag: u8, aligned: usize) {
         let bytes = u64::try_from(aligned).unwrap_or(u64::MAX);
         let row = &mut self.gc_stats.by_type[tag as usize];
         row.live_bytes = row.live_bytes.wrapping_add(aligned);
-        row.live_count = row.live_count.wrapping_add(1);
-        row.alloc_count_total = row.alloc_count_total.wrapping_add(1);
         row.alloc_bytes_total = row.alloc_bytes_total.wrapping_add(bytes);
-        self.rows_alloc_count = self.rows_alloc_count.wrapping_add(1);
         self.rows_alloc_bytes = self.rows_alloc_bytes.wrapping_add(bytes);
         self.rows_live_bytes = self.rows_live_bytes.wrapping_add(aligned);
     }

@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Hole filling, numeric bit preservation and terminal tagged widening.
+//! - In-place young growth preserves holes and refuses a nonterminal slab.
 //! - Full-buffer, logical-gap and exotic-state refusal without writes.
 //! - An old slab retaining an otherwise unrooted young child through collection.
 //!
@@ -32,11 +33,14 @@ fn append_preserves_holes_numeric_bits_and_tagged_widening() {
     )
     .unwrap();
     let _ = array::pop(array, &mut heap);
-    assert_eq!(try_push_spare(array, &mut heap, Value::hole()), Some(2));
+    assert_eq!(
+        try_push_without_collection(array, &mut heap, Value::hole()),
+        Some(2)
+    );
     check_cache(array, &heap, DenseElementKind::HoleyDouble);
     let _ = array::pop(array, &mut heap);
     assert_eq!(
-        try_push_spare(array, &mut heap, Value::number_f64(f64::NAN)),
+        try_push_without_collection(array, &mut heap, Value::number_f64(f64::NAN)),
         Some(2)
     );
     check_cache(array, &heap, DenseElementKind::PackedDouble);
@@ -64,20 +68,100 @@ fn misses_preserve_the_full_buffer_gap_and_readonly_receiver() {
         array::push(array, &mut heap, Value::number_i32(4)).unwrap();
     }
     let before = heap.read_payload(array, |body| body.dense_values());
-    assert_eq!(try_push_spare(array, &mut heap, Value::boolean(true)), None);
+    assert_eq!(
+        try_push_without_collection(array, &mut heap, Value::boolean(true)),
+        None
+    );
     assert_eq!(heap.read_payload(array, |body| body.dense_values()), before);
     let _ = array::pop(array, &mut heap);
     array::set_length(array, &mut heap, 1 << 21).unwrap();
     let dense = heap.read_payload(array, |body| body.dense_values());
-    assert_eq!(try_push_spare(array, &mut heap, Value::boolean(true)), None);
+    assert_eq!(
+        try_push_without_collection(array, &mut heap, Value::boolean(true)),
+        None
+    );
     assert_eq!(array::len(array, &heap), 1 << 21);
     assert_eq!(heap.read_payload(array, |body| body.dense_values()), dense);
     array::set_length(array, &mut heap, 0).unwrap();
     array::set_length_writable(array, &mut heap, false).unwrap();
-    assert_eq!(try_push_spare(array, &mut heap, Value::boolean(true)), None);
+    assert_eq!(
+        try_push_without_collection(array, &mut heap, Value::boolean(true)),
+        None
+    );
     assert_eq!(array::len(array, &heap), 0);
     assert!(!array::length_writable(array, &heap));
     check_cache(array, &heap, DenseElementKind::PackedInt32);
+}
+
+#[test]
+fn last_young_slab_append_extends_the_same_cell_and_moves_its_bitmap() {
+    let mut vm = Interpreter::new().unwrap();
+    vm.gc_heap_mut().set_gc_stress(0, false);
+    vm.force_gc().unwrap();
+    vm.with_handle_scope(|vm, scope| {
+        let make_full = |vm: &mut Interpreter| {
+            let array = vm.scoped_array(scope, 0).unwrap();
+            let value = vm.scoped_value(scope, Value::number_f64(-0.0));
+            vm.scoped_set_index(scope, array, 128, value).unwrap();
+            array
+        };
+        let array = make_full(vm);
+        let current = vm.escape_scoped(array).as_array().unwrap();
+        let slab = vm.gc_heap().read_payload(current, |body| {
+            assert_eq!(body.dense_capacity(), 129);
+            body.slab
+        });
+        // SAFETY: the rooted array retains this freshly allocated slab.
+        let old_size = unsafe { (*slab.as_header_ptr()).size_bytes() };
+        let tag = usize::from(elements::ELEMENT_SLAB_BODY_TYPE_TAG);
+        let before_row = vm.gc_heap_mut().gc_stats().by_type[tag];
+        let before = vm.gc_heap().gc_cycle_counts();
+        assert_eq!(
+            try_push_without_collection(current, vm.gc_heap_mut(), Value::number_f64(1.25)),
+            Some(130)
+        );
+        assert_eq!(vm.gc_heap().gc_cycle_counts(), before);
+        vm.gc_heap().read_payload(current, |body| {
+            assert_eq!(body.slab, slab);
+            assert!(body.dense_capacity() > 129);
+            assert!(body.element_cache_is_current());
+        });
+        // SAFETY: the same rooted slab has a larger published size.
+        let new_size = unsafe { (*slab.as_header_ptr()).size_bytes() };
+        let after_row = vm.gc_heap_mut().gc_stats().by_type[tag];
+        assert_eq!(after_row.alloc_count_total, before_row.alloc_count_total);
+        assert_eq!(
+            after_row.alloc_bytes_total - before_row.alloc_bytes_total,
+            u64::from(new_size - old_size)
+        );
+
+        let blocked = make_full(vm);
+        let blocker = vm.scoped_object_bare(scope).unwrap();
+        let blocked = vm.escape_scoped(blocked).as_array().unwrap();
+        assert_eq!(
+            try_push_without_collection(blocked, vm.gc_heap_mut(), Value::number_f64(1.25)),
+            None
+        );
+        assert_eq!(array::len(blocked, vm.gc_heap()), 129);
+        assert!(vm.escape_scoped(blocker).as_object().is_some());
+        vm.force_gc().unwrap();
+
+        let moved = vm.escape_scoped(array).as_array().unwrap();
+        let heap = vm.gc_heap();
+        heap.read_payload(moved, |body| {
+            assert_ne!(body.slab, slab);
+            assert!(body.element_cache_is_current());
+        });
+        check_cache(moved, heap, DenseElementKind::HoleyDouble);
+        for index in [0, 63, 64, 127] {
+            assert!(!array::has_own_element(moved, heap, index));
+        }
+        assert_eq!(
+            array::get(moved, heap, 128).as_f64().unwrap().to_bits(),
+            (-0.0f64).to_bits()
+        );
+        assert_eq!(array::get(moved, heap, 129).as_f64(), Some(1.25));
+    });
 }
 
 #[test]
@@ -97,7 +181,10 @@ fn old_slab_append_remembers_a_child_after_its_handle_scope_ends() {
                 let offset = child_scope.with_turn_parts(|interp, _| {
                     let array = interp.escape_scoped(array).as_array().unwrap();
                     let child = interp.escape_scoped(child);
-                    assert_eq!(try_push_spare(array, interp.gc_heap_mut(), child), Some(2));
+                    assert_eq!(
+                        try_push_without_collection(array, interp.gc_heap_mut(), child),
+                        Some(2)
+                    );
                     child.as_object().unwrap().offset()
                 });
                 Ok::<_, NativeError>(offset)

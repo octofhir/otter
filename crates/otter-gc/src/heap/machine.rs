@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - LAB policy, refill, publication and retirement.
+//! - Noncollecting extension of the last young LAB cell.
 //! - Rooted group admission, carving and initialized placement.
 //!
 //! # Invariants
@@ -75,6 +76,54 @@ impl GcHeap {
             && self.machine_allocation_allowed()
             && self.always_allocate_depth == 0
             && self.lab.remaining() >= aligned
+    }
+
+    /// Grow a live cell's trailing payload within its existing young window.
+    /// The cell must be the last allocation in the active window. A refusal
+    /// changes neither its payload nor the cursor, and this path cannot collect.
+    ///
+    /// # Safety
+    ///
+    /// `cell` is live and owned by this heap. The initializer must preserve
+    /// valid traced slots, initialize every byte of the expanded payload and
+    /// finish without panicking or reentering. No external borrow of the
+    /// payload or pointer into its mutable tail may stay live across the call.
+    #[doc(hidden)]
+    pub unsafe fn try_extend_young_lab_tail<T: Traceable>(
+        &mut self,
+        cell: Gc<T>,
+        trailing_bytes: usize,
+        initialize: impl FnOnce(&mut T),
+    ) -> bool {
+        let header = cell.as_header_ptr();
+        let start = header as usize;
+        let extended = Self::cell_bytes::<T>(trailing_bytes);
+        if self.lab_start == 0
+            || start < self.lab_start
+            || start >= self.lab.top
+            || extended > crate::page::LARGE_OBJECT_THRESHOLD
+            || start + extended > self.lab.limit
+        {
+            return false;
+        }
+        // SAFETY: the caller supplied a live cell. The bounds above pin it
+        // to the active young page and leave room for the full extension.
+        let old = unsafe { (*header).size_bytes() as usize };
+        if start + old != self.lab.top || extended <= old {
+            return false;
+        }
+        debug_assert!(unsafe { (*header).is_young() });
+        // SAFETY: this is the last cell and the collector cannot run during
+        // the initializer. No other cell occupies the new trailing bytes.
+        unsafe {
+            initialize(&mut *header.add(1).cast::<T>());
+            GcHeader::set_young_lab_size(header, extended as u32);
+        }
+        self.lab.top = start + extended;
+        let growth = extended - old;
+        self.runtime_lab_bytes += growth as u64;
+        self.count_runtime_growth(T::TYPE_TAG, growth);
+        true
     }
 
     /// Publish both buffers' progress into their pages, so a page walk sees

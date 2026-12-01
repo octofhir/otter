@@ -617,6 +617,29 @@ impl ElementSlabBody {
         self.set_len(len);
     }
 
+    /// Keep the existing element words when the young LAB extends this cell.
+    /// The bitmap follows the capacity, so move it before its old location
+    /// becomes part of the newly initialized element region.
+    fn extend_capacity(&mut self, capacity: usize) {
+        let previous = self.capacity();
+        let data = self.data_ptr().cast::<u64>();
+        let live_bitmap = if self.kind.reserves_bitmap() {
+            Self::bitmap_words_for(self.len())
+        } else {
+            0
+        };
+        if live_bitmap != 0 {
+            // SAFETY: both bitmaps fit in the enlarged trailing allocation.
+            // They can overlap when capacity grows by only a few words.
+            unsafe { std::ptr::copy(data.add(previous), data.add(capacity), live_bitmap) };
+        }
+        // SAFETY: this is exactly the newly usable element region. The
+        // bitmap, if present, starts at `capacity`.
+        unsafe { std::ptr::write_bytes(data.add(previous), 0, capacity - previous) };
+        self.capacity = capacity as u32;
+        self.clear_bitmap_suffix(live_bitmap);
+    }
+
     /// Fill an exactly sized slab with pre-classified boxed values.
     pub(super) fn initialize_values(&mut self, values: &[Value]) {
         debug_assert_eq!(self.capacity(), values.len());
@@ -899,6 +922,23 @@ impl ElementSlabBody {
         // exclusive body borrow rules out another array mutation.
         Some(unsafe { std::slice::from_raw_parts_mut(self.values_ptr(), self.len()) })
     }
+}
+
+/// Extend a private slab with unchanged representation without moving it.
+pub(super) fn try_extend_young_slab(
+    heap: &mut otter_gc::GcHeap,
+    slab: ElementSlabHandle,
+    capacity: usize,
+    kind: DenseElementKind,
+) -> bool {
+    if slab.is_null() || is_shared(slab) {
+        return false;
+    }
+    let trailing = ElementSlabBody::trailing_bytes(capacity, kind);
+    // SAFETY: callers request a larger capacity of the live slab's current
+    // representation. The cursor owns the whole enlarged tail before the
+    // infallible initializer updates it. No pointer into the tail escapes.
+    unsafe { heap.try_extend_young_lab_tail(slab, trailing, |body| body.extend_capacity(capacity)) }
 }
 
 impl otter_gc::SafeTraceable for ElementSlabBody {

@@ -70,7 +70,7 @@ mod tracing_tests;
 pub(crate) use dense_append::append_plain_dense;
 pub(crate) use dense_guard::element_family as dense_element_family;
 pub(crate) use dense_guard::{DENSE_OWN_GUARD_EXOTIC, DENSE_OWN_GUARD_SHARED};
-pub(crate) use dense_push::try_push_spare;
+pub(crate) use dense_push::try_push_without_collection;
 pub(crate) use elements::DenseElementKind;
 pub(crate) use expando::{ArrayPropertyKey, classify_property_key, expando_object, own_indices};
 pub(crate) use indexed_snapshot::ArrayIndexedSnapshot;
@@ -1521,7 +1521,7 @@ fn set_index_value(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
     idx: usize,
-    value: Value,
+    mut value: Value,
     enforce_writable: bool,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
@@ -1537,7 +1537,7 @@ fn set_index_value(
     if should_store_sparse(arr, heap, idx) {
         let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            value.trace_value_slots(visitor);
+            value.trace_value_slot_mut(visitor);
         };
         ensure_exotic(&mut arr, heap, &mut roots)?;
         heap.with_payload(arr, |body| {
@@ -1558,7 +1558,7 @@ fn set_index_value(
     {
         let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            value.trace_value_slots(visitor);
+            value.trace_value_slot_mut(visitor);
         };
         reserve_dense_capacity(&mut arr, heap, target_len, preferred_kind, &mut roots)?;
     }
@@ -2819,8 +2819,8 @@ fn dense_growth_capacity(current: usize, target: usize) -> usize {
     target.max(current.saturating_add(current / 2).saturating_add(16))
 }
 
-/// Make room for `target_len` dense elements, growing the slab if the
-/// current one is too small.
+/// Make room for `target_len` dense elements. The current private slab can
+/// grow in place at the young LAB cursor, otherwise reserve a rooted copy.
 ///
 /// Growth is the array's one allocation point on the element-store path
 /// and is deliberately separate from the store: a store runs inside a
@@ -2865,6 +2865,12 @@ fn reserve_dense_capacity(
     };
     let target_kind = current_kind.join(preferred_kind);
     debug_assert_ne!(target_kind, DenseElementKind::Empty);
+    if current_kind == target_kind
+        && elements::try_extend_young_slab(heap, source_slab, grown, target_kind)
+    {
+        heap.with_payload(*arr, |body| body.refresh_element_cache());
+        return Ok(());
+    }
 
     let owner_slot = std::ptr::from_mut(arr).cast::<RawGc>();
     let slab_slot = std::ptr::addr_of_mut!(source_slab);

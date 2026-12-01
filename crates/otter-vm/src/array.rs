@@ -2880,7 +2880,7 @@ fn reserve_dense_capacity(
         visitor(slab_slot.cast::<RawGc>());
     };
     // SAFETY: the visitor keeps both the owner and the source slab current
-    // across GC, and the initializer writes the new tail in full.
+    // across GC. The initializer writes the live prefix and the hole bitmap.
     let slab = unsafe {
         elements::alloc_initialized_slab(
             heap,

@@ -630,19 +630,16 @@ unsafe fn verify_child_slot(
             )
         }
     });
-    let parent_dump = parent_header.map_or(String::new(), |parent| {
-        // SAFETY: the parent header is live and `parent_size` bounds its cell.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(parent.cast::<u8>(), (*parent).size_bytes() as usize)
-        };
-        let at = (slot as usize).wrapping_sub(parent as usize);
-        let hex: String = bytes.iter().take(64).map(|b| format!("{b:02x}")).collect();
-        format!(" slot_in_parent={at} parent_bytes={hex}")
+    let parent_slot = parent_header.map_or(String::new(), |parent| {
+        format!(
+            " slot_in_parent={}",
+            (slot as usize).wrapping_sub(parent as usize)
+        )
     });
     eprintln!(
         "OTTER_GC_VERIFY: corrupt slot -> raw_offset={raw:#x} target_size={size} target_tag={tag} \
          slot={slot:p} region={region} parent_offset={parent_offset:#x} \
-         parent_size={parent_size} parent_tag={parent_tag}{parent_dump}"
+         parent_size={parent_size} parent_tag={parent_tag}{parent_slot}"
     );
     if std::env::var_os("OTTER_GC_VERIFY_BT").is_some() {
         eprintln!("{}", std::backtrace::Backtrace::force_capture());
@@ -1283,8 +1280,8 @@ impl<'s> Worker<'s> {
 ///
 /// Most surviving cells are a few words long, and a call into the general
 /// copy routine costs more than moving them: each small size is a fixed-size
-/// copy the compiler emits as plain loads and stores. Copying the aligned
-/// extent reads only the cell's own padding past its size.
+/// copy the compiler emits as plain loads and stores. These are untyped
+/// copies that preserve the initialization state of padding and reserve.
 ///
 /// # Safety
 ///

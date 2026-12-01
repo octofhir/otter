@@ -127,7 +127,12 @@ impl GcHeap {
         extra_bytes: usize,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, T> {
-        self.try_alloc_trailing_no_collect_as(value, extra_bytes, TrailingInit::Filled, initialize)
+        self.try_alloc_trailing_no_collect_as(
+            value,
+            extra_bytes,
+            TrailingInit::Unzeroed,
+            initialize,
+        )
     }
 
     pub(super) fn try_alloc_trailing_no_collect_as<T: Traceable>(
@@ -538,7 +543,7 @@ impl GcHeap {
             // via the remembered set, so barrier those edges now. A filled
             // tail also owns insertion barriers during marking, even in young
             // space. LAB publication is disabled while marking.
-            if placed_in_old || (is_marking && tail == TrailingInit::Filled) {
+            if placed_in_old || (is_marking && tail == TrailingInit::Unzeroed) {
                 let marking = &mut self.marking;
                 let remembered = &mut self.remembered_parents;
                 T::trace_slots(payload_ptr, &mut |slot| {

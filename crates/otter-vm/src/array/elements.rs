@@ -21,6 +21,9 @@
 //!   widening is allocation-free and preserves the cached element base.
 //! - Packed numeric variants have no holes in the live prefix. Both holey
 //!   variants use the bitmap, so no element payload serves as a sentinel.
+//! - Large-object slabs initialize their live words and bitmap on allocation.
+//!   Reserved words become readable when an append or store publishes them.
+//!   Small slabs retain initialized reserve for old-space image capture.
 //! - Only `Tagged` slabs trace their live prefix. The kind is published only
 //!   after every converted `Value` word has been initialized.
 //! - Full tracing visits the complete tagged prefix. Minor remembered-parent
@@ -239,6 +242,11 @@ impl ElementSlabBody {
         } else {
             data
         }
+    }
+
+    fn is_large(capacity: usize, kind: DenseElementKind) -> bool {
+        otter_gc::GcHeap::cell_bytes::<Self>(Self::trailing_bytes(capacity, kind))
+            > otter_gc::page::LARGE_OBJECT_THRESHOLD
     }
 
     #[inline]
@@ -549,8 +557,8 @@ impl ElementSlabBody {
     pub(crate) fn move_within(&mut self, from: usize, to: usize, count: usize) {
         self.assert_private();
         assert!(
-            from + count <= self.capacity() && to + count <= self.capacity(),
-            "dense move exceeds slab capacity"
+            from + count <= self.len() && to + count <= self.capacity(),
+            "dense move outside the live source or reserved destination"
         );
         if count == 0 || from == to {
             return;
@@ -608,8 +616,9 @@ impl ElementSlabBody {
     }
 
     /// Initialize a fresh slab from the source's live prefix. Copy unchanged
-    /// storage in bulk, including its hole bitmap, and clear only the spare
-    /// capacity. A representation change writes each new word once.
+    /// storage in bulk, including its live hole bitmap. A representation
+    /// change writes each present word once. The spare bitmap is clear so
+    /// later appends can publish their slots.
     pub(super) fn initialize_prefix(&mut self, source: Option<&Self>) {
         let len = source.map_or(0, Self::len);
         debug_assert!(self.len() == 0 && len <= self.capacity());
@@ -641,13 +650,16 @@ impl ElementSlabBody {
             }
         }
         self.clear_bitmap_suffix(copied_bitmap_words);
-        // SAFETY: this fills exactly the remaining data words in the fresh tail.
-        unsafe {
-            std::ptr::write_bytes(
-                self.data_ptr().cast::<u64>().add(len),
-                0,
-                self.capacity() - len,
-            );
+        if !Self::is_large(self.capacity(), self.kind) {
+            // Ordinary pages can be captured as executable startup images.
+            // SAFETY: this fills the unused data words after the live prefix.
+            unsafe {
+                std::ptr::write_bytes(
+                    self.data_ptr().cast::<u64>().add(len),
+                    0,
+                    self.capacity() - len,
+                );
+            }
         }
         self.set_len(len);
     }
@@ -668,8 +680,8 @@ impl ElementSlabBody {
             // They can overlap when capacity grows by only a few words.
             unsafe { std::ptr::copy(data.add(previous), data.add(capacity), live_bitmap) };
         }
-        // SAFETY: this is exactly the newly usable element region. The
-        // bitmap, if present, starts at `capacity`.
+        // SAFETY: this fills exactly the new element region of a normal
+        // nursery slab. Its bitmap starts at the new capacity.
         unsafe { std::ptr::write_bytes(data.add(previous), 0, capacity - previous) };
         self.capacity = capacity as u32;
         self.clear_bitmap_suffix(live_bitmap);
@@ -720,10 +732,10 @@ impl ElementSlabBody {
         }
     }
 
-    /// Numeric holes still need deterministic data bytes in a fresh slab.
+    /// Initialize a data word even for a numeric hole in a copied live prefix.
     fn initialize_slot(&mut self, index: usize, value: Value) {
         if self.kind.reserves_bitmap() && value.is_hole() {
-            // SAFETY: `index` is in the freshly allocated element capacity.
+            // SAFETY: this is a slot in the newly allocated prefix.
             unsafe { self.data_ptr().cast::<u64>().add(index).write(0) };
         }
         self.set(index, value);
@@ -1188,20 +1200,30 @@ pub(crate) fn alloc_element_slab(
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
     debug_assert!(capacity != 0);
-    heap.alloc_trailing_at_site_with_roots_initialized(
-        ElementSlabBody::new(capacity, kind),
-        ElementSlabBody::trailing_bytes(capacity, kind),
-        placement,
-        external_visit,
-        |_| {},
-    )
+    if !ElementSlabBody::is_large(capacity, kind) {
+        return heap.alloc_trailing_at_site_with_roots_initialized(
+            ElementSlabBody::new(capacity, kind),
+            ElementSlabBody::trailing_bytes(capacity, kind),
+            placement,
+            external_visit,
+            |_| {},
+        );
+    }
+    // SAFETY: there are no live elements to read. The initialized bitmap
+    // lets later writes publish element words without reading the reserve.
+    // Large-object pages are never part of a captured old-space image.
+    unsafe {
+        alloc_initialized_slab(heap, capacity, kind, placement, external_visit, |slab| {
+            slab.clear_bitmap_suffix(0);
+        })
+    }
 }
 
 /// Allocate and fill a dense slab before the collector records its edges.
 ///
 /// # Safety
-/// `initialize` must write the entire tail and set its live length before
-/// returning. Inputs read by the initializer must survive a moving GC.
+/// `initialize` must write every readable slot and all bitmap words before
+/// returning. If it reads inputs, they must survive a moving GC.
 pub(super) unsafe fn alloc_initialized_slab(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,
@@ -1213,7 +1235,7 @@ pub(super) unsafe fn alloc_initialized_slab(
     debug_assert!(capacity != 0);
     // SAFETY: the initializer contract is forwarded from the caller.
     unsafe {
-        heap.alloc_filled_trailing_at_site_with_roots(
+        heap.alloc_unzeroed_trailing_at_site_with_roots(
             ElementSlabBody::new(capacity, kind),
             ElementSlabBody::trailing_bytes(capacity, kind),
             placement,

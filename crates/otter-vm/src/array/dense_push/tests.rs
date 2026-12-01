@@ -3,6 +3,7 @@
 //! # Contents
 //! - Hole filling, numeric bit preservation and terminal tagged widening.
 //! - In-place young growth preserves holes and refuses a nonterminal slab.
+//! - Oversized copying growth publishes and traces only its live elements.
 //! - Full-buffer, logical-gap and exotic-state refusal without writes.
 //! - An old slab retaining an otherwise unrooted young child through collection.
 //!
@@ -58,6 +59,64 @@ fn append_preserves_holes_numeric_bits_and_tagged_widening() {
         (-0.0f64).to_bits()
     );
     assert!(array::get(array, &heap, 1).as_f64().unwrap().is_nan());
+}
+
+#[test]
+fn large_growth_publishes_live_words_before_tracing() {
+    let mut vm = Interpreter::new().unwrap();
+    let count = otter_gc::page::LARGE_OBJECT_THRESHOLD / 9;
+    vm.with_handle_scope(|vm, scope| {
+        let values = (0..count).map(|index| {
+            if index == 1 {
+                Value::hole()
+            } else {
+                Value::number_i32(7)
+            }
+        });
+        let array = vm
+            .array_from_elements_host_rooted(values, &mut [], &mut [])
+            .unwrap();
+        let array = vm.scoped_value(scope, Value::array(array));
+        vm.with_handle_scope(|vm, inner| {
+            let child = vm.scoped_object_bare(inner).unwrap();
+            let marker = vm.scoped_value(inner, Value::number_i32(91));
+            vm.scoped_set(inner, child, "marker", marker).unwrap();
+            vm.scoped_set_index(inner, array, count, child).unwrap();
+        });
+        let final_value = vm.scoped_value(scope, Value::number_f64(-0.0));
+        vm.scoped_set_index(scope, array, count + 1, final_value)
+            .unwrap();
+        vm.force_gc().unwrap();
+
+        let array = vm.escape_scoped(array).as_array().unwrap();
+        let heap = vm.gc_heap();
+        heap.read_payload(array, |body| {
+            assert!(body.dense_capacity() > body.dense_len());
+            assert_eq!(body.dense_kind(), DenseElementKind::Tagged);
+            assert!(body.element_cache_is_current());
+            let slab = body.slab;
+            // SAFETY: the rooted Array still owns the slab after collection.
+            assert!(
+                unsafe { (*slab.as_header_ptr()).size_bytes() as usize }
+                    > otter_gc::page::LARGE_OBJECT_THRESHOLD
+            );
+        });
+        assert!(!array::has_own_element(array, heap, 1));
+        assert!(!array::has_own_element(array, heap, count + 2));
+        assert_eq!(array::get(array, heap, count - 1).as_i32(), Some(7));
+        let child = array::get(array, heap, count).as_object().unwrap();
+        assert_eq!(
+            crate::object::get(child, heap, "marker").and_then(Value::as_i32),
+            Some(91)
+        );
+        assert_eq!(
+            array::get(array, heap, count + 1)
+                .as_f64()
+                .unwrap()
+                .to_bits(),
+            (-0.0f64).to_bits()
+        );
+    });
 }
 
 #[test]

@@ -178,12 +178,13 @@ pub const EMBEDDER_ROOT_SLOTS: usize = 2;
 enum TrailingInit {
     /// Zeroed before the initializer runs.
     Zeroed,
-    /// Written whole by the initializer; only the padding after it is zeroed.
-    Filled,
+    /// Readable bytes are initialized by the caller. The allocator clears only
+    /// the alignment padding after the trailing storage.
+    Unzeroed,
 }
 
 impl TrailingInit {
-    /// Zero the tail and padding, or only the padding for a full initializer.
+    /// Zero the trailing storage and padding, or only the padding.
     ///
     /// # Safety
     /// `payload` is inside an exclusive cell of `aligned` bytes,
@@ -197,7 +198,7 @@ impl TrailingInit {
         let end = aligned - std::mem::size_of::<GcHeader>();
         let first_zero = match self {
             Self::Zeroed => start,
-            Self::Filled => start + extra_bytes,
+            Self::Unzeroed => start + extra_bytes,
         };
         // SAFETY: the resulting range is inside the cell's trailing storage.
         unsafe { std::ptr::write_bytes(payload.cast::<u8>().add(first_zero), 0, end - first_zero) };

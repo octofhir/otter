@@ -2,8 +2,8 @@
 //!
 //! # Contents
 //! - [`SitePlacement`] — where one site-attributed allocation lands.
-//! - [`GcHeap::alloc_trailing_at_site_with_roots_initialized`] — runtime
-//!   allocation for an allocation site.
+//! - Allocation at a tracked site, with zeroed or caller-initialized
+//!   trailing storage.
 //! - The old-space linear allocation buffer generated code and the runtime
 //!   share for tenured sites: refill, publication into its page, retirement.
 //!
@@ -82,19 +82,20 @@ impl GcHeap {
         )
     }
 
-    /// Allocate a cell whose initializer writes all `extra_bytes` directly.
-    ///
-    /// The initializer runs after any collecting admission and before the
-    /// collector can read the new cell. The allocator zeroes alignment
-    /// padding and records initialized edges at publication.
+    /// Allocate a cell with unzeroed trailing storage. The initializer runs
+    /// after any collecting admission and before the collector can trace the
+    /// new cell. The allocator clears alignment padding and records the
+    /// initialized edges at publication.
     ///
     /// # Safety
-    /// `initialize` must write every trailing byte before returning. It must
-    /// use current handles from `external_visit` for any collected inputs.
+    /// `initialize` must write every trailing byte the payload or its tracer
+    /// can read. Reserved storage may remain unwritten only while no reader
+    /// can reach it, including through the mutator's own fast paths. Use
+    /// current handles from `external_visit` for any collected inputs.
     ///
     /// # Errors
     /// Same as [`Self::alloc`].
-    pub unsafe fn alloc_filled_trailing_at_site_with_roots<T: Traceable>(
+    pub unsafe fn alloc_unzeroed_trailing_at_site_with_roots<T: Traceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -106,7 +107,7 @@ impl GcHeap {
             value,
             extra_bytes,
             placement,
-            TrailingInit::Filled,
+            TrailingInit::Unzeroed,
             external_visit,
             initialize,
         )

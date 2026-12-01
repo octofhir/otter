@@ -507,6 +507,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::StoreBodySlot(_) => Effects::writes(&[H::MapWords], &[H::BodySlots]),
         Kind::StoreElement(_) => Effects::writes(&[], &[H::Elements]),
         Kind::CopyUint8Step { .. } => Effects::writes(&[H::Elements], &[H::Elements]),
+        Kind::Uint8EqualSumStep => Effects::reads(&[H::Elements, H::ElementStorage]),
         // The receiver's proof reads its map word; the operation reads and
         // writes its storage and lengths, and an append may grow the
         // storage, which may collect. The realm's protector changes only

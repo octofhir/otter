@@ -889,6 +889,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::StoreElement(JitElementRepr::default()),
         Kind::CopyUint8Step { within: true },
+        Kind::Uint8EqualSumStep,
         Kind::CheckPackedAppendEntry,
         Kind::StorePackedAppend { string_copy: true },
         Kind::CallJs {
@@ -1142,6 +1143,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::LoadHoleyNumericElement { .. }
         | K::StoreElement(_)
         | K::CopyUint8Step { .. }
+        | K::Uint8EqualSumStep
         | K::CheckPackedAppendEntry
         | K::StorePackedAppend { .. }
         | K::NativeLeaf(_)

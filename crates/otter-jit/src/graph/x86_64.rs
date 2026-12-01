@@ -59,6 +59,7 @@ mod properties;
 mod scalar;
 mod tail_call;
 pub(crate) mod truthy;
+mod typed_compare_loop;
 mod typed_copy_loop;
 
 type Deferred<'a> = Box<dyn FnOnce(&mut Codegen<'a>) + 'a>;

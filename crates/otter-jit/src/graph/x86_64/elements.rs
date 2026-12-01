@@ -136,6 +136,7 @@ impl Codegen<'_> {
                 self.emit_store_element(element, Self::gp(input(0)), Self::gp(input(1)), input(2))?
             }
             Kind::CopyUint8Step { within } => self.emit_copy_uint8_step(node, within),
+            Kind::Uint8EqualSumStep => self.emit_uint8_equal_sum(node),
             _ => return Ok(false),
         }
         Ok(true)

@@ -111,6 +111,7 @@ mod nullish;
 mod own_fields;
 mod tail_call;
 pub(crate) mod truthy;
+mod typed_compare_loop;
 mod typed_copy_loop;
 
 const NUMBER_TAG: u64 = tag::NUMBER_TAG;
@@ -2233,6 +2234,7 @@ impl<'a> Codegen<'a> {
                 self.emit_store_element(element, base, index, input(2))?;
             }
             Kind::CopyUint8Step { within } => self.emit_copy_uint8_step(node, *within),
+            Kind::Uint8EqualSumStep => self.emit_uint8_equal_sum(node),
             Kind::LoadOwnField { field, .. } => {
                 let field = *field;
                 let object = Self::gp(input(0));

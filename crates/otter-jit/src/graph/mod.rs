@@ -29,6 +29,7 @@
 //! - `select` — diamonds that only pick a value become selects.
 //! - `dependency_checks` — stability and field-summary proofs become code
 //!   dependencies with one flag test per effect region.
+//! - `typed_compare_loop` — bounded byte comparison and accumulation packets.
 //! - `shifted_int` — select shifted operands without standalone values.
 //! - [`regalloc`] — live intervals, canonical homes and register assignment.
 //! - [`registers`] — backend-supplied physical ownership and fixed call words.
@@ -121,6 +122,7 @@ mod straighten;
 mod string_dispatch;
 mod string_values;
 pub(crate) mod truncation;
+mod typed_compare_loop;
 mod typed_copy_loop;
 mod typed_views;
 mod write_barriers;
@@ -335,6 +337,7 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     backedge_fuel::carry_in_registers(&mut built.graph, &mut built.layout, &built.loop_headers);
     typed_copy_loop::batch(&mut built.graph, &built.loop_headers);
+    typed_compare_loop::batch(&mut built.graph, &built.loop_headers);
     loop_element_ranges::hoist(&mut built.graph, &built.layout, &built.loop_headers);
     closure_sinking::sink(&mut built.graph, &built.layout, view);
     string_dispatch::group(

@@ -62,7 +62,7 @@ pub(super) fn batch(graph: &mut Graph, headers: &[LoopHeader]) {
     }
 }
 
-fn unit_increment(
+pub(super) fn unit_increment(
     graph: &Graph,
     index: NodeId,
     header: BlockId,

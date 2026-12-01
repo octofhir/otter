@@ -956,6 +956,11 @@ pub(crate) enum Kind {
         within: bool,
     },
 
+    /// On an already equal scalar pair, return a packed checked byte sum
+    /// and iteration count. Inputs are the fixed local base and length, the
+    /// two element indices, the induction and limit, poll fuel and first byte.
+    Uint8EqualSumStep,
+
     // ---- Calls ----
     /// Exact two boxed operands of a pure declared native leaf. A pre-effect
     /// miss eagerly resumes this CallWithThis with its evaluated inputs.
@@ -1325,6 +1330,7 @@ impl Kind {
             | Self::Int32SubWrapping
             | Self::Int32MulWrapping
             | Self::ArrayCharCodeSpan
+            | Self::Uint8EqualSumStep
             | Self::DenseInt32ReadMode
             | Self::CanReuseArraySlice(_)
             | Self::StringLengthOrSentinel
@@ -1995,6 +2001,10 @@ impl Kind {
             Self::CheckLoopIndexRange { .. } => simple(3, ResultPolicy::None),
             Self::StoreElement(_) | Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
             Self::CopyUint8Step { .. } => simple(8, ResultPolicy::Register),
+            Self::Uint8EqualSumStep => Constraints {
+                fp_temps: 1,
+                ..simple(8, ResultPolicy::Register)
+            },
             Self::CheckFunctionPrototypeCall(_) | Self::CheckGuardedMethod(_) => Constraints {
                 inputs: registers(1),
                 result: ResultPolicy::None,

@@ -341,9 +341,10 @@ mod tests {
             frame_state: NO_FRAME_STATE,
             spill_roots: SpillRoots::from_slots([0, 1, 70]),
             inline_frames: Box::new([
-                crate::deopt::DeoptFrame::with_window(7, 11, None, [home(0), home(8), home(16)]),
+                crate::deopt::DeoptFrame::with_window(7, 1, 11, None, [home(0), home(8), home(16)]),
                 crate::deopt::DeoptFrame::with_window(
                     8,
+                    2,
                     12,
                     Some(crate::deopt::DeoptFrameEntry {
                         return_register: 0,

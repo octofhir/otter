@@ -126,6 +126,7 @@ fn inline_error_uses_its_source_kind_across_chunks() {
         spill_roots: SpillRoots::from_slots([]),
         inline_frames: Box::new([crate::deopt::DeoptFrame {
             function_id: inner_id,
+            resume_pc: 0,
             byte_pc: 0,
             entry: None,
             register_count: 2,

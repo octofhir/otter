@@ -1150,6 +1150,7 @@ mod tests {
                 table: DeoptTable::from_states(vec![FrameState {
                     frames: vec![DeoptFrame::with_window(
                         7,
+                        37,
                         91,
                         None,
                         vec![DeoptSlot {
@@ -1165,7 +1166,6 @@ mod tests {
                     state: 0,
                     reason: otter_vm::native_abi::ExitReason::UnsupportedOperation,
                     action: otter_vm::native_abi::ExitAction::Recompile,
-                    resume_pcs: vec![37].into_boxed_slice(),
                     safepoint: otter_vm::native_abi::NO_SAFEPOINT,
                 }]
                 .into_boxed_slice(),
@@ -1229,6 +1229,7 @@ mod tests {
                     table: DeoptTable::from_states(vec![FrameState {
                         frames: Box::new([DeoptFrame::with_window(
                             7,
+                            37,
                             91,
                             None,
                             [DeoptSlot::physical(DeoptLocation::StackSlot(8), repr)],
@@ -1239,7 +1240,6 @@ mod tests {
                         state: 0,
                         reason: otter_vm::native_abi::ExitReason::UnsupportedOperation,
                         action: otter_vm::native_abi::ExitAction::Resume,
-                        resume_pcs: Box::new([37]),
                         safepoint: otter_vm::native_abi::NO_SAFEPOINT,
                     }]),
                 };

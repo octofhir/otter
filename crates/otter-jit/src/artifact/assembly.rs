@@ -719,6 +719,7 @@ mod tests {
         let deopt = DeoptTable::from_states(vec![FrameState {
             frames: vec![DeoptFrame::with_window(
                 7,
+                3,
                 19,
                 None,
                 vec![DeoptSlot {

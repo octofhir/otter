@@ -14,7 +14,7 @@
 //!
 //! 1. **Frame-state table** ([`DeoptTable`]) — indexed by logical
 //!    [`FrameStateId`]. For each reconstructable state it records an outermost-first chain of
-//!    interpreter frames, each at its exact byte-PC, and for every virtual
+//!    interpreter frames, each with its logical and byte PCs, and for every virtual
 //!    register says where the value lives ([`DeoptLocation`]) and how to turn
 //!    its raw bits back into a full tagged [`Value`] ([`DeoptRepr`]).
 //!
@@ -41,7 +41,8 @@
 //! - A [`FrameState`] carries one [`DeoptSlot`] per interpreter virtual
 //!   register the frame defines, in register-index order, matching the windowed
 //!   register numbering the frame ABI fixes. Its frames are ordered outermost
-//!   first and retain their own function identity and exact resume PC.
+//!   first and retain their own function identity and exact resume PC. Every
+//!   exit sharing the recipe also shares those resume targets.
 //! - The same frame and entry schema carries SSA inputs before allocation and
 //!   concrete recipes afterwards and decoded values at runtime. Every nested entry
 //!   preserves this, closure and new.target with register-slot location bounds.
@@ -55,7 +56,7 @@
 //!   and backward-only object references make materialization order explicit,
 //!   acyclic, and independent of target emission.
 //! - Retained recipe accounting includes reserved table capacity, absent ids,
-//!   resume-PC slices, and every nested owned frame and virtual-field slice.
+//!   and every nested owned frame and virtual-field slice.
 //! - A [`StackMap`] indexes the same compiled slots the frame state locates;
 //!   bit `i` set means slot `i` holds a tagged pointer the collector relocates.
 
@@ -383,7 +384,10 @@ pub struct DeoptFrameEntry<Slot = DeoptSlot> {
 pub struct DeoptFrame<Slot = DeoptSlot> {
     /// VM function id whose body this frame runs.
     pub function_id: u32,
-    /// Interpreter byte-PC this frame resumes at.
+    /// Canonical instruction index for the interpreter's resumed frame.
+    #[serde(skip)]
+    pub resume_pc: u32,
+    /// Byte offset of the same instruction, used for source attribution.
     pub byte_pc: u32,
     /// How this frame was entered; `None` only for the outermost frame, which
     /// the compiled entry itself owns.
@@ -404,6 +408,7 @@ impl<Slot> DeoptFrame<Slot> {
     #[must_use]
     pub fn with_window(
         function_id: u32,
+        resume_pc: u32,
         byte_pc: u32,
         entry: Option<DeoptFrameEntry<Slot>>,
         window: impl IntoIterator<Item = Slot>,
@@ -420,6 +425,7 @@ impl<Slot> DeoptFrame<Slot> {
             .collect();
         Self {
             function_id,
+            resume_pc,
             byte_pc,
             entry,
             register_count: u16::try_from(slots.len()).expect("a window fits the register space"),
@@ -778,6 +784,7 @@ impl<A> FrameState<A> {
                 .iter()
                 .map(|frame| DeoptFrame {
                     function_id: frame.function_id,
+                    resume_pc: frame.resume_pc,
                     byte_pc: frame.byte_pc,
                     entry: frame.entry.as_ref().map(|entry| DeoptFrameEntry {
                         return_register: entry.return_register,
@@ -831,10 +838,9 @@ impl DeoptTable {
     pub fn from_indexed_states(states: Vec<Option<FrameState>>) -> Self {
         let mut literals = LiteralPool::default();
         let entries = states
-            .iter()
+            .into_iter()
             .map(|state| {
                 state
-                    .as_ref()
                     .map(|state| state.map_slots(|slot| PackedDeoptSlot::pack(slot, &mut literals)))
             })
             .collect();
@@ -852,6 +858,15 @@ impl DeoptTable {
             .get(state as usize)?
             .as_ref()
             .map(|state| self.unpack(state))
+    }
+
+    /// Interpreter resume PCs for this recipe, without unpacking slot data.
+    pub fn resume_pcs(&self, state: FrameStateId) -> impl Iterator<Item = u32> + '_ {
+        self.entries
+            .get(state as usize)
+            .and_then(Option::as_ref)
+            .into_iter()
+            .flat_map(|state| state.frames.iter().map(|frame| frame.resume_pc))
     }
 
     fn unpack(&self, state: &FrameState<PackedDeoptSlot>) -> FrameState {
@@ -942,11 +957,6 @@ pub struct DeoptExitDescriptor {
     pub reason: ExitReason,
     /// Cold policy requested by this exact generated site.
     pub action: ExitAction,
-    /// Logical (canonical instruction-index) resume PC per frame of the state,
-    /// outermost first. The state stores byte PCs, which the interpreter's
-    /// frames do not speak; this is the same sequence in their namespace.
-    /// Index `0` is the compiled function's own frame.
-    pub resume_pcs: Box<[u32]>,
     /// The code object's safepoint record rooting exactly this recipe's
     /// tagged homes, which writeback publishes before anything may collect;
     /// [`crate::native_abi::NO_SAFEPOINT`] when the recipe reads no home.
@@ -976,18 +986,14 @@ pub struct DeoptRuntime {
 impl DeoptRuntime {
     /// Bytes this deopt metadata retains for the code object's lifetime:
     /// the owning box, reserved table capacity (including absent ids), exit
-    /// descriptors and resume PCs, every frame chain and slot table, and
+    /// descriptors, every frame chain and slot table, and
     /// virtual-object recipes. This measures requested owned payload backing,
     /// excluding allocator bookkeeping. Saturation fails admission closed.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        let mut total = (std::mem::size_of::<Self>() as u64)
+        (std::mem::size_of::<Self>() as u64)
             .saturating_add(self.table.retained_bytes())
-            .saturating_add(std::mem::size_of_val::<[DeoptExitDescriptor]>(&self.exits) as u64);
-        for exit in &self.exits {
-            total = total.saturating_add(std::mem::size_of_val(exit.resume_pcs.as_ref()) as u64);
-        }
-        total
+            .saturating_add(std::mem::size_of_val::<[DeoptExitDescriptor]>(&self.exits) as u64)
     }
 }
 
@@ -1098,16 +1104,17 @@ mod tests {
     }
 
     #[test]
-    fn retained_bytes_count_reserved_states_resume_pcs_and_nested_recipes() {
+    fn retained_bytes_count_reserved_states_and_nested_recipes() {
         let literal = DeoptSlot::physical(
             DeoptLocation::Literal(Value::undefined().to_bits()),
             DeoptRepr::Tagged,
         );
         let mut state = FrameState {
             frames: Box::new([
-                DeoptFrame::with_window(7, 11, None, [literal; 3]),
+                DeoptFrame::with_window(7, 1, 11, None, [literal; 3]),
                 DeoptFrame::with_window(
                     8,
+                    2,
                     12,
                     Some(DeoptFrameEntry {
                         return_register: 0,
@@ -1137,7 +1144,6 @@ mod tests {
                 state: 1,
                 reason: ExitReason::RuntimeTransition,
                 action: ExitAction::Resume,
-                resume_pcs: Box::new([1, 2]),
                 safepoint: crate::native_abi::NO_SAFEPOINT,
             }]),
         };
@@ -1148,13 +1154,14 @@ mod tests {
             + capacity * std::mem::size_of::<Option<FrameState<PackedDeoptSlot>>>()
             + std::mem::size_of::<u64>()
             + std::mem::size_of::<DeoptExitDescriptor>()
-            + 2 * std::mem::size_of::<u32>()
             + 2 * std::mem::size_of::<DeoptFrame<PackedDeoptSlot>>()
             + 5 * std::mem::size_of::<(u16, PackedDeoptSlot)>()
             + 4 * std::mem::size_of::<PackedDeoptSlot>()
             + 2 * std::mem::size_of::<PackedDeoptSlot>()
             + std::mem::size_of::<VirtualObject<PackedDeoptSlot>>();
         assert_eq!(runtime.retained_bytes(), expected as u64);
+        assert!(runtime.table.resume_pcs(1).eq([1, 2]));
+        assert!(runtime.table.resume_pcs(0).next().is_none());
         // An absent id is charged as reserved capacity, not as a recipe.
         runtime.table.entries.push(None);
         let grown = runtime.table.entries.capacity() - capacity;
@@ -1162,11 +1169,6 @@ mod tests {
             expected + grown * std::mem::size_of::<Option<FrameState<PackedDeoptSlot>>>();
         let capacity = runtime.table.entries.capacity();
         assert_eq!(runtime.retained_bytes(), expected as u64);
-        runtime.exits[0].resume_pcs = Box::default();
-        assert_eq!(
-            runtime.retained_bytes(),
-            (expected - 2 * std::mem::size_of::<u32>()) as u64,
-        );
         let before = runtime.retained_bytes();
         runtime.table.entries.reserve(64);
         let extra_capacity = runtime.table.entries.capacity() - capacity;
@@ -1268,7 +1270,7 @@ mod tests {
     /// inlined into it produces.
     fn single_frame(byte_pc: u32, slots: Vec<DeoptSlot>) -> FrameState {
         FrameState {
-            frames: Box::new([DeoptFrame::with_window(7, byte_pc, None, slots)]),
+            frames: Box::new([DeoptFrame::with_window(7, 0, byte_pc, None, slots)]),
             virtual_objects: Box::default(),
         }
     }
@@ -1279,9 +1281,10 @@ mod tests {
             location: DeoptLocation::Literal(0),
             repr: DeoptRepr::Tagged,
         };
-        let outer = DeoptFrame::with_window(0, 8, None, [slot]);
+        let outer = DeoptFrame::with_window(0, 1, 8, None, [slot]);
         let inner = DeoptFrame::with_window(
             1,
+            0,
             0,
             Some(DeoptFrameEntry {
                 new_target: DeoptSlot {
@@ -1346,9 +1349,10 @@ mod tests {
         };
         let chained = FrameState {
             frames: Box::new([
-                DeoptFrame::with_window(7, 12, None, vec![shared]),
+                DeoptFrame::with_window(7, 1, 12, None, vec![shared]),
                 DeoptFrame::with_window(
                     9,
+                    0,
                     0,
                     Some(DeoptFrameEntry {
                         new_target: DeoptSlot {

@@ -10,7 +10,8 @@
 //! - The probe's only JavaScript loops belong to the measured function.
 //! - Double definitions precede `Instanceof`; all 31 are read afterwards.
 //! - Artifact checks join that operation's eager state to distinct untagged
-//!   stack homes and require native floating save/load instructions there.
+//!   stack homes and require native floating saves and reloads on the actual
+//!   collecting path of the operation.
 //! - The production run cannot leave its optimizing loop before the allocating
 //!   phase; cold exits after the nested loops do not invalidate this evidence.
 //!
@@ -276,17 +277,66 @@ fn assert_pressure_artifact(bundle: &JitArtifactBundle) -> u32 {
     let end = operation["endOffset"].as_u64().expect("node end") as usize;
     #[cfg(target_arch = "aarch64")]
     {
-        // AArch64 unsigned-offset STR/LDR D. These are the canonical-home
-        // stores and reloads in this operation; its fast path uses only GP words.
-        let words: Vec<u32> = code[start..end]
-            .as_chunks::<4>()
-            .0
+        let words = |range: std::ops::Range<usize>| {
+            code[range]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+        };
+        let relocations = json(bundle, JitArtifactFileName::Relocations);
+        let mut helpers = relocations["relocations"]
+            .as_array()
+            .unwrap()
             .iter()
-            .map(<[u8; 4]>::as_slice)
-            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .filter(|reloc| {
+                reloc["target"]["name"] == "jit_object_protocol_value"
+                    && reloc["form"] != "literalWord"
+            });
+        let helper = helpers.next().expect("Instanceof collecting runtime call");
+        assert!(
+            helpers.next().is_none(),
+            "one collecting object protocol in this fixture"
+        );
+        let call = helper["startOffset"].as_u64().unwrap() as usize;
+        // Follow the GP-only Instanceof region into its emitted slow path.
+        let slow = words(start..end)
+            .enumerate()
+            .filter(|&(_, word)| word & 0xfc00_0000 == 0x1400_0000)
+            .filter_map(|(index, word)| {
+                (start + index * 4).checked_add_signed(((word << 6) as i32 >> 4) as isize)
+            })
+            .find(|&target| end < target && target <= call)
+            .expect("Instanceof branches to its collecting path");
+        // Exclude the earlier noncollecting probe's transient register save.
+        let save_words: Vec<_> = words(slow..call).collect();
+        let saves = save_words
+            .rsplit(|&word| word & 0xffc0_03ff == 0x9100_03ff)
+            .next()
+            .unwrap();
+        let spill_offset = |word: u32, opcode: u32| {
+            (word & 0xffc0_03e0 == (opcode | 0x3e0)).then_some(((word >> 10) & 0xfff) * 8)
+        };
+        assert!(
+            saves
+                .iter()
+                .filter_map(|&word| spill_offset(word, 0xfd00_0000))
+                .any(|offset| float_homes.contains(&offset))
+        );
+        let restores: Vec<_> = words(helper["endOffset"].as_u64().unwrap() as usize..code.len())
+            .take_while(|&word| word & 0xfc00_0000 != 0x1400_0000)
             .collect();
-        assert!(words.iter().any(|word| word & 0xffc0_0000 == 0xfd00_0000));
-        assert!(words.iter().any(|word| word & 0xffc0_0000 == 0xfd40_0000));
+        // Successful collecting stubs park the result in a 16-byte SP slot.
+        assert!(restores.contains(&0xf81f_0fe0));
+        assert!(
+            restores
+                .iter()
+                .filter_map(|&word| spill_offset(word, 0xfd40_0000))
+                .any(|offset| offset
+                    .checked_sub(16)
+                    .is_some_and(|home| float_homes.contains(&home)))
+        );
     }
     #[cfg(target_arch = "x86_64")]
     {

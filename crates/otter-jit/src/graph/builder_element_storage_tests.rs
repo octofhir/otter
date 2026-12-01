@@ -196,7 +196,13 @@ fn boxed_load_proves_own_presence_as_it_reads_and_recovers_its_exact_pc() {
                 && site.reason == otter_vm::native_abi::ExitReason::BoundsGuard
         })
         .expect("a hole leaves through the pre-read eager exit");
-    assert_eq!(compiled.deopt.exits[exit_index].resume_pcs.as_ref(), &[0]);
+    assert!(
+        compiled
+            .deopt
+            .table
+            .resume_pcs(compiled.deopt.exits[exit_index].state)
+            .eq([0])
+    );
     assert_eq!(
         compiled.deopt.exits[exit_index].action,
         otter_vm::native_abi::ExitAction::Recompile

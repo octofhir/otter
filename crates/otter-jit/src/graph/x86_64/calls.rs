@@ -539,7 +539,7 @@ impl Codegen<'_> {
             threw,
             fatal: self.fatal,
         };
-        let positions = self.plan_index.get(&pc).cloned().unwrap_or_default();
+        let positions = self.plan_index.positions(pc);
         let labels = std::collections::BTreeMap::new();
         // Values live across the operation sit in this body's tagged homes,
         // not in the register window, so an allocating stub call inside it

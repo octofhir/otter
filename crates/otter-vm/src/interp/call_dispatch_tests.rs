@@ -180,11 +180,13 @@ fn queued_inline_child_owns_source_pc_completion_and_moving_roots() {
                 let frames = [
                     DeoptFrame::with_window(
                         0,
+                        1,
                         resume_byte_pc(0, 1),
                         None,
                         [Value::undefined(), Value::function(1), value],
                     ),
                     DeoptFrame::with_window(
+                        1,
                         1,
                         resume_byte_pc(1, 1),
                         entry(1),
@@ -192,6 +194,7 @@ fn queued_inline_child_owns_source_pc_completion_and_moving_roots() {
                     ),
                     DeoptFrame::with_window(
                         2,
+                        0,
                         resume_byte_pc(2, 0),
                         entry(2),
                         [vm.escape_scoped(probe), value, Value::undefined()],

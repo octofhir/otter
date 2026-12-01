@@ -171,7 +171,7 @@ fn emitted_receiver_refill_and_retry_misses_keep_their_semantic_owner() {
     );
     for exit in exits {
         assert_eq!(exit.action, ExitAction::Resume);
-        assert_eq!(exit.resume_pcs.as_ref(), &[0]);
+        assert!(compiled.deopt.table.resume_pcs(exit.state).eq([0]));
     }
     assert!(
         compiled
@@ -232,7 +232,7 @@ fn emitted_receiver_refill_and_retry_misses_keep_their_semantic_owner() {
         .collect();
     assert_eq!(exits.len(), 1);
     assert_eq!(exits[0].action, ExitAction::Resume);
-    assert_eq!(exits[0].resume_pcs.as_ref(), &[0]);
+    assert!(compiled.deopt.table.resume_pcs(exits[0].state).eq([0]));
 }
 
 #[test]

@@ -483,8 +483,8 @@ fn deopt_runtime(
     // Exits that rebuild the same frame share one recipe: several exits of
     // one node, and nodes of one instruction whose values sit in the same
     // locations.
-    let mut states = Vec::new();
     let mut recipes: rustc_hash::FxHashMap<FrameState, u32> = rustc_hash::FxHashMap::default();
+    let mut last_recipe = None;
     let mut descriptors = Vec::with_capacity(exits.len());
     for site in exits {
         let node = built.graph.node(site.node);
@@ -496,16 +496,28 @@ fn deopt_runtime(
         } else {
             &node_allocation.eager
         };
-        let (frames, virtual_objects) =
-            frame::deopt_frames(&built.graph, slots, state_id, locations);
-        let recipe = FrameState {
-            frames,
-            virtual_objects,
+        let index = match last_recipe {
+            Some((previous_state, previous_locations, index))
+                if state_id == previous_state && locations == previous_locations =>
+            {
+                index
+            }
+            _ => {
+                let (frames, virtual_objects) =
+                    frame::deopt_frames(&built.graph, slots, state_id, locations);
+                let next_id = u32::try_from(recipes.len()).map_err(|_| {
+                    Unsupported::OperandShape("graph deopt recipes exceed their id space")
+                })?;
+                let index = *recipes
+                    .entry(FrameState {
+                        frames,
+                        virtual_objects,
+                    })
+                    .or_insert(next_id);
+                last_recipe = Some((state_id, locations, index));
+                index
+            }
         };
-        let index = *recipes.entry(recipe).or_insert_with_key(|recipe| {
-            states.push(recipe.clone());
-            (states.len() - 1) as u32
-        });
         let safepoint = base.checked_sub(index).ok_or(Unsupported::OperandShape(
             "graph safepoint records exceed their id space",
         ))?;
@@ -520,18 +532,18 @@ fn deopt_runtime(
             state: index,
             reason: site.reason,
             action: site.action,
-            resume_pcs: built
-                .graph
-                .state_chain(state_id)
-                .iter()
-                .map(|&state| built.graph.frame_state(state).pc)
-                .collect(),
             safepoint,
         });
     }
+    // Move each interned recipe into its first-emission index. The map owns
+    // only one copy of its nested frame, register and virtual-object data.
+    let mut states = vec![None; recipes.len()];
+    for (recipe, index) in recipes {
+        states[index as usize] = Some(recipe);
+    }
     Ok((
         DeoptRuntime {
-            table: DeoptTable::from_states(states),
+            table: DeoptTable::from_indexed_states(states),
             exits: descriptors.into_boxed_slice(),
         },
         records,

@@ -163,7 +163,7 @@ fn fixture(kind: Kind) -> crate::CompiledCode {
         transitions: &transitions,
         deopt_runtime: 0,
         plan: &plan,
-        plan_index: FxHashMap::default(),
+        plan_index: Default::default(),
         routines: &routines,
         no_direct_call_events: None,
         no_code_map: None,

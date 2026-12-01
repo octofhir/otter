@@ -195,7 +195,7 @@ struct Codegen<'a> {
     deopt_runtime: u64,
     /// The baseline operations generic nodes run, one sequence per PC.
     plan: &'a crate::template::TemplatePlan,
-    plan_index: FxHashMap<u32, Vec<usize>>,
+    plan_index: metadata::OperationIndex,
     /// Shared property subroutines requested by Generic sites.
     /// The compiler's routine set, which generic sites call.
     routines: &'a crate::routines::RoutineRequest<'a>,
@@ -221,7 +221,7 @@ struct Codegen<'a> {
     exits_flushed: usize,
     veneers: Vec<(DynamicLabel, DynamicLabel)>,
     /// Exact root records of the collecting boundaries emitted so far.
-    sites: metadata::SitePlan,
+    sites: metadata::SitePlan<'a>,
     return_sites: Vec<abi::SafepointEntry>,
     /// The truthiness branch each fused boolean producer answers into, by
     /// producer (see [`super::emission::fused_branches`]).
@@ -368,7 +368,7 @@ pub(crate) fn emit(
         transitions,
         deopt_runtime: deopt_runtime as u64,
         plan,
-        plan_index: metadata::operation_index(plan),
+        plan_index: metadata::OperationIndex::new(plan, view.instructions.len()),
         routines,
         no_direct_call_events: None,
         no_code_map: None,
@@ -6127,7 +6127,7 @@ impl<'a> Codegen<'a> {
             propagate_throw: propagate,
             fatal,
         };
-        let positions = self.plan_index.get(&pc).cloned().unwrap_or_default();
+        let positions = self.plan_index.positions(pc);
         let labels = std::collections::BTreeMap::new();
         let mut numeric_slow_paths = Vec::new();
         let mut coercion_slow_paths = Vec::new();

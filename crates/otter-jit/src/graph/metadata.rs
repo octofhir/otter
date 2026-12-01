@@ -18,6 +18,8 @@
 //!   helpers retain their source PC and inline frame chain.
 //! - Site records descend from [`FIRST_SITE_SAFEPOINT`]; recipe records
 //!   continue below them. Writeback publishes its exit's recipe record.
+//! - Interning borrows the allocator's immutable boundary homes only during
+//!   emission. Finalized records own their encoded spill maps.
 //! - These compile-time plans never read native registers or moving heap cells.
 //! - Backend instruction selection does not change source or collector identity.
 //! - A Generic node belongs to the outer source: inlined bodies have no
@@ -77,13 +79,32 @@ pub(crate) fn validate_generic_sources(graph: &Graph) -> Result<(), crate::Unsup
     Ok(())
 }
 
-/// Every operation of one canonical bytecode instruction, in source order.
-pub(crate) fn operation_index(plan: &TemplatePlan) -> FxHashMap<u32, Vec<usize>> {
-    let mut index: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-    for (position, instruction) in plan.instructions.iter().enumerate() {
-        index.entry(instruction.pc).or_default().push(position);
+/// Dense ranges of baseline operations by canonical source PC. An immediate
+/// bytecode can expand to two operations. Both remain in source order.
+#[derive(Default)]
+pub(crate) struct OperationIndex(Box<[usize]>);
+
+impl OperationIndex {
+    pub(crate) fn new(plan: &TemplatePlan, instruction_count: usize) -> Self {
+        debug_assert!(plan.instructions.is_sorted_by_key(|operation| operation.pc));
+        let mut offsets = vec![0; instruction_count + 1];
+        for instruction in &plan.instructions {
+            offsets[instruction.pc as usize + 1] += 1;
+        }
+        let mut end = 0;
+        for offset in &mut offsets[1..] {
+            end += *offset;
+            *offset = end;
+        }
+        Self(offsets.into_boxed_slice())
     }
-    index
+
+    pub(crate) fn positions(&self, pc: u32) -> std::ops::Range<usize> {
+        let index = pc as usize;
+        self.0
+            .get(index..index + 2)
+            .map_or(0..0, |offsets| offsets[0]..offsets[1])
+    }
 }
 
 fn spill_roots(homes: impl IntoIterator<Item = u32>) -> SpillRoots {
@@ -106,17 +127,17 @@ pub(crate) fn entry_safepoint(scratch: u32) -> SafepointRecord {
 }
 
 /// Interning key: `None` source for an active outer helper.
-type SiteKey = (Option<(u16, u32)>, Box<[u32]>);
+type SiteKey<'a> = (Option<(u16, u32)>, &'a [u32]);
 
 /// Exact root records of one code object's collecting boundaries.
-pub(crate) struct SitePlan {
+pub(crate) struct SitePlan<'a> {
     records: Vec<SafepointRecord>,
-    ids: FxHashMap<SiteKey, abi::SafepointId>,
+    ids: FxHashMap<SiteKey<'a>, abi::SafepointId>,
     scratch: u32,
     slots: SlotLayout,
 }
 
-impl SitePlan {
+impl<'a> SitePlan<'a> {
     pub(crate) fn new(slots: SlotLayout) -> Self {
         Self {
             records: vec![entry_safepoint(slots.spill_tagged)],
@@ -130,23 +151,15 @@ impl SitePlan {
         self.records
     }
 
-    fn rooted(
-        &self,
-        allocation: &Allocation,
-        node: NodeId,
-    ) -> Result<Box<[u32]>, crate::Unsupported> {
-        allocation
-            .node(node)
-            .rooted_tagged_homes
-            .clone()
-            .ok_or(crate::Unsupported::OperandShape(
-                "graph safepoint at a boundary without a root plan",
-            ))
+    fn rooted(allocation: &'a Allocation, node: NodeId) -> Result<&'a [u32], crate::Unsupported> {
+        allocation.node(node).rooted_tagged_homes.as_deref().ok_or(
+            crate::Unsupported::OperandShape("graph safepoint at a boundary without a root plan"),
+        )
     }
 
     fn intern(
         &mut self,
-        key: SiteKey,
+        key: SiteKey<'a>,
         call_pc: u32,
         inline_frames: impl FnOnce() -> Box<[DeoptFrame]>,
     ) -> abi::SafepointId {
@@ -173,11 +186,11 @@ impl SitePlan {
         view: &JitCompileSnapshot,
         inline_views: &[Arc<JitCompileSnapshot>],
         graph: &Graph,
-        allocation: &Allocation,
+        allocation: &'a Allocation,
         node: NodeId,
     ) -> Result<abi::SafepointId, crate::Unsupported> {
         if graph.node(node).origin == 0 {
-            let rooted = self.rooted(allocation, node)?;
+            let rooted = Self::rooted(allocation, node)?;
             Ok(self.intern((None, rooted), abi::NO_CALL_PC, Box::default))
         } else {
             self.source(view, inline_views, graph, allocation, node)
@@ -190,10 +203,10 @@ impl SitePlan {
         view: &JitCompileSnapshot,
         inline_views: &[Arc<JitCompileSnapshot>],
         graph: &Graph,
-        allocation: &Allocation,
+        allocation: &'a Allocation,
         node: NodeId,
     ) -> Result<abi::SafepointId, crate::Unsupported> {
-        let rooted = self.rooted(allocation, node)?;
+        let rooted = Self::rooted(allocation, node)?;
         let data = graph.node(node);
         let key = (Some((data.origin, data.pc)), rooted);
         let slots = self.slots;
@@ -220,6 +233,7 @@ impl SitePlan {
             let mut frames = Vec::new();
             let mut origin = data.origin;
             let mut depth = described.len();
+            let mut resume_pc = data.pc;
             let mut byte_pc = source_view(view, inline_views, graph, node)
                 .instructions
                 .get(data.pc as usize)
@@ -232,6 +246,7 @@ impl SitePlan {
                     .filter(|frame| frame.function_id == body.function_id);
                 frames.push(DeoptFrame {
                     function_id: body.function_id,
+                    resume_pc,
                     byte_pc,
                     entry: activation
                         .and_then(|frame| frame.entry)
@@ -243,6 +258,7 @@ impl SitePlan {
                         .filter(|arguments| arguments.iter().all(readable)),
                 });
                 byte_pc = body.call_byte_pc;
+                resume_pc = body.call_pc;
                 origin = body.parent;
             }
             frames.reverse();

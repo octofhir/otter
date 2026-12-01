@@ -567,7 +567,7 @@ fn nested_native_leaf_has_its_own_descriptor_source_and_complete_miss_recipe() {
     );
     // The restored caller waits on this inlined body and resumes after its
     // call; the innermost leaf resumes at its eager call without replay.
-    assert_eq!(descriptor.resume_pcs.as_ref(), &[1, 2]);
+    assert!(compiled.deopt.table.resume_pcs(descriptor.state).eq([1, 2]));
     let captured = crate::graph::compile_optimized(
         &root,
         708,

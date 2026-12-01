@@ -159,9 +159,12 @@ fn actual_emission_records_one_group_probe_and_exact_first_source_eager_recovery
     assert!(!exits.is_empty(), "actual admission has eager status exits");
     for (index, site) in exits {
         assert!(!site.lazy);
-        assert_eq!(
-            compiled.deopt.exits[index].resume_pcs.as_ref(),
-            &[0],
+        assert!(
+            compiled
+                .deopt
+                .table
+                .resume_pcs(compiled.deopt.exits[index].state)
+                .eq([0]),
             "real emitted eager exit resumes FIRST source allocation"
         );
     }

@@ -75,9 +75,9 @@ extern "C" fn prepare_deopt_writeback(
     let Some(state) = runtime.table.lookup(exit.state) else {
         return compiled_fatal(ctx, VmError::InvalidOperand);
     };
-    if exit.resume_pcs.len() != state.frames.len() {
+    let Some(outermost) = state.frames.first() else {
         return compiled_fatal(ctx, VmError::InvalidOperand);
-    }
+    };
 
     let decode_physical = |slot: otter_vm::deopt::DeoptSlot| -> Result<otter_vm::Value, VmError> {
         let raw = match slot.location {
@@ -180,23 +180,23 @@ extern "C" fn prepare_deopt_writeback(
         let Some(native_frame) = (unsafe { ctx.native_frame.as_mut() }) else {
             return compiled_fatal(ctx, VmError::InvalidOperand);
         };
-        if native_frame.header.function_id != state.outermost().function_id {
+        if native_frame.header.function_id != outermost.function_id {
             return compiled_fatal(ctx, VmError::InvalidOperand);
         }
-        let register_count = state.outermost().register_count;
+        let register_count = outermost.register_count;
         native_frame.header.register_count = register_count;
         // SAFETY: the live window spans the frame's declared registers.
         let window = unsafe {
             std::slice::from_raw_parts_mut(window as *mut otter_vm::Value, register_count as usize)
         };
         window.fill(otter_vm::Value::undefined());
-        for &(register, slot) in &state.outermost().slots {
+        for &(register, slot) in &outermost.slots {
             match decode(slot) {
                 Ok(value) => window[usize::from(register)] = value,
                 Err(error) => return compiled_fatal(ctx, error),
             }
         }
-        let resume_pc = exit.resume_pcs[0];
+        let resume_pc = outermost.resume_pc;
         native_frame.header.pc = resume_pc;
         return NativeResultPair::side_exit(SideExit::new(resume_pc, exit.reason, exit.action));
     }
@@ -208,6 +208,7 @@ extern "C" fn prepare_deopt_writeback(
         .map(|frame| {
             Ok(otter_vm::deopt::DeoptFrame {
                 function_id: frame.function_id,
+                resume_pc: frame.resume_pc,
                 byte_pc: frame.byte_pc,
                 entry: frame
                     .entry
@@ -262,7 +263,7 @@ extern "C" fn prepare_deopt_writeback(
         stack,
         native,
         &frames,
-        SideExit::new(exit.resume_pcs[0], exit.reason, exit.action),
+        SideExit::new(outermost.resume_pc, exit.reason, exit.action),
     ) {
         Ok(()) => {
             ctx.pending_call = otter_vm::native_abi::CallRequest::resume_interpreter();

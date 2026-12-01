@@ -75,50 +75,41 @@ impl Interpreter {
         if native.header.function_id != outermost.function_id {
             return Err(VmError::InvalidOperand);
         }
-        let resume_pcs = frames
-            .iter()
-            .enumerate()
-            .map(|(index, frame)| {
-                let owner = context
-                    .for_function(frame.function_id)
-                    .map_err(|_| VmError::InvalidOperand)?;
-                let function = owner
-                    .exec_function(frame.function_id)
-                    .ok_or(VmError::InvalidOperand)?;
-                if frame.entry.is_some() != (index != 0)
-                    || frame.register_count != function.register_count
-                    || frame
-                        .slots
-                        .iter()
-                        .any(|&(register, _)| register >= frame.register_count)
-                    || frame.entry.is_some_and(|entry| {
-                        entry.return_register >= frames[index - 1].register_count
-                    })
-                {
-                    return Err(VmError::InvalidOperand);
-                }
-                if frame.entry.is_some_and(|entry| {
-                    !entry.new_target.is_undefined()
-                        && !function.is_arrow
-                        && !function.is_derived_constructor
-                        && entry.this.as_object().is_none()
-                }) {
-                    return Err(VmError::InvalidOperand);
-                }
-                function
-                    .instruction_at_byte_pc(frame.byte_pc)
-                    .and_then(|pc| u32::try_from(pc).ok())
-                    .ok_or(VmError::InvalidOperand)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for (index, frame) in frames.iter().enumerate() {
+            let owner = context
+                .for_function(frame.function_id)
+                .map_err(|_| VmError::InvalidOperand)?;
+            let function = owner
+                .exec_function(frame.function_id)
+                .ok_or(VmError::InvalidOperand)?;
+            if frame.entry.is_some() != (index != 0)
+                || frame.register_count != function.register_count
+                || function.instruction_byte_pc(frame.resume_pc as usize) != Some(frame.byte_pc)
+                || frame
+                    .slots
+                    .iter()
+                    .any(|&(register, _)| register >= frame.register_count)
+                || frame
+                    .entry
+                    .is_some_and(|entry| entry.return_register >= frames[index - 1].register_count)
+            {
+                return Err(VmError::InvalidOperand);
+            }
+            if frame.entry.is_some_and(|entry| {
+                !entry.new_target.is_undefined()
+                    && !function.is_arrow
+                    && !function.is_derived_constructor
+                    && entry.this.as_object().is_none()
+            }) {
+                return Err(VmError::InvalidOperand);
+            }
+        }
         // SAFETY: the entry remains published until this continuation returns;
         // copying its windows below performs only host allocation, never GC.
         // The speculation that exited lives in the innermost spliced body, so
         // its site is the one an arithmetic exit widens.
-        let (site_fid, site_pc) = match (frames.last(), resume_pcs.last()) {
-            (Some(innermost), Some(&pc)) => (innermost.function_id, pc),
-            _ => (outermost.function_id, exit.logical_pc()),
-        };
+        let innermost = frames.last().expect("validated nonempty frame chain");
+        let (site_fid, site_pc) = (innermost.function_id, innermost.resume_pc);
         // The physical generation was entered and exits here, whichever of
         // its spliced bodies took the exit.
         let callee_code_object_id = u64::from(native.code_object_id);
@@ -146,12 +137,11 @@ impl Interpreter {
         // instruction until the callee returns.
         let waiting = |index: usize| index + 1 < frames.len();
         let standing_pc = |index: usize| -> Result<u32, VmError> {
+            let resume_pc = frames[index].resume_pc;
             if waiting(index) {
-                resume_pcs[index]
-                    .checked_sub(1)
-                    .ok_or(VmError::InvalidOperand)
+                resume_pc.checked_sub(1).ok_or(VmError::InvalidOperand)
             } else {
-                Ok(resume_pcs[index])
+                Ok(resume_pc)
             }
         };
         native
@@ -214,7 +204,7 @@ impl Interpreter {
                 index: (index + 1) as u32,
                 total: frames.len() as u32,
                 function_id: deopt.function_id,
-                resume_pc: resume_pcs[index + 1],
+                resume_pc: deopt.resume_pc,
             });
             descendants.push(call);
         }
@@ -319,6 +309,7 @@ mod tests {
         let frames = [
             crate::deopt::DeoptFrame::with_window(
                 0,
+                1,
                 context
                     .exec_function(0)
                     .unwrap()
@@ -328,6 +319,7 @@ mod tests {
                 [Value::undefined(), Value::undefined()],
             ),
             crate::deopt::DeoptFrame::with_window(
+                1,
                 1,
                 context
                     .exec_function(1)
@@ -443,6 +435,7 @@ mod tests {
                 let frames = [
                     crate::deopt::DeoptFrame::with_window(
                         0,
+                        1,
                         context
                             .exec_function(0)
                             .unwrap()
@@ -453,6 +446,7 @@ mod tests {
                     ),
                     crate::deopt::DeoptFrame::with_window(
                         1,
+                        0,
                         0,
                         Some(crate::deopt::DeoptFrameEntry {
                             return_register: 0,

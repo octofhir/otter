@@ -119,7 +119,7 @@ fn codegen<'a>(
         transitions,
         deopt_runtime: 0,
         plan,
-        plan_index: FxHashMap::default(),
+        plan_index: Default::default(),
         routines: Box::leak(Box::new(crate::routines::fixture_routines(
             view,
             transitions,

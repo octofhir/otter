@@ -718,6 +718,7 @@ fn render_deopt(runtime: &DeoptRuntime) -> String {
                 .iter()
                 .map(|frame| otter_vm::deopt::DeoptFrame {
                     function_id: frame.function_id,
+                    resume_pc: frame.resume_pc,
                     byte_pc: frame.byte_pc,
                     entry: frame
                         .entry
@@ -760,7 +761,7 @@ fn render_deopt(runtime: &DeoptRuntime) -> String {
             frame_state_id: exit.state,
             reason: exit.reason,
             action: exit.action,
-            resume_pcs: exit.resume_pcs.to_vec(),
+            resume_pcs: runtime.table.resume_pcs(exit.state).collect(),
         })
         .collect();
     let mut rendered = serde_json::to_string_pretty(&Document {
@@ -787,9 +788,10 @@ mod tests {
         };
         let table = DeoptTable::from_states(vec![FrameState {
             frames: Box::new([
-                DeoptFrame::with_window(1, 16, None, [slot]),
+                DeoptFrame::with_window(1, 16, 16, None, [slot]),
                 DeoptFrame::with_window(
                     2,
+                    8,
                     8,
                     Some(DeoptFrameEntry {
                         new_target: DeoptSlot {
@@ -820,7 +822,6 @@ mod tests {
                 state: 0,
                 reason: otter_vm::native_abi::ExitReason::ShapeGuard,
                 action: otter_vm::native_abi::ExitAction::Recompile,
-                resume_pcs: vec![16, 8].into_boxed_slice(),
                 safepoint: otter_vm::native_abi::NO_SAFEPOINT,
             }]
             .into_boxed_slice(),

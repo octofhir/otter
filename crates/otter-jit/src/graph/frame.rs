@@ -223,6 +223,7 @@ pub(crate) fn deopt_frames(
             }
             DeoptFrame {
                 function_id: data.function_id,
+                resume_pc: data.pc,
                 byte_pc: data.byte_pc,
                 entry,
                 register_count: data.register_count,

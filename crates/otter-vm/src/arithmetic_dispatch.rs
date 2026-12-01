@@ -1187,52 +1187,44 @@ impl Interpreter {
         x: &Value,
         y: &Value,
     ) -> Result<bool, CommittedValueError> {
-        let x_html_dda = x.is_html_dda(&self.gc_heap);
-        let y_html_dda = y.is_html_dda(&self.gc_heap);
-        if x_html_dda && (y.is_undefined() || y.is_null()) {
-            return Ok(true);
-        }
-        if y_html_dda && (x.is_undefined() || x.is_null()) {
-            return Ok(true);
-        }
-        if abstract_ops::is_primitive(x) && abstract_ops::is_primitive(y) {
+        let x_primitive = abstract_ops::is_primitive(x);
+        let y_primitive = abstract_ops::is_primitive(y);
+        if x_primitive && y_primitive {
             return Ok(abstract_ops::is_loosely_equal(x, y, &self.gc_heap));
         }
-        // Two non-primitive operands compare via IsStrictlyEqual,
-        // which for objects is reference identity.
-        if !abstract_ops::is_primitive(x) && !abstract_ops::is_primitive(y) {
+        if !x_primitive && !y_primitive {
             return Ok(abstract_ops::same_value(x, y, &self.gc_heap));
         }
-        // §7.2.13 step 11-12 — Object × primitive: ToPrimitive the object
-        // operand with the `default` hint, then recurse over the resulting
-        // primitive pair. Steps 11-12 only fire when the primitive is a
-        // Number, String, BigInt, or Symbol — an Object compared against
-        // `null` or `undefined` falls through to step 13 and is never equal,
-        // so it must NOT coerce the object (which would observe `valueOf`).
-        let (object, primitive, object_is_x) = if !abstract_ops::is_primitive(x) {
-            (x, y, true)
-        } else {
-            (y, x, false)
-        };
-        if primitive.is_null() || primitive.is_undefined() {
-            return Ok(false);
+        let (object, primitive) = if x_primitive { (*y, *x) } else { (*x, *y) };
+        if primitive.is_nullish() {
+            return Ok(object.is_html_dda(&self.gc_heap));
         }
-        let coerced = self.evaluate_to_primitive(
-            stack,
-            context,
-            object,
-            abstract_ops::ToPrimitiveHint::Default,
-        )?;
-        let (lhs_p, rhs_p) = if object_is_x {
-            (coerced, *y)
-        } else {
-            (*x, coerced)
-        };
-        Ok(abstract_ops::is_loosely_equal(
-            &lhs_p,
-            &rhs_p,
-            &self.gc_heap,
-        ))
+        if let Some(tag) = self
+            .unobservable_object_tag(object)
+            .map_err(CommittedValueError::JavaScript)?
+        {
+            // The builtin spelling is a String, never a valid number
+            // or BigInt. Other primitive types only match via those
+            // conversions, or cannot equal a String.
+            return Ok(primitive.as_string_gc().is_some_and(|string| {
+                crate::string::eq_str(&self.gc_heap, string, tag.spelling())
+            }));
+        }
+        self.with_handle_scope(|interp, scope| {
+            let primitive = interp.scoped_value(scope, primitive);
+            let coerced = interp.evaluate_observable_to_primitive(
+                stack,
+                context,
+                &object,
+                abstract_ops::ToPrimitiveHint::Default,
+            )?;
+            let primitive = interp.escape_scoped(primitive);
+            Ok(abstract_ops::is_loosely_equal(
+                &coerced,
+                &primitive,
+                &interp.gc_heap,
+            ))
+        })
     }
 }
 

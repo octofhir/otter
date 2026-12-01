@@ -57,7 +57,7 @@ fn assert_complete_registry(interp: &Interpreter) {
             .to_lossy_string(heap);
         assert_eq!(name, kind.class_name());
         assert!(
-            !crate::object_statics::object_has_error_data_value(prototype, interp),
+            !crate::object_string_tag::object_has_error_data_value(prototype, interp),
             "{kind:?} prototype does not itself carry ErrorData"
         );
         if kind != ErrorKind::Error {

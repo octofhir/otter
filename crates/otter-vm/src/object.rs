@@ -4842,6 +4842,20 @@ pub(crate) fn prototype_in(
     })
 }
 
+/// An empty ordinary instance with no internal slots or symbol descriptors.
+pub(crate) fn is_empty_ordinary_child(
+    obj: JsObject,
+    prototype: JsObject,
+    heap: &otter_gc::GcHeap,
+) -> bool {
+    heap.read_payload(obj, |body| {
+        body.exotic.get().is_null()
+            && !body.state().is_opaque()
+            && shape_body::shape_property_count(heap, body.shape) == 0
+            && matches!(body.prototype(), ObjectPrototype::Object(parent) if parent == prototype)
+    })
+}
+
 /// Borrow the current prototype as a JS value, if any.
 #[must_use]
 pub fn prototype_value(obj: JsObject, heap: &otter_gc::GcHeap) -> Option<Value> {

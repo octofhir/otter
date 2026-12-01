@@ -14,6 +14,7 @@
 //! - [`fold`] — fold every constant node and decided branch of `layout`,
 //!   drop the blocks no entry reaches any more, and keep the loop headers
 //!   current.
+//! - Remove comparisons between values with disjoint JavaScript types.
 //! - Fold Float64 literal arithmetic and reuse an already rounded result of
 //!   multiplication or division by positive one.
 //!
@@ -131,6 +132,28 @@ fn known_typeof(graph: &Graph, id: NodeId) -> Option<TypeOfKind> {
     })
 }
 
+/// The final SSA representations can establish a mismatch after building,
+/// in particular when an originally tagged merge is now an unboxed Number.
+fn disjoint_types(graph: &Graph, a: NodeId, b: NodeId) -> bool {
+    known_typeof(graph, a)
+        .zip(known_typeof(graph, b))
+        .is_some_and(|(a, b)| a != b)
+}
+
+fn nullish(graph: &Graph, value: NodeId) -> Option<bool> {
+    match graph.node(value).kind {
+        Kind::ConstTagged(bits) if matches!(bits, tag::VALUE_NULL | tag::VALUE_UNDEFINED) => {
+            Some(true)
+        }
+        _ => match known_typeof(graph, value)? {
+            TypeOfKind::Number | TypeOfKind::Boolean | TypeOfKind::String | TypeOfKind::BigInt => {
+                Some(false)
+            }
+            _ => None,
+        },
+    }
+}
+
 /// The constant `node` computes from constant inputs, if it folds.
 fn folded(graph: &Graph, node: NodeId) -> Option<Kind> {
     let data = graph.node(node);
@@ -140,6 +163,12 @@ fn folded(graph: &Graph, node: NodeId) -> Option<Kind> {
             let test = TypeOfTest::decode(test)?;
             boolean((known_typeof(graph, data.inputs[0])? == test.kind) != test.negate)
         }
+        Kind::StrictEqual { negate, .. }
+            if disjoint_types(graph, data.inputs[0], data.inputs[1]) =>
+        {
+            boolean(negate)
+        }
+        Kind::NullishEqual { negate, .. } => boolean(nullish(graph, data.inputs[0])? ^ negate),
         Kind::Int32Compare(condition) => boolean(holds(condition, operand(0)?, operand(1)?)),
         Kind::Int32BitAnd => Kind::ConstInt32(operand(0)? & operand(1)?),
         Kind::Int32BitOr => Kind::ConstInt32(operand(0)? | operand(1)?),
@@ -177,13 +206,23 @@ fn decided(graph: &Graph, control: NodeId) -> Option<bool> {
     let Kind::Branch { kind, .. } = data.kind else {
         return None;
     };
-    let constant = |index: usize| Some(&graph.node(*data.inputs.get(index)?).kind);
+    condition_value(graph, kind, &data.inputs)
+}
+
+fn condition_value(graph: &Graph, kind: BranchKind, inputs: &[NodeId]) -> Option<bool> {
+    let constant = |index: usize| Some(&graph.node(*inputs.get(index)?).kind);
     match kind {
         BranchKind::Int32(condition) => Some(holds(
             condition,
-            int32(graph, data.inputs[0])?,
-            int32(graph, data.inputs[1])?,
+            int32(graph, inputs[0])?,
+            int32(graph, inputs[1])?,
         )),
+        BranchKind::Nullish => nullish(graph, inputs[0]),
+        BranchKind::TaggedEqual => match (constant(0)?, constant(1)?) {
+            (Kind::ConstTagged(a), Kind::ConstTagged(b)) => Some(a == b),
+            _ if disjoint_types(graph, inputs[0], inputs[1]) => Some(false),
+            _ => None,
+        },
         BranchKind::WordEqual(expected) => match *constant(0)? {
             Kind::ConstInt32(value) => Some(value as u32 == expected),
             _ => None,
@@ -196,6 +235,25 @@ fn decided(graph: &Graph, control: NodeId) -> Option<bool> {
         },
         _ => None,
     }
+}
+
+fn selected_value(graph: &Graph, node: NodeId) -> Option<NodeId> {
+    let data = graph.node(node);
+    let Kind::Select(kind) = data.kind else {
+        return None;
+    };
+    let (condition, alternatives) = data.inputs.split_at(kind.operands());
+    let [yes, no] = *alternatives else {
+        return None;
+    };
+    if yes == no {
+        return Some(yes);
+    }
+    Some(if condition_value(graph, kind, condition)? {
+        yes
+    } else {
+        no
+    })
 }
 
 /// The edge each branch takes because a dominating branch on the same
@@ -302,7 +360,9 @@ pub(crate) fn fold(
                 replaced.insert(node, constant);
                 continue;
             }
-            if let Some(value) = float64_identity(graph, node) {
+            if let Some(value) =
+                float64_identity(graph, node).or_else(|| selected_value(graph, node))
+            {
                 replaced.insert(node, value);
                 continue;
             }

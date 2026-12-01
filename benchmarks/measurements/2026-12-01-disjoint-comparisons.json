@@ -1,0 +1,527 @@
+{
+  "baselineRevision": "7657e05482350da847cece5298e224792b5ba39f",
+  "baselineBinarySha256": "fecd0571d39c4bf9c464991a29255f9b77024aa93e7894450ef5a14754466ca9",
+  "candidateBinarySha256": "f8c33cbd691ef5eff4568fa29b3a0a4404e4966f624070616c3d0d720affdf7e",
+  "platform": "macOS 26.5 arm64",
+  "comparisonEngines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3"
+  },
+  "mechanisms": {
+    "box2d": {
+      "fixture": "benchmarks/fixtures/fixed-work/box2d.js",
+      "fixtureSha256": "5fe03ec493d188fa2ef6749cf70de906abd37ff14292755b59e820c2530ebd84",
+      "source": "L.prototype.SolveVelocityConstraints calls R.Clamp(o.tangentImpulse+q,-n,n)",
+      "callerFunctionId": 1218,
+      "callerBytePc": 1097,
+      "profileCodeObjectId": 425,
+      "profileSamples": {
+        "isolate": 1016,
+        "generated": 627,
+        "body": 136
+      },
+      "capturedEntryBodies": {
+        "baseline": {
+          "codeObjectId": 412,
+          "nativeBytes": 12368,
+          "floatBoxesAtSite": 6,
+          "floatBoxBytesAtSite": 144,
+          "taggedEqualitySelects": 6,
+          "taggedEqualitySelectBytes": 56
+        },
+        "candidate": {
+          "codeObjectId": 429,
+          "nativeBytes": 12072,
+          "floatBoxesAtSite": 0,
+          "floatBoxBytesAtSite": 0,
+          "taggedEqualitySelects": 0,
+          "taggedEqualitySelectBytes": 0
+        }
+      }
+    },
+    "pdfjs": {
+      "fixture": "octane/pdfjs.js",
+      "fixtureSha256": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+      "source": "isEOF compares tokens to an ordinary object sentinel",
+      "functionId": 582,
+      "bytePc": 18,
+      "profileCodeObjectId": 140,
+      "runtimeCoercionInclusiveSamples": 121,
+      "change": "Prove default conversion to a built-in object tag and compare its spelling without materializing a string. Root the other operand across observable coercion."
+    }
+  },
+  "regressions": {
+    "graphFoldTestsPassed": 5,
+    "fixtures": {
+      "loose_equal_default_object_tag.js": {
+        "sha256": "648a8e111998c51d4dc939c6d2d33180d6906e9886085b2d094b670b268e03cc",
+        "expected": "ok:loose-object-tag 3"
+      },
+      "numeric_default_parameters.js": {
+        "sha256": "9463ab1b0f61708a79194f5932c0514934c9753564cb472166e67f564d09b986",
+        "expected": "ok:numeric-defaults 75250"
+      }
+    },
+    "modes": [
+      "interpreter",
+      "Template",
+      "production"
+    ],
+    "gcStressStrides": [
+      1,
+      2,
+      4
+    ],
+    "includeUnstressed": true,
+    "matchingRuns": 24
+  },
+  "box2dFourRoundAB": {
+    "runs": [
+      {
+        "engine": "previous",
+        "wallMs": 936.7163749411702,
+        "userMs": 1080.0,
+        "instructions": 9124018984,
+        "rssBytes": 141099008
+      },
+      {
+        "engine": "otter",
+        "wallMs": 1961.87200024724,
+        "userMs": 1070.0,
+        "instructions": 8414158523,
+        "rssBytes": 123977728
+      },
+      {
+        "engine": "bun",
+        "wallMs": 596.2282498367131,
+        "userMs": 960.0,
+        "instructions": 6506434542,
+        "rssBytes": 77185024
+      },
+      {
+        "engine": "node",
+        "wallMs": 568.2688751257956,
+        "userMs": 860.0,
+        "instructions": 5132968664,
+        "rssBytes": 108658688
+      },
+      {
+        "engine": "node",
+        "wallMs": 596.1845843121409,
+        "userMs": 860.0,
+        "instructions": 5091987129,
+        "rssBytes": 111624192
+      },
+      {
+        "engine": "bun",
+        "wallMs": 550.5656669847667,
+        "userMs": 970.0,
+        "instructions": 6337313685,
+        "rssBytes": 71778304
+      },
+      {
+        "engine": "otter",
+        "wallMs": 629.8480839468539,
+        "userMs": 920.0,
+        "instructions": 8433964603,
+        "rssBytes": 125599744
+      },
+      {
+        "engine": "previous",
+        "wallMs": 615.0164171122015,
+        "userMs": 860.0,
+        "instructions": 8715527100,
+        "rssBytes": 134938624
+      },
+      {
+        "engine": "otter",
+        "wallMs": 558.6203751154244,
+        "userMs": 850.0,
+        "instructions": 8492693418,
+        "rssBytes": 131645440
+      },
+      {
+        "engine": "node",
+        "wallMs": 483.8536661118269,
+        "userMs": 760.0,
+        "instructions": 5090877984,
+        "rssBytes": 109199360
+      },
+      {
+        "engine": "previous",
+        "wallMs": 789.8602918721735,
+        "userMs": 1060.0,
+        "instructions": 8506370994,
+        "rssBytes": 132055040
+      },
+      {
+        "engine": "bun",
+        "wallMs": 526.8937912769616,
+        "userMs": 950.0,
+        "instructions": 6352211791,
+        "rssBytes": 74137600
+      },
+      {
+        "engine": "bun",
+        "wallMs": 448.3111249282956,
+        "userMs": 850.0,
+        "instructions": 6352317044,
+        "rssBytes": 75350016
+      },
+      {
+        "engine": "previous",
+        "wallMs": 647.5074589252472,
+        "userMs": 940.0,
+        "instructions": 8955597317,
+        "rssBytes": 140525568
+      },
+      {
+        "engine": "node",
+        "wallMs": 514.3779995851219,
+        "userMs": 780.0,
+        "instructions": 5081058706,
+        "rssBytes": 105906176
+      },
+      {
+        "engine": "otter",
+        "wallMs": 794.2756251432002,
+        "userMs": 1030.0,
+        "instructions": 8311029752,
+        "rssBytes": 125124608
+      }
+    ],
+    "medians": {
+      "previous": {
+        "wallMs": 718.6838753987104,
+        "userMs": 1000.0,
+        "instructions": 8835562208.5,
+        "rssBytes": 137732096.0
+      },
+      "otter": {
+        "wallMs": 712.061854545027,
+        "userMs": 975.0,
+        "instructions": 8424061563.0,
+        "rssBytes": 125362176.0
+      },
+      "node": {
+        "wallMs": 541.3234373554587,
+        "userMs": 820.0,
+        "instructions": 5091432556.5,
+        "rssBytes": 108929024.0
+      },
+      "bun": {
+        "wallMs": 538.7297291308641,
+        "userMs": 955.0,
+        "instructions": 6352264417.5,
+        "rssBytes": 74743808.0
+      }
+    }
+  },
+  "pdfjsThreePairedRuns": {
+    "runs": [
+      {
+        "engine": "previous",
+        "msPerRender": 18.59375
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 15.3125
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 13.125
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 14.5625
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 16.6875
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 18.9375
+      }
+    ],
+    "medians": {
+      "previous": 16.6875,
+      "otter": 15.3125
+    }
+  },
+  "pdfjsReversedFourRoundAB": {
+    "workPerRun": "24 warm renders and 32 measured renders",
+    "runs": [
+      {
+        "engine": "otter",
+        "msPerRender": 14.5,
+        "userMs": 1420.0,
+        "instructions": 12727678947,
+        "peakRssBytes": 296304640
+      },
+      {
+        "engine": "node",
+        "msPerRender": 13.25,
+        "userMs": 1400.0,
+        "instructions": 13624841067,
+        "peakRssBytes": 328859648
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 17.8125,
+        "userMs": 1500.0,
+        "instructions": 13043435404,
+        "peakRssBytes": 305053696
+      },
+      {
+        "engine": "bun",
+        "msPerRender": 18.78125,
+        "userMs": 1800.0,
+        "instructions": 12287983224,
+        "peakRssBytes": 214646784
+      },
+      {
+        "engine": "bun",
+        "msPerRender": 18.5625,
+        "userMs": 1880.0,
+        "instructions": 12125260206,
+        "peakRssBytes": 210026496
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 15.96875,
+        "userMs": 1560.0,
+        "instructions": 12905404742,
+        "peakRssBytes": 296468480
+      },
+      {
+        "engine": "node",
+        "msPerRender": 13.8125,
+        "userMs": 1350.0,
+        "instructions": 13456845566,
+        "peakRssBytes": 338034688
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 17.5,
+        "userMs": 1490.0,
+        "instructions": 12740368889,
+        "peakRssBytes": 300990464
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 18.09375,
+        "userMs": 1470.0,
+        "instructions": 12747727076,
+        "peakRssBytes": 312016896
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 11.625,
+        "userMs": 1350.0,
+        "instructions": 12927237883,
+        "peakRssBytes": 296976384
+      },
+      {
+        "engine": "bun",
+        "msPerRender": 11.65625,
+        "userMs": 1250.0,
+        "instructions": 12227321587,
+        "peakRssBytes": 208453632
+      },
+      {
+        "engine": "node",
+        "msPerRender": 11.53125,
+        "userMs": 1160.0,
+        "instructions": 13506552251,
+        "peakRssBytes": 346390528
+      },
+      {
+        "engine": "node",
+        "msPerRender": 11.8125,
+        "userMs": 1170.0,
+        "instructions": 13596512181,
+        "peakRssBytes": 337002496
+      },
+      {
+        "engine": "bun",
+        "msPerRender": 11.90625,
+        "userMs": 1280.0,
+        "instructions": 12275609347,
+        "peakRssBytes": 198705152
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 10.71875,
+        "userMs": 1010.0,
+        "instructions": 12741466201,
+        "peakRssBytes": 301432832
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 10.8125,
+        "userMs": 1020.0,
+        "instructions": 12711708470,
+        "peakRssBytes": 292765696
+      }
+    ],
+    "medians": {
+      "previous": {
+        "msPerRender": 16.890625,
+        "userMs": 1485.0,
+        "instructions": 12826565909.0,
+        "peakRssBytes": 300761088.0
+      },
+      "otter": {
+        "msPerRender": 13.0625,
+        "userMs": 1385.0,
+        "instructions": 12740917545.0,
+        "peakRssBytes": 298983424.0
+      },
+      "node": {
+        "msPerRender": 12.53125,
+        "userMs": 1260.0,
+        "instructions": 13551532216.0,
+        "peakRssBytes": 337518592.0
+      },
+      "bun": {
+        "msPerRender": 15.234375,
+        "userMs": 1540.0,
+        "instructions": 12251465467.0,
+        "peakRssBytes": 209240064.0
+      }
+    }
+  },
+  "separateFourRoundEngineComparison": {
+    "method": "Unchanged inputs, each engine launched once per round with varying order. PdfJS times are per render. Other times cover the full fixed workload.",
+    "medians": {
+      "pdfjs": {
+        "otter": {
+          "timeMs": 10.46875,
+          "cpuMs": 1015.0,
+          "instructions": 12507626127.5,
+          "rssBytes": 300072960.0
+        },
+        "node": {
+          "timeMs": 11.625,
+          "cpuMs": 1170.0,
+          "instructions": 13489246052.0,
+          "rssBytes": 346136576.0
+        },
+        "bun": {
+          "timeMs": 11.828125,
+          "cpuMs": 1270.0,
+          "instructions": 12249154705.5,
+          "rssBytes": 210149376.0
+        }
+      },
+      "zlib": {
+        "otter": {
+          "timeMs": 1649.125375552103,
+          "cpuMs": 1610.0,
+          "instructions": 21199386349.0,
+          "rssBytes": 127172608.0
+        },
+        "node": {
+          "timeMs": 1711.2239794805646,
+          "cpuMs": 1670.0,
+          "instructions": 24759778443.5,
+          "rssBytes": 87441408.0
+        },
+        "bun": {
+          "timeMs": 1828.9739165920764,
+          "cpuMs": 2110.0,
+          "instructions": 24767120301.5,
+          "rssBytes": 189915136.0
+        }
+      },
+      "navier-stokes": {
+        "otter": {
+          "timeMs": 630.6717079132795,
+          "cpuMs": 620.0,
+          "instructions": 4938685142.5,
+          "rssBytes": 33284096.0
+        },
+        "node": {
+          "timeMs": 757.3554788250476,
+          "cpuMs": 750.0,
+          "instructions": 8101770335.5,
+          "rssBytes": 59867136.0
+        },
+        "bun": {
+          "timeMs": 870.1136244926602,
+          "cpuMs": 870.0,
+          "instructions": 5856036800.0,
+          "rssBytes": 25821184.0
+        }
+      },
+      "splay": {
+        "otter": {
+          "timeMs": 329.03131237253547,
+          "cpuMs": 595.0,
+          "instructions": 4363576880.0,
+          "rssBytes": 307527680.0
+        },
+        "node": {
+          "timeMs": 355.73808336630464,
+          "cpuMs": 560.0,
+          "instructions": 4456049725.0,
+          "rssBytes": 412336128.0
+        },
+        "bun": {
+          "timeMs": 222.1421671565622,
+          "cpuMs": 570.0,
+          "instructions": 4055355200.0,
+          "rssBytes": 243089408.0
+        }
+      },
+      "richards": {
+        "otter": {
+          "timeMs": 674.937249859795,
+          "cpuMs": 670.0,
+          "instructions": 10277370849.5,
+          "rssBytes": 47390720.0
+        },
+        "node": {
+          "timeMs": 677.7789792977273,
+          "cpuMs": 660.0,
+          "instructions": 11558286883.0,
+          "rssBytes": 55623680.0
+        },
+        "bun": {
+          "timeMs": 565.9192085731775,
+          "cpuMs": 590.0,
+          "instructions": 10476182979.5,
+          "rssBytes": 38371328.0
+        }
+      },
+      "box2d": {
+        "otter": {
+          "timeMs": 476.8435622099787,
+          "cpuMs": 685.0,
+          "instructions": 8364373934.0,
+          "rssBytes": 126992384.0
+        },
+        "node": {
+          "timeMs": 342.22506219521165,
+          "cpuMs": 550.0,
+          "instructions": 5064741726.5,
+          "rssBytes": 104333312.0
+        },
+        "bun": {
+          "timeMs": 307.3475828859955,
+          "cpuMs": 635.0,
+          "instructions": 6304569298.0,
+          "rssBytes": 74457088.0
+        }
+      }
+    },
+    "fixtureSha256": {
+      "zlib": "a7061b7ee56180d0a7fe9ea630e60cda43ed0e366113b12678e86257e5435130",
+      "navier-stokes": "cc079f5aff2d665b7b2da6cd58c86b5f4b14181581053f024c748d0279da25cb",
+      "splay": "32f14b6a59842e1717c6e93f1e8b17e1f3967953dc0311a4f9b471500bd963e8",
+      "richards": "00cc9bfb210436af51dd94dfa25d754017dbd5700888cb69af6f89c25a2ac1de",
+      "box2d": "5fe03ec493d188fa2ef6749cf70de906abd37ff14292755b59e820c2530ebd84"
+    }
+  }
+}

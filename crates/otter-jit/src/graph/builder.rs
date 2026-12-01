@@ -3026,8 +3026,14 @@ impl<'a> Builder<'a> {
                 None
             };
             if let Some(other) = other {
+                let negate = instruction.op == Op::LooseNotEqual;
+                if self.is_number(other) || self.is_boolean(other) || self.produces_string(other) {
+                    let value = self.constant_tagged(otter_vm::Value::boolean(negate).to_bits());
+                    self.write(instruction.writes[0], value);
+                    return;
+                }
                 let other = self.tagged(other);
-                let value = self.field_nullish_equal(other, instruction.op == Op::LooseNotEqual);
+                let value = self.field_nullish_equal(other, negate);
                 self.write(instruction.writes[0], value);
                 return;
             }
@@ -3168,15 +3174,24 @@ impl<'a> Builder<'a> {
         rhs: NodeId,
         condition: Condition,
     ) {
-        let a = self.tagged(lhs);
-        let b = self.tagged(rhs);
         let negate = condition == Condition::NotEqual;
         let oddball = |graph: &Graph, node: NodeId| match graph.node(node).kind {
             Kind::ConstTagged(bits) => !tag::is_number_bits(bits),
             _ => false,
         };
-        let identity = oddball(&self.graph, a) || oddball(&self.graph, b);
         let destination = instruction.writes[0];
+        // A typed Number passed into an inlined default-parameter check
+        // cannot equal its undefined sentinel, even for NaN or signed zero.
+        if (oddball(&self.graph, lhs) && self.is_number(rhs))
+            || (oddball(&self.graph, rhs) && self.is_number(lhs))
+        {
+            let result = self.constant_tagged(otter_vm::Value::boolean(negate).to_bits());
+            self.write(destination, result);
+            return;
+        }
+        let a = self.tagged(lhs);
+        let b = self.tagged(rhs);
+        let identity = oddball(&self.graph, a) || oddball(&self.graph, b);
         let next_pc = self.pc + 1;
         let analysis = Rc::clone(&self.analysis);
         if identity
@@ -3264,6 +3279,12 @@ impl<'a> Builder<'a> {
                 self.branch(BranchKind::Float64Truthy, &[value], if_truthy, if_falsy);
                 return;
             }
+        }
+        if instruction.op == Op::JumpIfNullish
+            && (self.is_number(raw) || self.is_boolean(raw) || self.produces_string(raw))
+        {
+            self.goto(fallthrough);
+            return;
         }
         let value = self.tagged(raw);
         // A condition known while building selects its edge now; the other

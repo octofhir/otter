@@ -52,6 +52,17 @@ impl Interpreter {
         {
             return Ok(converted);
         }
+        self.evaluate_observable_to_primitive(stack, context, input, hint)
+    }
+
+    /// The object conversion ladder after the caller tried a pure conversion.
+    pub(crate) fn evaluate_observable_to_primitive(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        input: &Value,
+        hint: abstract_ops::ToPrimitiveHint,
+    ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let input_handle = interp.scoped_value(scope, *input);
             // Step 1.a — try `@@toPrimitive` via OrdinaryGet on the

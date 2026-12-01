@@ -214,3 +214,43 @@ fn a_branch_below_one_edge_of_the_same_test_takes_that_edge() {
     assert!(matches!(jump(&graph, b[5]), Kind::Branch { .. }));
     assert_eq!(layout, b);
 }
+
+#[test]
+fn number_box_cannot_select_an_undefined_default() {
+    let mut graph = Graph::default();
+    let block = graph.new_block();
+    let number = place(
+        &mut graph,
+        block,
+        Kind::InitialRegister(0),
+        &[],
+        Repr::Float64,
+    );
+    let boxed = place(
+        &mut graph,
+        block,
+        Kind::Float64ToTagged,
+        &[number],
+        Repr::Tagged,
+    );
+    let undefined = graph.constant(Kind::ConstTagged(tag::VALUE_UNDEFINED));
+    let alternate = graph.constant(Kind::ConstFloat64(17.0f64.to_bits()));
+    let result = place(
+        &mut graph,
+        block,
+        Kind::Select(BranchKind::TaggedEqual),
+        &[boxed, undefined, alternate, number],
+        Repr::Float64,
+    );
+    control(&mut graph, block, Kind::Return, &[result]);
+
+    assert_eq!(fold(&mut graph, &mut vec![block], &mut vec![]), 1);
+    assert_eq!(
+        graph
+            .node(graph.block(block).control.unwrap())
+            .inputs
+            .as_slice(),
+        [number]
+    );
+    assert!(!graph.block(block).body.contains(&result));
+}

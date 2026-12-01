@@ -216,6 +216,7 @@ pub mod object;
 mod object_internal_ops;
 mod object_layout_cache;
 pub mod object_statics;
+mod object_string_tag;
 mod operand_decode;
 pub mod pelt;
 mod persistent_roots;
@@ -1015,8 +1016,8 @@ pub struct Interpreter {
     /// Chunks linked from `new Function` sources, reused by the same text.
     dynamic_functions: dynamic_function_cache::DynamicFunctionCache,
     /// Atom of each interned `Object.prototype.toString` builtin-tag result
-    /// (`array_prototype::BUILTIN_TAG_RESULTS` order), `NONE` until first used.
-    builtin_tag_atoms: [property_atom::AtomId; 10],
+    /// in `object_string_tag::BuiltinTag` order, `NONE` until first used.
+    builtin_tag_atoms: [property_atom::AtomId; object_string_tag::BUILTIN_TAG_COUNT],
     max_stack_depth: u32,
     /// Active synchronous host/interpreter JavaScript re-entry depth. Generated
     /// calls use the immutable effective activation limit computed when their

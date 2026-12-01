@@ -10,8 +10,8 @@
 //!
 //! # Contents
 //! - [`ObjectConversionProof`] — per-realm proof over `%Object.prototype%`.
-//! - [`Interpreter::unobservable_to_primitive`] — the converted string of a
-//!   qualifying object, or `None` for the observable protocol.
+//! - [`Interpreter::unobservable_object_tag`] — the builtin tag of a
+//!   qualifying object, with no JavaScript call or GC allocation.
 //!
 //! # Invariants
 //! - The proof is the prototype-chain validity cell of `%Object.prototype%`,
@@ -31,10 +31,11 @@
 use std::sync::Arc;
 
 use crate::object::prototype_validity::{PrototypeValidity, chain_validity};
-use crate::object::{self, JsObject, PropertyLookup, ShapeState};
+use crate::object::{self, JsObject, PropertyLookup};
+use crate::object_string_tag::{BuiltinTag, builtin_tag};
 use crate::property_atom::{AtomId, AtomizedPropertyKey, PropertyAtom};
 use crate::symbol::WellKnown;
-use crate::{Interpreter, JsString, Value, VmError};
+use crate::{Interpreter, Value, VmError};
 
 const VALUE_OF: &str = "valueOf";
 const TO_STRING: &str = "toString";
@@ -58,42 +59,38 @@ struct ProtocolKeys {
 }
 
 impl Interpreter {
-    /// `ToPrimitive(input, hint)` when no step of it is observable: the
-    /// `"[object <builtinTag>]"` string `%Object.prototype.toString%` would
-    /// return. `None` leaves the observable protocol to the caller.
+    /// The default string from an object whose entire conversion protocol
+    /// is unobservable. Compounded operations can consume the tag directly.
+    pub(crate) fn unobservable_object_tag(
+        &mut self,
+        input: Value,
+    ) -> Result<Option<BuiltinTag>, VmError> {
+        let Some(receiver) = input.as_object() else {
+            return Ok(None);
+        };
+        let keys = match self.proven_object_conversion() {
+            Some(keys) => keys,
+            None => self.prove_object_conversion(),
+        };
+        let Some(keys) = keys else {
+            return Ok(None);
+        };
+        if object::is_empty_ordinary_child(receiver, keys.prototype, &self.gc_heap) {
+            return Ok(Some(BuiltinTag::Object));
+        }
+        if !self.chain_reaches_unshadowed(receiver, keys) {
+            return Ok(None);
+        }
+        builtin_tag(input, self).map(Some)
+    }
+
     pub(crate) fn unobservable_to_primitive(
         &mut self,
         input: Value,
     ) -> Result<Option<Value>, VmError> {
-        if input.as_object().is_none() {
-            return Ok(None);
-        }
-        let (input, keys) = match self.proven_object_conversion() {
-            Some(Some(keys)) => (input, keys),
-            Some(None) => return Ok(None),
-            None => {
-                // Proving may allocate the prototype's root, which can move
-                // the receiver.
-                let (input, keys) = self.with_handle_scope(|interp, scope| {
-                    let root = interp.scoped_value(scope, input);
-                    let keys = interp.prove_object_conversion();
-                    (interp.escape_scoped(root), keys)
-                });
-                let Some(keys) = keys else {
-                    return Ok(None);
-                };
-                (input, keys)
-            }
-        };
-        let Some(receiver) = input.as_object() else {
-            return Ok(None);
-        };
-        if !self.chain_reaches_unshadowed(receiver, keys) {
-            return Ok(None);
-        }
-        let tag = crate::object_statics::builtin_to_string_tag_value(input, self)?;
-        let text = JsString::from_str(&format!("[object {tag}]"), &mut self.gc_heap)?;
-        Ok(Some(Value::string(text)))
+        self.unobservable_object_tag(input)?
+            .map(|tag| self.builtin_tag_string(tag))
+            .transpose()
     }
 
     /// Whether every link from `receiver` up to the proven prototype is an
@@ -108,6 +105,7 @@ impl Interpreter {
                 return true;
             }
             if object::state(current, heap).is_opaque()
+                || !crate::object_statics::has_ordinary_own_lookup(current, heap)
                 || !matches!(
                     object::lookup_own_atom(current, heap, value_of).lookup,
                     PropertyLookup::Absent
@@ -150,18 +148,9 @@ impl Interpreter {
     }
 
     /// Read `%Object.prototype%`'s conversion answers into a fresh proof,
-    /// returning its keys when they are the built-ins. May allocate the
-    /// prototype's instance root once.
+    /// returning its keys when they are the built-ins. The prototype's
+    /// first ordinary child installs its instance root and watchpoints.
     fn prove_object_conversion(&mut self) -> Option<ProtocolKeys> {
-        let prototype = self.realm_intrinsics.object_prototype()?;
-        // An instance root gives the prototype its prototype role, whose
-        // writes retire the proofs taken over it.
-        self.object_root(
-            Some(prototype),
-            object::DEFAULT_INLINE_CAPACITY,
-            ShapeState::ORDINARY,
-        )
-        .ok()?;
         let prototype = self.realm_intrinsics.object_prototype()?;
         let validity = chain_validity(prototype, &self.gc_heap)?;
         let names = crate::isolate_names::names_mut(&mut self.gc_heap);

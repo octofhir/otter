@@ -1,14 +1,15 @@
-//! Admission of a deeper entry Graph from call sites reached in compact code.
+//! Admission of a deeper Graph from call sites reached in compact code.
 //!
 //! # Contents
 //! A transition to zero wakes the normal mutator poll. It submits a replacement
 //! for each funded current generation while that generation continues serving
-//! callers.
+//! callers and its compiled OSR entry remains available.
 //!
 //! # Invariants
 //! Only the owning realm can submit. The existing compiler queue, retraining,
 //! source leases, install proofs and physical code budget apply to replacement.
 //! Suspended frames and their GC and deopt records stay with their generation.
+//! The replacement retains the compact body's OSR header.
 //!
 //! # See also
 //! [`crate::native_abi::SourceWork`] owns the budget across generations.
@@ -25,10 +26,10 @@ impl Interpreter {
                 let budget = code.inline_call_budget()?;
                 (self.jit_code_registry.is_current_for_entry(code.as_ref())
                     && budget.claim_inline_calls())
-                .then_some(fid)
+                .then(|| (fid, code.optimized_osr_header()))
             })
             .collect();
-        for fid in ready {
+        for (fid, osr_header) in ready {
             let Ok(owner) = self.function_context(None, fid) else {
                 continue;
             };
@@ -52,7 +53,7 @@ impl Interpreter {
                 }
                 continue;
             }
-            self.compile_optimized_jit_function_session(&owner, fid, None);
+            self.compile_optimized_jit_function_session(&owner, fid, osr_header);
         }
     }
 

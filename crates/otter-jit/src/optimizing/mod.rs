@@ -27,6 +27,8 @@
 //!   returning to the VM.
 //! - Every backend publishes bytes through the same [`CompiledCode`], code
 //!   registry, native-frame kind, artifact bundle, and W^X lifecycle.
+//! - An optimizing body compiled for OSR names its one loop entry inline.
+//!   A replacement that expands this body's inline tree preserves that entry.
 //! - Actual spliced source functions are retained independently of deopt and
 //!   safepoint presence, so source retraining can retire every inlined caller.
 //! - Resource admission accounts requested executable backing and every owned
@@ -36,8 +38,6 @@
 //! # See also
 //! - `crate::graph` — the optimizing compiler.
 //! - [`crate::template`] — the runtime-wired baseline compiler.
-
-use std::collections::BTreeSet;
 
 use otter_vm::{
     JitCompileCancellation, JitCompileSnapshot, JitFunctionCode,
@@ -107,9 +107,8 @@ pub struct OptimizedCode {
     deopt: Box<otter_vm::deopt::DeoptRuntime>,
     safepoint_records: Box<[SafepointRecord]>,
     return_sites: Box<[otter_vm::native_abi::SafepointEntry]>,
-    /// Loop-header logical PCs the entry dispatch can enter through an OSR
-    /// block: the compile's OSR target, or nothing for an entry compile.
-    osr_headers: Box<[u32]>,
+    /// Logical PC of this compile's single OSR target, when present.
+    osr_header: Option<u32>,
     /// The flag the code tests before relying on its shape-fact
     /// dependencies; present exactly when it has some.
     dependency_flag: Option<std::sync::Arc<otter_vm::code_dependencies::DependencyFlag>>,
@@ -138,7 +137,7 @@ impl OptimizedCode {
         deopt: Box<otter_vm::deopt::DeoptRuntime>,
         safepoint_records: Box<[SafepointRecord]>,
         return_sites: Box<[otter_vm::native_abi::SafepointEntry]>,
-        osr_headers: BTreeSet<u32>,
+        osr_header: Option<u32>,
         dependency_flag: Option<std::sync::Arc<otter_vm::code_dependencies::DependencyFlag>>,
         dependencies: Box<[CodeDependency]>,
         spliced_functions: Box<[u32]>,
@@ -163,7 +162,7 @@ impl OptimizedCode {
             deopt,
             safepoint_records,
             return_sites,
-            osr_headers: osr_headers.into_iter().collect(),
+            osr_header,
             dependency_flag,
             dependencies,
             spliced_functions,
@@ -200,7 +199,7 @@ impl std::fmt::Debug for OptimizedCode {
             .field("call_entry", &self.call_entry)
             .field("deopt_points", &self.deopt.table.len())
             .field("safepoints", &self.safepoint_records.len())
-            .field("osr_headers", &self.osr_headers.len())
+            .field("osr_header", &self.osr_header)
             .field("metadata", &self.metadata)
             .finish()
     }
@@ -239,7 +238,6 @@ impl JitFunctionCode for OptimizedCode {
                 std::mem::size_of_val::<[CodeDependency]>(&self.dependencies),
                 std::mem::size_of_val::<[u32]>(&self.spliced_functions),
                 std::mem::size_of_val::<[u16]>(&self._register_operands),
-                std::mem::size_of_val(self.osr_headers.as_ref()),
             ],
         )
         .saturating_add(self.deopt.retained_bytes())
@@ -297,13 +295,14 @@ impl JitFunctionCode for OptimizedCode {
     }
 
     fn osr_entry_addr(&self, logical_pc: u32) -> Option<usize> {
-        self.osr_headers
-            .binary_search(&logical_pc)
-            .is_ok()
-            .then(|| {
-                // SAFETY: the live mapping dispatches OSR from the frame bit and PC.
-                unsafe { self.code.entry_ptr() as usize }
-            })
+        (self.osr_header == Some(logical_pc)).then(|| {
+            // SAFETY: the live mapping dispatches OSR from the frame bit and PC.
+            unsafe { self.code.entry_ptr() as usize }
+        })
+    }
+
+    fn optimized_osr_header(&self) -> Option<u32> {
+        self.osr_header
     }
 }
 
@@ -354,7 +353,7 @@ mod tests {
     use super::{OptimizedCode, OptimizedMetadata, compile_optimized};
 
     #[test]
-    fn retained_bytes_count_mapping_nested_roots_operands_and_finalized_osr_headers() {
+    fn retained_bytes_count_mapping_nested_roots_and_operands() {
         let mut assembler = dynasmrt::x64::Assembler::new_with_capacity(32_768).unwrap();
         let entry = assembler.offset();
         assembler.push(0x90);
@@ -375,7 +374,7 @@ mod tests {
             Box::default(),
             Box::new([roots]),
             Box::new([]),
-            [3, 17].into_iter().collect(),
+            Some(3),
             None,
             Box::default(),
             Box::default(),
@@ -395,14 +394,13 @@ mod tests {
             + std::mem::size_of::<otter_vm::deopt::DeoptRuntime>()
             + std::mem::size_of::<otter_vm::native_abi::SafepointRecord>()
             + 2 * std::mem::size_of::<u64>()
-            + 11 * std::mem::size_of::<u16>()
-            + 2 * std::mem::size_of::<u32>();
+            + 11 * std::mem::size_of::<u16>();
         assert_eq!(compiled.retained_bytes(), expected as u64);
         assert_eq!(compiled.code_len(), 1);
         assert_eq!(compiled.metadata().code_object_id, 91);
         assert_eq!(JitFunctionCode::metadata(&compiled).code_size, 1);
+        assert_eq!(compiled.optimized_osr_header(), Some(3));
         assert!(compiled.osr_entry_addr(3).is_some());
-        assert!(compiled.osr_entry_addr(17).is_some());
         assert!(compiled.osr_entry_addr(9).is_none());
     }
 

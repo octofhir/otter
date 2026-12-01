@@ -43,7 +43,7 @@ pub const SOURCE_WORK_ENTRIES_OFFSET: usize = std::mem::offset_of!(SourceWork, e
 pub const INLINE_CALL_BUDGET_OFFSET: usize =
     std::mem::offset_of!(SourceWork, inline_calls_remaining);
 
-/// Actual eligible site visits that purchase a full entry-Graph inline tree.
+/// Actual eligible site visits that purchase a full Graph inline tree.
 const INLINE_CALL_BUDGET: u64 = 16_384;
 /// A claimed wakeup has the sign bit set so both native encoders skip it.
 const CLAIMED: u64 = u64::MAX;

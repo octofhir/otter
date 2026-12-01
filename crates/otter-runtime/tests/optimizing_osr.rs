@@ -10,6 +10,8 @@
 //! - A once-called method whose OSR entry lies in an inner loop: the
 //!   enclosing loop runs again along its back edge, where the receiver and
 //!   the field it read before that loop were never computed.
+//! - A compact OSR loop whose reached calls fund inlining without losing the
+//!   installed loop header.
 //!
 //! # Invariants
 //! - Tiered and interpreter-only runs execute identical source.
@@ -100,6 +102,21 @@ const ENCLOSING_LOOP_SETUP: &str = r#"
 "#;
 
 const ENCLOSING_LOOP_PROBE: &str = "String(osrWorld.step(40000));";
+
+const OSR_INLINE_SETUP: &str = r#"
+    function osrCallee(value) { return (Math.imul(value, 7) + 1) & 255; }
+    function onceInlineScan(count, seed) {
+      let result = seed;
+      for (let i = 0; i < count; ++i) {
+        result = (result + osrCallee(i) + (i & 1)) | 0;
+      }
+      return result;
+    }
+    let osrSeed = 0;
+    for (let i = 0; i < 32000; ++i) osrSeed = (osrSeed + osrCallee(i)) | 0;
+"#;
+
+const OSR_INLINE_PROBE: &str = "String(onceInlineScan(200000, osrSeed));";
 
 struct Observation {
     completion: String,
@@ -263,6 +280,62 @@ fn assert_no_loop_exit(observation: &Observation, bundle: &JitArtifactBundle) {
             );
         }
     }
+}
+
+#[test]
+fn funded_osr_inlining_preserves_the_installed_loop_header() {
+    let oracle = run(
+        OSR_INLINE_SETUP,
+        OSR_INLINE_PROBE,
+        JitSelection::InterpreterOnly,
+        "optimizing-osr-inline-oracle.js",
+    );
+    let tiered = run(
+        OSR_INLINE_SETUP,
+        OSR_INLINE_PROBE,
+        JitSelection::ProductionTiered,
+        "optimizing-osr-inline-tiered.js",
+    );
+    assert_eq!(tiered.completion, oracle.completion);
+
+    let compact = assert_own_osr(&tiered, "onceInlineScan");
+    let original = compact.manifest();
+    let code_map = json(compact, JitArtifactFileName::CodeMap);
+    assert!(
+        code_map["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|region| {
+                region["operation"]
+                    .as_str()
+                    .is_some_and(|op| op.contains(" CountInlineCall"))
+                    && region["endOffset"].as_u64() > region["startOffset"].as_u64()
+            })
+    );
+    let expanded = tiered
+        .artifacts
+        .bundles()
+        .iter()
+        .find(|bundle| {
+            let manifest = bundle.manifest();
+            manifest.code_object_id() != original.code_object_id()
+                && manifest.function_id() == original.function_id()
+                && manifest.tier() == JitDebugTier::Optimizing
+                && manifest.entry() == original.entry()
+        })
+        .expect("funded inlining replaces the compact OSR body at the same header");
+    assert_eq!(
+        json(expanded, JitArtifactFileName::CodeMap)["osrEntries"][0]["logicalPc"],
+        code_map["osrEntries"][0]["logicalPc"],
+    );
+    assert!(tiered.events.iter().any(|event| matches!(
+        event,
+        JitDebugEvent::InlineLowered {
+            code_object_id, parent_function_id, ..
+        } if *code_object_id == expanded.manifest().code_object_id()
+            && *parent_function_id == original.function_id()
+    )));
 }
 
 #[test]

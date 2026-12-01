@@ -3196,6 +3196,12 @@ pub trait JitFunctionCode: std::fmt::Debug + Send + Sync {
         None
     }
 
+    /// The single loop header admitted by an optimizing OSR compilation.
+    /// Deferred body inlining retains this entry in the replacement.
+    fn optimized_osr_header(&self) -> Option<u32> {
+        None
+    }
+
     /// Whether an optimizing generation can enter this loop header.
     fn enters_optimized_osr_header(&self, logical_pc: u32) -> bool {
         self.native_frame_kind() == NativeFrameKind::Optimizing

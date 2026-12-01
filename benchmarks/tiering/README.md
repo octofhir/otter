@@ -15,13 +15,13 @@ The fixed compiler-work estimates are:
 - First Graph invocation: `750 + 40*N + 2*R + 4*P`.
 - Subsequent Graph invocations: `750 + 400*N + 2*R + 4*P`.
 
-An entry Graph first prepares the root and its direct call linkage. Eligible
+An entry or OSR Graph first prepares the root and its direct call linkage. Eligible
 call bytecodes debit a source-owned budget when native control reaches them.
 Across compact generations, 16,384 visits fund compilation with the current
 inline tree. A noncollecting store wakes the mutator poll, which submits the
 replacement using the normal source, realm, dependency and resource checks.
-An OSR request already has evidence of a live loop and can prepare its tree
-immediately. Template prepares immediate straight-line leaf candidates.
+An OSR replacement keeps the compiled loop header. Template prepares immediate
+straight-line leaf candidates.
 
 Predicted code bytes are `560 + 56*N + 16*R` for Template and
 `320 + 38*N + 16*R` for Graph. The memory charge is

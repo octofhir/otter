@@ -143,7 +143,7 @@ impl Interpreter {
         // Everything the bake reads it reads on a compiler thread; the
         // isolate captures only what is not shared with it.
         let mut env = super::jit_bake_env::BakeEnv::capture(self);
-        env.defer_inline_bodies = osr_pc.is_none() && !function.source_work().inline_calls_funded();
+        env.defer_inline_bodies = !function.source_work().inline_calls_funded();
         env.entry_bail_count = self.jit_entry_bail_counts.get(&fid).copied().unwrap_or(0);
         let products = std::sync::Arc::new(crate::jit_compile_queue::BakeProducts::holding(
             env.held_roots(),

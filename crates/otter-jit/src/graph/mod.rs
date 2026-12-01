@@ -678,7 +678,7 @@ pub(crate) fn compile_optimized(
             deopt,
             safepoints.into_boxed_slice(),
             emission.return_sites.into_boxed_slice(),
-            osr_pc.into_iter().collect(),
+            osr_pc,
             (!dependencies.is_empty()).then(|| view.dependency_flag.clone()),
             dependencies,
             spliced_functions,

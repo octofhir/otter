@@ -9,7 +9,7 @@
 //!   feedback, as the candidate tree [`crate::jit_inline_plan`] chooses from.
 //!
 //! # Invariants
-//! - An unfunded entry Graph records eligible root call byte PCs without
+//! - An unfunded Graph records eligible root call byte PCs without
 //!   walking the inline tree. A reached site charges its source once, even
 //!   when several method targets share that bytecode.
 //! - Every prepared candidate consumes the same budget before preparing its descendants.

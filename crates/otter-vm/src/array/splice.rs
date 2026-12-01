@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Prove ordinary receiver state and the exact removed range in one read.
-//! - Reuse a private fitting slab or build the replacement in final order.
+//! - Reuse or extend a private slab, or initialize a replacement in final order.
 //! - Preserve holes, write barriers and the optional removed values.
 //!
 //! # Invariants
@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 
 use super::{
     DenseElementKind, JsArray, RootSlotVisitor, Value, dense_growth_capacity, dense_kind_for_value,
-    elements, record_slab_contents,
+    elements,
 };
 
 /// Bounds and storage of one observed ordinary Array splice.
@@ -108,11 +108,33 @@ impl DenseSplice {
                 .fold(self.kind, DenseElementKind::join)
         };
 
-        if self.capacity < self.len.max(new_len) || elements::is_shared(self.slab) {
-            return self.rebuild(heap, items, new_len, kind, removed, external_visit);
+        let required = self.len.max(new_len);
+        let shared = elements::is_shared(self.slab);
+        let mut extended = false;
+        if self.capacity < required || shared {
+            let capacity = if self.capacity < required {
+                dense_growth_capacity(self.capacity, required)
+            } else {
+                self.capacity
+            };
+            if shared
+                || self.kind != kind
+                || !elements::try_extend_young_slab(heap, self.slab, capacity, kind)
+            {
+                return self.rebuild(
+                    heap,
+                    items,
+                    capacity,
+                    new_len,
+                    kind,
+                    removed,
+                    external_visit,
+                );
+            }
+            extended = true;
         }
         let new_kind = heap.with_payload(self.slab, |slab| {
-            self.save_removed(slab, removed);
+            Self::save_removed(slab, self.start, self.delete, removed);
             slab.widen_for(kind);
             let tail = self.start + self.delete;
             if self.delete != self.insert {
@@ -129,7 +151,11 @@ impl DenseSplice {
         heap.with_payload(self.array, |body| {
             body.dense_len.set(new_len as u32);
             body.set_length(new_len);
-            body.dense_kind.set(new_kind as u8);
+            if extended {
+                body.refresh_element_cache();
+            } else {
+                body.dense_kind.set(new_kind as u8);
+            }
         });
         // Moving an existing edge never creates an unremembered parent:
         // move_within marks destination words dirty inside the slab. The heap
@@ -140,75 +166,168 @@ impl DenseSplice {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rebuild(
         &mut self,
         heap: &mut GcHeap,
         items: &mut [Value],
+        capacity: usize,
         new_len: usize,
         kind: DenseElementKind,
         removed: Option<&mut SmallVec<[Value; 8]>>,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<(), OutOfMemory> {
-        let required = self.len.max(new_len);
-        let capacity = if required <= self.capacity {
-            self.capacity
-        } else {
-            dense_growth_capacity(self.capacity, required)
-        };
         let array_slot = std::ptr::addr_of_mut!(self.array).cast::<RawGc>();
+        let source_slot = std::ptr::addr_of_mut!(self.slab);
+        let items = std::ptr::from_mut(items);
+        let (start, delete) = (self.start, self.delete);
         let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
             visitor(array_slot);
-            for item in items.iter_mut() {
+            visitor(source_slot.cast());
+            // SAFETY: the caller's slice stays in place through the
+            // allocation. The initializer reads it after this visit ends.
+            for item in unsafe { &mut *items } {
                 item.trace_value_slot_mut(visitor);
             }
         };
-        let slab = elements::alloc_element_slab(
-            heap,
-            capacity,
-            kind,
-            SitePlacement::Young(0),
-            &mut visit,
-        )?;
-
-        // The fresh slab is inaccessible to JavaScript and nothing can
-        // collect before it is initialized and adopted. Re-read the old
-        // slab from its owner after the allocation has forwarded it.
+        // SAFETY: the visitor forwards the source and insertion values.
+        // The initializer writes every live slot and the entire bitmap
+        // before tracing the new cell or adopting it in the array.
+        let slab = unsafe {
+            elements::alloc_initialized_slab(
+                heap,
+                capacity,
+                kind,
+                SitePlacement::Young(0),
+                &mut visit,
+                |target| {
+                    let source = elements::body_of(*source_slot).map(|body| &*body);
+                    if let Some(source) = source {
+                        Self::save_removed(source, start, delete, removed);
+                    }
+                    target.initialize_spliced(source, start, delete, &*items);
+                },
+            )
+        }?;
         heap.with_payload(self.array, |body| {
-            let target = elements::body_of(slab).expect("fresh splice slab");
-            // SAFETY: the unpublished fresh slab is distinct from the source.
-            let target = unsafe { &mut *target };
-            if let Some(source) = elements::body_of(body.slab) {
-                // SAFETY: the array retains the old slab for this payload borrow.
-                let source = unsafe { &*source };
-                self.save_removed(source, removed);
-                target.copy_range_from(source, 0..self.start, 0);
-                target.copy_range_from(
-                    source,
-                    self.start + self.delete..self.len,
-                    self.start + self.insert,
-                );
-            }
-            target.set_range(self.start, items);
-            target.set_len(new_len);
             body.adopt_slab(slab);
             body.set_length(new_len);
         });
         heap.record_write(self.array, &slab);
-        record_slab_contents(heap, slab, new_len);
         Ok(())
     }
 
     fn save_removed(
-        &self,
         slab: &elements::ElementSlabBody,
+        start: usize,
+        delete: usize,
         removed: Option<&mut SmallVec<[Value; 8]>>,
     ) {
         if let Some(removed) = removed {
             removed.extend(
-                (self.start..self.start + self.delete)
+                (start..start + delete)
                     .map(|index| slab.get(index).expect("admitted live splice slot")),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Interpreter, array};
+
+    #[test]
+    fn extending_the_last_slab_shifts_its_words_and_bitmap_in_place() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.gc_heap_mut().set_gc_stress(0, false);
+        vm.force_gc().unwrap();
+        vm.with_handle_scope(|vm, scope| {
+            let array = vm.scoped_array(scope, 0).unwrap();
+            let last = vm.scoped_value(scope, Value::number_f64(-0.0));
+            let element = vm.scoped_value(scope, Value::number_i32(71));
+            vm.scoped_set_index(scope, array, 128, last).unwrap();
+            vm.scoped_set_index(scope, array, 1, element).unwrap();
+            let current = vm.escape_scoped(array).as_array().unwrap();
+            let slab = vm.gc_heap().read_payload(current, |body| {
+                assert_eq!(body.dense_capacity(), 129);
+                body.slab
+            });
+            let mut items = [7, 8, 9].map(Value::number_i32);
+            let mut removed = SmallVec::new();
+            let plan =
+                DenseSplice::prepare(current, vm.gc_heap(), items.len(), |_| Some((1, 1))).unwrap();
+            plan.commit(
+                vm.gc_heap_mut(),
+                &mut items,
+                Some(&mut removed),
+                &mut |_| {},
+            )
+            .unwrap();
+
+            let heap = vm.gc_heap();
+            heap.read_payload(current, |body| {
+                assert_eq!(body.slab, slab);
+                assert!(body.dense_capacity() > 129);
+                assert!(body.element_cache_is_current());
+                assert_eq!(body.dense_kind(), DenseElementKind::HoleyDouble);
+            });
+            assert_eq!(removed.as_slice(), &[Value::number_i32(71)]);
+            assert_eq!(array::len(current, heap), 131);
+            assert_eq!(array::get(current, heap, 3).as_i32(), Some(9));
+            assert!(!array::has_own_element(current, heap, 4));
+            assert!(!array::has_own_element(current, heap, 64));
+            assert_eq!(
+                array::get(current, heap, 130).as_f64().unwrap().to_bits(),
+                (-0.0f64).to_bits()
+            );
+        });
+    }
+
+    #[test]
+    fn rebuilding_a_splice_initializes_the_final_layout_after_evacuation() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.gc_heap_mut().set_gc_stress(0, false);
+        vm.with_handle_scope(|vm, scope| {
+            let array = vm.scoped_array(scope, 0).unwrap();
+            let last = vm.scoped_value(scope, Value::number_f64(-0.0));
+            let replaced = vm.scoped_value(scope, Value::number_i32(71));
+            vm.scoped_set_index(scope, array, 128, last).unwrap();
+            vm.scoped_set_index(scope, array, 1, replaced).unwrap();
+            vm.with_handle_scope(|vm, scope| {
+                let child = vm.scoped_object_bare(scope).unwrap();
+                let marker = vm.scoped_value(scope, Value::number_i32(733));
+                vm.scoped_set(scope, child, "marker", marker).unwrap();
+                let current = vm.escape_scoped(array).as_array().unwrap();
+                let mut items = [vm.escape_scoped(child), Value::number_i32(42)];
+                vm.gc_heap_mut().set_gc_stress(1, false);
+                let cycles = vm.gc_heap().gc_cycle_counts();
+                let plan =
+                    DenseSplice::prepare(current, vm.gc_heap(), items.len(), |_| Some((1, 1)))
+                        .unwrap();
+                plan.commit(vm.gc_heap_mut(), &mut items, None, &mut |_| {})
+                    .unwrap();
+                assert_ne!(vm.gc_heap().gc_cycle_counts(), cycles);
+            });
+            vm.force_gc().unwrap();
+
+            let current = vm.escape_scoped(array).as_array().unwrap();
+            let heap = vm.gc_heap();
+            assert_eq!(array::len(current, heap), 130);
+            assert_eq!(array::get(current, heap, 2).as_i32(), Some(42));
+            assert!(!array::has_own_element(current, heap, 3));
+            assert!(!array::has_own_element(current, heap, 64));
+            assert_eq!(
+                array::get(current, heap, 129).as_f64().unwrap().to_bits(),
+                (-0.0f64).to_bits()
+            );
+            let child = array::get(current, heap, 1).as_object().unwrap();
+            assert_eq!(
+                crate::object::get(child, heap, "marker").and_then(Value::as_i32),
+                Some(733)
+            );
+            heap.read_payload(current, |body| assert!(body.element_cache_is_current()));
+        });
     }
 }

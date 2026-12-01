@@ -650,6 +650,36 @@ impl ElementSlabBody {
             }
         }
         self.clear_bitmap_suffix(copied_bitmap_words);
+        self.publish_initialized_prefix(len);
+    }
+
+    /// Set up the initialized bitmap, then copy directly into each new slot.
+    /// Only the ordinary-page reserve still needs initialization.
+    pub(super) fn initialize_spliced(
+        &mut self,
+        source: Option<&Self>,
+        start: usize,
+        delete: usize,
+        items: &[Value],
+    ) {
+        debug_assert_eq!(self.len(), 0);
+        self.clear_bitmap_suffix(0);
+        let len = source.map_or(items.len(), |source| {
+            self.initialize_range_from(source, 0..start, 0);
+            self.initialize_range_from(source, start + delete..source.len(), start + items.len());
+            source.len() - delete + items.len()
+        });
+        if self.kind == DenseElementKind::Tagged {
+            self.set_range(start, items);
+        } else {
+            for (offset, value) in items.iter().copied().enumerate() {
+                self.initialize_slot(start + offset, value);
+            }
+        }
+        self.publish_initialized_prefix(len);
+    }
+
+    fn publish_initialized_prefix(&mut self, len: usize) {
         if !Self::is_large(self.capacity(), self.kind) {
             // Ordinary pages can be captured as executable startup images.
             // SAFETY: this fills the unused data words after the live prefix.
@@ -779,7 +809,7 @@ impl ElementSlabBody {
                 );
             }
         } else {
-            self.copy_range_from(source, start..start + count, 0);
+            self.initialize_range_from(source, start..start + count, 0);
         }
         self.set_len(count);
     }
@@ -787,12 +817,7 @@ impl ElementSlabBody {
     /// Copy a live range into an unpublished, distinct slab without moving
     /// the source twice. A representation change or a holey source retains
     /// the per-slot conversion and exact hole semantics.
-    pub(super) fn copy_range_from(
-        &mut self,
-        source: &Self,
-        range: std::ops::Range<usize>,
-        to: usize,
-    ) {
+    fn initialize_range_from(&mut self, source: &Self, range: std::ops::Range<usize>, to: usize) {
         self.assert_private();
         let count = range.len();
         assert!(range.end <= source.len() && to + count <= self.capacity());
@@ -815,10 +840,7 @@ impl ElementSlabBody {
             }
         } else {
             for (target, source_index) in (to..).zip(range) {
-                self.set(
-                    target,
-                    source.get(source_index).expect("live splice source"),
-                );
+                self.initialize_slot(target, source.get(source_index).expect("live source"));
             }
         }
     }
@@ -1192,6 +1214,7 @@ pub(crate) fn kind_of(slab: ElementSlabHandle) -> DenseElementKind {
 
 /// Allocate an empty slab. The caller initializes words and then
 /// publishes its live length without another allocation.
+#[cfg(test)]
 pub(crate) fn alloc_element_slab(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,

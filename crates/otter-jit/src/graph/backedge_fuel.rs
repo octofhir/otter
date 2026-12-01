@@ -76,7 +76,7 @@ fn uses_shared_fuel(kind: &Kind) -> bool {
             Kind::PrimitiveAdd { .. }
                 | Kind::StringCharCodeAt { .. }
                 | Kind::StringFromLatin1Packet(_)
-                | Kind::StorePackedAppend { string_copy: false }
+                | Kind::StorePackedAppend
                 | Kind::ArrayPush(_)
         );
     }

@@ -3,6 +3,7 @@
 //! # Contents
 //! - Width selection and a single initialized allocation.
 //! - Range traversal with explicit destination offsets.
+//! - Widening a bounded range into a caller's UTF-16 buffer.
 //!
 //! # Invariants
 //! Recursion always takes the shorter output range. A u32 length bounds
@@ -119,6 +120,28 @@ fn fits_latin1_range(range: Range) -> bool {
         FlatContent::Latin1(_) => true,
         FlatContent::Wide(units) => units.iter().all(|&unit| unit <= 0xff),
     })
+}
+
+/// Read an already bounded range without flattening its source.
+pub(crate) fn copy_to_utf16(root: JsStringHandle, start: u32, output: &mut [u16]) {
+    let range = Range {
+        root,
+        start,
+        len: u32::try_from(output.len()).expect("string range length"),
+        at: 0,
+    };
+    visit_ranges(range, &mut |at, units| {
+        let tail = &mut output[at as usize..];
+        match units {
+            FlatContent::Latin1(bytes) => {
+                for (unit, &byte) in tail.iter_mut().zip(bytes) {
+                    *unit = u16::from(byte);
+                }
+            }
+            FlatContent::Wide(units) => tail[..units.len()].copy_from_slice(units),
+        }
+        true
+    });
 }
 
 /// Whether every unit in a complete source string fits in a byte.

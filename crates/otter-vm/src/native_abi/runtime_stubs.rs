@@ -1465,6 +1465,12 @@ runtime_stubs! {
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
         Status, NativePair, Probe;
 
+    /// Append a bounded immutable string span to an ordinary dense Array.
+    /// The operands are the Array, string, and one boxed Int32 with the
+    /// zero-based start above the low bits containing the count.
+    STUB_ARRAY_APPEND_CODE_UNITS = 151 => "array_append_code_units",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
+        Never, NativePair, Probe;
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

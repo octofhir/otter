@@ -967,7 +967,7 @@ use rope_compaction::{compact_deep_rope, extend_saturated_rope};
 mod latin1_tail;
 #[path = "rope_materialize.rs"]
 mod rope_materialize;
-pub(crate) use rope_materialize::{copy_string, fits_latin1};
+pub(crate) use rope_materialize::{copy_string, copy_to_utf16, fits_latin1};
 
 /// Take an O(1) substring view over a contiguous parent. Cons sources
 /// materialise only the requested range. Bounds are clamped to `[0, len()]`.

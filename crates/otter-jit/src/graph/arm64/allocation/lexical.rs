@@ -214,7 +214,14 @@ impl Codegen<'_> {
             crate::graph::frame::allocation_exit_reason(&self.graph.node(node).kind),
             abi::ExitAction::Resume,
         );
-        let bytes = ALLOC_CTX_STACK_SIZE + 16;
+        // Register operands may occupy the C argument or context registers.
+        // Park them before filling the ABI registers; the stub publishes the
+        // copied arguments as explicit roots before it can collect.
+        let operands_start = ALLOC_CTX_STACK_SIZE + 16;
+        let has_registers = values
+            .iter()
+            .any(|value| matches!(value, AllocationValue::Register(_)));
+        let bytes = operands_start + if has_registers { 32 } else { 0 };
         let live = self.allocation.node(node).live_homes.clone();
         for &(location, home) in &live {
             if !matches!(home, Location::Constant(_)) {
@@ -226,10 +233,19 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch aarch64 ; str w16, [x21, crate::entry::NATIVE_FRAME_PC_OFFSET]);
         dynasm!(self.ops ; .arch aarch64 ; sub sp, sp, bytes);
         self.sp_delta += bytes;
-        let values = values.map(|value| match value {
-            AllocationValue::StackByte(byte) => AllocationValue::StackByte(byte + bytes),
-            AllocationValue::StackInt32(byte) => AllocationValue::StackInt32(byte + bytes),
-            value => value,
+        let mut index = 0;
+        let values = values.map(|value| {
+            let parked = operands_start + index * 8;
+            index += 1;
+            match value {
+                AllocationValue::Register(register) => {
+                    dynasm!(self.ops ; .arch aarch64 ; str X(register), [sp, parked]);
+                    AllocationValue::StackByte(parked)
+                }
+                AllocationValue::StackByte(byte) => AllocationValue::StackByte(byte + bytes),
+                AllocationValue::StackInt32(byte) => AllocationValue::StackInt32(byte + bytes),
+                value => value,
+            }
         });
         self.load_word32(1, safepoint);
         self.load_word32(9, self.slots.tagged);

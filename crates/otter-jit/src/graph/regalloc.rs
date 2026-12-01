@@ -1086,7 +1086,7 @@ impl<'g> Allocator<'g> {
         let slow_inputs: &[NodeId] = match data.kind {
             Kind::PrimitiveAdd { .. } => &data.inputs[..2],
             Kind::StringCharCodeAt { .. }
-            | Kind::StorePackedAppend { .. }
+            | Kind::StorePackedAppend
             | Kind::AppendArrayCharCodes
             | Kind::ArrayPushMany(_) => &data.inputs,
             _ => &[],

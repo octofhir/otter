@@ -415,6 +415,41 @@ impl ElementSlabBody {
         true
     }
 
+    /// Append a reserved immediate tail. Numeric bitmap bits beyond the
+    /// live prefix are clear, including after truncation and slab growth.
+    pub(super) fn append_code_units(&mut self, units: &[u16]) {
+        self.assert_private();
+        let start = self.len();
+        let end = start + units.len();
+        assert!(end <= self.capacity());
+        // SAFETY: the exclusive slab borrow owns these reserved tail words.
+        // Every word becomes initialized before set_len publishes the tail.
+        unsafe {
+            match self.kind {
+                DenseElementKind::PackedInt32 | DenseElementKind::HoleyInt32 => {
+                    let tail = self.data_ptr().cast::<u64>().add(start);
+                    for (offset, &unit) in units.iter().enumerate() {
+                        tail.add(offset).write(u64::from(unit));
+                    }
+                }
+                DenseElementKind::PackedDouble | DenseElementKind::HoleyDouble => {
+                    let tail = self.doubles_ptr().add(start);
+                    for (offset, &unit) in units.iter().enumerate() {
+                        tail.add(offset).write(f64::from(unit));
+                    }
+                }
+                DenseElementKind::Tagged => {
+                    let tail = self.values_ptr().add(start);
+                    for (offset, &unit) in units.iter().enumerate() {
+                        tail.add(offset).write(Value::number_i32(i32::from(unit)));
+                    }
+                }
+                DenseElementKind::Empty => unreachable!("reserved slab kind"),
+            }
+        }
+        self.set_len(end);
+    }
+
     /// Write one slot, widening numeric storage to tagged in place when the
     /// value is neither a Number nor the internal hole sentinel.
     pub(crate) fn set(&mut self, index: usize, value: Value) {

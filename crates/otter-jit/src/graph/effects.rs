@@ -512,7 +512,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         // writes its storage and lengths, and an append may grow the
         // storage, which may collect. The realm's protector changes only
         // when JavaScript runs.
-        Kind::ArrayPush(_) | Kind::ArrayPushStringSpan | Kind::ArrayPushMany(_) | Kind::StorePackedAppend { .. } => Effects::writes(
+        Kind::ArrayPush(_) | Kind::ArrayAppendCodeUnits { .. } | Kind::ArrayPushMany(_) | Kind::StorePackedAppend => Effects::writes(
             &[H::MapWords, H::ElementStorage, H::ArrayLengths],
             &[
                 H::Elements,

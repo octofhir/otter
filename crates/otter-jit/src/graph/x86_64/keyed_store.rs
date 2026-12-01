@@ -54,8 +54,8 @@ impl Codegen<'_> {
             self.emit_check_packed_append_entry(node, Self::gp(inputs[0]), Self::gp(inputs[1]));
             return Ok(true);
         }
-        if let Kind::StorePackedAppend { string_copy } = self.graph.node(node).kind {
-            self.emit_store_packed_append(node, string_copy)?;
+        if self.graph.node(node).kind == Kind::StorePackedAppend {
+            self.emit_store_packed_append(node)?;
             return Ok(true);
         }
         if !matches!(self.graph.node(node).kind, Kind::StoreKeyedCached { .. }) {
@@ -299,24 +299,13 @@ impl Codegen<'_> {
 
     /// The sequential SSA proof supplies the current dense length as the
     /// unboxed index. The collecting path grows that same packed array.
-    pub(super) fn emit_store_packed_append(
-        &mut self,
-        node: NodeId,
-        string_copy: bool,
-    ) -> Result<(), Unsupported> {
+    pub(super) fn emit_store_packed_append(&mut self, node: NodeId) -> Result<(), Unsupported> {
         let assigned = self.allocation.node(node);
         let array = Self::gp(assigned.inputs[0]);
         let index = Self::gp(assigned.inputs[1]);
         let value = Self::gp(assigned.inputs[2]);
-        let base = assigned.gp_temps[0];
-        let bounded_copy = string_copy.then(|| {
-            (
-                Self::gp(assigned.inputs[3]),
-                Self::gp(assigned.inputs[4]),
-                [base, assigned.gp_temps[1], assigned.gp_temps[2]],
-                Self::gp(assigned.result.expect("string append step")),
-            )
-        });
+        let hint = Self::gp(assigned.inputs[3]);
+        let [base, buffer, end, scratch] = assigned.gp_temps[..4].try_into().expect("slab seed");
         let inputs = &self.graph.node(node).inputs;
         let (receiver, stored, bound) = (inputs[0], inputs[2], inputs[3]);
         let args = crate::graph::frame::probe_operands(
@@ -329,11 +318,6 @@ impl Codegen<'_> {
         let storage = JitArrayStorage::current();
         let slow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
-        if let Some((bound, source, temps, step)) = bounded_copy {
-            let scalar = self.ops.new_dynamic_label();
-            self.emit_string_append_batch([array, index, bound, source], temps, step, scalar, done);
-            dynasm!(self.ops ; .arch x64 ; =>scalar);
-        }
         dynasm!(self.ops
             ; .arch x64
             ; cmp Rd(index), DWORD [Rq(array) + storage.capacity_byte as i32] ; jae =>slow
@@ -344,82 +328,43 @@ impl Codegen<'_> {
             ; mov DWORD [Rq(array) + storage.length_byte as i32], r10d
             ; mov DWORD [Rq(array) + storage.logical_length_byte as i32], r10d
         );
-        if let Some((_, _, _, step)) = bounded_copy {
-            dynasm!(self.ops ; .arch x64 ; mov Rd(step), 1);
-        }
         dynasm!(self.ops ; .arch x64 ; =>done);
         self.defer(move |codegen| {
-            dynasm!(codegen.ops ; .arch x64 ; =>slow);
+            use crate::allocation::LabRegisters;
+
+            let runtime = codegen.ops.new_dynamic_label();
+            let barrier = otter_vm::jit::JitGcBarrierLayout::current();
+            let max_seed = crate::graph::packed_append::MAX_PACKED_APPEND_SEED as i32;
+            dynasm!(codegen.ops ; .arch x64
+                ; =>slow
+                ; test Rd(index), Rd(index) ; jnz =>runtime
+                ; test Rd(hint), Rd(hint) ; jz =>runtime
+                ; cmp Rd(hint), max_seed ; ja =>runtime
+                ; cmp DWORD [Rq(array) + storage.slab_byte as i32], 0 ; jne =>runtime
+                ; test BYTE [Rq(array) + barrier.header_flags_byte as i32], barrier.young_flag as i8
+                ; jz =>runtime
+                ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                ; mov r10, [r10 + crate::entry::VM_THREAD_MARKING_FLAG_CELL_OFFSET as i32]
+                ; cmp BYTE [r10], 0 ; jne =>runtime);
+            crate::x86_64::allocation::emit_seed_packed_slab(
+                &mut codegen.ops,
+                15,
+                [array, hint, value],
+                LabRegisters {
+                    buffer,
+                    candidate: base,
+                    end,
+                    scratch,
+                    size: 11,
+                },
+                runtime,
+            );
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done ; =>runtime);
             codegen.emit_probe_allocation(node, abi::STUB_ARRAY_PUSH_ALLOC, args, None)?;
-            if let Some((_, _, _, step)) = bounded_copy {
-                dynasm!(codegen.ops ; .arch x64 ; mov Rd(step), 1);
-            }
             dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
             Ok(())
         });
         Ok(())
-    }
-
-    /// Copy a bounded immutable source span before publishing its packed slots.
-    /// Every refusal precedes the budget debit and both destination writes.
-    fn emit_string_append_batch(
-        &mut self,
-        [array, index, bound, source]: [u8; 4],
-        [base, end, bytes]: [u8; 3],
-        step: u8,
-        scalar: DynamicLabel,
-        done: DynamicLabel,
-    ) {
-        let storage = JitArrayStorage::current();
-        let string = self.view.string_layout;
-        let maximum = i32::from(crate::graph::packed_append::MAX_STRING_COPY_STEP);
-        let ready = self.ops.new_dynamic_label();
-        let wide = self.ops.new_dynamic_label();
-        let publish = self.ops.new_dynamic_label();
-
-        dynasm!(self.ops ; .arch x64
-            ; mov Rd(end), Rd(bound) ; sub Rd(end), Rd(index)
-            ; mov r10d, maximum ; cmp Rd(end), r10d ; cmova Rd(end), r10d
-            ; cmp Rd(end), 1 ; jbe =>scalar
-            ; add Rd(end), Rd(index)
-            ; cmp Rd(end), DWORD [Rq(array) + storage.capacity_byte as i32] ; ja =>scalar
-            ; movzx Rd(bytes), BYTE [Rq(source) + string.string_repr_byte as i32]
-            ; cmp Rd(bytes), i32::from(string.seq_latin1_tag) ; je =>ready
-            ; cmp Rd(bytes), i32::from(string.seq_flat_tag) ; jne =>scalar
-            ; =>ready);
-
-        crate::x86_64::values::emit_load_backedge_fuel_cell(
-            &mut self.ops,
-            &mut self.relocations,
-            10,
-            self.view.backedge_fuel_cell,
-        );
-        dynasm!(self.ops ; .arch x64
-            ; mov r11, [r10] ; sub r11, Rq(end)
-            ; mov Rd(base), Rd(index) ; add r11, Rq(base) ; js =>scalar
-            // The original back edge still charges the final step.
-            ; add r11, 1 ; mov [r10], r11
-            ; cmp Rd(bytes), i32::from(string.seq_flat_tag)
-            ; lea Rq(bytes), [Rq(source) + string.string_body_size as i32]
-            ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
-            ; mov r10d, Rd(index)
-            ; je =>wide
-            ; byte_copy:
-            ; movzx r11d, BYTE [Rq(bytes) + r10]
-            ; mov [Rq(base) + r10 * 8], r11
-            ; add r10d, 1 ; cmp r10d, Rd(end) ; jb <byte_copy
-            ; jmp =>publish
-            ; =>wide
-            ; wide_copy:
-            ; movzx r11d, WORD [Rq(bytes) + r10 * 2]
-            ; mov [Rq(base) + r10 * 8], r11
-            ; add r10d, 1 ; cmp r10d, Rd(end) ; jb <wide_copy
-            ; =>publish
-            ; mov [Rq(base) + storage.slab_length_from_base], Rd(end)
-            ; mov [Rq(array) + storage.length_byte as i32], Rd(end)
-            ; mov [Rq(array) + storage.logical_length_byte as i32], Rd(end)
-            ; mov r10d, Rd(end) ; sub r10d, Rd(index)
-            ; mov Rd(step), r10d ; jmp =>done);
     }
 
     fn emit_store_int32_value(

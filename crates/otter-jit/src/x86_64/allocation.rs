@@ -64,7 +64,7 @@ pub(crate) use empty::{emit_empty_literal, emit_length_array};
 mod regexp;
 pub(crate) use regexp::emit_regexp_literal;
 mod slab;
-pub(crate) use slab::emit_grow_tagged_slab;
+pub(crate) use slab::{emit_grow_tagged_slab, emit_seed_packed_slab};
 mod literal;
 pub(crate) use literal::{emit_array_literal, emit_boilerplate_array, emit_object_literal};
 mod receiver;

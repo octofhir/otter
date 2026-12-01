@@ -7,7 +7,7 @@
 //! - Carry the known loop bound to the first collecting capacity reservation.
 //! - Classify loop-invariant source arrays once for direct Int32 reads.
 //! - Batch the stores of one immutable String into consecutive Int32 slots.
-//! - Batch discarded native pushes of a bounded Latin-1 string span.
+//! - Batch discarded native pushes of bounded UTF-16 code-unit spans.
 //!
 //! # Invariants
 //! A fresh array's sequential writes start at zero, including an optional
@@ -31,6 +31,9 @@ struct AppendLoop {
     store: NodeId,
     peeled: Option<NodeId>,
 }
+
+/// Bound native seeding of a fresh private Array to small nursery cells.
+pub(super) const MAX_PACKED_APPEND_SEED: u32 = 512;
 
 pub(super) fn specialize(
     graph: &mut Graph,
@@ -78,7 +81,7 @@ fn apply_store(graph: &mut Graph, store: NodeId, bound: NodeId, needs_protector:
         body.insert(position, guard);
     }
     let data = graph.node_mut(store);
-    data.kind = Kind::StorePackedAppend { string_copy: false };
+    data.kind = Kind::StorePackedAppend;
     data.lazy = None;
     data.inputs = [array, key, value, bound].into_iter().collect();
 }
@@ -414,12 +417,10 @@ pub(super) fn classify_reads(graph: &mut Graph, layout: &[BlockId], headers: &[L
             continue;
         }
         let nodes = &graph.block(body).body;
-        let mut stores = nodes.iter().copied().filter(|&node| {
-            matches!(
-                graph.node(node).kind,
-                Kind::StorePackedAppend { string_copy: false }
-            )
-        });
+        let mut stores = nodes
+            .iter()
+            .copied()
+            .filter(|&node| matches!(graph.node(node).kind, Kind::StorePackedAppend));
         let Some(store) = stores.next() else { continue };
         let output = graph.node(store).inputs[0];
         if stores.next().is_some()
@@ -455,20 +456,18 @@ pub(super) fn classify_reads(graph: &mut Graph, layout: &[BlockId], headers: &[L
     }
 }
 
-/// Consume at most this many source backedges between normal poll checks.
-pub(super) const MAX_STRING_COPY_STEP: u8 = 64;
-
 /// Batch loops whose sole effect is writing charCodeAt(i) to a fresh Array.
-/// The scalar read and store remain as the fallback for ropes, interrupted
-/// work or a full slab. A wide sequential string copies UTF-16 units exactly.
+/// The span reuses the private packed-prefix proof from the scalar store.
+/// It uses the same operation and rooted growth as a checked push loop.
 pub(super) fn batch_string_copies(graph: &mut Graph, headers: &[LoopHeader]) {
     for header in headers {
         let Some((store, step, source)) = string_copy(graph, header.block) else {
             continue;
         };
         let node = graph.node_mut(store);
-        node.kind = Kind::StorePackedAppend { string_copy: true };
+        node.kind = Kind::ArrayAppendCodeUnits { indexed: true };
         node.repr = Repr::Int32;
+        node.inputs.swap(1, 2);
         node.inputs.push(source);
         let position = usize::from(constant_input_is_one(graph, step, 1));
         let node = graph.node_mut(step);
@@ -478,17 +477,18 @@ pub(super) fn batch_string_copies(graph: &mut Graph, headers: &[LoopHeader]) {
     }
 }
 
-/// A counted loop of exact native pushes can append several checked
-/// Latin-1 units to the same tagged slab. The scalar operation stays the
-/// fallback and supplies the single step when the span is unavailable.
+/// Appending the evaluated character is the sole effect of each iteration.
+/// Exact callable proofs allow a span to repeat it until the next poll.
 pub(super) fn batch_string_pushes(graph: &mut Graph, headers: &[LoopHeader]) {
     for header in headers {
         let Some((push, increment, source, index, bound)) = string_push(graph, header.block) else {
             continue;
         };
+        let value = graph.node(graph.node(push).inputs[1]).inputs[0];
         let replacement = graph.node_mut(push);
-        replacement.kind = Kind::ArrayPushStringSpan;
+        replacement.kind = Kind::ArrayAppendCodeUnits { indexed: false };
         replacement.repr = Repr::Int32;
+        replacement.inputs[1] = value;
         replacement.inputs.extend([index, bound, source]);
         let step = graph.node_mut(increment);
         step.inputs = [index, push].into_iter().collect();
@@ -642,7 +642,7 @@ fn string_copy(graph: &Graph, header: BlockId) -> Option<(NodeId, NodeId, NodeId
     for &node in &data.body {
         let instr = graph.node(node);
         match instr.kind {
-            Kind::StorePackedAppend { string_copy: false }
+            Kind::StorePackedAppend
                 if store.is_none() && instr.inputs[1] == index && instr.inputs[3] == bound =>
             {
                 store = Some(node);

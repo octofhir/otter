@@ -891,7 +891,8 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::CopyUint8Step { within: true },
         Kind::Uint8EqualSumStep,
         Kind::CheckPackedAppendEntry,
-        Kind::StorePackedAppend { string_copy: true },
+        Kind::StorePackedAppend,
+        Kind::ArrayAppendCodeUnits { indexed: true },
         Kind::CallJs {
             pc: 0,
             plan: crate::call_linkage::CallPlan::Generic,
@@ -937,7 +938,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::RegExpCaptureLengthSum,
         Kind::RegExpDeleteLength,
         Kind::ArrayPush(Some(0)),
-        Kind::ArrayPushStringSpan,
+        Kind::ArrayAppendCodeUnits { indexed: false },
         Kind::ArrayPushMany(0),
         Kind::ArrayPop(0),
         Kind::LoadGuardedMethod {
@@ -1149,7 +1150,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::CopyUint8Step { .. }
         | K::Uint8EqualSumStep
         | K::CheckPackedAppendEntry
-        | K::StorePackedAppend { .. }
+        | K::StorePackedAppend
         | K::NativeLeaf(_)
         | K::ParseDecimalInt
         | K::CallJs { .. }
@@ -1178,7 +1179,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckNotHole
         | K::Instanceof
         | K::ArrayPush(_)
-        | K::ArrayPushStringSpan
+        | K::ArrayAppendCodeUnits { .. }
         | K::ArrayPushMany(_)
         | K::ArrayPop(_)
         | K::LoadGuardedMethod { .. }

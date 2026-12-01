@@ -214,16 +214,32 @@ impl Codegen<'_> {
             crate::graph::frame::allocation_exit_reason(&self.graph.node(node).kind),
             abi::ExitAction::Resume,
         );
-        let bytes = ALLOC_CTX_STACK_SIZE + 16;
+        // Register operands may occupy the C argument or context registers.
+        // Park them before filling the ABI registers; the stub publishes the
+        // copied arguments as explicit roots before it can collect.
+        let operands_start = ALLOC_CTX_STACK_SIZE + 16;
+        let has_registers = values
+            .iter()
+            .any(|value| matches!(value, AllocationValue::Register(_)));
+        let bytes = operands_start + if has_registers { 32 } else { 0 };
         self.save_live_homes(node);
         let safepoint = self.stamp_node_safepoint(node)?;
         self.stamp_pc(node);
         dynasm!(self.ops ; .arch x64 ; sub rsp, bytes as i32);
         self.sp_delta += bytes;
-        let values = values.map(|value| match value {
-            AllocationValue::StackByte(byte) => AllocationValue::StackByte(byte + bytes),
-            AllocationValue::StackInt32(byte) => AllocationValue::StackInt32(byte + bytes),
-            value => value,
+        let mut index = 0;
+        let values = values.map(|value| {
+            let parked = operands_start + index * 8;
+            index += 1;
+            match value {
+                AllocationValue::Register(register) => {
+                    dynasm!(self.ops ; .arch x64 ; mov [rsp + parked as i32], Rq(register));
+                    AllocationValue::StackByte(parked)
+                }
+                AllocationValue::StackByte(byte) => AllocationValue::StackByte(byte + bytes),
+                AllocationValue::StackInt32(byte) => AllocationValue::StackInt32(byte + bytes),
+                value => value,
+            }
         });
         dynasm!(self.ops ; .arch x64
             ; mov r10, [r15 + THREAD_OFFSET as i32] ; mov [rsp + ALLOC_CTX_THREAD_OFFSET as i32], r10

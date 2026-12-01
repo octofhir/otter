@@ -861,11 +861,8 @@ pub(crate) enum Kind {
     /// prototype effects would fail before the loop is entered.
     CheckPackedAppendEntry,
     /// Write at the proved end of a packed Int32 Array. Operands are array,
-    /// index, scalar value and capacity hint. A bounded String copy also
-    /// takes the source String and returns the exact number of slots written.
-    StorePackedAppend {
-        string_copy: bool,
-    },
+    /// index, scalar value and capacity hint.
+    StorePackedAppend,
     /// `[[Get]]` of key input1 of receiver input0 at the element load site
     /// `pc` as a generic keyed load: an in-bounds element of an Array's
     /// dense storage of whatever kind it has, a name key through the
@@ -1119,9 +1116,13 @@ pub(crate) enum Kind {
     /// receiver has ordinary indexed semantics and the array-index protector
     /// holds, or when the VM's push refuses the receiver's state.
     ArrayPush(Option<u32>),
-    /// Append a bounded Latin-1 code-unit span at a discarded exact push
-    /// site, or push the evaluated argument once. Returns the number added.
-    ArrayPushStringSpan,
+    /// Append immutable code units from a counted String loop. Operands are
+    /// the Array, first evaluated Int32 unit, index, bound and String. The
+    /// indexed form has a proved private packed prefix; the push form proves
+    /// ordinary indexed semantics at the operation. Returns the steps taken.
+    ArrayAppendCodeUnits {
+        indexed: bool,
+    },
     /// A guarded Array push of several values through one dense reservation.
     /// The native fit publishes the whole initialized prefix at once; the
     /// collecting path uses the original evaluated span.
@@ -1495,7 +1496,7 @@ impl Kind {
             | Self::NumberToString
             | Self::NativeAllocLeaf(_)
             | Self::StringCharCodeAt { .. }
-            | Self::StorePackedAppend { .. }
+            | Self::StorePackedAppend
             | Self::StringFromLatin1Packet(_)
             | Self::BigIntBinary(_)
             | Self::NativeNewContext(_)
@@ -1574,7 +1575,7 @@ impl Kind {
             // Every receiver state the inline paths and the VM's push and
             // pop entries refuse leaves before any effect; neither entry
             // runs JavaScript, and only the push allocates.
-            Self::ArrayPush(_) | Self::ArrayPushStringSpan => Properties {
+            Self::ArrayPush(_) | Self::ArrayAppendCodeUnits { .. } => Properties {
                 eager_deopt: true,
                 writes: true,
                 effectful: true,
@@ -1746,7 +1747,7 @@ impl Kind {
                 abi::STUB_ELEMENT_WRITE_BARRIER,
                 abi::STUB_WRITE_BARRIER,
             ],
-            Self::ArrayPushStringSpan => &[abi::STUB_ARRAY_PUSH_ALLOC],
+            Self::ArrayAppendCodeUnits { .. } => &[abi::STUB_ARRAY_APPEND_CODE_UNITS],
             Self::ParseDecimalInt => &[abi::STUB_PARSE_INT_LEAF],
             Self::ArrayPop(_) => &[abi::STUB_ARRAY_POP_LEAF],
             Self::ArrayPushMany(_) => &[abi::STUB_JIT_ARRAY_PUSH_MANY],
@@ -1771,7 +1772,7 @@ impl Kind {
             Self::PrimitiveAdd { .. } => &[abi::STUB_STRING_CONCAT_ALLOC, abi::STUB_WRITE_BARRIER],
             Self::NumberToString => &[abi::STUB_NUMBER_TO_STRING_ALLOC],
             Self::StringCharCodeAt { .. } => &[abi::STUB_STRING_CODE_AT_ALLOC],
-            Self::StorePackedAppend { .. } => &[abi::STUB_ARRAY_PUSH_ALLOC],
+            Self::StorePackedAppend => &[abi::STUB_ARRAY_PUSH_ALLOC],
             Self::StringFromLatin1Packet(_) => &[abi::STUB_STRING_LATIN1_PACKET_ALLOC],
             Self::BigIntBinary(_) => &[abi::STUB_BIGINT_BINARY_ALLOC],
             Self::CallJs { tail: true, .. } => &[
@@ -2098,14 +2099,10 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
-            Self::StorePackedAppend { string_copy } => Constraints {
+            Self::StorePackedAppend => Constraints {
                 inputs: registers(input_count),
-                result: if *string_copy {
-                    ResultPolicy::Register
-                } else {
-                    ResultPolicy::None
-                },
-                gp_temps: if *string_copy { 3 } else { 1 },
+                result: ResultPolicy::None,
+                gp_temps: 4,
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
@@ -2146,11 +2143,11 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
-            Self::ArrayPushStringSpan => Constraints {
+            Self::ArrayAppendCodeUnits { .. } => Constraints {
                 inputs: registers(5),
                 result: ResultPolicy::Register,
                 gp_temps: 3,
-                fp_temps: 0,
+                fp_temps: 3,
                 fixed_gp_clobbers: SmallVec::new(),
             },
             Self::ArrayPushMany(_) => {

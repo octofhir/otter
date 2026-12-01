@@ -70,7 +70,7 @@ mod tracing_tests;
 pub(crate) use dense_append::append_plain_dense;
 pub(crate) use dense_guard::element_family as dense_element_family;
 pub(crate) use dense_guard::{DENSE_OWN_GUARD_EXOTIC, DENSE_OWN_GUARD_SHARED};
-pub(crate) use dense_push::try_push_without_collection;
+pub(crate) use dense_push::{append_code_units, try_push_without_collection};
 pub(crate) use elements::DenseElementKind;
 pub(crate) use expando::{ArrayPropertyKey, classify_property_key, expando_object, own_indices};
 pub(crate) use indexed_snapshot::ArrayIndexedSnapshot;

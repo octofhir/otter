@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - `Codegen::emit_array_push_many` publishes a complete tagged argument span.
-//! - `Codegen::emit_array_push_string_span` appends a Latin-1 byte span.
+//! - `Codegen::emit_array_append_code_units` appends Latin-1 or UTF-16 spans.
 //! - [`Codegen::emit_array_method`] appends to tagged storage, growing it
 //!   when full, or a Number to packed numeric storage with spare capacity,
 //!   or removes a present tagged or packed numeric last element; any other
@@ -26,10 +26,10 @@
 //! - Grown storage is young, so its copied words owe no barrier; the Array
 //!   takes the barrier for the slab it now holds.
 //! - The appended value takes the element write barrier before the lengths
-//!   publish it if the value can hold a GC edge. Latin-1 units are immediate
+//!   publish it if the value can hold a GC edge. String code units are immediate
 //!   Int32 values. A removed slot is cleared to `undefined`.
-//! - A string span fits the live private slab and charges its backedges
-//!   before copying. It publishes all three lengths after the last write.
+//! - A string span charges its backedges and publishes the live prefix
+//!   together after the last write. The collecting path uses one rooted reservation.
 //! - The Array's dense length, its slab's length and its `length` move
 //!   together, as the VM's own append and truncation do.
 //! - Storage shared with a literal boilerplate reports no capacity, so an
@@ -59,42 +59,73 @@ use crate::{
 };
 
 impl Codegen<'_> {
-    /// Batch the in-bounds part of a Latin-1 push loop. Preserve the
-    /// already evaluated argument and use the scalar append for a refusal.
-    fn emit_array_push_string_span(&mut self, node: NodeId) -> Result<(), Unsupported> {
+    /// One lowering for a private indexed writer and a guarded push loop.
+    fn emit_array_append_code_units(
+        &mut self,
+        node: NodeId,
+        indexed: bool,
+    ) -> Result<(), Unsupported> {
+        use otter_vm::jit::{
+            STRING_CHAR_SPAN_MAX, STRING_CHAR_SPAN_MAX_INDEX, STRING_CHAR_SPAN_SHIFT,
+        };
+        use otter_vm::native_abi::STUB_ARRAY_APPEND_CODE_UNITS;
+
         let assigned = self.loc(node);
-        let [array, value, index, bound, source] =
+        let [array, first, index, bound, source] =
             std::array::from_fn(|i| Self::gp(assigned.inputs[i]));
         let [length, base, count] = assigned.gp_temps[..3].try_into().expect("span temporaries");
+        let [pair, mask, zero] = assigned.fp_temps[..3].try_into().expect("span vectors");
         let result = Self::gp(assigned.result.expect("span step"));
         let storage = JitArrayStorage::current();
         let string = self.view.string_layout;
-        let maximum = i32::from(crate::graph::packed_append::MAX_STRING_COPY_STEP);
         let exit = self.eager_exit(node, DeoptReason::WrongShape);
         let slow = self.ops.new_dynamic_label();
         let single = self.ops.new_dynamic_label();
+        let wide = self.ops.new_dynamic_label();
+        let publish = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
-        self.emit_cell_guard(array, exit);
-        dynasm!(self.ops ; .arch x64
-            ; cmp BYTE [Rq(array)], storage.type_tag as i8 ; jne =>exit
-            ; cmp DWORD [Rq(array) + storage.exotic_byte as i32], 0 ; jne =>exit);
-        if !self.view.array_index_push_protected {
+        if indexed {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(length), Rd(index));
+        } else {
+            self.emit_cell_guard(array, exit);
             dynasm!(self.ops ; .arch x64
-                ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
-                ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
-                ; cmp BYTE [r10], 0 ; jne =>exit);
+                ; cmp BYTE [Rq(array)], storage.type_tag as i8 ; jne =>exit
+                ; cmp DWORD [Rq(array) + storage.exotic_byte as i32], 0 ; jne =>exit
+                ; mov Rd(length), [Rq(array) + storage.length_byte as i32]
+                ; cmp Rd(length), [Rq(array) + storage.logical_length_byte as i32] ; jne =>exit);
+            if !self.view.array_index_push_protected {
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                    ; mov r10, [r10 + crate::entry::VM_THREAD_ARRAY_INDEX_PROTECTOR_CELL_OFFSET as i32]
+                    ; cmp BYTE [r10], 0 ; jne =>exit);
+            }
         }
-        self.emit_whole_prefix(storage, array, length, false, slow);
         dynasm!(self.ops ; .arch x64
-            ; mov r11d, [Rq(array) + storage.capacity_byte as i32]
-            ; sub r11d, Rd(length) ; jbe =>slow
-            ; cmp BYTE [Rq(source) + string.string_repr_byte as i32], string.seq_latin1_tag as i8 ; jne =>single
             ; mov Rd(count), [Rq(source) + string.string_len_byte as i32]
             ; cmp Rd(count), Rd(bound) ; cmova Rd(count), Rd(bound)
-            ; sub Rd(count), Rd(index) ; jbe =>single
-            ; cmp Rd(count), r11d ; cmova Rd(count), r11d
-            ; mov r10d, maximum ; cmp Rd(count), r10d ; cmova Rd(count), r10d
-            ; cmp Rd(count), 1 ; jbe =>single);
+            ; sub Rd(count), Rd(index) ; jbe =>exit
+            ; mov r10d, STRING_CHAR_SPAN_MAX as i32
+            ; cmp Rd(count), r10d ; cmova Rd(count), r10d
+            ; lea r11d, [Rq(length) + Rq(count)]
+            ; cmp r11d, [Rq(array) + storage.capacity_byte as i32] ; ja =>slow);
+        if !indexed {
+            dynasm!(self.ops ; .arch x64
+                ; xor r11d, r11d
+                ; cmp BYTE [Rq(array) + storage.numeric.kind_byte as i32], storage.packed_int32_kind as i8
+                ; je >kind_ready
+                ; cmp BYTE [Rq(array) + storage.numeric.kind_byte as i32], storage.tagged_kind as i8
+                ; jne =>slow);
+            self.load_immediate(11, tag::NUMBER_TAG);
+            dynasm!(self.ops ; .arch x64
+                ; kind_ready:
+                ; movq Rx(mask), r11 ; punpcklqdq Rx(mask), Rx(mask));
+        }
+        dynasm!(self.ops ; .arch x64
+            ; cmp Rd(count), 1 ; je =>single
+            ; movzx Rd(base), BYTE [Rq(source) + string.string_repr_byte as i32]
+            ; cmp Rd(base), i32::from(string.seq_latin1_tag) ; je >flat
+            ; cmp Rd(base), i32::from(string.seq_flat_tag) ; jne =>slow
+            ; flat:);
         crate::x86_64::values::emit_load_backedge_fuel_cell(
             &mut self.ops,
             &mut self.relocations,
@@ -104,23 +135,34 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch x64
             ; mov r11, [r10] ; sub r11, Rq(count) ; js =>single
             ; add r11, 1 ; mov [r10], r11
-            ; lea r10, [Rq(source) + Rq(index) + string.string_body_size as i32]
+            ; cmp Rd(base), i32::from(string.seq_flat_tag)
+            ; mov r10d, Rd(index)
             ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
             ; lea Rq(base), [Rq(base) + Rq(length) * 8]
-            ; mov Rd(length), Rd(count));
-        self.load_immediate(11, tag::NUMBER_TAG);
+            ; mov Rd(length), Rd(count)
+            ; pxor Rx(zero), Rx(zero)
+            ; je =>wide
+            ; lea r10, [Rq(source) + r10 + string.string_body_size as i32]);
+        self.emit_store_code_unit_span(base, length, [pair, mask, zero], indexed, false);
         dynasm!(self.ops ; .arch x64
-            ; byte_copy:
-            ; mov r11b, [r10] ; mov [Rq(base)], r11
-            ; inc r10 ; add Rq(base), 8
-            ; dec Rd(length) ; jnz <byte_copy
+            ; jmp >copied
+            ; =>wide
+            ; lea r10, [Rq(source) + r10 * 2 + string.string_body_size as i32]);
+        self.emit_store_code_unit_span(base, length, [pair, mask, zero], indexed, true);
+        dynasm!(self.ops ; .arch x64
+            ; copied:
             ; mov Rd(length), [Rq(array) + storage.length_byte as i32]
-            ; mov Rq(base), [Rq(array) + storage.base_byte as i32] ; jmp >publish
+            ; mov Rq(base), [Rq(array) + storage.base_byte as i32] ; jmp =>publish
             ; =>single
             ; mov Rd(count), 1
             ; mov Rq(base), [Rq(array) + storage.base_byte as i32]
-            ; mov [Rq(base) + Rq(length) * 8], Rq(value)
-            ; publish:
+            ; mov r11d, Rd(first));
+        if !indexed {
+            dynasm!(self.ops ; .arch x64 ; movq r10, Rx(mask) ; or r11, r10);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; mov [Rq(base) + Rq(length) * 8], r11
+            ; =>publish
             ; add Rd(length), Rd(count)
             ; mov [Rq(base) + storage.slab_length_from_base], Rd(length)
             ; mov [Rq(array) + storage.length_byte as i32], Rd(length)
@@ -128,13 +170,92 @@ impl Codegen<'_> {
             ; mov Rd(result), Rd(count)
             ; =>done);
         self.defer(move |codegen| {
-            let grown = codegen.ops.new_dynamic_label();
-            dynasm!(codegen.ops ; .arch x64 ; =>slow);
-            codegen.emit_array_push_grow(node, [array, value, value], exit, grown)?;
-            dynasm!(codegen.ops ; .arch x64 ; =>grown ; mov Rd(result), 1 ; jmp =>done);
+            use crate::allocation::AllocationValue::Register;
+
+            dynasm!(codegen.ops ; .arch x64
+                ; =>slow
+                ; mov r10d, Rd(index) ; shr r10d, (STRING_CHAR_SPAN_MAX_INDEX.trailing_zeros()) as i8
+                ; jnz =>exit);
+            crate::x86_64::values::emit_load_backedge_fuel_cell(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                10,
+                codegen.view.backedge_fuel_cell,
+            );
+            dynasm!(codegen.ops ; .arch x64
+                ; cmp [r10], Rq(count)
+                ; mov r11d, 1 ; cmovl Rd(count), r11d
+                ; mov r11d, Rd(index) ; shl r11d, STRING_CHAR_SPAN_SHIFT as i8
+                ; or Rd(count), r11d);
+            crate::x86_64::values::emit_box_int32(&mut codegen.ops, count, count, 10);
+            codegen.emit_probe_allocation(
+                node,
+                STUB_ARRAY_APPEND_CODE_UNITS,
+                [Register(array), Register(source), Register(count)],
+                Some(result),
+            )?;
+            crate::x86_64::values::emit_load_backedge_fuel_cell(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                10,
+                codegen.view.backedge_fuel_cell,
+            );
+            dynasm!(codegen.ops ; .arch x64
+                ; mov Rd(result), Rd(result)
+                ; mov r11, [r10] ; sub r11, Rq(result)
+                ; add r11, 1 ; mov [r10], r11
+                ; jmp =>done);
             Ok(())
         });
         Ok(())
+    }
+
+    /// SSE2 widening to four eight-byte slab words without overreading.
+    fn emit_store_code_unit_span(
+        &mut self,
+        destination: u8,
+        remaining: u8,
+        [pair, mask, zero]: [u8; 3],
+        raw: bool,
+        wide: bool,
+    ) {
+        let source_step = if wide { 8 } else { 4 };
+        dynasm!(self.ops ; .arch x64 ; cmp Rd(remaining), 4 ; jb >tail ; vector:);
+        if wide {
+            dynasm!(self.ops ; .arch x64 ; movq xmm15, [r10]);
+        } else {
+            dynasm!(self.ops ; .arch x64 ; movd xmm15, [r10] ; punpcklbw xmm15, Rx(zero));
+        }
+        dynasm!(self.ops ; .arch x64
+            ; punpcklwd xmm15, Rx(zero)
+            ; movdqa Rx(pair), xmm15
+            ; punpckldq xmm15, Rx(zero)
+            ; punpckhdq Rx(pair), Rx(zero));
+        if !raw {
+            dynasm!(self.ops ; .arch x64 ; por xmm15, Rx(mask) ; por Rx(pair), Rx(mask));
+        }
+        dynasm!(self.ops ; .arch x64
+            ; movdqu [Rq(destination)], xmm15 ; movdqu [Rq(destination) + 16], Rx(pair)
+            ; add r10, source_step ; add Rq(destination), 32
+            ; sub Rd(remaining), 4 ; cmp Rd(remaining), 4 ; jae <vector
+            ; tail:
+            ; test Rd(remaining), Rd(remaining) ; jz >finish
+            ; scalar:);
+        if wide {
+            dynasm!(self.ops ; .arch x64 ; movzx r11d, WORD [r10] ; add r10, 2);
+        } else {
+            dynasm!(self.ops ; .arch x64 ; movzx r11d, BYTE [r10] ; add r10, 1);
+        }
+        if raw {
+            dynasm!(self.ops ; .arch x64 ; mov [Rq(destination)], r11);
+        } else {
+            dynasm!(self.ops ; .arch x64
+                ; movq xmm15, r11 ; por xmm15, Rx(mask) ; movq [Rq(destination)], xmm15);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; add Rq(destination), 8
+            ; sub Rd(remaining), 1 ; jnz <scalar
+            ; finish:);
     }
 
     fn emit_array_push_many(&mut self, node: NodeId, byte_pc: u32) -> Result<(), Unsupported> {
@@ -213,8 +334,8 @@ impl Codegen<'_> {
     pub(super) fn emit_array_method(&mut self, node: NodeId) -> Result<bool, Unsupported> {
         let (method, push) = match self.graph.node(node).kind {
             Kind::ArrayPush(method) => (method, true),
-            Kind::ArrayPushStringSpan => {
-                self.emit_array_push_string_span(node)?;
+            Kind::ArrayAppendCodeUnits { indexed } => {
+                self.emit_array_append_code_units(node, indexed)?;
                 return Ok(true);
             }
             Kind::ArrayPushMany(byte_pc) => {

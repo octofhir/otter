@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - `Codegen::emit_array_push_many` publishes a complete tagged argument span.
-//! - `Codegen::emit_array_push_string_span` appends a Latin-1 byte span.
+//! - `Codegen::emit_array_append_code_units` appends Latin-1 or UTF-16 spans.
 //! - [`Codegen::emit_array_push`] appends to tagged storage, growing it when
 //!   full, or a Number to packed numeric storage with spare capacity, or to
 //!   any other dense storage through the VM's allocating push.
@@ -31,10 +31,10 @@
 //! - Grown storage is young, so its copied words owe no barrier; the Array
 //!   takes the barrier for the slab it now holds.
 //! - The appended value takes the element write barrier before the lengths
-//!   publish it if the value can hold a GC edge. Latin-1 units are immediate
+//!   publish it if the value can hold a GC edge. String code units are immediate
 //!   Int32 values. A removed slot is cleared to `undefined`.
-//! - A string span fits the live private slab and charges its backedges
-//!   before copying. It publishes all three lengths after the last write.
+//! - A string span charges its backedges and publishes the live prefix
+//!   together after the last write. The collecting path uses one rooted reservation.
 //! - The Array's dense length, its slab's length and its `length` move
 //!   together, as the VM's own append and truncation do.
 //! - Storage shared with a literal boilerplate reports no capacity, so an
@@ -60,42 +60,72 @@ use dynasmrt::{DynasmApi, DynasmLabelApi, dynasm};
 use otter_vm::jit::{JitArrayStorage, JitGuardedReceiver, JitMethodHolder};
 
 impl Codegen<'_> {
-    /// Batch the in-bounds part of a proved Latin-1 push loop. The same
-    /// receiver and already evaluated argument own every scalar fallback.
-    pub(super) fn emit_array_push_string_span(&mut self, node: NodeId) -> Result<(), Unsupported> {
+    /// One lowering for a private indexed writer and a guarded push loop.
+    pub(super) fn emit_array_append_code_units(
+        &mut self,
+        node: NodeId,
+        indexed: bool,
+    ) -> Result<(), Unsupported> {
+        use otter_vm::jit::{
+            STRING_CHAR_SPAN_MAX, STRING_CHAR_SPAN_MAX_INDEX, STRING_CHAR_SPAN_SHIFT,
+        };
+        use otter_vm::native_abi::STUB_ARRAY_APPEND_CODE_UNITS;
+
         let assigned = self.allocation.node(node);
-        let [array, value, index, bound, source] =
+        let [array, first, index, bound, source] =
             std::array::from_fn(|i| Self::gp(assigned.inputs[i]));
         let [length, base, count] = assigned.gp_temps[..3].try_into().expect("span temporaries");
+        let [pair, mask] = assigned.fp_temps[..2].try_into().expect("span vectors");
         let result = Self::gp(assigned.result.expect("span step"));
         let storage = JitArrayStorage::current();
         let string = self.view.string_layout;
-        let maximum = u32::from(crate::graph::packed_append::MAX_STRING_COPY_STEP);
         let exit = self.eager_exit(node, DeoptReason::WrongShape);
         let slow = self.ops.new_dynamic_label();
         let single = self.ops.new_dynamic_label();
+        let wide = self.ops.new_dynamic_label();
+        let publish = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
-        self.emit_cell_receiver(array, exit);
-        dynasm!(self.ops ; .arch aarch64
-            ; ldrb w16, [X(array)] ; cmp w16, u32::from(storage.type_tag) ; b.ne =>exit
-            ; ldr w16, [X(array), storage.exotic_byte] ; cbnz w16, =>exit);
-        if !self.view.array_index_push_protected {
+        if indexed {
+            dynasm!(self.ops ; .arch aarch64 ; mov W(length), W(index));
+        } else {
+            self.emit_cell_receiver(array, exit);
             dynasm!(self.ops ; .arch aarch64
-                ; ldr x16, [x20, THREAD_OFFSET] ; ldr x16, [x16, ARRAY_INDEX_PROTECTOR]
-                ; ldrb w16, [x16] ; cbnz w16, =>exit);
+                ; ldrb w16, [X(array)] ; cmp w16, u32::from(storage.type_tag) ; b.ne =>exit
+                ; ldr w16, [X(array), storage.exotic_byte] ; cbnz w16, =>exit
+                ; ldr W(length), [X(array), storage.length_byte]
+                ; ldr w16, [X(array), storage.logical_length_byte] ; cmp w16, W(length) ; b.ne =>exit);
+            if !self.view.array_index_push_protected {
+                dynasm!(self.ops ; .arch aarch64
+                    ; ldr x16, [x20, THREAD_OFFSET] ; ldr x16, [x16, ARRAY_INDEX_PROTECTOR]
+                    ; ldrb w16, [x16] ; cbnz w16, =>exit);
+            }
         }
-        self.emit_whole_prefix(storage, array, length, false, slow);
         dynasm!(self.ops ; .arch aarch64
-            ; ldr w17, [X(array), storage.capacity_byte]
-            ; subs w17, w17, W(length) ; b.ls =>slow
-            ; ldrb w16, [X(source), string.string_repr_byte]
-            ; cmp w16, u32::from(string.seq_latin1_tag) ; b.ne =>single
             ; ldr W(count), [X(source), string.string_len_byte]
             ; cmp W(count), W(bound) ; csel W(count), W(count), W(bound), ls
-            ; subs W(count), W(count), W(index) ; b.ls =>single
-            ; cmp W(count), w17 ; csel W(count), W(count), w17, ls
-            ; mov w16, maximum ; cmp W(count), w16 ; csel W(count), W(count), w16, ls
-            ; cmp WSP(count), #1 ; b.ls =>single);
+            ; subs W(count), W(count), W(index) ; b.ls =>exit
+            ; mov w16, STRING_CHAR_SPAN_MAX ; cmp W(count), w16
+            ; csel W(count), W(count), w16, ls
+            ; ldr w16, [X(array), storage.capacity_byte]
+            ; add w17, W(length), W(count) ; cmp w17, w16 ; b.hi =>slow);
+        if indexed {
+            dynasm!(self.ops ; .arch aarch64 ; mov x17, xzr);
+        } else {
+            dynasm!(self.ops ; .arch aarch64
+                ; ldrb w16, [X(array), storage.numeric.kind_byte]
+                ; cmp w16, u32::from(storage.packed_int32_kind) ; b.eq >packed
+                ; cmp w16, u32::from(storage.tagged_kind) ; b.ne =>slow
+                ; mov x17, NUMBER_TAG ; b >kind_ready
+                ; packed: ; mov x17, xzr
+                ; kind_ready:);
+        }
+        dynasm!(self.ops ; .arch aarch64
+            ; dup V(mask).d2, x17
+            ; cmp WSP(count), #1 ; b.eq =>single
+            ; ldrb W(base), [X(source), string.string_repr_byte]
+            ; cmp WSP(base), u32::from(string.seq_latin1_tag) ; b.eq >flat
+            ; cmp WSP(base), u32::from(string.seq_flat_tag) ; b.ne =>slow
+            ; flat:);
         crate::arm64::emit_load_backedge_fuel_cell(
             &mut self.ops,
             &mut self.relocations,
@@ -105,21 +135,33 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch aarch64
             ; ldr x17, [x16] ; subs x17, x17, W(count), uxtw ; b.lt =>single
             ; add x17, x17, #1 ; str x17, [x16]
+            ; cmp WSP(base), u32::from(string.seq_flat_tag)
             ; add x16, XSP(source), string.string_body_size
-            ; add x16, x16, W(index), uxtw
             ; ldr X(base), [X(array), storage.base_byte]
             ; add XSP(base), XSP(base), W(length), uxtw #3
             ; mov W(length), W(count)
-            ; byte_copy:
-            ; ldrb w17, [x16], #1 ; orr x17, x17, NUMBER_TAG ; str x17, [X(base)], #8
-            ; subs W(length), WSP(length), #1 ; b.ne <byte_copy
+            ; b.eq =>wide
+            ; add x16, x16, W(index), uxtw);
+        self.emit_store_code_unit_span(base, length, pair, mask, indexed, false);
+        dynasm!(self.ops ; .arch aarch64
+            ; b >copied
+            ; =>wide
+            ; add x16, x16, W(index), uxtw #1);
+        self.emit_store_code_unit_span(base, length, pair, mask, indexed, true);
+        dynasm!(self.ops ; .arch aarch64
+            ; copied:
             ; ldr W(length), [X(array), storage.length_byte]
-            ; ldr X(base), [X(array), storage.base_byte] ; b >publish
+            ; ldr X(base), [X(array), storage.base_byte] ; b =>publish
             ; =>single
             ; mov W(count), #1
             ; ldr X(base), [X(array), storage.base_byte]
-            ; str X(value), [X(base), W(length), uxtw #3]
-            ; publish:
+            ; mov w17, W(first));
+        if !indexed {
+            dynasm!(self.ops ; .arch aarch64 ; fmov x16, D(mask) ; orr x17, x17, x16);
+        }
+        dynasm!(self.ops ; .arch aarch64
+            ; str x17, [X(base), W(length), uxtw #3]
+            ; =>publish
             ; add W(length), W(length), W(count)
             ; stur W(length), [X(base), storage.slab_length_from_base]
             ; str W(length), [X(array), storage.length_byte]
@@ -127,13 +169,94 @@ impl Codegen<'_> {
             ; mov W(result), W(count)
             ; =>done);
         self.defer(move |codegen| {
-            let grown = codegen.ops.new_dynamic_label();
-            dynasm!(codegen.ops ; .arch aarch64 ; =>slow);
-            codegen.emit_array_push_grow(node, [array, value, value], exit, grown)?;
-            dynasm!(codegen.ops ; .arch aarch64 ; =>grown ; mov W(result), #1 ; b =>done);
+            use crate::allocation::AllocationValue::Register;
+
+            dynasm!(codegen.ops ; .arch aarch64
+                ; =>slow
+                ; lsr w16, W(index), STRING_CHAR_SPAN_MAX_INDEX.trailing_zeros()
+                ; cbnz w16, =>exit);
+            crate::arm64::emit_load_backedge_fuel_cell(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                16,
+                codegen.view.backedge_fuel_cell,
+            );
+            // No fuel is committed until the rooted probe succeeds.
+            dynasm!(codegen.ops ; .arch aarch64
+                ; ldr x17, [x16] ; cmp x17, W(count), uxtw
+                ; mov w16, #1 ; csel W(count), W(count), w16, ge
+                ; orr W(count), W(count), W(index), lsl STRING_CHAR_SPAN_SHIFT
+                ; orr XSP(count), X(count), NUMBER_TAG);
+            codegen.emit_probe_allocation(
+                node,
+                STUB_ARRAY_APPEND_CODE_UNITS,
+                [Register(array), Register(source), Register(count)],
+                Some(result),
+            )?;
+            crate::arm64::emit_load_backedge_fuel_cell(
+                &mut codegen.ops,
+                &mut codegen.relocations,
+                16,
+                codegen.view.backedge_fuel_cell,
+            );
+            dynasm!(codegen.ops ; .arch aarch64
+                ; mov W(result), W(result)
+                ; ldr x17, [x16] ; sub x17, x17, W(result), uxtw
+                ; add x17, x17, #1 ; str x17, [x16]
+                ; b =>done);
             Ok(())
         });
         Ok(())
+    }
+
+    /// Widen four bounded source units into the slab's eight-byte words.
+    /// The source pointer uses x16, and remaining counts initialized units.
+    fn emit_store_code_unit_span(
+        &mut self,
+        destination: u8,
+        remaining: u8,
+        pair: u8,
+        mask: u8,
+        raw: bool,
+        wide: bool,
+    ) {
+        dynasm!(self.ops ; .arch aarch64 ; cmp WSP(remaining), #4 ; b.lo >tail ; vector:);
+        if wide {
+            dynasm!(self.ops ; .arch aarch64 ; ldr d31, [x16], #8);
+        } else {
+            dynasm!(self.ops ; .arch aarch64 ; ldr s31, [x16], #4 ; ushll v31.h8, v31.b8, #0);
+        }
+        dynasm!(self.ops ; .arch aarch64
+            ; ushll v31.s4, v31.h4, #0
+            ; ushll V(pair).d2, v31.s2, #0
+            ; ushll2 v31.d2, v31.s4, #0);
+        if !raw {
+            dynasm!(self.ops ; .arch aarch64
+                ; orr V(pair).b16, V(pair).b16, V(mask).b16
+                ; orr v31.b16, v31.b16, V(mask).b16);
+        }
+        dynasm!(self.ops ; .arch aarch64
+            ; stp Q(pair), q31, [X(destination)], #32
+            ; sub WSP(remaining), WSP(remaining), #4
+            ; cmp WSP(remaining), #4 ; b.hs <vector
+            ; tail:
+            ; cbz W(remaining), >finish
+            ; scalar:);
+        if wide {
+            dynasm!(self.ops ; .arch aarch64 ; ldrh w17, [x16], #2);
+        } else {
+            dynasm!(self.ops ; .arch aarch64 ; ldrb w17, [x16], #1);
+        }
+        if raw {
+            dynasm!(self.ops ; .arch aarch64 ; str x17, [X(destination)], #8);
+        } else {
+            dynasm!(self.ops ; .arch aarch64
+                ; fmov d31, x17 ; orr v31.b16, v31.b16, V(mask).b16
+                ; str d31, [X(destination)], #8);
+        }
+        dynasm!(self.ops ; .arch aarch64
+            ; subs W(remaining), WSP(remaining), #1 ; b.ne <scalar
+            ; finish:);
     }
 
     pub(super) fn emit_array_push_many(

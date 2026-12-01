@@ -1,8 +1,10 @@
-//! x86-64 generated growth of an Array's tagged element storage.
+//! x86-64 generated young dense Array slab allocation.
 //!
 //! # Contents
 //! - [`emit_grow_tagged_slab`] carves a young tagged element slab and copies
 //!   the live prefix of an Array's current storage into it.
+//! - [`emit_seed_packed_slab`] writes the first element of a private packed
+//!   writer with a small known capacity.
 //!
 //! # Invariants
 //! - The capacity bound and the buffer limit miss before any heap write.
@@ -10,7 +12,8 @@
 //!   written before the bump cursor publishes the cell; the caller installs
 //!   it and fills the slot after the prefix before any collection point.
 //! - The dirty interval covers the copied words and the slot after them, as
-//!   the VM's own growth and append record them.
+//!   the VM's own tagged growth and append record them. A fresh numeric slab
+//!   has an empty dirty interval and a completely clear hole bitmap.
 //!
 //! # See also
 //! - `crate::arm64::allocation::slab` for the same carve on AArch64.
@@ -73,4 +76,53 @@ pub(crate) fn emit_grow_tagged_slab(
         ; cmp r11d, Rd(length) ; jb =>copy
         ; =>copied);
     emit_publish(ops, regs);
+}
+
+/// Seed a private, empty young Array with a live Int32 and clear bitmap.
+pub(crate) fn emit_seed_packed_slab(
+    ops: &mut Assembler,
+    context: u8,
+    [array, bound, first]: [u8; 3],
+    regs: LabRegisters,
+    slow: DynamicLabel,
+) {
+    let LabRegisters {
+        candidate,
+        scratch,
+        size,
+        end,
+        ..
+    } = regs;
+    let storage = JitArrayStorage::current();
+    let data_byte = storage.slab_header_from_base.unsigned_abs() as i32;
+    let numeric = storage.numeric;
+    dynasm!(ops ; .arch x64
+        ; lea Rd(size), [Rq(bound) + 63] ; shr Rd(size), 6
+        ; add Rd(size), Rd(bound)
+        ; lea Rq(size), [Rq(size) * 8 + data_byte]);
+    emit_bump_probe(ops, context, regs, slow);
+    emit_load_u64(ops, scratch, storage.young_slab_header_word);
+    dynasm!(ops ; .arch x64
+        ; mov r10, Rq(size) ; shl r10, 32 ; or Rq(scratch), r10
+        ; mov [Rq(candidate)], Rq(scratch)
+        ; lea Rq(size), [Rq(candidate) + data_byte]
+        ; mov [Rq(size) + numeric.capacity_byte], Rd(bound)
+        ; mov DWORD [Rq(size) + storage.slab_length_from_base], 1);
+    emit_load_u64(ops, scratch, u64::from(storage.packed_int32_kind) << 32);
+    dynasm!(ops ; .arch x64
+        ; mov [Rq(size) + numeric.hole_count_byte], Rq(scratch)
+        ; mov DWORD [Rq(size) + storage.slab_dirty_start_from_base], -1
+        ; mov DWORD [Rq(size) + storage.slab_dirty_end_from_base], 0
+        ; mov r10d, Rd(first) ; mov [Rq(size)], r10
+        ; mov r10d, Rd(bound) ; lea Rq(scratch), [Rq(size) + r10 * 8]
+        ; zero_bitmap: ; mov QWORD [Rq(scratch)], 0
+        ; add Rq(scratch), 8 ; cmp Rq(scratch), Rq(end) ; jb <zero_bitmap);
+    emit_publish(ops, regs);
+    dynasm!(ops ; .arch x64
+        ; mov [Rq(array) + storage.slab_byte as i32], Rd(candidate)
+        ; mov [Rq(array) + storage.base_byte as i32], Rq(size)
+        ; mov [Rq(array) + storage.capacity_byte as i32], Rd(bound)
+        ; mov BYTE [Rq(array) + storage.numeric.kind_byte as i32], storage.packed_int32_kind as i8
+        ; mov DWORD [Rq(array) + storage.length_byte as i32], 1
+        ; mov DWORD [Rq(array) + storage.logical_length_byte as i32], 1);
 }

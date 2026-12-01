@@ -1230,6 +1230,7 @@ pub const REST_ARRAY_ALLOC: AllocValueStub = AllocValueStub {
     entry: Some(rest_array_alloc),
 };
 
+mod array_code_units;
 mod regexp;
 mod string;
 pub(crate) use string::primitive_string_order;
@@ -1517,6 +1518,9 @@ pub const fn alloc_value_stub_by_id(id: RuntimeStubId) -> Option<AllocValueStub>
         }
         id if id == crate::native_abi::STUB_STRING_ARRAY_SPAN_ALLOC.id => {
             Some(STRING_ARRAY_SPAN_ALLOC)
+        }
+        id if id == crate::native_abi::STUB_ARRAY_APPEND_CODE_UNITS.id => {
+            Some(array_code_units::ENTRY)
         }
 
         id if id == crate::native_abi::STUB_ALLOC_GROUP_ENSURE.id => Some(ALLOC_GROUP_ENSURE),

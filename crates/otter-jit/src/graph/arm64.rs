@@ -2569,9 +2569,7 @@ impl<'a> Codegen<'a> {
             Kind::CheckPackedAppendEntry => {
                 self.emit_check_packed_append_entry(node, Self::gp(input(0)), Self::gp(input(1)))
             }
-            Kind::StorePackedAppend { string_copy } => {
-                self.emit_store_packed_append(node, *string_copy)?
-            }
+            Kind::StorePackedAppend => self.emit_store_packed_append(node)?,
             Kind::StoreKeyedCached { .. } => {
                 let (receiver, key, value) =
                     (Self::gp(input(0)), Self::gp(input(1)), Self::gp(input(2)));
@@ -3018,7 +3016,9 @@ impl<'a> Codegen<'a> {
                 self.emit_array_push(node, *byte_pc, [receiver, value], temps, destination)?;
             }
             Kind::ArrayPushMany(byte_pc) => self.emit_array_push_many(node, *byte_pc)?,
-            Kind::ArrayPushStringSpan => self.emit_array_push_string_span(node)?,
+            Kind::ArrayAppendCodeUnits { indexed } => {
+                self.emit_array_append_code_units(node, *indexed)?
+            }
             Kind::ArrayPop(byte_pc) => {
                 let receiver = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));

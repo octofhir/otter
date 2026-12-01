@@ -3,6 +3,7 @@
 //! # Contents
 //! - One slab append owner for reserved dense writes, including hole filling.
 //! - A guarded append that can extend the current young slab in place.
+//! - Bulk append of immediate UTF-16 code units with one rooted reservation.
 //!
 //! # Invariants
 //! - The initialized slab prefix is published before the body's cached length.
@@ -16,11 +17,11 @@
 //! - [`crate::runtime_stubs::array_push_leaf`] owns the compiled result boundary.
 
 use super::{
-    ArrayBody, JsArray, MAX_DENSE_INDEX, dense_growth_capacity, dense_kind_for_value, elements,
-    record_array_write,
+    ArrayBody, DenseElementKind, JsArray, MAX_DENSE_INDEX, dense_growth_capacity,
+    dense_kind_for_value, elements, record_array_write, reserve_dense_capacity,
 };
 use crate::Value;
-use otter_gc::GcHeap;
+use otter_gc::{GcHeap, OutOfMemory, heap::RootSlotVisitor};
 
 impl ArrayBody {
     /// Append to already reserved storage without allocating or collecting.
@@ -84,6 +85,37 @@ pub(crate) fn try_push_without_collection(
     }
     record_array_write(heap, arr, &value);
     Some(len + 1)
+}
+
+/// Append immediate integers to an ordinary Array with a complete dense tail.
+/// The source buffer owns its units across any moving collection. An empty
+/// Array reserves at least this span and new capacity adopts packed Int32.
+pub(crate) fn append_code_units(
+    mut arr: JsArray,
+    heap: &mut GcHeap,
+    units: &[u16],
+    roots: &mut RootSlotVisitor<'_>,
+) -> Option<Result<(), OutOfMemory>> {
+    let start = heap.read_payload(arr, |body| {
+        let len = body.length();
+        (body.exotic.is_null() && len == body.dense_len()).then_some(len)
+    })?;
+    let target = start.checked_add(units.len())?;
+    if target > MAX_DENSE_INDEX {
+        return None;
+    }
+    let result =
+        reserve_dense_capacity(&mut arr, heap, target, DenseElementKind::PackedInt32, roots);
+    if let Err(error) = result {
+        return Some(Err(error));
+    }
+    heap.with_payload(arr, |body| {
+        let slab = body.slab_body_mut().expect("reserved code unit storage");
+        slab.append_code_units(units);
+        body.dense_len.set(target as u32);
+        body.set_length(target);
+    });
+    Some(Ok(()))
 }
 
 #[cfg(test)]

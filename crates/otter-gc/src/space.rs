@@ -5,8 +5,8 @@
 //!
 //! - [`NewSpace`] — pair of semispaces with bump alloc in
 //!   from-space, flipped on scavenge; its capacity starts at
-//!   [`DEFAULT_NEW_SPACE_PAGES`] and doubles once the scavenges since its
-//!   last growth kept a whole capacity alive.
+//!   [`DEFAULT_NEW_SPACE_PAGES`]. Backing pages arrive in pairs on demand.
+//!   Frequent, substantial survival under allocation pressure grows its capacity.
 //! - [`OldSpace`] — list of pages plus a size-classed free list over
 //!   swept holes, with intrusive links and a nonempty-class bitmap;
 //!   allocation reuses holes first, then bumps, then
@@ -29,9 +29,9 @@
 //!   contiguous tail space can satisfy that guarantee without standby pages.
 //! - A semispace never holds more pages than its capacity: allocation past
 //!   it is a scavenge, never a growth.
-//! - Unused standby pages stay reserved across scavenges, so a steady nursery
-//!   cycle neither zeroes nor re-faults promotion pages. A full collection's
-//!   page reap returns them to the cage.
+//! - Unused standby slots stay reserved across scavenges and have no initialized
+//!   page header. Only promotion or old-space allocation touches a slot. A full
+//!   collection's page reap returns unused reservations to the cage.
 //! - A memory-releasing full sweep discards unused nursery payload physically,
 //!   preserving page headers, virtual addresses and semispace capacity.
 //! - The same request may discard recovered old ranges and unused bump tails;
@@ -44,7 +44,7 @@
 use crate::compressed::RawGc;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, PAGE_PAYLOAD_SIZE, PAGE_SIZE};
-use crate::page::{LARGE_OBJECT_THRESHOLD, Page, SpaceKind, align_up};
+use crate::page::{LARGE_OBJECT_THRESHOLD, Page, ReservedPage, SpaceKind, align_up};
 
 /// Young-gen pages per semispace at creation, its starting capacity. With
 /// 256 KiB pages this gives a 4 MiB nursery.
@@ -72,13 +72,16 @@ pub struct NewSpace {
     /// Pages each semispace holds before a scavenge is due: the nursery's
     /// capacity, doubled by [`Self::grow_capacity`] once enough survives.
     capacity: usize,
+    /// Survival above the growth floor, accumulated only after the nursery
+    /// filled. Entirely reclaimed cycles cancel earlier low-survival credit.
+    growth_credit: usize,
     /// Most pages the capacity may grow to.
     max_pages: usize,
 }
 
 impl NewSpace {
-    /// Create a fresh new-space with `initial_pages` pages on
-    /// each side.
+    /// Create a new nursery with `initial_pages` capacity per side and one
+    /// initialized page on each side. Remaining pages arrive on demand.
     pub fn new(initial_pages: usize) -> Result<Self, OutOfMemory> {
         // The capacity starts at `initial_pages` and grows, after scavenges
         // whose survivors filled it, up to `MAX_NEW_SPACE_PAGES`.
@@ -86,10 +89,8 @@ impl NewSpace {
         let initial_pages = initial_pages.clamp(1, max_pages);
         let mut from = Vec::with_capacity(initial_pages);
         let mut to = Vec::with_capacity(initial_pages);
-        for _ in 0..initial_pages {
-            from.push(Page::new(SpaceKind::NewFrom).ok_or(OutOfMemory::CageExhausted)?);
-            to.push(Page::new(SpaceKind::NewTo).ok_or(OutOfMemory::CageExhausted)?);
-        }
+        from.push(Page::new(SpaceKind::NewFrom).ok_or(OutOfMemory::CageExhausted)?);
+        to.push(Page::new(SpaceKind::NewTo).ok_or(OutOfMemory::CageExhausted)?);
         Ok(Self {
             from,
             to,
@@ -97,6 +98,7 @@ impl NewSpace {
             active: 0,
             to_active: 0,
             capacity: initial_pages,
+            growth_credit: 0,
             max_pages,
         })
     }
@@ -113,10 +115,23 @@ impl NewSpace {
         self.capacity * crate::page::PAGE_SIZE
     }
 
-    /// Double the capacity, up to its maximum. The pages arrive as
-    /// allocation reaches them.
-    pub fn grow_capacity(&mut self) {
-        self.capacity = (self.capacity * 2).min(self.max_pages);
+    /// Adapt the nursery after a collection forced by its allocation limit.
+    /// Small recurring live sets should not grow the heap just because their
+    /// total copied bytes eventually reach a capacity. The floor is one
+    /// eighth of the bytes this collection processed.
+    pub(crate) fn note_survival_at_limit(&mut self, survived: usize, reclaimed: usize) {
+        if self.at_maximum() {
+            return;
+        }
+        let floor = (survived + reclaimed) / 8;
+        self.growth_credit = self
+            .growth_credit
+            .saturating_add(survived)
+            .saturating_sub(floor);
+        if self.growth_credit > self.capacity_bytes() {
+            self.capacity = (self.capacity * 2).min(self.max_pages);
+            self.growth_credit = 0;
+        }
     }
 
     /// Track a fresh from-space body whose type has a reclamation hook.
@@ -318,7 +333,7 @@ pub struct OldSpace {
     /// `pages` used to bury it behind fresh empties, leaking one
     /// near-empty page per scavenge). Unused pages stay here for the next
     /// scavenge and return to the cage when a full collection reaps pages.
-    standby: Vec<Page>,
+    standby: Vec<ReservedPage>,
     /// Cage offsets of the pages that still offer bump room, oldest first.
     /// A page leaves the set once its tail falls below
     /// [`OPEN_PAGE_MIN_ROOM`]; that tail joins the free list. Allocation
@@ -437,7 +452,7 @@ impl OldSpace {
             }
         }
         let page = match self.standby.pop() {
-            Some(reserved) => reserved,
+            Some(reserved) => reserved.activate(SpaceKind::Old),
             None => Page::new(SpaceKind::Old).ok_or(OutOfMemory::CageExhausted)?,
         };
         let offset = page
@@ -530,7 +545,7 @@ impl OldSpace {
             self.open.pop();
         }
         let page = match self.standby.pop() {
-            Some(reserved) => reserved,
+            Some(reserved) => reserved.activate(SpaceKind::Old),
             None => Page::new(SpaceKind::Old).ok_or(OutOfMemory::CageExhausted)?,
         };
         let len = page.header().bump_remaining().min(max);
@@ -681,17 +696,14 @@ impl OldSpace {
 
     /// Atomically reserve empty standby pages before a copying collection.
     ///
-    /// Pages are first acquired into a temporary vector. If the cage cannot
-    /// satisfy the complete request, that vector drops and the old space
-    /// stays unchanged. Reserved pages enter [`Self::alloc`]'s rotation only
-    /// when neither the free list nor an existing page has room.
+    /// The cage acquires all missing slots in one transaction, leaving the
+    /// old space unchanged if the complete reservation cannot fit. A slot
+    /// gets a header only when an allocation needs to take it into use.
     ///
     /// `max_promotion_bytes` bounds all bytes that may be promoted, including
     /// descendants. When the newest page can hold that entire bound, its tail
     /// already proves capacity. Pages still held from an earlier reservation
-    /// count toward `count`; only the shortfall comes from the cage, because
-    /// returning a page zeroes it and advises the OS, and the next reservation
-    /// would fault it back in.
+    /// count toward `count`; only the shortfall comes from the cage.
     pub(crate) fn reserve_promotion_pages(
         &mut self,
         count: usize,
@@ -708,7 +720,7 @@ impl OldSpace {
         if missing == 0 {
             return Ok(());
         }
-        let reserved = Page::new_many(SpaceKind::Old, missing).ok_or(OutOfMemory::CageExhausted)?;
+        let reserved = ReservedPage::reserve_many(missing).ok_or(OutOfMemory::CageExhausted)?;
         self.standby.extend(reserved);
         Ok(())
     }
@@ -1026,6 +1038,40 @@ mod tests {
     }
 
     #[test]
+    fn nursery_reserves_only_the_pairs_it_uses() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut nursery = NewSpace::new(4).expect("nursery");
+        assert_eq!(nursery.capacity_bytes(), 4 * PAGE_SIZE);
+        assert_eq!(
+            (nursery.from_pages().len(), nursery.to_pages().len()),
+            (1, 1)
+        );
+        nursery.alloc(PAGE_PAYLOAD_SIZE).expect("first page");
+        nursery.alloc(CELL_SIZE).expect("new pair");
+        assert_eq!(
+            (nursery.from_pages().len(), nursery.to_pages().len()),
+            (2, 2)
+        );
+    }
+
+    #[test]
+    fn nursery_expands_for_sustained_survival() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut nursery = NewSpace::new(4).expect("nursery");
+        let capacity = nursery.capacity_bytes();
+        for _ in 0..64 {
+            nursery.note_survival_at_limit(capacity / 16, 15 * capacity / 16);
+        }
+        assert_eq!(nursery.capacity_bytes(), capacity);
+        for _ in 0..3 {
+            nursery.note_survival_at_limit(capacity / 2, capacity / 2);
+        }
+        assert_eq!(nursery.capacity_bytes(), 2 * capacity);
+    }
+
+    #[test]
     fn standby_pages_survive_scavenges_until_a_full_reap() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
@@ -1036,8 +1082,9 @@ mod tests {
         assert_eq!(old.standby.len(), 3);
         // Other tests' heaps share the cage, so the held pages are compared
         // by identity rather than through the cage's free count.
-        let held =
-            |old: &OldSpace| -> Vec<u32> { old.standby.iter().map(Page::cage_offset).collect() };
+        let held = |old: &OldSpace| -> Vec<u32> {
+            old.standby.iter().map(ReservedPage::cage_offset).collect()
+        };
         let before = held(&old);
         // The next scavenge's reservation is covered by the held pages and
         // takes nothing from the cage; a larger one takes only the shortfall.

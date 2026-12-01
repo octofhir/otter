@@ -358,9 +358,6 @@ pub struct GcHeap {
     /// place by a scavenge, which moves a survivor's page to
     /// [`Self::large_space`] and releases the rest.
     young_large_space: LargeObjectSpace,
-    /// Bytes the scavenges since the nursery's last capacity growth kept
-    /// alive; past one capacity's worth the capacity doubles.
-    survived_since_last_expansion: usize,
     trace_table: TraceTable,
     /// Isolate-local interner for the non-GC addresses bodies point at.
     /// Per-heap, not process-global, so index order is a property of
@@ -581,7 +578,6 @@ impl GcHeap {
             old_space: OldSpace::new(),
             large_space: LargeObjectSpace::new(),
             young_large_space: LargeObjectSpace::new_young(),
-            survived_since_last_expansion: 0,
             trace_table: TraceTable::new(),
             external_refs: std::sync::Arc::default(),
             read_right: std::sync::Arc::default(),

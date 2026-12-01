@@ -29,8 +29,8 @@
 //! - [`PageFlags`] — per-page bitfield (swept, evacuation
 //!   candidate, has-pinned, …).
 //! - [`PageHeader`] — the metadata block at the page base.
-//! - [`Page`] — owning handle that returns the cage page on
-//!   `Drop`.
+//! - [`Page`] — owning handle that returns the cage page on `Drop`.
+//! - [`ReservedPage`] — an owned slot initialized only when attached to a space.
 //!
 //! # Invariants
 //!
@@ -297,25 +297,6 @@ impl Page {
         Some(page)
     }
 
-    /// Atomically carve and initialize several pages for one space.
-    pub(crate) fn new_many(space: SpaceKind, count: usize) -> Option<Vec<Self>> {
-        let cage_pages = Cage::alloc_pages(count)?;
-        Some(
-            cage_pages
-                .into_iter()
-                .map(|CagePage { base, offset }| {
-                    let page = Self {
-                        base,
-                        cage_offset: offset,
-                        span_pages: 1,
-                    };
-                    page.header_mut().init(space, offset, 1);
-                    page
-                })
-                .collect(),
-        )
-    }
-
     /// Returns the page-base pointer.
     #[inline]
     pub fn base_ptr(&self) -> *mut u8 {
@@ -507,6 +488,41 @@ impl Page {
         let base = Self::page_base_of(ptr);
         // SAFETY: see above.
         unsafe { &mut *(base as *mut PageHeader) }
+    }
+}
+
+/// A cage slot reserved for promotion without reading or writing its header.
+/// Dropping it returns the slot exactly as dropping an initialized page does.
+pub(crate) struct ReservedPage(Page);
+
+impl ReservedPage {
+    /// Atomically claim the requested slots before forwarding any objects.
+    pub(crate) fn reserve_many(count: usize) -> Option<Vec<Self>> {
+        let slots = Cage::alloc_pages(count)?;
+        Some(
+            slots
+                .into_iter()
+                .map(|CagePage { base, offset }| {
+                    Self(Page {
+                        base,
+                        cage_offset: offset,
+                        span_pages: 1,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cage_offset(&self) -> u32 {
+        self.0.cage_offset
+    }
+
+    /// Initialize the first touched bytes and turn the slot into a live page.
+    pub(crate) fn activate(self, space: SpaceKind) -> Page {
+        let page = self.0;
+        page.header_mut().init(space, page.cage_offset, 1);
+        page
     }
 }
 

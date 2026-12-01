@@ -104,13 +104,14 @@ impl GcHeap {
         trigger: GcPauseTrigger,
     ) -> Result<(), OutOfMemory> {
         self.with_gc_pause_result(GcPauseKind::Minor, trigger, |heap| {
-            heap.collect_minor_work(external_visit)
+            heap.collect_minor_work(external_visit, trigger)
         })
     }
 
-    pub(super) fn collect_minor_work(
+    fn collect_minor_work(
         &mut self,
         external_visit: &mut RootSlotVisitor<'_>,
+        trigger: GcPauseTrigger,
     ) -> Result<(), OutOfMemory> {
         // The scavenge needs the helpers and promotes into old space.
         self.complete_old_sweep();
@@ -190,15 +191,11 @@ impl GcHeap {
         }
         let released_large = self.finish_young_large();
         stats.reclaimed_bytes += released_large;
-        // The nursery grows once the scavenges since its last growth kept
-        // a whole capacity alive: its objects outlive the space they get.
-        self.survived_since_last_expansion +=
-            stats.copied_bytes + stats.promoted_bytes + stats.promoted_large_bytes;
-        if !self.new_space.at_maximum()
-            && self.survived_since_last_expansion > self.new_space.capacity_bytes()
-        {
-            self.new_space.grow_capacity();
-            self.survived_since_last_expansion = 0;
+        if trigger == GcPauseTrigger::NurseryCapacity {
+            self.new_space.note_survival_at_limit(
+                stats.copied_bytes + stats.promoted_bytes + stats.promoted_large_bytes,
+                stats.reclaimed_bytes,
+            );
         }
         self.allocation_sites.digest(nursery_at_maximum);
         stats.minor_pause_ns = scavenge_start.elapsed().as_nanos() as u64;

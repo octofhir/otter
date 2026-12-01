@@ -432,7 +432,7 @@ fn initialize(
 ) {
     debug_assert!(kind == p.cons_tag || kind == p.buffered_tag);
     emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
-    initialize_header(ops, context, p, r, placement);
+    initialize_header(ops, p, r, placement);
     // The zero-extended length also initializes the hash.
     dynasm!(ops ; .arch x64 ; movq r10,xmm15 ; mov Rd(r.scratch),r10d
         ; mov [Rq(r.candidate)+p.string_len_byte as i32],Rq(r.scratch)
@@ -459,7 +459,7 @@ fn initialize_flat(
     );
     emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)+p.string_len_byte as i32],r10);
-    initialize_header(ops, context, p, r, placement);
+    initialize_header(ops, p, r, placement);
     dynasm!(ops ; .arch x64
         ; mov DWORD [Rq(r.candidate)+p.string_repr_byte as i32],i32::from(kind));
 }
@@ -468,18 +468,15 @@ fn initialize_flat(
 /// and payload. The probed end already points just past the cell.
 fn initialize_header(
     ops: &mut Assembler,
-    context: u8,
     p: JitStringLayout,
     r: LabRegisters,
     placement: ConcatPlacement,
 ) {
     dynasm!(ops ; .arch x64 ; mov QWORD [Rq(r.end)-8],0);
     emit_load_u64(ops, 10, placement.header_word(p.young_header_word));
+    super::emit_merge_birth_mask(ops, r.buffer, placement.old());
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)],r10
         ; mov [Rq(r.candidate)+otter_vm::jit::JIT_HEADER_SIZE_BYTE as i32],Rd(r.size));
-    if placement.old() {
-        super::emit_black_when_marking(ops, context, r.candidate);
-    }
     emit_load_u64(ops, 10, p.map_atom_word);
     dynasm!(ops ; .arch x64 ; mov [Rq(r.candidate)+8],r10);
 }

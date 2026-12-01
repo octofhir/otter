@@ -1,4 +1,4 @@
-//! Generated nursery allocation shared by the x86-64 tiers.
+//! Generated allocation shared by the x86-64 tiers.
 //!
 //! # Contents
 //! - [`emit_create_context`]: `CreateContext` carved from a
@@ -16,16 +16,17 @@
 //! # Invariants
 //! - `r15` holds the entry context. A carve reads the linear allocation
 //!   buffer through its allocation window; a disabled window names an empty
-//!   buffer whose bump always misses, so the heap turns generated allocation
-//!   off by emptying it (marking, stress, tenuring and heap caps all do).
+//!   buffer whose bump always misses. The old window supplies the birth
+//!   color for its mark phase.
 //! - Every word of a cell is written before the bump cursor is published,
 //!   and nothing between the bump probe and the publication can collect.
 //! - Context/closure misses precede effects and clobber only declared temporaries.
 //! - Receiver misses preserve `rsi`/`rcx` and return undefined/zero in
 //!   `rax`/`rdx`; their profile counters remain observable. Literal misses
 //!   clobber only their declared recipe and reserved scratch registers.
-//! - A fresh cell is young and unmarked, so its initializing stores need no
-//!   write barrier.
+//! - Fresh young cells need no initializing barrier. Old initializers either
+//!   know their targets are live or pass their edges through the caller's
+//!   barrier. x86 stores publish initialized old cells in program order.
 //! - Literal candidates use four allocator-declared temporaries; reserved
 //!   r10/r11 and XMM15 own value initialization, never an early result.
 //!
@@ -90,6 +91,31 @@ fn emit_bump_probe_in(
     regs: LabRegisters,
     slow: DynamicLabel,
 ) {
+    emit_bump_bounds(ops, context, lab_offset, regs, None, slow);
+}
+
+/// Bump a statically sized aligned cell, fitting its size into an immediate
+/// where this instruction set permits it.
+fn emit_fixed_bump(
+    ops: &mut Assembler,
+    context: u8,
+    lab_offset: u32,
+    regs: LabRegisters,
+    bytes: u32,
+    slow: DynamicLabel,
+) {
+    debug_assert!(i32::try_from(bytes).is_ok());
+    emit_bump_bounds(ops, context, lab_offset, regs, Some(bytes), slow);
+}
+
+fn emit_bump_bounds(
+    ops: &mut Assembler,
+    context: u8,
+    lab_offset: u32,
+    regs: LabRegisters,
+    fixed: Option<u32>,
+    slow: DynamicLabel,
+) {
     let LabRegisters {
         buffer,
         candidate,
@@ -104,7 +130,13 @@ fn emit_bump_probe_in(
     dynasm!(ops ; .arch x64
         ; mov Rq(buffer), [Rq(context) + lab_offset as i32]
         ; mov Rq(candidate), [Rq(buffer) + LAB_TOP_OFFSET as i32]
-        ; lea Rq(end), [Rq(candidate) + Rq(size)]
+    );
+    if let Some(bytes) = fixed {
+        dynasm!(ops ; .arch x64 ; lea Rq(end), [Rq(candidate) + bytes as i32]);
+    } else {
+        dynasm!(ops ; .arch x64 ; lea Rq(end), [Rq(candidate) + Rq(size)]);
+    }
+    dynasm!(ops ; .arch x64
         ; cmp Rq(end), [Rq(buffer) + LAB_LIMIT_OFFSET as i32]
         ; ja =>slow
     );
@@ -121,17 +153,12 @@ pub(crate) use context::{emit_copy_context, emit_create_context};
 mod closure;
 pub(crate) use closure::emit_closure;
 
-/// Paint the old cell `cell` black while marking runs: no visit follows a
-/// cell born during a cycle. Its initializing edges are barriered by the
-/// caller or proven marked. Clobbers r10.
-pub(crate) fn emit_black_when_marking(ops: &mut Assembler, context: u8, cell: u8) {
-    use otter_vm::jit::{JIT_GC_BLACK_COLOR, JIT_HEADER_FLAGS_BYTE};
-    dynasm!(ops ; .arch x64
-        ; mov r10, [Rq(context) + crate::entry::THREAD_OFFSET as i32]
-        ; mov r10, [r10 + crate::entry::VM_THREAD_MARKING_FLAG_CELL_OFFSET as i32]
-        ; cmp BYTE [r10], 0 ; je >unmarked
-        ; or BYTE [Rq(cell) + JIT_HEADER_FLAGS_BYTE as i32], JIT_GC_BLACK_COLOR as i8
-        ; unmarked:);
+/// Merge the old window's birth color into the full header in r10.
+fn emit_merge_birth_mask(ops: &mut Assembler, buffer: u8, old: bool) {
+    if old {
+        let mask = crate::entry::LAB_BIRTH_MASK_OFFSET as i32;
+        dynasm!(ops ; .arch x64 ; or r10, [Rq(buffer) + mask]);
+    }
 }
 
 /// Read one explicit value without allocating or changing any other register.

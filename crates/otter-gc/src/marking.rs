@@ -158,20 +158,6 @@ impl MarkingState {
         }
     }
 
-    /// [`Self::record_old_birth`] for a cell carved from the old buffer,
-    /// whose page already counts the whole buffer live.
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::record_old_birth`].
-    #[inline]
-    pub(crate) unsafe fn record_old_lab_birth(&mut self, header: *mut GcHeader) {
-        if self.is_marking {
-            // SAFETY: per docstring.
-            unsafe { (*header).set_mark_color(MarkColor::Black) };
-        }
-    }
-
     /// Count a free extent about to serve old cells born black toward its
     /// page's live bytes.
     ///

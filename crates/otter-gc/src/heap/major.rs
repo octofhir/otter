@@ -186,8 +186,8 @@ impl GcHeap {
         // Much of the old generation may be reachable only through young
         // cells, which the concurrent marker never enters: a scavenge leaves
         // the nursery holding only live ones, whose old targets are roots.
-        // Old cells are born black through the canonical allocator while the
-        // cycle runs, so the old buffer stays retired.
+        // The scavenge retires both buffers. Any newly reserved old
+        // buffer will supply black headers for this cycle.
         self.collect_minor_internal(external_visit)?;
         self.prepare_mark_cycle();
         self.marking.start_cycle();

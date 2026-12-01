@@ -265,10 +265,7 @@ fn execute(view: &JitCompileSnapshot, case: Construction, regs: LabRegisters, fi
     let mut words = vec![POISON; expected.len() + 2];
     // SAFETY: complete aligned private host payload and guard words.
     let start = unsafe { words.as_mut_ptr().add(1) } as usize;
-    let mut lab = LinearAllocationArea {
-        top: start,
-        limit: start + bytes - usize::from(!fits),
-    };
+    let mut lab = LinearAllocationArea::new(start, start + bytes - usize::from(!fits));
     let mut thread = VmThread::empty();
     let mut ctx = JitCtx {
         thread: &mut thread,

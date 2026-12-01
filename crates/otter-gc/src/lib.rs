@@ -131,7 +131,7 @@ pub use heap::{
 };
 pub use heap_image::{HeapImage, ImageError, Relocation};
 pub use isolate_data::IsolateData;
-pub use lab::{LAB_LIMIT_OFFSET, LAB_TOP_OFFSET, LinearAllocationArea};
+pub use lab::{LAB_BIRTH_MASK_OFFSET, LAB_LIMIT_OFFSET, LAB_TOP_OFFSET, LinearAllocationArea};
 pub use observation::{
     GcPauseCapture, GcPauseCaptureError, GcPauseKind, GcPauseOutcome, GcPauseRecord,
     GcPauseTrigger, HeapOccupancy,

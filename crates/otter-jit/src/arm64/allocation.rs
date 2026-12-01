@@ -1,4 +1,4 @@
-//! Generated nursery allocation shared by the AArch64 tiers.
+//! Generated allocation shared by the AArch64 tiers.
 //!
 //! # Contents
 //! - [`emit_create_context`]: `CreateContext` carved from a
@@ -14,16 +14,17 @@
 //! # Invariants
 //! - A carve reads the linear allocation buffer through the entry context's
 //!   allocation window. A disabled window names an empty buffer whose bump
-//!   always misses, so the heap turns generated allocation off by emptying
-//!   it (marking, stress, tenuring and heap caps all do).
+//!   always misses. A known size can use an immediate add after the paired
+//!   bounds load. The old window supplies the birth color for its mark phase.
 //! - Every word of a cell is written before the bump cursor is published,
 //!   and nothing between the bump probe and the publication can collect.
 //! - A miss branches before any effect, with the caller's input registers
 //!   and every register outside the documented clobber set intact.
 //! - Allocation clients use declared temporaries and explicit value recipes;
 //!   their candidates remain separate from the committed result.
-//! - A fresh cell is young and unmarked, so its initializing stores need no
-//!   write barrier.
+//! - Fresh young cells need no initializing barrier. Old initializers either
+//!   know their targets are live or pass their edges through the caller's
+//!   barrier. Publication fences an old cell while the marker can read it.
 //!
 //! # See also
 //! - `otter_vm::context` — the context body and its initialization contract.
@@ -81,6 +82,34 @@ fn emit_bump_probe_in(
     regs: LabRegisters,
     slow: DynamicLabel,
 ) {
+    emit_bump_bounds(ops, context_register, lab_offset, regs, None, slow);
+}
+
+/// Bump a statically sized aligned cell, fitting its size into an immediate
+/// where this instruction set permits it.
+fn emit_fixed_bump(
+    ops: &mut Assembler,
+    context_register: u8,
+    lab_offset: u32,
+    regs: LabRegisters,
+    bytes: u32,
+    slow: DynamicLabel,
+) {
+    let fixed = (bytes <= 4095).then_some(bytes);
+    if fixed.is_none() {
+        emit_load_u64(ops, regs.size, u64::from(bytes));
+    }
+    emit_bump_bounds(ops, context_register, lab_offset, regs, fixed, slow);
+}
+
+fn emit_bump_bounds(
+    ops: &mut Assembler,
+    context_register: u8,
+    lab_offset: u32,
+    regs: LabRegisters,
+    fixed: Option<u32>,
+    slow: DynamicLabel,
+) {
     let LabRegisters {
         buffer,
         candidate,
@@ -95,28 +124,40 @@ fn emit_bump_probe_in(
     dynasm!(ops
         ; .arch aarch64
         ; ldr X(buffer), [X(context_register), lab_offset]
-        ; ldr X(candidate), [X(buffer), LAB_TOP_OFFSET]
-        ; ldr X(scratch), [X(buffer), LAB_LIMIT_OFFSET]
-        ; add X(end), X(candidate), X(size)
+        ; ldp X(candidate), X(scratch), [X(buffer), LAB_TOP_OFFSET as i32]);
+    const { assert!(LAB_LIMIT_OFFSET == LAB_TOP_OFFSET + 8) };
+    if let Some(bytes) = fixed {
+        dynasm!(ops ; .arch aarch64 ; add XSP(end), XSP(candidate), bytes);
+    } else {
+        dynasm!(ops ; .arch aarch64 ; add X(end), X(candidate), X(size));
+    }
+    dynasm!(ops ; .arch aarch64
         ; cmp X(end), X(scratch)
         ; b.hi =>slow
     );
 }
 
-/// Paint the old cell `cell` black while marking runs: no visit follows a
-/// cell born during a cycle. Its initializing edges are barriered by the
-/// caller or proven marked. Clobbers x16.
-pub(crate) fn emit_black_when_marking(ops: &mut Assembler, context: u8, cell: u8) {
-    use otter_vm::jit::{JIT_GC_BLACK_COLOR, JIT_HEADER_FLAGS_BYTE};
-    dynasm!(ops ; .arch aarch64
-        ; ldr x16, [X(context), crate::entry::THREAD_OFFSET]
-        ; ldr x16, [x16, crate::entry::VM_THREAD_MARKING_FLAG_CELL_OFFSET]
-        ; ldrb w16, [x16]
-        ; cbz w16, >unmarked
-        ; ldrb w16, [X(cell), JIT_HEADER_FLAGS_BYTE]
-        ; orr w16, w16, u32::from(JIT_GC_BLACK_COLOR)
-        ; strb w16, [X(cell), JIT_HEADER_FLAGS_BYTE]
-        ; unmarked:);
+/// Merge the old window's birth color into the full header in x16.
+/// Its initialization must be followed by the old publication rule.
+fn emit_merge_birth_mask(ops: &mut Assembler, buffer: u8, old: bool) {
+    if old {
+        let mask = crate::entry::LAB_BIRTH_MASK_OFFSET;
+        dynasm!(ops ; .arch aarch64 ; ldr x17, [X(buffer), mask] ; orr x16, x16, x17);
+    }
+}
+
+/// Publish an initialized literal or string, fencing an old result before
+/// another store can expose it to the concurrent marker. A carve cannot cross
+/// a change of marking phase, so its window has the same mask as at birth.
+fn emit_publish_placed(ops: &mut Assembler, regs: LabRegisters, old: bool) {
+    emit_publish(ops, regs);
+    if old {
+        let mask = crate::entry::LAB_BIRTH_MASK_OFFSET;
+        dynasm!(ops ; .arch aarch64
+            ; ldr x16, [X(regs.buffer), mask] ; cbz x16, >published
+            ; dmb ishst
+            ; published:);
+    }
 }
 
 /// Publish the fully initialized cell; candidate survives. The heap derives

@@ -220,6 +220,8 @@ impl GcHeap {
         // SAFETY: the old buffer handed out `aligned` bytes inside a live old
         // page; header and payload are written before any safepoint, and the
         // initialized edges are remembered before the handle escapes.
+        let marking_birth = self.old_lab.marks_births();
+        debug_assert_eq!(marking_birth, self.marking.is_marking());
         unsafe {
             let header_ptr = cage_base().add(offset as usize).cast::<GcHeader>();
             let payload_ptr = header_ptr
@@ -231,13 +233,15 @@ impl GcHeap {
             tail.prepare(payload_ptr, aligned, extra_bytes);
             initialize(&mut *payload_ptr);
             crate::cell_map::debug_check_map_word(payload_ptr);
-            self.marking.record_old_lab_birth(header_ptr);
+            if marking_birth {
+                (*header_ptr).set_mark_color(crate::header::MarkColor::Black);
+            }
             let marking = &mut self.marking;
             let remembered = &mut self.remembered_parents;
             T::trace_slots(payload_ptr, &mut |slot| {
                 crate::barrier::write_barrier(header_ptr, *slot, marking, remembered);
             });
-            if self.marking.is_marking() {
+            if marking_birth {
                 // The concurrent marker may reach the cell once a store
                 // publishes it: its initialized header must be visible first.
                 std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
@@ -291,17 +295,15 @@ impl GcHeap {
                 self.marking.count_live_extent(start as *mut GcHeader);
             }
         }
-        self.old_lab = LinearAllocationArea {
-            top: start,
-            limit: start + extent,
-        };
+        self.old_lab =
+            LinearAllocationArea::for_old(start, start + extent, self.marking.is_marking());
         true
     }
 
     /// Cap the old buffer's unused tail with a free filler, so a page walk
     /// sees exactly the cells handed out so far. The buffer stays live.
     pub(super) fn sync_old_lab(&self) {
-        let LinearAllocationArea { top, limit } = self.old_lab;
+        let LinearAllocationArea { top, limit, .. } = self.old_lab;
         if top < limit {
             // SAFETY: `[top, limit)` is the unused tail of a buffer carved
             // from a live old page; fillers are never traced.
@@ -317,7 +319,7 @@ impl GcHeap {
     /// Publish the old buffer and return its unused tail to its page, the
     /// free list and the cap.
     pub(super) fn retire_old_lab(&mut self) {
-        let LinearAllocationArea { top, limit } = self.old_lab;
+        let LinearAllocationArea { top, limit, .. } = self.old_lab;
         if limit == 0 {
             return;
         }

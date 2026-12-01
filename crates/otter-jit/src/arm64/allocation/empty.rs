@@ -82,8 +82,14 @@ pub(super) fn emit_source_realm_guard(
         ; ldr X(scratch), [X(scratch), VM_THREAD_ACTIVE_REALM_CELL_OFFSET]
         ; ldr W(scratch), [X(scratch)]
     );
-    emit_load_u64(ops, 16, u64::from(realm_id));
-    dynasm!(ops ; .arch aarch64 ; cmp W(scratch), w16 ; b.ne =>slow);
+    if realm_id == 0 {
+        dynasm!(ops ; .arch aarch64 ; cbnz W(scratch), =>slow);
+    } else if realm_id <= 4095 {
+        dynasm!(ops ; .arch aarch64 ; cmp WSP(scratch), realm_id ; b.ne =>slow);
+    } else {
+        emit_load_u64(ops, 16, u64::from(realm_id));
+        dynasm!(ops ; .arch aarch64 ; cmp W(scratch), w16 ; b.ne =>slow);
+    }
 }
 
 #[cfg(test)]

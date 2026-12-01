@@ -90,17 +90,17 @@ fn execute(
     let mut words = vec![POISON; bytes as usize / 8 + 2];
     // SAFETY: the aligned payload is complete and has initialized guards.
     let start = unsafe { words.as_mut_ptr().add(1) } as usize;
-    let mut lab = LinearAllocationArea {
-        top: start,
-        limit: start + bytes as usize - usize::from(!fits),
-    };
+    // Odd input counts supply the old-window marking mask.
+    let marking = u8::from(values.len() % 2 == 1);
+    let mut lab = LinearAllocationArea::for_old(
+        start,
+        start + bytes as usize - usize::from(!fits),
+        marking != 0,
+    );
     // Both windows name one host buffer, so either placement carves it.
     let lab_ptr: *mut LinearAllocationArea = &mut lab;
     let mut thread = VmThread::empty();
     thread.active_realm_cell = std::ptr::addr_of!(actual_realm) as u64;
-    // Odd input counts run as if marking were active.
-    let marking = u8::from(values.len() % 2 == 1);
-    thread.marking_flag_cell = std::ptr::addr_of!(marking) as u64;
     let mut ctx = JitCtx {
         thread: &mut thread,
         native_frame: std::ptr::null_mut(),
@@ -266,13 +266,14 @@ fn execute(
                 let plan = dense.unwrap();
                 let slab = plan.shell.cell_bytes as usize / 8;
                 let holes = values.iter().filter(|bits| **bits == VALUE_HOLE).count();
-                let kind = if !numeric {
-                    3
+                let storage = otter_vm::jit::JitArrayStorage::current();
+                let kind = u32::from(if !numeric {
+                    storage.tagged_kind
                 } else if holes == 0 {
-                    1
+                    storage.numeric.packed_kind
                 } else {
-                    2
-                };
+                    storage.numeric.holey_kind
+                });
                 expected[0] = born(site, marking, site.header_word(plan.shell.header_word));
                 expected[slab] = if site.mode == JitSiteMode::Old {
                     born(site, marking, site.header_word(plan.slab_header_word))
@@ -385,6 +386,7 @@ fn native_literal_bulk_homes_and_numeric_holes_initialize_and_count_exact_cells(
         Value::number_f64(-0.0).to_bits(),
         Value::number_f64(f64::NAN).to_bits(),
         Value::number_f64(f64::INFINITY).to_bits(),
+        Value::number_f64(0.5).to_bits(),
     ];
     let mut holes = (0..240)
         .map(|index| Value::number_i32(index).to_bits())

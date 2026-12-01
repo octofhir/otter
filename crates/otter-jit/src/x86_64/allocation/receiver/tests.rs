@@ -151,10 +151,10 @@ fn execute(case: Case) {
         .field_layout
         .cell_bytes(usize::from(plan.inline_capacity));
     memory[start_byte / 8 - 1..(start_byte + bytes) / 8 + 1].fill(POISON);
-    let mut lab = LinearAllocationArea {
-        top: start,
-        limit: start + bytes - usize::from(matches!(case, Case::Space)),
-    };
+    let mut lab = LinearAllocationArea::new(
+        start,
+        start + bytes - usize::from(matches!(case, Case::Space)),
+    );
     let mut runtime = JitRuntimeStats::default();
     let mut thread = VmThread::empty();
     let mut ctx = JitCtx {

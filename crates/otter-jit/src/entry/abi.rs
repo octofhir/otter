@@ -118,6 +118,7 @@ pub(crate) const RECEIVER_ALLOC_SPACE_MISSES_OFFSET: u32 =
     std::mem::offset_of!(otter_vm::JitRuntimeStats, receiver_alloc_space_misses) as u32;
 pub(crate) const LAB_TOP_OFFSET: u32 = otter_vm::jit::JIT_LAB_TOP_OFFSET;
 pub(crate) const LAB_LIMIT_OFFSET: u32 = otter_vm::jit::JIT_LAB_LIMIT_OFFSET;
+pub(crate) const LAB_BIRTH_MASK_OFFSET: u32 = otter_vm::jit::JIT_LAB_BIRTH_MASK_OFFSET;
 pub(crate) const ALLOC_CTX_THREAD_OFFSET: u32 =
     std::mem::offset_of!(RuntimeStubAllocContext, thread) as u32;
 pub(crate) const ALLOC_CTX_SAFEPOINT_ID_OFFSET: u32 =

@@ -345,6 +345,8 @@ impl JitClosureAllocationPlan {
 pub const JIT_LAB_TOP_OFFSET: u32 = otter_gc::LAB_TOP_OFFSET;
 /// Byte offset of the linear allocation buffer's `limit` address.
 pub const JIT_LAB_LIMIT_OFFSET: u32 = otter_gc::LAB_LIMIT_OFFSET;
+/// Mark-color word carried by a generated allocation window.
+pub const JIT_LAB_BIRTH_MASK_OFFSET: u32 = otter_gc::LAB_BIRTH_MASK_OFFSET;
 /// Header flag installed on a generated young object.
 pub const JIT_GC_YOUNG_FLAG: u8 = otter_gc::header::GENERATION_YOUNG_FLAG;
 /// Byte offset of the `u32` cell size inside a GC header.

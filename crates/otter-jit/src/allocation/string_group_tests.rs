@@ -58,10 +58,7 @@ fn run(
     let mut words = vec![POISON; expected.len() + 2];
     // SAFETY: complete aligned private host payload and guard words.
     let start = unsafe { words.as_mut_ptr().add(1) } as usize;
-    let mut lab = LinearAllocationArea {
-        top: start,
-        limit: start + bytes - usize::from(!fits),
-    };
+    let mut lab = LinearAllocationArea::new(start, start + bytes - usize::from(!fits));
     let mut thread = VmThread::empty();
     thread.active_realm_cell = std::ptr::addr_of!(actual_realm) as u64;
     let mut ctx = JitCtx {

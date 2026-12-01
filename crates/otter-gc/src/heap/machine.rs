@@ -41,8 +41,8 @@ impl GcHeap {
     /// Publish the nursery window generated code allocates bodies from.
     ///
     /// The window names the heap's linear allocation buffer, which is empty
-    /// whenever heap caps, stress collection, incremental marking or
-    /// bootstrap tenuring need the ordinary rooted path, so generated code
+    /// when a heap cap leaves no room, or during stress collection or
+    /// bootstrap tenuring, so generated code
     /// tests nothing but the bump. The buffer and statistics addresses are
     /// stable for the heap's lifetime. Callers register every body type the
     /// generated code carves ([`Self::register_traceable`]).
@@ -147,7 +147,7 @@ impl GcHeap {
             unsafe { (*(page as *const crate::page::PageHeader)).allocated_bytes };
         self.lab_page = page;
         self.lab_start = start;
-        self.lab = LinearAllocationArea { top: start, limit };
+        self.lab = LinearAllocationArea::new(start, limit);
         LabRefill::Ready
     }
 

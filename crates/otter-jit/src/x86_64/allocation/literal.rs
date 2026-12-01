@@ -21,7 +21,7 @@
 //! - [`super`] owns the target LAB probe and allocation accounting.
 
 use super::empty::emit_source_realm_guard;
-use super::{emit_bump_probe_in, emit_publish};
+use super::{emit_fixed_bump, emit_merge_birth_mask, emit_publish};
 use crate::allocation::{AllocationValue, LabRegisters};
 use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
 use crate::entry::{
@@ -32,8 +32,9 @@ use crate::field_store::FieldStoreOwner;
 use crate::x86_64::values::{emit_load_symbol_u64, emit_load_u64};
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, dynasm, x64::Assembler};
 use otter_vm::jit::{
-    JitAllocationSite, JitArrayLiteralAllocationPlan, JitBoilerplateArrayAllocationPlan,
-    JitDenseArrayAllocationPlan, JitObjectLiteralAllocationPlan, JitSiteMode,
+    JitAllocationSite, JitArrayLiteralAllocationPlan, JitArrayStorage,
+    JitBoilerplateArrayAllocationPlan, JitDenseArrayAllocationPlan, JitObjectLiteralAllocationPlan,
+    JitSiteMode,
 };
 
 /// The window offset of the buffer a site's cells are carved from.
@@ -77,56 +78,55 @@ pub(crate) fn emit_object_literal(
     assert_eq!(inputs.len(), plan.value_count as usize);
     assert_eq!(inputs.len(), fields.len());
     emit_source_realm_guard(ops, context, realm, regs.scratch, slow);
-    emit_load_u64(ops, regs.size, u64::from(plan.cell_bytes));
-    emit_bump_probe_in(ops, context, lab_offset(site), regs, slow);
+    emit_fixed_bump(ops, context, lab_offset(site), regs, plan.cell_bytes, slow);
     let candidate = regs.candidate;
     emit_load_u64(ops, 10, site.header_word(plan.header_word));
+    emit_merge_birth_mask(ops, regs.buffer, site.mode == JitSiteMode::Old);
     dynasm!(ops ; .arch x64 ; mov [Rq(candidate)], r10);
-    if site.mode == JitSiteMode::Old {
-        // Its fields are barriered by the graph's own nodes.
-        super::emit_black_when_marking(ops, context, candidate);
+    assert_eq!(plan.shape_byte, 8);
+    if let Ok(shape) = i32::try_from(plan.shape) {
+        dynasm!(ops ; .arch x64 ; mov QWORD [Rq(candidate) + 8], shape);
+    } else {
+        emit_load_u64(ops, 10, u64::from(plan.shape));
+        dynasm!(ops ; .arch x64 ; mov [Rq(candidate) + 8], r10);
     }
     let start = plan
         .fields
         .inline_byte(otter_vm::object::FieldLocation::inline(0));
-    for byte in (8..start).step_by(8) {
+    for byte in (16..start).step_by(8) {
         dynasm!(ops ; .arch x64 ; mov QWORD [Rq(candidate) + byte as i32], 0);
     }
-    dynasm!(ops ; .arch x64 ; mov DWORD [Rq(candidate) + plan.shape_byte as i32], plan.shape as i32);
+    let mut reused_buffer = false;
     for index in 0..plan.inline_capacity {
         let byte = plan
             .fields
-            .inline_byte(otter_vm::object::FieldLocation::inline(index));
-        match inputs.get(index as usize) {
-            Some(input) => {
-                emit_load_input(ops, *input);
-            }
-            None => emit_load_u64(ops, 10, VALUE_UNDEFINED),
+            .inline_byte(otter_vm::object::FieldLocation::inline(index)) as i32;
+        let input = inputs
+            .get(index as usize)
+            .copied()
+            .unwrap_or(AllocationValue::Constant(VALUE_UNDEFINED));
+        if let Some(record) = fields
+            .get(index as usize)
+            .filter(|record| record.observes())
+        {
+            super::emit_value(ops, regs.buffer, input);
+            crate::x86_64::field_type::emit_observe_known(
+                ops,
+                relocations,
+                routines,
+                view,
+                regs.scratch,
+                regs.buffer,
+                record,
+            );
+            dynasm!(ops ; .arch x64 ; mov [Rq(candidate) + byte], Rq(regs.buffer));
+            reused_buffer = true;
+        } else {
+            super::emit_value(ops, 10, input);
+            dynasm!(ops ; .arch x64 ; mov [Rq(candidate) + byte], r10);
         }
-        dynasm!(ops ; .arch x64 ; mov [Rq(candidate) + byte as i32], r10);
     }
-    let mut observed = false;
-    for (index, record) in fields
-        .iter()
-        .enumerate()
-        .filter(|(_, record)| record.observes())
-    {
-        let byte = plan
-            .fields
-            .inline_byte(otter_vm::object::FieldLocation::inline(index as u32));
-        dynasm!(ops ; .arch x64 ; mov Rq(regs.buffer), [Rq(candidate) + byte as i32]);
-        crate::x86_64::field_type::emit_observe_known(
-            ops,
-            relocations,
-            routines,
-            view,
-            regs.scratch,
-            regs.buffer,
-            record,
-        );
-        observed = true;
-    }
-    if observed {
+    if reused_buffer {
         dynasm!(ops ; .arch x64 ; mov Rq(regs.buffer), [Rq(context) + lab_offset(site) as i32]);
     }
     emit_publish(ops, regs);
@@ -220,26 +220,20 @@ pub(crate) fn emit_boilerplate_array(
         return;
     }
     emit_source_realm_guard(ops, context, realm, regs.scratch, slow);
-    emit_load_u64(ops, regs.size, u64::from(plan.shell.cell_bytes));
-    emit_bump_probe_in(ops, context, lab_offset(site), regs, slow);
+    emit_fixed_bump(
+        ops,
+        context,
+        lab_offset(site),
+        regs,
+        plan.shell.cell_bytes,
+        slow,
+    );
     let shell = regs.candidate;
     emit_load_u64(ops, 10, site.header_word(plan.shell.header_word));
+    emit_merge_birth_mask(ops, regs.buffer, site.mode == JitSiteMode::Old);
     dynasm!(ops ; .arch x64 ; mov [Rq(shell)], r10);
-    if site.mode == JitSiteMode::Old {
-        // Its one edge is the boilerplate slab, an old cell the isolate's
-        // boilerplate table roots.
-        super::emit_black_when_marking(ops, context, shell);
-    }
-    emit_load_u64(ops, 10, plan.shell.map_word);
+    emit_load_u64(ops, 10, plan.map_and_length);
     dynasm!(ops ; .arch x64 ; mov [Rq(shell) + 8], r10);
-    for byte in (16..plan.shell.cell_bytes).step_by(8) {
-        dynasm!(ops ; .arch x64 ; mov QWORD [Rq(shell) + byte as i32], 0);
-    }
-    dynasm!(ops ; .arch x64
-        ; mov DWORD [Rq(shell) + plan.shell_length_byte as i32], plan.len as i32
-        ; mov DWORD [Rq(shell) + plan.shell_len_byte as i32], plan.len as i32
-        ; mov DWORD [Rq(shell) + plan.shell_slab_byte as i32], plan.slab as i32
-    );
     emit_load_symbol_u64(
         ops,
         relocations,
@@ -247,14 +241,16 @@ pub(crate) fn emit_boilerplate_array(
         cage_base,
         RelocationTarget::GcCageBase,
     );
-    dynasm!(ops ; .arch x64
-        ; mov r11d, plan.slab as i32
-        ; add r10, r11
-        ; add r10, plan.data_byte as i32
-        ; mov [Rq(shell) + plan.shell_data_byte as i32], r10
-        ; mov BYTE [Rq(shell) + plan.shell_kind_byte as i32], plan.kind as i8
-        ; mov BYTE [Rq(shell) + plan.shell_own_guard_byte as i32], plan.own_guard as i8
-    );
+    if let Ok(offset) = i32::try_from(plan.data_offset) {
+        dynasm!(ops ; .arch x64 ; add r10, offset);
+    } else {
+        dynasm!(ops ; .arch x64 ; mov r11d, plan.data_offset as i32 ; add r10, r11);
+    }
+    dynasm!(ops ; .arch x64 ; mov [Rq(shell) + 16], r10 ; mov QWORD [Rq(shell) + 24], 0);
+    emit_load_u64(ops, 10, plan.slab_and_length);
+    dynasm!(ops ; .arch x64 ; mov [Rq(shell) + 32], r10);
+    emit_load_u64(ops, 10, plan.layout_word);
+    dynasm!(ops ; .arch x64 ; mov [Rq(shell) + 40], r10);
     emit_publish(ops, regs);
 }
 
@@ -281,27 +277,26 @@ fn emit_dense_array(
         },
         ..site
     };
-    emit_load_u64(
+    let old = site.mode == JitSiteMode::Old;
+    emit_fixed_bump(
         ops,
-        regs.size,
-        u64::from(plan.shell.cell_bytes + plan.slab_bytes),
+        context,
+        lab_offset(site),
+        regs,
+        plan.shell.cell_bytes + plan.slab_bytes,
+        slow,
     );
-    emit_bump_probe_in(ops, context, lab_offset(site), regs, slow);
     dynasm!(ops ; .arch x64 ; lea Rq(slab), [Rq(shell) + plan.shell.cell_bytes as i32]);
     emit_load_u64(ops, 10, site.header_word(plan.shell.header_word));
+    emit_merge_birth_mask(ops, regs.buffer, old);
     dynasm!(ops ; .arch x64 ; mov [Rq(shell)], r10);
     dynasm!(ops ; .arch x64 ; mov QWORD [Rq(shell) + 8], plan.shell.map_word as i32);
     for byte in (16..plan.shell.cell_bytes).step_by(8) {
         dynasm!(ops ; .arch x64 ; mov QWORD [Rq(shell) + byte as i32], 0);
     }
     emit_load_u64(ops, 10, slab_site.header_word(plan.slab_header_word));
+    emit_merge_birth_mask(ops, regs.buffer, old);
     dynasm!(ops ; .arch x64 ; mov [Rq(slab)], r10);
-    if site.mode == JitSiteMode::Old {
-        // A tenured literal is carved only numeric: neither cell has an
-        // edge but the shell's to its slab, born black beside it.
-        super::emit_black_when_marking(ops, context, shell);
-        super::emit_black_when_marking(ops, context, slab);
-    }
     for byte in (8..plan.slab_bytes).step_by(8) {
         dynasm!(ops ; .arch x64 ; mov QWORD [Rq(slab) + byte as i32], 0);
     }
@@ -315,6 +310,7 @@ fn emit_dense_array(
         ; mov BYTE [Rq(slab) + plan.kind_byte as i32], plan.initial_kind as i8
         ; mov DWORD [Rq(slab) + plan.dirty_start_byte as i32], -1
     );
+    let holey_kind = JitArrayStorage::current().numeric.holey_kind as i8;
     for (index, input) in inputs.iter().enumerate() {
         let byte = (plan.data_byte + index as u32 * 8) as i32;
         emit_load_input(ops, *input);
@@ -350,7 +346,7 @@ fn emit_dense_array(
         dynasm!(ops ; .arch x64
             ; or [Rq(slab) + bitmap_byte], r10
             ; add DWORD [Rq(slab) + plan.hole_count_byte as i32], 1
-            ; mov BYTE [Rq(slab) + plan.kind_byte as i32], 2
+            ; mov BYTE [Rq(slab) + plan.kind_byte as i32], holey_kind
             ; =>initialized
         );
     }

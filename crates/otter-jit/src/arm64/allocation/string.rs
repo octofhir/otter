@@ -33,7 +33,7 @@
 //! - `otter_vm::jit::JitStringLayout` owns the current physical string recipe.
 //! - `super` owns the shared LAB probe, publication and per-type accounting.
 
-use super::{emit_bump_probe_in, emit_publish, emit_value, validate_inputs};
+use super::{emit_bump_probe_in, emit_value, validate_inputs};
 use crate::allocation::{AllocationValue, ConcatInputs, ConcatPlacement, LabRegisters};
 use crate::entry::{ALLOC_WINDOW_LAB_OFFSET, ALLOC_WINDOW_OLD_LAB_OFFSET};
 use crate::template::arm64::values::emit_load_u64;
@@ -435,7 +435,7 @@ fn initialize(
 ) {
     debug_assert!(kind == p.cons_tag || kind == p.buffered_tag);
     emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
-    initialize_header(ops, context, p, r, placement);
+    initialize_header(ops, p, r, placement);
     // The zero-extended length also initializes the hash.
     dynasm!(ops ; .arch aarch64 ; fmov x16,d31 ; mov W(r.scratch),w16
         ; str X(r.scratch),[X(r.candidate),p.string_len_byte]
@@ -463,7 +463,7 @@ fn initialize_flat(
     );
     emit_bump_probe_in(ops, context, lab_offset(placement), r, slow);
     dynasm!(ops ; .arch aarch64 ; str x16,[X(r.candidate),p.string_len_byte]);
-    initialize_header(ops, context, p, r, placement);
+    initialize_header(ops, p, r, placement);
     dynasm!(ops ; .arch aarch64 ; movz w16,u32::from(kind)
         ; str w16,[X(r.candidate),p.string_repr_byte]);
 }
@@ -472,18 +472,15 @@ fn initialize_flat(
 /// and payload. The probed end already points just past the cell.
 fn initialize_header(
     ops: &mut Assembler,
-    context: u8,
     p: JitStringLayout,
     r: LabRegisters,
     placement: ConcatPlacement,
 ) {
     dynasm!(ops ; .arch aarch64 ; stur xzr, [X(r.end), -8]);
     emit_load_u64(ops, 16, placement.header_word(p.young_header_word));
-    dynasm!(ops ; .arch aarch64 ; orr x16, x16, X(r.size), lsl u32::from(p.cell_size_shift)
-        ; str x16,[X(r.candidate)]);
-    if placement.old() {
-        super::emit_black_when_marking(ops, context, r.candidate);
-    }
+    dynasm!(ops ; .arch aarch64 ; orr x16, x16, X(r.size), lsl u32::from(p.cell_size_shift));
+    super::emit_merge_birth_mask(ops, r.buffer, placement.old());
+    dynasm!(ops ; .arch aarch64 ; str x16,[X(r.candidate)]);
     emit_load_u64(ops, 16, p.map_atom_word);
     dynasm!(ops ; .arch aarch64 ; str x16,[X(r.candidate),8]);
 }
@@ -497,12 +494,7 @@ fn publish(ops: &mut Assembler, context: u8, r: LabRegisters, placement: ConcatP
 }
 
 fn publish_probed(ops: &mut Assembler, r: LabRegisters, placement: ConcatPlacement) {
-    emit_publish(ops, r);
-    if placement.old() {
-        // The initialized cell is visible before any store publishes it to
-        // the concurrent marker.
-        dynasm!(ops ; .arch aarch64 ; dmb ishst);
-    }
+    super::emit_publish_placed(ops, r, placement.old());
     // A tracked birth counts toward the site's survival ratio.
     match placement {
         ConcatPlacement::Site(site) if site.mode == JitSiteMode::Track => {

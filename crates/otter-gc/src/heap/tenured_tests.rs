@@ -3,6 +3,7 @@
 //! # Contents
 //! - A scavenge finds each tagged survivor once and decides from survival.
 //! - Old placement remembers young children and keeps pages walkable.
+//! - Old windows carry the birth color of the active marking phase.
 //! - Retirement returns the unused tail to the cap.
 //!
 //! # Invariants
@@ -140,6 +141,56 @@ fn old_placement_remembers_young_children_and_keeps_the_page_walkable() {
     assert_eq!(heap.old_lab.limit, 0, "a collection retires the buffer");
     heap.collect_full(&mut |_| {}).expect("full GC");
     heap.read_payload(second.get(), |body| assert_eq!(body.payload, 43));
+}
+
+#[test]
+fn old_lab_birth_color_tracks_the_marking_phase() {
+    use crate::MarkColor;
+
+    let mut heap = heap();
+    // SAFETY: the heap-owned handle stack outlives these roots.
+    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let parked = scope.local(at_site(
+        &mut heap,
+        OpaqueLeaf { payload: 17 },
+        SitePlacement::Old,
+    ));
+    assert!(heap.old_lab.remaining() > 0);
+    assert!(!heap.old_lab.marks_births());
+
+    heap.start_incremental_mark_phase(&mut |_| {})
+        .expect("start marking");
+    assert_eq!(heap.old_lab, LinearAllocationArea::EMPTY);
+    let during = scope.local(at_site(
+        &mut heap,
+        OpaqueLeaf { payload: 21 },
+        SitePlacement::Old,
+    ));
+    assert!(heap.old_lab.remaining() > 0);
+    assert!(heap.old_lab.marks_births());
+    // SAFETY: the handle remains rooted throughout the mark phase.
+    assert_eq!(
+        unsafe { (*during.get().as_header_ptr()).mark_color() },
+        MarkColor::Black
+    );
+
+    heap.finish_incremental_mark_phase(&mut |_| {})
+        .expect("finish marking");
+    heap.sweep_phase();
+    assert_eq!(heap.old_lab, LinearAllocationArea::EMPTY);
+    let after = scope.local(at_site(
+        &mut heap,
+        OpaqueLeaf { payload: 25 },
+        SitePlacement::Old,
+    ));
+    assert!(!heap.old_lab.marks_births());
+    // SAFETY: the freshly allocated handle is rooted for the observation.
+    assert_eq!(
+        unsafe { (*after.get().as_header_ptr()).mark_color() },
+        MarkColor::White
+    );
+    heap.read_payload(parked.get(), |body| assert_eq!(body.payload, 17));
+    heap.read_payload(during.get(), |body| assert_eq!(body.payload, 21));
 }
 
 #[test]

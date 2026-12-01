@@ -135,10 +135,7 @@ fn dynamic_receiver_writer_initializes_and_publishes_once_or_has_no_effect() {
                 pointer.add(cap).write(capacity as u8);
             }
             let before = memory.clone();
-            let mut lab = LinearAllocationArea {
-                top: start,
-                limit: start + bytes - usize::from(!fits),
-            };
+            let mut lab = LinearAllocationArea::new(start, start + bytes - usize::from(!fits));
             let mut runtime = JitRuntimeStats::default();
             let mut thread = VmThread::empty();
             let mut frame = Frame::new(

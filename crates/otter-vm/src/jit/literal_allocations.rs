@@ -322,57 +322,54 @@ impl JitDenseArrayAllocationPlan {
     }
 }
 
-/// One array shell over a literal boilerplate's shared slab: the whole
-/// literal is the shell, since its elements are never copied at birth.
+/// Complete scalar words for a shell sharing one immutable old slab.
+/// The absolute element base is formed with the current cage relocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JitBoilerplateArrayAllocationPlan {
-    /// Array shell geometry.
+    /// Scratch-free header and cell size of the ordinary array shell.
     pub shell: JitEmptyArrayAllocationPlan,
-    /// Old compressed offset of the shared slab.
-    pub slab: u32,
-    /// Slab-relative start of its element words.
-    pub data_byte: u32,
-    /// Element count, which is both lengths of every fresh shell.
-    pub len: u32,
-    /// The slab's dense kind, cached by the shell.
-    pub kind: u8,
-    /// The shell's own-guard byte: storage shared, slots ordinary.
-    pub own_guard: u8,
-    /// Header-relative shell slab handle.
-    pub shell_slab_byte: u32,
-    /// Header-relative shell logical length.
-    pub shell_length_byte: u32,
-    /// Header-relative shell cached element address.
-    pub shell_data_byte: u32,
-    /// Header-relative shell cached live length.
-    pub shell_len_byte: u32,
-    /// Header-relative shell cached kind.
-    pub shell_kind_byte: u32,
-    /// Header-relative shell own-guard byte.
-    pub shell_own_guard_byte: u32,
+    /// Cage-relative start of the shared slab's element words.
+    pub data_offset: u32,
+    /// Word at byte 8: map and logical length.
+    pub map_and_length: u64,
+    /// Word at byte 32: traced slab handle and dense length.
+    pub slab_and_length: u64,
+    /// Word at byte 40: zero writable capacity, kind and own guard.
+    pub layout_word: u64,
 }
 
 impl JitBoilerplateArrayAllocationPlan {
     pub(crate) fn new(slab: crate::array::elements::ElementSlabHandle) -> Option<Self> {
-        use crate::array::elements as e;
+        use crate::array::{self, elements as e};
+        const {
+            let header = otter_gc::header::HEADER_SIZE;
+            assert!(header == 8);
+            assert!(header + array::ARRAY_BODY_LENGTH_OFFSET == 12);
+            assert!(header + array::ARRAY_BODY_ELEMENTS_PTR_OFFSET == 16);
+            assert!(header + array::ARRAY_BODY_EXOTIC_OFFSET == 24);
+            assert!(header + array::ARRAY_BODY_EXPANDO_OFFSET == 28);
+            assert!(header + array::ARRAY_BODY_SLAB_OFFSET == 32);
+            assert!(header + array::ARRAY_BODY_DENSE_LEN_OFFSET == 36);
+            assert!(header + array::ARRAY_BODY_DENSE_CAP_OFFSET == 40);
+            assert!(header + array::ARRAY_BODY_DENSE_KIND_OFFSET == 44);
+            assert!(header + array::ARRAY_BODY_DENSE_OWN_GUARD_OFFSET == 45);
+            assert!(header + std::mem::size_of::<array::ArrayBody>() == 48);
+        }
         if !e::is_shared(slab) {
             return None;
         }
         let header = otter_gc::header::HEADER_SIZE;
-        let offset = |byte: usize| u32::try_from(header + byte).ok();
+        let data_byte = u32::try_from(header + std::mem::size_of::<e::ElementSlabBody>()).ok()?;
+        let offset = slab.offset();
+        let len_word = u64::from(u32::try_from(e::len_of_live(slab)).ok()?) << 32;
+        let shell = JitEmptyArrayAllocationPlan::default();
         Some(Self {
-            shell: JitEmptyArrayAllocationPlan::default(),
-            slab: slab.offset(),
-            data_byte: u32::try_from(header + std::mem::size_of::<e::ElementSlabBody>()).ok()?,
-            len: u32::try_from(e::len_of_live(slab)).ok()?,
-            kind: e::kind_of(slab) as u8,
-            own_guard: crate::array::DENSE_OWN_GUARD_SHARED,
-            shell_slab_byte: offset(crate::array::ARRAY_BODY_SLAB_OFFSET)?,
-            shell_length_byte: offset(crate::array::ARRAY_BODY_LENGTH_OFFSET)?,
-            shell_data_byte: offset(crate::array::ARRAY_BODY_ELEMENTS_PTR_OFFSET)?,
-            shell_len_byte: offset(crate::array::ARRAY_BODY_DENSE_LEN_OFFSET)?,
-            shell_kind_byte: offset(crate::array::ARRAY_BODY_DENSE_KIND_OFFSET)?,
-            shell_own_guard_byte: offset(crate::array::ARRAY_BODY_DENSE_OWN_GUARD_OFFSET)?,
+            shell,
+            data_offset: offset.checked_add(data_byte)?,
+            map_and_length: shell.map_word | len_word,
+            slab_and_length: u64::from(offset) | len_word,
+            layout_word: ((e::kind_of(slab) as u64) << 32)
+                | (u64::from(array::DENSE_OWN_GUARD_SHARED) << 40),
         })
     }
 }

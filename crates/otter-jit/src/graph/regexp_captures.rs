@@ -91,9 +91,7 @@ pub(super) fn reduce(built: &mut Built) {
                 owner[user.0 as usize].is_none_or(|index| reductions[index].call != user)
             });
             for state in [node.eager, lazy].into_iter().flatten() {
-                for value in graph.state_values(state) {
-                    check_use(user, value);
-                }
+                graph.for_each_state_operand(state, |value| check_use(user, value));
             }
         }
     }

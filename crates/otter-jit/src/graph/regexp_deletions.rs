@@ -80,16 +80,14 @@ pub(super) fn reduce(
                 observe(input);
             }
             if let Some(state) = op.eager {
-                for value in graph.state_values(state) {
-                    observe(value);
-                }
+                graph.for_each_state_operand(state, &mut observe);
             }
             if let Some(state) = op.lazy {
-                for value in graph.state_values(state) {
+                graph.for_each_state_operand(state, |value| {
                     if value != user {
                         observe(value);
                     }
-                }
+                });
             }
         }
     }

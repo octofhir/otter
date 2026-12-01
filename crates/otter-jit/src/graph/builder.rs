@@ -9,6 +9,7 @@
 //!   specialized nodes, a [`Kind::Generic`] node, or an unconditional deopt.
 //! - Decoding, control flow and liveness belong to each immutable CodeBlock.
 //!   Repeated inline sites and loop-policy rebuilds share that analysis.
+//!   Rejected loop-fact trials also return their cleared graph arenas.
 //! - [`Known`] — facts about values that hold along the current path
 //!   (alternative representations, proved shapes and Object receivers), merged
 //!   at joins.
@@ -747,12 +748,26 @@ pub(crate) fn build(
         bodies: Default::default(),
     };
     let mut policies: FxHashMap<LoopKey, LoopPolicy> = FxHashMap::default();
+    let mut graph = Graph::default();
+    graph.nodes.reserve(analysis.instructions.len().min(4096));
+    graph.blocks.reserve(analysis.order.len() + 2);
+    graph
+        .frame_states
+        .reserve(analysis.instructions.len().min(4096) / 2);
     loop {
         let BuildPass {
             built,
             effectful,
             failed,
-        } = build_once(view, analysis, baseline, osr_pc, &policies, &preparation)?;
+        } = build_once(
+            view,
+            analysis,
+            baseline,
+            osr_pc,
+            &policies,
+            &preparation,
+            graph,
+        )?;
         if failed.is_empty() {
             return Ok(built);
         }
@@ -768,6 +783,8 @@ pub(crate) fn build(
                 policy.dropped.extend(keys);
             }
         }
+        graph = built.graph;
+        graph.clear();
     }
 }
 
@@ -807,10 +824,10 @@ fn build_once(
     osr_pc: Option<u32>,
     policies: &FxHashMap<LoopKey, LoopPolicy>,
     preparation: &BuildPreparation,
+    mut graph: Graph,
 ) -> Result<BuildPass, BuildError> {
     let code = view.code_block.as_ref();
     let register_count = code.register_count;
-    let mut graph = Graph::default();
     let undefined = graph.constant(Kind::ConstTagged(UNDEFINED));
     let block_count = analysis.blocks.len();
     // Each block has its own slot; a peeled loop's blocks also have a

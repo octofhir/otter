@@ -124,11 +124,9 @@ pub(super) fn hoist(graph: &mut Graph, layout: &[BlockId], headers: &[LoopHeader
             continue;
         }
         let state = super::licm::entry_state(graph, header);
-        if !graph
-            .state_values(state)
-            .into_iter()
-            .all(|value| available(graph, &dominators, value, loop_.entry))
-        {
+        if !graph.all_state_operands(state, |value| {
+            available(graph, &dominators, value, loop_.entry)
+        }) {
             continue;
         }
         (graph.position, graph.origin) = (graph.frame_state(state).pc, loop_.origin);

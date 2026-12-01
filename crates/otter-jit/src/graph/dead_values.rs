@@ -11,10 +11,8 @@
 //!   effectful operation keeps its placement.
 //! - A visited reconstruction state keeps its frame-chain values and all
 //!   virtual materialization inputs, even when no instruction uses them.
-//! - Each node and each distinct referenced state is visited once.
-//!
-//! # See also
-//! - super::ir::Graph::state_values defines the reconstruction inputs.
+//! - Each node, frame and virtual recipe is visited once for reachability.
+//! - Use counts preserve operand multiplicity in full reconstruction recipes.
 
 use super::ir::{BlockId, Graph, NodeId, Repr};
 
@@ -38,6 +36,7 @@ fn remove_from(
 ) {
     let mut used = vec![false; graph.nodes.len()];
     let mut states = vec![false; graph.frame_states.len()];
+    let mut recipes = vec![false; graph.nodes.len()];
     let mut work = Vec::<NodeId>::new();
     for block in blocks.clone() {
         let block = graph.block(block);
@@ -63,8 +62,23 @@ fn remove_from(
         let node = graph.node(id);
         work.extend(node.inputs.iter().copied());
         for state in [node.eager, node.lazy].into_iter().flatten() {
-            if !std::mem::replace(&mut states[state.0 as usize], true) {
-                work.extend(graph.state_values(state));
+            let mut cursor = Some(state);
+            while let Some(frame) = cursor {
+                if std::mem::replace(&mut states[frame.0 as usize], true) {
+                    break;
+                }
+                let frame = graph.frame_state(frame);
+                for value in frame.values() {
+                    graph.visit_value_recipe(
+                        value,
+                        &mut |recipe| !std::mem::replace(&mut recipes[recipe.0 as usize], true),
+                        &mut |operand| {
+                            work.push(operand);
+                            true
+                        },
+                    );
+                }
+                cursor = frame.caller.as_ref().map(|caller| caller.state);
             }
         }
     }
@@ -79,7 +93,15 @@ fn remove_from(
 
 /// Count operand uses and reconstruction references, saturating for heavily shared nodes.
 pub(super) fn use_counts(graph: &Graph) -> Vec<u8> {
+    use_counts_for(graph, |_| true)
+}
+
+pub(super) fn use_counts_for(graph: &Graph, include_node: impl Fn(NodeId) -> bool) -> Vec<u8> {
     let mut used = vec![0u8; graph.nodes.len()];
+    let mut add = |value: NodeId| {
+        let count = &mut used[value.0 as usize];
+        *count = count.saturating_add(1);
+    };
     let mut seen_states = vec![false; graph.frame_states.len()];
     for block in &graph.blocks {
         for &node in block
@@ -88,19 +110,16 @@ pub(super) fn use_counts(graph: &Graph) -> Vec<u8> {
             .chain(&block.body)
             .chain(block.control.iter())
         {
-            let data = graph.node(node);
-            for input in &data.inputs {
-                let count = &mut used[input.0 as usize];
-                *count = count.saturating_add(1);
+            if !include_node(node) {
+                continue;
             }
+            let data = graph.node(node);
+            data.inputs.iter().copied().for_each(&mut add);
             for state in [data.eager, data.lazy].into_iter().flatten() {
                 if std::mem::replace(&mut seen_states[state.0 as usize], true) {
                     continue;
                 }
-                for value in graph.state_values(state) {
-                    let count = &mut used[value.0 as usize];
-                    *count = count.saturating_add(1);
-                }
+                graph.for_each_state_operand(state, &mut add);
             }
         }
     }
@@ -110,7 +129,7 @@ pub(super) fn use_counts(graph: &Graph) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::ir::{FrameState, Kind};
+    use crate::graph::ir::{FrameState, InlineCaller, Kind};
 
     #[test]
     fn a_protected_method_and_context_survive_only_for_live_consumers() {
@@ -149,5 +168,54 @@ mod tests {
             assert_eq!(body.contains(&context), needs_context);
             assert!(body.contains(&check));
         }
+    }
+
+    #[test]
+    fn shared_caller_and_virtual_operands_keep_exact_reconstruction_inputs() {
+        let mut graph = Graph::default();
+        let block = graph.new_block();
+        let raw = graph.constant(Kind::ConstInt32(42));
+        let field = graph.add_node(Kind::Int32ToTagged, &[raw], Repr::Tagged);
+        let unused = graph.add_node(Kind::Int32ToTagged, &[raw], Repr::Tagged);
+        let object = graph.add_node(Kind::VirtualObject { shape: 0 }, &[field], Repr::Tagged);
+        let undefined = graph.constant(Kind::ConstTagged(crate::entry::VALUE_UNDEFINED));
+        let outer = graph.add_frame_state(FrameState {
+            pc: 4,
+            byte_pc: 16,
+            function_id: 1,
+            register_count: 1,
+            registers: vec![(0, object)],
+            caller: None,
+        });
+        for pc in 0..2 {
+            let inner = graph.add_frame_state(FrameState {
+                pc,
+                byte_pc: 4 * pc,
+                function_id: 2,
+                register_count: 2,
+                registers: vec![(0, object), (1, field)],
+                caller: Some(InlineCaller {
+                    state: outer,
+                    return_register: 0,
+                    closure: undefined,
+                    this: object,
+                    new_target: undefined,
+                    arguments: Some(smallvec::smallvec![object]),
+                }),
+            });
+            let operands = graph.all_state_values();
+            assert_eq!(operands.of(inner), &[field, undefined, undefined, field]);
+            assert!(operands.materializes(inner));
+            assert!(graph.state_reads(inner, field));
+            assert!(!graph.state_reads(inner, object));
+            let check = graph.add_node(Kind::CheckDependencies, &[], Repr::None);
+            graph.node_mut(check).eager = Some(inner);
+            graph.block_mut(block).body.push(check);
+        }
+        graph.block_mut(block).body.extend([field, unused]);
+        assert_eq!(use_counts(&graph)[field.0 as usize], 4);
+        remove(&mut graph, &[block]);
+        assert!(graph.block(block).body.contains(&field));
+        assert!(!graph.block(block).body.contains(&unused));
     }
 }

@@ -222,7 +222,7 @@ fn recognize(graph: &Graph, header: BlockId) -> Option<Plan> {
         || carried.inputs[back] != *sum
         || addition
             .eager
-            .is_none_or(|state| !graph.state_values(state).contains(&first))
+            .is_none_or(|state| !graph.state_reads(state, first))
         || head.phis.iter().any(|&phi| {
             ![index, accumulator, fuel].contains(&phi) && graph.node(phi).inputs[back] != phi
         })

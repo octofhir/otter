@@ -244,7 +244,7 @@ fn observes_after(graph: &Graph, header: BlockId, append: NodeId, earlier: NodeI
             || [data.eager, data.lazy]
                 .into_iter()
                 .flatten()
-                .any(|state| graph.state_values(state).contains(&earlier))
+                .any(|state| graph.state_reads(state, earlier))
     };
     let data = graph.block(block);
     if data
@@ -388,7 +388,7 @@ fn private_accumulator(
             && [data.eager, data.lazy]
                 .into_iter()
                 .flatten()
-                .any(|state| graph.state_values(state).contains(&accumulator))
+                .any(|state| graph.state_reads(state, accumulator))
         {
             return None;
         }
@@ -468,7 +468,7 @@ fn local_accumulator(
                 || [data.eager, data.lazy]
                     .into_iter()
                     .flatten()
-                    .any(|state| graph.state_values(state).contains(&accumulator))
+                    .any(|state| graph.state_reads(state, accumulator))
         };
         if after_append.into_iter().any(reads_earlier) {
             return None;

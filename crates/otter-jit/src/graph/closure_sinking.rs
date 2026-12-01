@@ -233,8 +233,7 @@ fn entry_state(graph: &Graph, block: BlockId, closure: NodeId) -> Option<(usize,
         let data = graph.node(id);
         if let Some(state) = data.eager {
             return graph
-                .state_values(state)
-                .contains(&closure)
+                .state_reads(state, closure)
                 .then_some((position, state));
         }
         let properties = data.kind.properties();
@@ -271,7 +270,7 @@ fn keeps_one_identity(
                 [data.eager, data.lazy]
                     .into_iter()
                     .flatten()
-                    .any(|state| graph.state_values(state).contains(&closure))
+                    .any(|state| graph.state_reads(state, closure))
             })
         {
             return false;

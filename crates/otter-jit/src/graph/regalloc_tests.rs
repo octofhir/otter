@@ -159,7 +159,8 @@ fn assert_symbolic_recipe(
 ) {
     let mut cold = contents.clone();
     symbolic_parallel_moves(&mut cold, moves);
-    let values = graph.state_values(frame);
+    let states = graph.all_state_values();
+    let values = states.of(frame);
     assert_eq!(values.len(), locations.len());
     for (&expected, &location) in values.iter().zip(locations) {
         assert_eq!(

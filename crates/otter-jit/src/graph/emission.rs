@@ -119,35 +119,7 @@ pub(crate) fn fused_branches(
     graph: &Graph,
     allocation: &Allocation,
 ) -> rustc_hash::FxHashMap<NodeId, NodeId> {
-    let mut reads = vec![0u8; graph.nodes.len()];
-    let mut seen_states = vec![false; graph.frame_states.len()];
-    for block in &graph.blocks {
-        let nodes = block
-            .phis
-            .iter()
-            .chain(block.body.iter())
-            .chain(block.control.iter());
-        for &node in nodes {
-            if allocation.node(node).skipped {
-                continue;
-            }
-            let data = graph.node(node);
-            for value in &data.inputs {
-                let count = &mut reads[value.0 as usize];
-                *count = count.saturating_add(1);
-            }
-            for state in [data.eager, data.lazy].into_iter().flatten() {
-                if !std::mem::replace(&mut seen_states[state.0 as usize], true) {
-                    for value in graph.state_values(state) {
-                        let count = &mut reads[value.0 as usize];
-                        // A frame state is already a second consumer if
-                        // this value is also the branch's condition.
-                        *count = count.saturating_add(1);
-                    }
-                }
-            }
-        }
-    }
+    let reads = super::dead_values::use_counts_for(graph, |node| !allocation.node(node).skipped);
     let mut fused = rustc_hash::FxHashMap::default();
     for block in &graph.blocks {
         let Some(control) = block.control else {

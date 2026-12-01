@@ -118,9 +118,7 @@ fn spreading_calls(
                 calls.push((node, block));
             }
             for state in [node_data.eager, node_data.lazy].into_iter().flatten() {
-                if graph.frame_state(state).caller.is_some()
-                    && graph.state_values(state).contains(&list)
-                {
+                if graph.frame_state(state).caller.is_some() && graph.state_reads(state, list) {
                     return None;
                 }
             }

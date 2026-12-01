@@ -185,7 +185,7 @@ pub(crate) fn probe_operands<const N: usize>(
 }
 
 /// Lower the complete inline chain, outermost first, with values in
-/// [`Graph::state_values`] order.
+/// [`Graph::all_state_values`] order.
 pub(crate) fn deopt_frames(
     graph: &Graph,
     slots: SlotLayout,
@@ -247,7 +247,7 @@ pub(crate) fn deopt_frames(
 
 /// The recipe slot of one state value. A virtual object's fields consume
 /// their locations at its first occurrence, as
-/// [`Graph::state_values`] lists them, and its recipe follows the recipes
+/// [`Graph::all_state_values`] lists them, and its recipe follows the recipes
 /// of the virtual objects its fields name, so every reference points back.
 fn recipe_slot(
     graph: &Graph,

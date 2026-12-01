@@ -41,6 +41,8 @@
 //!   runs no JavaScript only moves cells.
 //! - A frame state of an inlined body links to its caller's state after the
 //!   call; the values of the whole chain stay live wherever it is read.
+//!   Reconstruction operands are streamed in that order, expanding a shared
+//!   virtual recipe only on its first occurrence in the chain.
 //! - A named load's receiver shape is a live exact proof. Only a matching
 //!   receiver shape guard may be omitted; holder and chain proofs stay live.
 //! - A field-summary check reads metadata, never a field's current value.
@@ -2537,6 +2539,18 @@ pub(crate) struct FrameState {
 }
 
 impl FrameState {
+    /// This frame's entry bindings and live interpreter registers in recipe order.
+    pub(super) fn values(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.caller
+            .iter()
+            .flat_map(|caller| {
+                [caller.this, caller.closure, caller.new_target]
+                    .into_iter()
+                    .chain(caller.arguments.iter().flatten().copied())
+            })
+            .chain(self.registers.iter().map(|&(_, value)| value))
+    }
+
     /// Apply `f` to every value this frame itself reads: its entry bindings,
     /// then its live registers.
     pub(crate) fn for_each_value_mut(&mut self, mut f: impl FnMut(&mut NodeId)) {
@@ -2581,7 +2595,6 @@ pub(crate) struct Checkpoint {
     blocks: usize,
     frame_states: usize,
     inlined: usize,
-    constants: rustc_hash::FxHashMap<(u8, u64), NodeId>,
     pub(crate) block: BlockId,
     body: usize,
 }
@@ -2597,7 +2610,7 @@ pub(crate) struct InlinedBody {
     pub(crate) call_byte_pc: u32,
 }
 
-/// Every frame state's [`Graph::state_values`], in state order.
+/// Every frame state's reconstruction operands, in state order.
 #[derive(Debug, Default)]
 pub(crate) struct StateValues {
     /// Start of each state's values; one more entry closes the last.
@@ -2636,6 +2649,19 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// Reuse arenas after a loop-fact trial. No value or block survives the
+    /// retry; the next pass rebuilds the graph from bytecode.
+    pub(super) fn clear(&mut self) {
+        self.nodes.clear();
+        self.blocks.clear();
+        self.frame_states.clear();
+        self.constants.clear();
+        self.inlined.clear();
+        self.allocation_groups.clear();
+        self.position = 0;
+        self.origin = 0;
+    }
+
     /// The producer guarantees an unboxed code unit in 0..=65535.
     pub(super) fn is_utf16_unit(&self, id: NodeId) -> bool {
         matches!(
@@ -2711,70 +2737,86 @@ impl Graph {
         chain
     }
 
-    /// Every value the frame states of `id`'s chain read, outermost frame
-    /// first: an inlined frame's entry bindings (`this`, closure,
-    /// `new.target`, recorded actual arguments), then each frame's live
-    /// registers. A [`Kind::VirtualObject`] reads its fields in its place, at
-    /// its first occurrence in the chain only; later occurrences read
-    /// nothing. A [`Kind::VirtualRestArray`] reads nothing.
-    pub(crate) fn state_values(&self, id: FrameStateId) -> SmallVec<[NodeId; 16]> {
-        let mut values = SmallVec::new();
-        self.collect_state_values(id, &mut values);
-        values
+    /// Visit the values read by the reconstruction recipe, outermost frame
+    /// first. Each virtual recipe contributes its fields at its first
+    /// occurrence. Returning false stops at that operand.
+    pub(super) fn all_state_operands(
+        &self,
+        id: FrameStateId,
+        visit: impl FnMut(NodeId) -> bool,
+    ) -> bool {
+        self.visit_state_operands(id, visit).0
     }
 
-    fn collect_state_values(&self, id: FrameStateId, values: &mut SmallVec<[NodeId; 16]>) -> bool {
+    pub(super) fn state_reads(&self, state: FrameStateId, value: NodeId) -> bool {
+        !self.all_state_operands(state, |operand| operand != value)
+    }
+
+    pub(super) fn for_each_state_operand(
+        &self,
+        state: FrameStateId,
+        mut visit: impl FnMut(NodeId),
+    ) {
+        self.all_state_operands(state, |value| {
+            visit(value);
+            true
+        });
+    }
+
+    fn visit_state_operands(
+        &self,
+        id: FrameStateId,
+        mut visit: impl FnMut(NodeId) -> bool,
+    ) -> (bool, bool) {
         let mut expanded: SmallVec<[NodeId; 4]> = SmallVec::new();
-        for state in self.state_chain(id) {
-            let data = self.frame_state(state);
-            if let Some(caller) = &data.caller {
-                for value in [caller.this, caller.closure, caller.new_target]
-                    .into_iter()
-                    .chain(caller.arguments.iter().flatten().copied())
-                {
-                    self.push_state_value(value, values, &mut expanded);
-                }
+        let mut first_recipe = |value| {
+            if expanded.contains(&value) {
+                return false;
             }
-            for &(_, value) in &data.registers {
-                self.push_state_value(value, values, &mut expanded);
-            }
-        }
-        !expanded.is_empty()
+            expanded.push(value);
+            true
+        };
+        let complete = self.state_chain(id).into_iter().all(|state| {
+            self.frame_state(state)
+                .values()
+                .all(|value| self.visit_value_recipe(value, &mut first_recipe, &mut visit))
+        });
+        (complete, !expanded.is_empty())
     }
 
-    /// Append `value` to a state's values, or a virtual object's fields at
-    /// its first occurrence.
-    fn push_state_value(
+    /// Visit the physical operands for one reconstruction value. The caller
+    /// tracks which virtual recipes have been expanded in this traversal.
+    pub(super) fn visit_value_recipe(
         &self,
         value: NodeId,
-        values: &mut SmallVec<[NodeId; 16]>,
-        expanded: &mut SmallVec<[NodeId; 4]>,
-    ) {
-        if !self.node(value).kind.is_virtual_recipe() {
-            values.push(value);
-            return;
+        first_recipe: &mut impl FnMut(NodeId) -> bool,
+        visit: &mut impl FnMut(NodeId) -> bool,
+    ) -> bool {
+        let node = self.node(value);
+        if !node.kind.is_virtual_recipe() {
+            return visit(value);
         }
-        if expanded.contains(&value) {
-            return;
-        }
-        expanded.push(value);
-        for &field in &self.node(value).inputs {
-            self.push_state_value(field, values, expanded);
-        }
+        !first_recipe(value)
+            || node
+                .inputs
+                .iter()
+                .copied()
+                .all(|field| self.visit_value_recipe(field, first_recipe, visit))
     }
 
-    /// [`Self::state_values`] of every frame state, flattened once the graph
-    /// is final.
+    /// Seal the physical reconstruction references for register allocation.
     pub(crate) fn all_state_values(&self) -> StateValues {
         let mut starts = Vec::with_capacity(self.frame_states.len() + 1);
         let mut values = Vec::new();
         let mut materializes = Vec::with_capacity(self.frame_states.len());
-        let mut state_values = SmallVec::new();
         for state in 0..self.frame_states.len() {
             starts.push(values.len() as u32);
-            materializes
-                .push(self.collect_state_values(FrameStateId(state as u32), &mut state_values));
-            values.extend(state_values.drain(..));
+            let (_, expands_recipe) =
+                self.visit_state_operands(FrameStateId(state as u32), |value| {
+                    values.push(value);
+                    true
+                });
+            materializes.push(expands_recipe);
         }
         starts.push(values.len() as u32);
         StateValues {
@@ -2810,7 +2852,6 @@ impl Graph {
             blocks: self.blocks.len(),
             frame_states: self.frame_states.len(),
             inlined: self.inlined.len(),
-            constants: self.constants.clone(),
             block,
             body: data.body.len(),
         }
@@ -2822,7 +2863,10 @@ impl Graph {
         self.blocks.truncate(checkpoint.blocks);
         self.frame_states.truncate(checkpoint.frame_states);
         self.inlined.truncate(checkpoint.inlined);
-        self.constants = checkpoint.constants;
+        // Constant interning only appends while the graph is being built.
+        // A successful splice never copies or walks the constant table.
+        self.constants
+            .retain(|_, id| (id.0 as usize) < checkpoint.nodes);
         let block = self.block_mut(checkpoint.block);
         block.body.truncate(checkpoint.body);
         block.control = None;

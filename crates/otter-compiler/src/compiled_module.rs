@@ -26,7 +26,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use otter_bytecode::{BytecodeModule, SourceKind as BytecodeSourceKind, SpanEntry};
+use otter_bytecode::{BytecodeModule, SourceKind as BytecodeSourceKind, SpanTable};
 use oxc_ast::ast::{Expression, Program};
 use oxc_ast_visit::Visit;
 use serde::{Deserialize, Serialize};
@@ -35,11 +35,9 @@ use crate::{CompileError, ImportRequest, ModuleHostInfo, module_export_name_to_s
 
 /// Hard upper bound for the compiler-owned source-map DTO.
 ///
-/// This is deliberately below the decoded bytecode admission ceiling. A
-/// hostile cache entry or generated source cannot use otherwise-valid span
-/// records to trigger an unbounded second materialization at the runtime
-/// boundary. Real pages need room: a 10.9 MB bundle (YouTube's main script)
-/// maps about 1.8 million program counters, some 22 MB of spans.
+/// This is deliberately below the decoded bytecode admission ceiling. The
+/// budget includes the encoded span storage retained by the metadata and its
+/// per-function strings, even when bytecode and source maps share the bytes.
 pub const MAX_COMPILED_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
 /// Frozen compiler/runtime boundary product for one source module.
@@ -267,8 +265,8 @@ pub struct CompiledFunctionSpans {
     /// functions costs more than their spans. Read it through
     /// [`Self::module_url_in`].
     pub module_url: String,
-    /// Compact program-counter/source-range entries for this function.
-    pub spans: Vec<SpanEntry>,
+    /// Immutable encoded spans shared with the bytecode and runtime source map.
+    pub spans: SpanTable,
 }
 
 impl CompiledFunctionSpans {
@@ -411,13 +409,7 @@ fn compiled_metadata_materialized_bytes(
                     module_url.len()
                 })
             })
-            .and_then(|bytes| {
-                function
-                    .spans
-                    .len()
-                    .checked_mul(std::mem::size_of::<SpanEntry>())
-                    .and_then(|span_bytes| bytes.checked_add(span_bytes))
-            })
+            .and_then(|bytes| bytes.checked_add(function.spans.as_bytes().len()))
             .ok_or(CompileError::MetadataLimit {
                 requested_bytes: usize::MAX,
                 limit_bytes: MAX_COMPILED_METADATA_BYTES,
@@ -453,13 +445,6 @@ fn compiled_spans_from_bytecode(
         } else {
             function.module_url.as_str()
         };
-        let mut spans = Vec::new();
-        spans.try_reserve_exact(function.spans.len()).map_err(|_| {
-            CompileError::MetadataAllocation {
-                requested_bytes: materialized_bytes,
-            }
-        })?;
-        spans.extend(function.spans.iter());
         function_spans.push(CompiledFunctionSpans {
             function_id: function.id,
             function_name: try_clone_metadata_string(&function.name, materialized_bytes)?,
@@ -468,7 +453,7 @@ fn compiled_spans_from_bytecode(
             } else {
                 try_clone_metadata_string(module_url, materialized_bytes)?
             },
-            spans,
+            spans: function.spans.clone(),
         });
     }
     Ok(function_spans)
@@ -711,6 +696,7 @@ fn record_exports_from_declaration(
 mod tests {
     use super::*;
     use crate::{ModuleHostInfo, compile_module_program_to_module, compile_script_source};
+    use otter_bytecode::SpanEntry;
     use otter_syntax::{SourceKind as SyntaxSourceKind, with_program};
 
     fn host_info(specifiers: &[(&str, &str)]) -> ModuleHostInfo {
@@ -876,12 +862,23 @@ mod tests {
                     function.function_id,
                     function.function_name.as_str(),
                     function.module_url_in(&metadata.source_url),
-                    function.spans.clone(),
+                    function.spans.iter().collect::<Vec<_>>(),
                 )
             })
             .collect();
 
         assert_eq!(actual, expected);
+        for record in &metadata.function_spans {
+            let function = bytecode
+                .functions
+                .iter()
+                .find(|function| function.id == record.function_id)
+                .unwrap();
+            assert!(std::ptr::eq(
+                record.spans.as_bytes(),
+                function.spans.as_bytes()
+            ));
+        }
         assert_eq!(metadata.source_url, bytecode.module);
         assert_eq!(metadata.source_kind, bytecode.source_kind);
     }
@@ -964,7 +961,7 @@ mod tests {
             .map(|function| {
                 std::mem::size_of::<CompiledFunctionSpans>()
                     + function.function_name.len()
-                    + function.spans.len() * std::mem::size_of::<SpanEntry>()
+                    + function.spans.as_bytes().len()
             })
             .sum();
         assert_eq!(bytes, url.len() + per_function, "the URL is counted once");

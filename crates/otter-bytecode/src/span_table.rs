@@ -1,9 +1,8 @@
 //! A function's source spans as one compact, delta-encoded byte table.
 //!
 //! The entries are written once, read by iteration when a position is actually
-//! asked for, and never expanded into a record per instruction. Most compiled
-//! functions never report a position, so neither the cache decoder nor a
-//! linked module pays for them.
+//! asked for, and never expanded into a record per instruction. Compiled
+//! functions and source maps share their immutable bytes.
 //!
 //! # Contents
 //! - [`SpanTable`] — the encoded entries with their count.
@@ -15,8 +14,10 @@
 //! - A trailer gives the first logical PC and byte offset for each block
 //!   after the first; its size follows from the entry count. Sequential
 //!   verification checks every checkpoint against the actual stream.
-//! - An untrusted table must pass [`SpanTable::well_formed`] and the verifier's
-//!   logical-PC checks before execution relies on it.
+//! - The encoder proves ordered logical PCs and source ranges while writing.
+//!   A raw table earns that same proof only after a complete verifier pass.
+//! - A proof caches the minimum instruction window; a different function's
+//!   shorter window still runs the precise checks and reports the exact error.
 //!
 //! # See also
 //! - [`crate::binary`] stores the table bytes verbatim.
@@ -24,6 +25,10 @@
 //!   in PC order.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 use crate::SpanEntry;
 
@@ -43,11 +48,32 @@ fn checkpoint_offset(checkpoint: &Checkpoint) -> Option<usize> {
 }
 
 /// One function's `(pc, span)` entries, delta-encoded.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct SpanTable {
+    bytes: Arc<[u8]>,
     count: u32,
-    bytes: Box<[u8]>,
+    /// Zero until the ordered PC range and source ranges are proved. A
+    /// nonzero value is the minimum function length containing them.
+    verified_window: AtomicU32,
 }
+
+impl Clone for SpanTable {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: Arc::clone(&self.bytes),
+            count: self.count,
+            verified_window: AtomicU32::new(self.verified_window.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+impl PartialEq for SpanTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count && self.bytes == other.bytes
+    }
+}
+
+impl Eq for SpanTable {}
 
 impl SpanTable {
     /// Encode `entries` in order.
@@ -63,7 +89,9 @@ impl SpanTable {
         let mut bytes = Vec::with_capacity(capacity.saturating_mul(3));
         let mut checkpoints = Vec::new();
         let (mut pc, mut start, mut count) = (0, 0, 0usize);
+        let mut ordered = true;
         for entry in entries {
+            ordered &= entry.span.0 <= entry.span.1 && entry.pc >= pc;
             if count != 0 && count.is_multiple_of(BLOCK_ENTRIES) {
                 checkpoints.extend_from_slice(&entry.pc.to_le_bytes());
                 checkpoints.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -79,26 +107,45 @@ impl SpanTable {
         bytes.extend_from_slice(&checkpoints);
         Self {
             count: u32::try_from(count).expect("span count fits u32"),
-            bytes: bytes.into_boxed_slice(),
-        }
-    }
-
-    /// Transform source coordinates while keeping logical PCs unchanged.
-    #[must_use]
-    pub fn map_spans(&self, mut map: impl FnMut((u32, u32)) -> (u32, u32)) -> Self {
-        Self::encode(
-            self.iter().map(|entry| SpanEntry {
-                pc: entry.pc,
-                span: map(entry.span),
+            bytes: bytes.into(),
+            verified_window: AtomicU32::new(if ordered {
+                pc.checked_add(1).unwrap_or(0)
+            } else {
+                0
             }),
-            self.len(),
-        )
+        }
     }
 
     /// A table from its stored parts, unchecked; see [`Self::well_formed`].
     #[must_use]
-    pub fn from_parts(count: u32, bytes: Box<[u8]>) -> Self {
-        Self { count, bytes }
+    pub fn from_parts(count: u32, bytes: Arc<[u8]>) -> Self {
+        Self {
+            bytes,
+            count,
+            verified_window: AtomicU32::new(0),
+        }
+    }
+
+    /// Whether the encoder or bytecode verifier has proved that every
+    /// decoded span is in PC order and has a valid source range.
+    #[must_use]
+    pub fn has_verified_order(&self) -> bool {
+        self.verified_window.load(Ordering::Relaxed) != 0
+            || (self.count == 0 && self.bytes.is_empty())
+    }
+
+    pub(crate) fn verified_in(&self, instruction_count: usize) -> bool {
+        if self.count == 0 {
+            return self.bytes.is_empty();
+        }
+        let needed = self.verified_window.load(Ordering::Relaxed);
+        needed != 0 && needed as usize <= instruction_count
+    }
+
+    pub(crate) fn remember_verified_last_pc(&self, last: u32) {
+        if let Some(needed) = last.checked_add(1) {
+            self.verified_window.store(needed, Ordering::Relaxed);
+        }
     }
 
     /// Number of entries.
@@ -293,12 +340,26 @@ impl Iterator for SpanIter<'_> {
             } else {
                 None
             };
-            let pc = self.delta(self.pc)?;
+            let (pc, start, end) = match self.bytes {
+                [pc, start, end, tail @ ..] if (pc | start | end) & 0x80 == 0 => {
+                    self.bytes = tail;
+                    let start = add_short_delta(self.start, *start)?;
+                    (
+                        add_short_delta(self.pc, *pc)?,
+                        start,
+                        add_short_delta(start, *end)?,
+                    )
+                }
+                _ => {
+                    let pc = self.delta(self.pc)?;
+                    let start = self.delta(self.start)?;
+                    let end = self.delta(start)?;
+                    (pc, start, end)
+                }
+            };
             if checkpoint.is_some_and(|expected| expected != pc) {
                 return None;
             }
-            let start = self.delta(self.start)?;
-            let end = self.delta(start)?;
             Some(SpanEntry {
                 pc,
                 span: (start, end),
@@ -323,6 +384,12 @@ impl Iterator for SpanIter<'_> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, Some(self.remaining as usize))
     }
+}
+
+/// A single-byte zigzag delta, bounded exactly as the general decoder.
+fn add_short_delta(from: u32, byte: u8) -> Option<u32> {
+    let delta = i32::from(byte >> 1) ^ -i32::from(byte & 1);
+    from.checked_add_signed(delta)
 }
 
 /// Append `to - from` as a zigzag LEB128 varint.
@@ -361,6 +428,22 @@ mod tests {
         assert_eq!(table.iter().collect::<Vec<_>>(), entries);
         let copy = SpanTable::from_parts(entries.len() as u32, table.as_bytes().into());
         assert_eq!(copy, table);
+    }
+
+    #[test]
+    fn ordered_span_proof_checks_the_exact_shortest_window() {
+        let table = SpanTable::new(&[entry(1, 10, 12), entry(2, 4, 8), entry(7, 8, 9)]);
+        assert!(table.verified_in(8));
+        assert!(!table.verified_in(7));
+        let clone = table.clone();
+        assert!(std::ptr::eq(table.as_bytes(), clone.as_bytes()));
+        assert!(clone.verified_in(8));
+
+        let raw = SpanTable::from_parts(3, Arc::from(table.as_bytes()));
+        assert_eq!(raw, table);
+        assert!(!raw.verified_in(8));
+        assert!(!SpanTable::new(&[entry(2, 0, 1), entry(1, 2, 3)]).has_verified_order());
+        assert!(!SpanTable::new(&[entry(0, 3, 2)]).has_verified_order());
     }
 
     #[test]

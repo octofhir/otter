@@ -145,6 +145,8 @@ pub struct ModuleHostInfo {
 pub(crate) struct ModuleBuilder {
     pub(crate) functions: Vec<Function>,
     pub(crate) constants: Vec<Constant>,
+    /// Position translation when a lazy body was parsed inside a wrapper.
+    pub(crate) span_shift: Option<crate::lazy::Shift>,
     /// Content hash → index of the first pool entry with that hash.
     constant_index: rustc_hash::FxHashMap<u64, u32>,
     /// Scratch for comparing decoded spellings against the constant pool.

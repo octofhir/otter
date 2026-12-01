@@ -152,6 +152,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
                 self.kind,
                 Rc::clone(self.captures),
                 None,
+                None,
             ));
         } else if self.can_contain(node.span) {
             walk::walk_function(self, node, flags);
@@ -166,6 +167,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
                 self.lazy,
                 self.kind,
                 Rc::clone(self.captures),
+                None,
                 None,
             ));
         } else if self.can_contain(node.span) {

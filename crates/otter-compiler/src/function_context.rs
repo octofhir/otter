@@ -813,7 +813,16 @@ impl FunctionContext {
             self.closure_ctx_patches.clear();
         }
         let finished_code = code.take_code();
-        let span_table = otter_bytecode::SpanTable::new(&spans);
+        let span_table = match self.module.borrow().span_shift {
+            Some(shift) => spans
+                .iter()
+                .map(|entry| SpanEntry {
+                    pc: entry.pc,
+                    span: shift.span(entry.span),
+                })
+                .collect(),
+            None => otter_bytecode::SpanTable::new(&spans),
+        };
         self.module.borrow_mut().recycle_code_buffers(code, spans);
         FinishedCode {
             code: finished_code,

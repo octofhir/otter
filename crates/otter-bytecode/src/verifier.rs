@@ -1269,25 +1269,30 @@ fn verify_function(
     if let Some(span) = function.source_text_span {
         verify_source_span(function_index, "source-text", span)?;
     }
-    let mut spans = function.spans.iter();
-    let mut previous_span_pc = None;
-    for (span_index, span) in spans.by_ref().enumerate() {
-        verify_metadata_pc(function_index, "source span", span.pc, instruction_count)?;
-        verify_source_span(function_index, "source-map", span.span)?;
-        if let Some(previous_pc) = previous_span_pc
-            && span.pc < previous_pc
-        {
-            return Err(BytecodeVerifyError::UnsortedSpans {
-                function_index,
-                span_index,
-                previous_pc,
-                pc: span.pc,
-            });
+    if !function.spans.verified_in(instruction_count) {
+        let mut spans = function.spans.iter();
+        let mut previous_span_pc = None;
+        for (span_index, span) in spans.by_ref().enumerate() {
+            verify_metadata_pc(function_index, "source span", span.pc, instruction_count)?;
+            verify_source_span(function_index, "source-map", span.span)?;
+            if let Some(previous_pc) = previous_span_pc
+                && span.pc < previous_pc
+            {
+                return Err(BytecodeVerifyError::UnsortedSpans {
+                    function_index,
+                    span_index,
+                    previous_pc,
+                    pc: span.pc,
+                });
+            }
+            previous_span_pc = Some(span.pc);
         }
-        previous_span_pc = Some(span.pc);
-    }
-    if !spans.is_complete() {
-        return Err(BytecodeVerifyError::MalformedSpans { function_index });
+        if !spans.is_complete() {
+            return Err(BytecodeVerifyError::MalformedSpans { function_index });
+        }
+        if let Some(last_pc) = previous_span_pc {
+            function.spans.remember_verified_last_pc(last_pc);
+        }
     }
     for &pc in &function.number_hint_sites {
         verify_metadata_pc(function_index, "number hint", pc, instruction_count)?;

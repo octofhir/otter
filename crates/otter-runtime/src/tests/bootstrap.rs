@@ -57,7 +57,7 @@ fn source_map_metadata(
             function_id,
             function_name: format!("f{function_id}"),
             module_url: source_url.to_string(),
-            spans,
+            spans: spans.into_iter().collect(),
         })
         .collect();
     metadata

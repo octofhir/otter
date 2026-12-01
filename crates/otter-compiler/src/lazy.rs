@@ -21,6 +21,7 @@
 //!   nested functions follow and may be lazy again.
 //! - Every span in the produced module is a byte offset into the original
 //!   module source, as if the function had been compiled with its unit.
+//!   Wrapper instruction positions are translated as they are encoded.
 //! - The produced module carries no function source: [[SourceText]] ranges
 //!   index the source the requesting chunk already holds.
 //! - Outer bindings resolve only through the chain: capture analysis of the
@@ -125,7 +126,7 @@ pub fn compile_lazy_function(
             to: start,
         };
         let mut module = otter_syntax::with_program_goal(&wrapped, kind, goal, |program| {
-            lower(program, &request, lazy, kind, skips)
+            lower(program, &request, lazy, kind, skips, shift)
         })
         .map_err(CompileError::from)??;
         shift.module(&mut module);
@@ -171,7 +172,7 @@ pub fn compile_lazy_function(
 
 /// Source offset translation from the wrapper back to the module source.
 #[derive(Debug, Clone, Copy)]
-struct Shift {
+pub(crate) struct Shift {
     from: u32,
     to: u32,
 }
@@ -181,7 +182,7 @@ impl Shift {
         offset.saturating_sub(self.from).saturating_add(self.to)
     }
 
-    fn span(self, span: (u32, u32)) -> (u32, u32) {
+    pub(crate) fn span(self, span: (u32, u32)) -> (u32, u32) {
         (self.offset(span.0), self.offset(span.1))
     }
 
@@ -198,7 +199,6 @@ impl Shift {
                     i64::from(self.to) - i64::from(self.from),
                 );
             }
-            function.spans = function.spans.map_spans(|span| self.span(span));
         }
     }
 }
@@ -333,6 +333,7 @@ fn lower(
     lazy: LazyFunction,
     kind: SyntaxSourceKind,
     skips: Option<crate::preparse::SkipTable>,
+    shift: Shift,
 ) -> Result<BytecodeModule, CompileError> {
     let target = find_target(program, lazy.form).ok_or_else(|| CompileError::Unsupported {
         node: "lazy function text does not parse back into its form".to_string(),
@@ -342,7 +343,7 @@ fn lower(
         &program.body,
         skips.as_ref(),
     ));
-    lower_target(target, request, lazy, kind, capture, skips)
+    lower_target(target, request, lazy, kind, capture, skips, Some(shift))
 }
 
 pub(crate) fn lower_target(
@@ -352,9 +353,11 @@ pub(crate) fn lower_target(
     kind: SyntaxSourceKind,
     capture: Rc<capture::CaptureFacts>,
     skips: Option<crate::preparse::SkipTable>,
+    span_shift: Option<Shift>,
 ) -> Result<BytecodeModule, CompileError> {
     let function = request.function;
     let module = Rc::new(RefCell::new(ModuleBuilder::default()));
+    module.borrow_mut().span_shift = span_shift;
     // The creating frame, reduced to what the body compile reads from it:
     // strictness, `super` side, the `.arguments` fact, and (for module
     // code) the import bindings. It owns no scope and emits nothing.

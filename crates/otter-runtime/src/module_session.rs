@@ -5,6 +5,7 @@
 //!
 //! # Invariants
 //! - A runtime session owns the loader and source mappings used by its executions.
+//! - Normal source-map publication shares ordered span bytes with bytecode.
 //!
 //! # See also
 //! - [`crate::module_graph`] builds the linked modules.
@@ -224,48 +225,50 @@ impl RuntimeModuleGraphState {
 /// because PC namespaces are per-function (two functions in the
 /// same source file both start at `pc = 0`).
 ///
-/// The PC vectors are kept sorted by ascending `pc` so
-/// [`Self::resolve_frame_span`] can binary-search for the
-/// predecessor entry matching a live frame's PC. Recompilation replaces the
-/// complete record for each affected URL; appending a second generation would
-/// both retain stale functions and break the sorted-PC invariant.
+/// The ordered, encoded tables use the same predecessor lookup as a live
+/// bytecode frame. Recompilation replaces the complete record for each URL.
 ///
 /// # See also
 /// - [`otter_vm::snapshot_frames`] — the in-VM counterpart that
 ///   reads [`otter_bytecode::Function::spans`] directly.
 #[derive(Debug, Default)]
 pub(super) struct RuntimeSourceMapTable {
-    pub(super) by_module_url: RefCell<BTreeMap<String, BTreeMap<u32, Vec<SpanEntry>>>>,
+    pub(super) by_module_url: RefCell<BTreeMap<String, BTreeMap<u32, otter_bytecode::SpanTable>>>,
 }
 
 impl RuntimeSourceMapTable {
     pub(super) fn record_compiled_metadata(&self, metadata: &CompiledModuleMetadata) {
-        let mut replacements: BTreeMap<String, BTreeMap<u32, Vec<SpanEntry>>> = BTreeMap::new();
+        use std::collections::btree_map::Entry;
+
+        let mut replacements: BTreeMap<&str, BTreeMap<u32, otter_bytecode::SpanTable>> =
+            BTreeMap::new();
         if !metadata.source_url.is_empty() {
             // Even metadata with no spans is authoritative: recompiling an
             // empty source must clear functions retained from its predecessor.
-            replacements.entry(metadata.source_url.clone()).or_default();
+            replacements.entry(&metadata.source_url).or_default();
         }
         for function in &metadata.function_spans {
-            replacements
-                .entry(function.module_url_in(&metadata.source_url).to_owned())
+            let slot = replacements
+                .entry(function.module_url_in(&metadata.source_url))
                 .or_default()
-                .entry(function.function_id)
-                .or_default()
-                .extend_from_slice(&function.spans);
-        }
-        for functions in replacements.values_mut() {
-            for spans in functions.values_mut() {
-                spans.sort_unstable_by_key(|entry| entry.pc);
-                // One PC has one current source range. Defensive replacement
-                // keeps malformed/duplicated metadata deterministic.
-                spans.dedup_by_key(|entry| entry.pc);
+                .entry(function.function_id);
+            match slot {
+                Entry::Vacant(slot) if function.spans.has_verified_order() => {
+                    slot.insert(function.spans.clone());
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(order_source_spans(function.spans.iter()));
+                }
+                Entry::Occupied(mut slot) => {
+                    let spans = order_source_spans(slot.get().iter().chain(function.spans.iter()));
+                    slot.insert(spans);
+                }
             }
         }
 
         let mut by_module_url = self.by_module_url.borrow_mut();
         for (module_url, functions) in replacements {
-            by_module_url.insert(module_url, functions);
+            by_module_url.insert(module_url.to_owned(), functions);
         }
     }
 
@@ -286,22 +289,22 @@ impl RuntimeSourceMapTable {
     ) -> Option<(u32, u32)> {
         let by_module_url = self.by_module_url.borrow();
         let by_function = by_module_url.get(module_url)?;
-        let spans = by_function.get(&function_id)?;
-        if spans.is_empty() {
-            return None;
-        }
-        let idx = spans.partition_point(|s| s.pc <= pc);
-        if idx == 0 {
-            spans.first().map(|s| s.span)
-        } else {
-            Some(spans[idx - 1].span)
-        }
+        by_function.get(&function_id)?.span_at(pc)
     }
 
     #[cfg(test)]
     pub(super) fn contains_module(&self, module_url: &str) -> bool {
         self.by_module_url.borrow().contains_key(module_url)
     }
+}
+
+/// Compiler-produced tables share their bytes. A compiler hook can supply
+/// unsorted or split records; normalize those once, with the most recent
+/// entry at an equal PC winning just as it does in the bytecode lookup.
+fn order_source_spans(spans: impl Iterator<Item = SpanEntry>) -> otter_bytecode::SpanTable {
+    let mut spans: Vec<_> = spans.collect();
+    spans.sort_by_key(|entry| entry.pc);
+    spans.into_iter().collect()
 }
 
 #[derive(Debug, Default)]

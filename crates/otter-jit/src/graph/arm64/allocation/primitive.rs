@@ -484,6 +484,7 @@ impl Codegen<'_> {
                 values,
                 input_strings,
                 latin1_lengths,
+                reserve_private_tail: local_tail.is_some() && latin1_lengths[1] != 0,
                 buffer_short_suffix: local_tail.is_some()
                     || input_strings == [true, true]
                         && crate::graph::string_values::buffer_short_suffix(self.graph, node),

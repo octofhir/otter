@@ -7,8 +7,8 @@
 //! # Invariants
 //! Compiled code receives offsets, representation tags, short-result limits and
 //! an opaque young header (sized per cell) from the VM. It never duplicates enum layout or header flags.
-//! Length lives in the cell; the content hash starts zero and the VM computes it
-//! on first use, so generated code never hashes or maintains wrapper caches.
+//! Length lives in the cell. The VM computes the content hash on first use;
+//! generated code clears it when a private accumulator extends in place.
 //! Children are compressed handles. Every payload/padding byte is initialized
 //! before the shared LAB top is published; no data address crosses a safepoint.
 //!
@@ -39,6 +39,8 @@ pub struct JitStringLayout {
     /// Recorded-atom word; newly concatenated cells initialize it to zero,
     /// no atom recorded.
     pub atom_byte: u32,
+    /// A young sequential cell whose reserved tail a private SSA version may extend.
+    pub private_tail_byte: u32,
     /// Hash word, zero in a fresh cell; it shares an eight-byte word with
     /// the length.
     pub hash_byte: u32,
@@ -123,6 +125,7 @@ mod tests {
             (p.string_repr_byte, 1),
             (p.cons_depth_byte, 1),
             (p.tail_len_byte, 1),
+            (p.private_tail_byte, 1),
             (p.cons_left_byte, 4),
             (p.cons_right_byte, 4),
         ];

@@ -4,12 +4,13 @@
 //! - Select a single-latch loop with no surviving aliases of its accumulator.
 //! - Track purely local accumulators across diamonds and single-exit bodies.
 //! - Keep ownership through several appends and their local joins.
+//! - Carry ownership selectively across reset and publishing branches.
 //! - Carry the fresh-result proof on the optimized backedge.
 //!
 //! # Invariants
 //! External entries, including OSR, have no ownership proof. They create an
-//! ordinary immutable result. The backedge proves that the latest result has
-//! no surviving earlier version in a phi, an instruction or a frame state.
+//! ordinary result. On an owned backedge the latest result has no
+//! surviving earlier version in a phi, an instruction or a frame state.
 //! The runtime miss does not publish private results to the concat cache.
 //! Reentrant operations can run around a purely local accumulator as long
 //! as they never receive a version that later code may mutate.
@@ -25,6 +26,8 @@ use otter_vm::{JitCompileSnapshot, native_abi::ExitReason};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use std::sync::Arc;
+
+mod resettable;
 
 pub(super) fn select(
     graph: &mut Graph,
@@ -69,10 +72,15 @@ pub(super) fn select(
         } else {
             local_accumulator(graph, &dominators, block, latch, back)
         };
+        let mut selective = None;
         let appends = if let Some(append) = append {
             vec![(append, false)]
         } else if let Some(chain) = local_chain(graph, &dominators, block, latch, back) {
             chain
+        } else if let Some(reset) = resettable::select(graph, &dominators, block, latch, back) {
+            let append = reset.append;
+            selective = Some(reset);
+            vec![(append, false)]
         } else {
             continue;
         };
@@ -87,7 +95,8 @@ pub(super) fn select(
             continue;
         }
         let entry = graph.constant(Kind::ConstInt32(0));
-        let cycling = graph.constant(Kind::ConstInt32(1));
+        let owned = graph.constant(Kind::ConstInt32(1));
+        let cycling = selective.map_or(owned, |reset| reset.place(graph, entry, owned));
         let inputs: SmallVec<[NodeId; 3]> = graph
             .block(block)
             .predecessors
@@ -103,7 +112,7 @@ pub(super) fn select(
             graph
                 .node_mut(append)
                 .inputs
-                .push(if owned_in_iteration { cycling } else { proof });
+                .push(if owned_in_iteration { owned } else { proof });
         }
     }
 }

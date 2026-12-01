@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Empty identity, short width-preserving flat concatenation and bounded Cons.
-//! - Reuse of a buffered Latin-1 tail for a fixed or computed short append.
+//! - Reuse of private flat and buffered Latin-1 tails.
 //! - Packed two- to four-unit Latin-1 construction.
 //! - A short Latin-1 substring of a sequential Latin-1 string.
 //! - VM-owned payload length/hash and complete initialized cell publication.
@@ -80,6 +80,7 @@ pub(crate) fn emit_concat(
         input_strings,
         latin1_lengths,
         buffer_short_suffix,
+        ..
     } = inputs;
     validate_inputs(r, &values);
     debug_assert_eq!(r.size, 17);
@@ -291,7 +292,7 @@ fn check_writable_tail(
 }
 
 /// The optimizer proved the left wrapper private and the right input's
-/// nonempty short Latin-1 representation. Publish lengths after the bytes.
+/// nonempty short Latin-1 representation. Publish lengths and reset hashes after the bytes.
 pub(crate) fn emit_reuse_latin1_tail(
     ops: &mut Assembler,
     p: JitStringLayout,
@@ -302,10 +303,16 @@ pub(crate) fn emit_reuse_latin1_tail(
 ) {
     emit_value(ops, r.buffer, left);
     dynasm!(ops ; .arch aarch64
-        ; ldrb w16, [X(r.buffer), p.string_repr_byte]
-        ; cmp w16, u32::from(p.buffered_tag) ; b.ne =>miss
         ; ldrb w16, [X(r.buffer), JIT_HEADER_FLAGS_BYTE]
-        ; tst w16, u32::from(JIT_GC_YOUNG_FLAG) ; b.eq =>miss);
+        ; tst w16, u32::from(JIT_GC_YOUNG_FLAG) ; b.eq =>miss
+        ; ldr w16, [X(r.buffer), p.atom_byte] ; cbnz w16, =>miss
+        ; ldrb w16, [X(r.buffer), p.string_repr_byte]);
+    let flat = ops.new_dynamic_label();
+    let done = ops.new_dynamic_label();
+    if count != 0 {
+        dynasm!(ops ; .arch aarch64 ; cmp w16, u32::from(p.seq_latin1_tag) ; b.eq =>flat);
+    }
+    dynasm!(ops ; .arch aarch64 ; cmp w16, u32::from(p.buffered_tag) ; b.ne =>miss);
     if count == 0 {
         emit_value(ops, 17, right);
         dynasm!(ops ; .arch aarch64 ; ldr w17, [x17, p.string_len_byte]);
@@ -328,6 +335,7 @@ pub(crate) fn emit_reuse_latin1_tail(
             ; add w16, w16, W(r.scratch)
             ; strb w16, [X(r.candidate), p.tail_len_byte]
             ; strb w16, [X(r.buffer), p.tail_len_byte]
+            ; str wzr, [X(r.buffer), p.hash_byte]
             ; str w17, [X(r.buffer), p.string_len_byte]);
         return;
     }
@@ -355,7 +363,35 @@ pub(crate) fn emit_reuse_latin1_tail(
         ; add w16, w16, u32::from(count)
         ; strb w16, [X(r.candidate), p.tail_len_byte]
         ; strb w16, [X(r.buffer), p.tail_len_byte]
-        ; str W(r.scratch), [X(r.buffer), p.string_len_byte]);
+        ; str X(r.scratch), [X(r.buffer), p.string_len_byte]);
+    dynasm!(ops ; .arch aarch64 ; b =>done ; =>flat);
+    emit_reuse_flat_latin1(ops, p, right, count, r, miss);
+    dynasm!(ops ; .arch aarch64 ; =>done);
+}
+
+/// Append to an owned flat candidate's reserved tail. Its public layout
+/// stays sequential, and atomized or promoted cells keep immutable storage.
+fn emit_reuse_flat_latin1(
+    ops: &mut Assembler,
+    p: JitStringLayout,
+    right: AllocationValue,
+    count: u8,
+    r: LabRegisters,
+    miss: DynamicLabel,
+) {
+    dynasm!(ops ; .arch aarch64
+        ; ldrb w16, [X(r.buffer), p.private_tail_byte] ; cbz w16, =>miss
+        ; ldr W(r.scratch), [X(r.buffer), p.string_len_byte]
+        ; ldr w16, [X(r.buffer), otter_vm::jit::JIT_HEADER_SIZE_BYTE]
+        ; sub w16, w16, p.string_body_size
+        ; add WSP(r.candidate), WSP(r.scratch), u32::from(count)
+        ; cmp W(r.candidate), w16 ; b.hi =>miss
+        ; add X(r.scratch), X(r.buffer), X(r.scratch)
+        ; add XSP(r.scratch), XSP(r.scratch), p.string_body_size);
+    emit_value(ops, 16, right);
+    emit_copy_packet(ops, p, r.scratch, count);
+    dynasm!(ops ; .arch aarch64
+        ; str X(r.candidate), [X(r.buffer), p.string_len_byte]);
 }
 
 /// Carve a sequential string from 2–4 packed bytes. Spare bytes in the
@@ -535,8 +571,10 @@ fn emit_flat(
     debug_assert!(p.short_concat_latin1 <= 24 && p.short_concat_flat <= 12);
     // Cell size: the fixed part and the units, rounded up to a cell.
     let align = otter_gc_cell_mask();
+    let reserve = latin && inputs.reserve_private_tail && !placement.old();
+    let slack = if reserve { 8 } else { 0 };
     if latin {
-        dynasm!(ops ; .arch aarch64 ; add WSP(r.size), WSP(r.scratch), p.string_body_size + align);
+        dynasm!(ops ; .arch aarch64 ; add WSP(r.size), WSP(r.scratch), p.string_body_size + align + slack);
     } else {
         dynasm!(ops ; .arch aarch64 ; lsl W(r.size), W(r.scratch), #1
             ; add WSP(r.size), WSP(r.size), p.string_body_size + align);
@@ -549,6 +587,13 @@ fn emit_flat(
     };
     dynasm!(ops ; .arch aarch64 ; mov w16,W(r.scratch));
     initialize_flat(ops, context, p, r, placement, tag, slow);
+    if reserve {
+        dynasm!(ops ; .arch aarch64
+            ; ldr w16, [X(r.candidate), p.string_len_byte]
+            ; add x16, XSP(r.candidate), w16, uxtw
+            ; stur xzr, [x16, p.string_body_size as i32]
+            ; mov w16, #1 ; strb w16, [X(r.candidate), p.private_tail_byte]);
+    }
     dynasm!(ops ; .arch aarch64 ; add XSP(r.scratch),XSP(r.candidate),p.string_body_size);
     for (input, count) in inputs.values.into_iter().zip(inputs.latin1_lengths) {
         emit_value(ops, 16, input);

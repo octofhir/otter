@@ -82,6 +82,8 @@ pub(crate) struct ConcatInputs {
     pub(crate) latin1_lengths: [u8; 2],
     /// The optimizer found a computed suffix worth checking for a short leaf.
     pub(crate) buffer_short_suffix: bool,
+    /// A private fixed-width append can reserve spare space in a flat result.
+    pub(crate) reserve_private_tail: bool,
 }
 
 impl From<[AllocationValue; 2]> for ConcatInputs {
@@ -91,6 +93,7 @@ impl From<[AllocationValue; 2]> for ConcatInputs {
             input_strings: [false; 2],
             latin1_lengths: [0; 2],
             buffer_short_suffix: false,
+            reserve_private_tail: false,
         }
     }
 }

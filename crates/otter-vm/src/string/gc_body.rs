@@ -4,7 +4,7 @@
 //!
 //! Every string lives in exactly one [`JsStringBody`] cell on the GC heap.
 //! Sequential strings keep their Latin-1 bytes or WTF-16 units in the cell's
-//! trailing storage, exactly as many as the string has. Cons and sliced
+//! trailing storage, with spare capacity in selected private JIT cells. Cons and sliced
 //! strings keep their child handles in two trailing words, so the collector
 //! traces them transitively.
 //!
@@ -28,10 +28,10 @@
 //! - String bytes/code units live in the cell's trailing storage. No `Rc` /
 //!   `Arc` / `Box` / `Cell` / `RefCell` inside the body, and nothing outside
 //!   the heap.
-//! - A body's trailing size is fixed by its kind at allocation: `len` bytes
-//!   (Latin-1), `2 * len` bytes (WTF-16) or two words (cons, sliced). Only a
-//!   cons is rewritten in place, into a sliced view of its flattened copy,
-//!   which has the same trailing size.
+//! - A body's capacity is fixed at allocation: byte or WTF-16 storage for
+//!   sequential strings and two words for a cons or slice. Flattening can
+//!   rewrite a cons into a sliced view at the same size. A JIT append with
+//!   exclusive ownership can extend a young Latin-1 value within its cell.
 //! - Ordinary bodies start in the moving young generation. Every handle
 //!   held across an allocation is exposed through a traced slot or scoped VM
 //!   handle; a rope's or slice's children are rooted by its allocator until
@@ -44,7 +44,8 @@
 //! - `hash` is zero until first requested; then it is the exact FNV-1a hash
 //!   of the code units for every representation, so equal content always has
 //!   equal hashes. Allocation, slicing, concatenation and flattening never
-//!   hash; rope equality and ordering stream the immutable code units.
+//!   hash; rope equality and ordering stream the visible code units. A
+//!   private append clears the old hash before exposing the new value.
 //! - A short slice is copied into a sequential body: no parent retention.
 //! - A splice is Latin-1 exactly when every unit of every run fits a byte.
 //! - Cons depth never exceeds [`MAX_ROPE_DEPTH`]; concatenations
@@ -178,7 +179,7 @@ pub struct JsStringBody {
     pub(crate) map: otter_gc::cell_map::TypeMap<JS_STRING_BODY_TYPE_TAG>,
     /// The interned atom of this string's content plus one, recorded the
     /// first time a property key or shape transition interned it; zero until
-    /// then. Content never changes, so a recorded atom stays exact.
+    /// then. Private writes refuse atomized cells, so a recorded atom stays exact.
     atom: u32,
     /// Code-unit length (UTF-16). O(1) heap-free at the body level.
     pub len: u32,
@@ -191,7 +192,9 @@ pub struct JsStringBody {
     depth: u8,
     /// Visible right units for a buffered cons, written units for its slab.
     tail_len: u8,
-    reserved: u8,
+    /// Marks a sequential cell with spare tail space owned by the JIT only
+    /// when its corresponding accumulator SSA version has no aliases.
+    private_tail: u8,
 }
 
 const _: () = assert!(std::mem::offset_of!(JsStringBody, map) == 0);
@@ -218,6 +221,7 @@ pub(crate) fn jit_layout() -> crate::jit::JitStringLayout {
         map_atom_word: u64::from(
             otter_gc::cell_map::CellMap::of_type(JS_STRING_BODY_TYPE_TAG).word(),
         ),
+        private_tail_byte: header + std::mem::offset_of!(JsStringBody, private_tail) as u32,
         atom_byte: header + std::mem::offset_of!(JsStringBody, atom) as u32,
         hash_byte: header + std::mem::offset_of!(JsStringBody, hash) as u32,
         cons_left_byte: payload,
@@ -255,7 +259,7 @@ impl JsStringBody {
             },
             depth: 0,
             tail_len: 0,
-            reserved: 0,
+            private_tail: 0,
         }
     }
 
@@ -270,7 +274,7 @@ impl JsStringBody {
             kind,
             depth,
             tail_len: 0,
-            reserved: 0,
+            private_tail: 0,
         }
     }
 

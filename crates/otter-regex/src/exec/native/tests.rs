@@ -201,6 +201,37 @@ fn repeats_and_alternation() {
 }
 
 #[test]
+fn latin1_repeat_stops_at_every_vector_lane() {
+    let mut subjects = Vec::new();
+    for at in 0..48 {
+        let head = "a".repeat(at);
+        for stop in ["#", "?", "\n", "\r", "\u{0080}", "\u{00ff}"] {
+            subjects.push(format!("{head}{stop}abba"));
+        }
+    }
+    subjects.extend(["a".repeat(15), "a".repeat(16), "a".repeat(32)]);
+    let subjects: Vec<_> = subjects.iter().map(String::as_str).collect();
+    for pattern in [
+        r"^([^#]*)(#|$)",
+        r"^([^#?]*?)([?#]|$)",
+        r"^([^\r\n\x80]{7,})([a-z])",
+        r"^([^\xff\x80]*)([\xff\x80]|$)",
+        r"^(.*)(\n|$)",
+    ] {
+        let regex = Regex::compile_str(pattern, Flags::default()).unwrap();
+        assert!(
+            regex
+                .program()
+                .insns
+                .iter()
+                .any(|insn| matches!(insn, crate::program::Insn::Repeat { .. })),
+            "/{pattern}/ includes a native fused repeat"
+        );
+        assert!(agree_from(pattern, "", &subjects, false));
+    }
+}
+
+#[test]
 fn assertions_captures_and_backrefs() {
     for (pattern, spec) in [
         ("^a", ""),

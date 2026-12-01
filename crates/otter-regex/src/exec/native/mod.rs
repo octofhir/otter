@@ -21,9 +21,9 @@
 //!   included), so a step budget ends both at exactly the same point.
 //! - Only programs the emitter covers compile: code-unit mode (no `u`/`v`)
 //!   without lookaround. Every other program stays on the interpreter.
-//! - The unit tests emitted code makes inline are tables built from the
-//!   interpreter's own predicates; a unit no table covers calls back into
-//!   those same predicates ([`HighPred`]).
+//! - Inlined unit tests use the interpreter's predicates. A dense Latin-1
+//!   repeat can scan their exact complement in vectors, and units beyond
+//!   a table's domain still use those same predicates ([`HighPred`]).
 //! - Emitted code embeds no pointer into the program, the regex or the
 //!   subject. It reads all of them through [`State`], so a cloned or moved
 //!   regex never leaves code referring to freed data.

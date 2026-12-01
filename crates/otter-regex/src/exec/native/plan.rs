@@ -5,8 +5,12 @@
 //!   units the table does not cover.
 //! - [`char_pred`], [`class_pred`], [`start_pred`], [`word_table`] — the unit
 //!   tests of literals, classes, the start prefilter and `\b`.
+//! - [`repeat_pred`] and [`byte_stops`] — the exact predicates and dense
+//!   Latin-1 complements used by native repeats.
 //! - [`fixed_width`] / [`targets`] — what runs of instructions an emitter may
 //!   fuse.
+//! - [`undo_needed`] — where a pending backtrack may subsequently need to
+//!   restore the value a capture or loop-mark write replaces.
 //!
 //! # Invariants
 //! - Every table entry is the interpreter's own predicate evaluated on that
@@ -18,7 +22,7 @@
 
 use super::HighPred;
 use crate::exec::backtrack::{char_eq, class_member, is_word};
-use crate::program::{Insn, Prefilter, Program};
+use crate::program::{Insn, Prefilter, Program, RepeatAtom};
 
 /// A unit test: membership of units below `0x100` by table, of the rest by
 /// `high` (consulted only for two-byte subjects).
@@ -96,6 +100,55 @@ pub(super) fn class_pred(program: &Program, class: u32, negate: bool, ignore_cas
     Pred { table, high }
 }
 
+/// The shared membership table of a fused repeat whose scalar lowering uses it.
+pub(super) fn repeat_pred(program: &Program, atom: &RepeatAtom) -> Option<Pred> {
+    match *atom {
+        RepeatAtom::Char {
+            cp,
+            ignore_case: true,
+        } => Some(char_pred(cp, true)),
+        RepeatAtom::Class {
+            class,
+            negate,
+            ignore_case,
+        } => Some(class_pred(program, class, negate, ignore_case)),
+        _ => None,
+    }
+}
+
+/// Up to three bytes whose presence ends a repeat over a Latin-1 subject.
+/// The empty list admits every byte. The emitter owns the subject width proof.
+pub(super) struct ByteStops {
+    bytes: [u8; 3],
+    count: usize,
+}
+
+impl ByteStops {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.count]
+    }
+}
+
+pub(super) fn byte_stops(atom: &RepeatAtom, pred: Option<&Pred>) -> Option<ByteStops> {
+    if let RepeatAtom::Any { dot_all: false } = atom {
+        return Some(ByteStops {
+            bytes: [b'\n', b'\r', 0],
+            count: 2,
+        });
+    }
+    let mut stops = ByteStops {
+        bytes: [0; 3],
+        count: 0,
+    };
+    for (byte, &admitted) in pred?.table.iter().enumerate() {
+        if admitted == 0 {
+            *stops.bytes.get_mut(stops.count)? = byte as u8;
+            stops.count += 1;
+        }
+    }
+    Some(stops)
+}
+
 /// The test of the units that can begin a match.
 pub(super) fn start_pred(prefilter: &Prefilter) -> Pred {
     Pred {
@@ -139,4 +192,42 @@ pub(super) fn targets(program: &Program) -> Vec<bool> {
         }
     }
     targets
+}
+
+/// A conservative forward reachability proof from every instruction that
+/// can push a frame. An alternate successor also stays marked because an
+/// older frame may still be pending after the split's own frame was popped.
+pub(super) fn undo_needed(program: &Program) -> Vec<bool> {
+    let mut needed = vec![false; program.insns.len()];
+    let mut work = Vec::new();
+    let push = |pc: usize, needed: &mut [bool], work: &mut Vec<usize>| {
+        if let Some(marked) = needed.get_mut(pc)
+            && !*marked
+        {
+            *marked = true;
+            work.push(pc);
+        }
+    };
+    for (pc, insn) in program.insns.iter().enumerate() {
+        match insn {
+            Insn::Split(first, second) => {
+                push(*first, &mut needed, &mut work);
+                push(*second, &mut needed, &mut work);
+            }
+            Insn::Repeat {
+                greedy, possessive, ..
+            } if !*greedy || !*possessive => {
+                push(pc + 1, &mut needed, &mut work);
+            }
+            _ => {}
+        }
+    }
+    while let Some(pc) = work.pop() {
+        match program.insns[pc] {
+            Insn::Jump(target) => push(target, &mut needed, &mut work),
+            Insn::Split(..) | Insn::Match | Insn::Fail => {}
+            _ => push(pc + 1, &mut needed, &mut work),
+        }
+    }
+    needed
 }

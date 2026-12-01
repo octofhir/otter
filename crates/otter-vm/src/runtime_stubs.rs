@@ -348,8 +348,8 @@ fn thread_interpreter(
 /// Leaf `%RegExp.prototype.exec%`: the complete method for a RegExp whose
 /// `lastIndex` is a plain non-negative int32 and a contiguous string, its
 /// match array carved from the ready nursery buffer. Any other operand, a
-/// buffer without room, and `hasIndices` or named groups miss before any
-/// effect.
+/// cold layout or buffer without room, and `hasIndices` or named groups
+/// miss before committing the match.
 #[must_use]
 pub extern "C" fn regexp_exec_leaf(
     thread: *const crate::native_abi::VmThread,
@@ -359,11 +359,10 @@ pub extern "C" fn regexp_exec_leaf(
     let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
-    match crate::regexp_fast::exec_leaf(
+    match crate::regexp_fast::exec_leaf::<false>(
         vm,
         Value::from_abi_bits(receiver_bits),
         Value::from_abi_bits(subject_bits),
-        false,
     ) {
         Some(value) => NativeResultPair::success(value),
         None => NativeResultPair::miss(),
@@ -381,11 +380,10 @@ pub extern "C" fn regexp_test_leaf(
     let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
-    match crate::regexp_fast::exec_leaf(
+    match crate::regexp_fast::exec_leaf::<true>(
         vm,
         Value::from_abi_bits(receiver_bits),
         Value::from_abi_bits(subject_bits),
-        true,
     ) {
         Some(value) => NativeResultPair::success(value),
         None => NativeResultPair::miss(),

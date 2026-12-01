@@ -16,6 +16,8 @@
 //! - The record's hidden class is resolved once per isolate and kept: shapes
 //!   never move and the layout cache roots this one. Its field summaries are
 //!   generalized, so the record is written without observing its values.
+//!   Cold preparation roots both operands. The leaf reads only a prepared
+//!   shape, since it has no collecting frame.
 //! - The cells are the ones the scoped builder
 //!   ([`crate::regexp_prototype::build_match_result_native`]) makes: a
 //!   string per participating group (reusing the input for a whole-subject
@@ -36,14 +38,16 @@ use crate::regexp::engine::{MatchGroups, MatchOffsets};
 use crate::rooting::RootScopeExt;
 use crate::string::gc_body::{SubstringCell, SubstringSource};
 use crate::{Interpreter, Value, VmError};
+use std::mem::MaybeUninit;
 
 /// Common results keep their entire plan on the stack. Large capture lists
 /// recompute the excess entries during placement within the same reservation.
-const PLANNED_GROUPS: usize = 16;
+const PLANNED_GROUPS: usize = u16::BITS as usize;
 
 struct MatchResultPlan {
     bytes: usize,
-    cells: [Option<SubstringCell>; PLANNED_GROUPS],
+    cells: [MaybeUninit<SubstringCell>; PLANNED_GROUPS],
+    present: u16,
 }
 
 impl MatchResultPlan {
@@ -62,17 +66,23 @@ impl MatchResultPlan {
             + crate::object::object_cell_bytes(crate::object::shape_body::inline_capacity_of(
                 shape,
             ));
-        let mut cells = [None; PLANNED_GROUPS];
+        let mut cells = [MaybeUninit::uninit(); PLANNED_GROUPS];
+        let mut present = 0;
         for index in 0..groups {
             if let Some(range) = matched.group(index) {
                 let (cell, cell_bytes) = source.plan(heap, subject, range);
                 bytes += cell_bytes;
                 if let Some(slot) = cells.get_mut(index) {
-                    *slot = Some(cell);
+                    slot.write(cell);
+                    present |= 1 << index;
                 }
             }
         }
-        Self { bytes, cells }
+        Self {
+            bytes,
+            cells,
+            present,
+        }
     }
 
     fn place(
@@ -88,7 +98,12 @@ impl MatchResultPlan {
         let slab = crate::array::place_tagged_slab(heap, &mut carve, groups);
         for index in 0..groups {
             let cell = match self.cells.get(index) {
-                Some(cell) => *cell,
+                Some(cell) if self.present & (1 << index) != 0 => {
+                    // SAFETY: setting the presence bit followed writing
+                    // this slot, and only initialized captures are present.
+                    Some(unsafe { cell.assume_init() })
+                }
+                Some(_) => None,
                 None => matched.group(index).map(|range| {
                     let subject = input.as_string_gc().expect("match subject is a string");
                     source.plan(heap, subject, range).0
@@ -146,6 +161,13 @@ pub(crate) fn build_match_result_folded(
     {
         return Ok(None);
     }
+    let mut roots = otter_gc::RootScope::new(&mut interp.gc_heap);
+    // SAFETY: both slots belong to the caller and outlive the scope. Cold
+    // record-layout preparation can collect before any result size is known.
+    unsafe {
+        roots.add_value(receiver);
+        roots.add_value(input);
+    }
     let Some(shape) = interp.regexp_match_shape()? else {
         return Ok(None);
     };
@@ -157,17 +179,10 @@ pub(crate) fn build_match_result_folded(
         return Ok(None);
     };
     let plan = MatchResultPlan::new(&interp.gc_heap, &source, shape, *input, matched);
-    // A buffer that already holds every cell needs no roots; otherwise the
-    // reservation may collect, which moves the subject and the receiver,
-    // and the source is resolved again over the moved subject.
+    // A reservation may collect, which moves the subject and receiver.
+    // The source is resolved again over the moved subject after that path.
     if interp.gc_heap.machine_allocation_ready(plan.bytes) {
         return Ok(plan.place(&mut interp.gc_heap, &source, shape, *input, matched));
-    }
-    let mut roots = otter_gc::RootScope::new(&mut interp.gc_heap);
-    // SAFETY: both slots belong to the caller and outlive the scope.
-    unsafe {
-        roots.add_value(receiver);
-        roots.add_value(input);
     }
     if !interp
         .gc_heap
@@ -192,14 +207,19 @@ pub(crate) fn build_match_result_folded(
 }
 
 impl Interpreter {
+    /// The fixed match layout when already prepared, without any allocation.
+    pub(crate) fn cached_regexp_match_shape(&self) -> Option<crate::object::ShapeHandle> {
+        (!self.regexp_match_shape.is_null()).then_some(self.regexp_match_shape)
+    }
+
     /// The hidden class of match records, resolved once from the fixed
     /// layout, whose field summaries are generalized; `None` when the
     /// layout names no live class.
     pub(crate) fn regexp_match_shape(
         &mut self,
     ) -> Result<Option<crate::object::ShapeHandle>, VmError> {
-        if !self.regexp_match_shape.is_null() {
-            return Ok(Some(self.regexp_match_shape));
+        if let Some(shape) = self.cached_regexp_match_shape() {
+            return Ok(Some(shape));
         }
         let kind = crate::object_layout_cache::RegExpRecordLayout::Match;
         let layout = match self.object_layout_cache.regexp(kind) {

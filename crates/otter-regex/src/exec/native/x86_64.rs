@@ -8,6 +8,7 @@
 //!
 //! # Contents
 //! - [`compile`] — emit and finalize the search function of a program.
+//! - Fixed-width loads and Latin-1 vector scans in consuming repeats.
 //!
 //! # Invariants
 //! - Registers fixed for the whole function: r12 subject, r13 length, r14
@@ -21,7 +22,8 @@
 //! - A backtrack frame is `[resume, position, log mark, aux]`, pushed upward;
 //!   an undo-log entry is `[slot, old value]`. Popping a frame takes one step
 //!   and then rolls the log back to the frame's mark, exactly as the
-//!   interpreter does.
+//!   interpreter does. A write without a possible pending frame needs no
+//!   undo entry.
 //! - A run of fixed-width consuming instructions that no branch enters checks
 //!   the subject's length once for the whole run, then reads each unit at a
 //!   fixed displacement from the run's start.
@@ -36,12 +38,15 @@
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, dynasm, x64::Assembler};
 
 use super::plan::{
-    High, Pred, char_pred, class_pred, fixed_width, start_pred, targets, word_table,
+    High, Pred, byte_stops, char_pred, class_pred, fixed_width, repeat_pred, start_pred, targets,
+    undo_needed, word_table,
 };
 use super::{
     HighPred, NativeCode, backref_ignore_case, grow_log, grow_stack, high_member, offsets,
 };
 use crate::program::{Insn, Program, RepeatAtom};
+
+mod repeat_scan;
 
 /// rax, rcx, rdx, rsi, rdi as dynamic register numbers.
 const RAX: u8 = 0;
@@ -159,9 +164,21 @@ impl Emitter<'_> {
             ; test r10, r10
             ; jz =>step_error
             ; sub r10, 1
-            ; mov rax, -1
         );
-        for slot in 1..self.program.slot_count() {
+        let slots = self.program.slot_count();
+        let mut slot = 1;
+        if slots >= 5 {
+            dynasm!(self.ops ; .arch x64 ; pcmpeqd xmm0, xmm0);
+            while slot + 1 < slots {
+                let offset = (slot * 8) as i32;
+                dynasm!(self.ops ; .arch x64 ; movdqu [r15 + offset], xmm0);
+                slot += 2;
+            }
+        }
+        if slot < slots {
+            dynasm!(self.ops ; .arch x64 ; mov rax, -1);
+        }
+        for slot in slot..slots {
             let offset = (slot * 8) as i32;
             dynasm!(self.ops ; .arch x64 ; mov [r15 + offset], rax);
         }
@@ -266,6 +283,7 @@ impl Emitter<'_> {
     /// consuming instructions.
     fn insns(&mut self) {
         let targets = targets(self.program);
+        let undo = undo_needed(self.program);
         let count = self.program.insns.len();
         let mut pc = 0;
         while pc < count {
@@ -284,7 +302,7 @@ impl Emitter<'_> {
                 self.run(pc, end);
                 pc = end;
             } else {
-                self.insn(pc);
+                self.insn(pc, undo[pc]);
                 pc += 1;
             }
         }
@@ -421,7 +439,7 @@ impl Emitter<'_> {
     }
 
     /// Emit one instruction that is not part of a run.
-    fn insn(&mut self, pc: usize) {
+    fn insn(&mut self, pc: usize, undo: bool) {
         let program = self.program;
         let fail = self.fail;
         match &program.insns[pc] {
@@ -448,20 +466,24 @@ impl Emitter<'_> {
                 }
             }
             Insn::Save(slot) => {
-                if *slot > 1 {
+                if undo && *slot > 1 {
                     self.log(*slot);
                 }
                 let offset = (*slot * 8) as i32;
                 dynasm!(self.ops ; .arch x64 ; mov [r15 + offset], r14);
             }
             Insn::SetMark(slot) => {
-                self.log(*slot);
+                if undo {
+                    self.log(*slot);
+                }
                 let offset = (*slot * 8) as i32;
                 dynasm!(self.ops ; .arch x64 ; mov [r15 + offset], r14);
             }
             Insn::ClearCapture(group) => {
                 for slot in [2 * *group as usize, 2 * *group as usize + 1] {
-                    self.log(slot);
+                    if undo {
+                        self.log(slot);
+                    }
                     let offset = (slot * 8) as i32;
                     dynasm!(self.ops ; .arch x64 ; mov QWORD [r15 + offset], -1);
                 }
@@ -550,6 +572,7 @@ impl Emitter<'_> {
         let done = self.ops.new_dynamic_label();
         let next = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch x64 ; mov rdi, r14);
+        let pred = repeat_pred(self.program, atom);
         match atom {
             RepeatAtom::Any { dot_all: true } => {
                 dynasm!(self.ops ; .arch x64 ; mov r14, r13);
@@ -559,42 +582,13 @@ impl Emitter<'_> {
                 ignore_case: false,
             } if !self.wide && *cp > 0xFF => {}
             _ => {
-                let pred = match atom {
-                    RepeatAtom::Char {
-                        cp,
-                        ignore_case: true,
-                    } => Some(char_pred(*cp, true)),
-                    RepeatAtom::Class {
-                        class,
-                        negate,
-                        ignore_case,
-                    } => Some(class_pred(self.program, *class, *negate, *ignore_case)),
-                    _ => None,
-                };
-                if let Some(pred) = &pred {
-                    let table = self.table_label(&pred.table);
-                    dynasm!(self.ops ; .arch x64 ; lea rsi, [=>table]);
+                if !self.wide
+                    && let Some(stops) = byte_stops(atom, pred.as_ref())
+                {
+                    repeat_scan::emit(&mut self.ops, stops.as_slice(), done);
+                } else {
+                    self.repeat_scalar(atom, pred.as_ref(), next, done);
                 }
-                dynasm!(self.ops
-                    ; .arch x64
-                    ; =>next
-                    ; cmp r14, r13
-                    ; jae =>done
-                );
-                self.load_unit(RAX, R14);
-                match (atom, &pred) {
-                    (_, Some(pred)) => self.test(pred, done, Some(RSI)),
-                    (RepeatAtom::Char { cp, .. }, None) => {
-                        self.compare_unit(*cp);
-                        dynasm!(self.ops ; .arch x64 ; jne =>done);
-                    }
-                    (_, None) => self.line_terminator(done),
-                }
-                dynasm!(self.ops
-                    ; .arch x64
-                    ; add r14, 1
-                    ; jmp =>next
-                );
             }
         }
         // rdx: the position after exactly `min` repetitions.
@@ -641,6 +635,30 @@ impl Emitter<'_> {
             );
         }
         self.stubs.push((stub, pc, greedy));
+    }
+
+    fn repeat_scalar(
+        &mut self,
+        atom: &RepeatAtom,
+        pred: Option<&Pred>,
+        next: DynamicLabel,
+        done: DynamicLabel,
+    ) {
+        if let Some(pred) = pred {
+            let table = self.table_label(&pred.table);
+            dynasm!(self.ops ; .arch x64 ; lea rsi, [=>table]);
+        }
+        dynasm!(self.ops ; .arch x64 ; =>next ; cmp r14, r13 ; jae =>done);
+        self.load_unit(RAX, R14);
+        match (atom, pred) {
+            (_, Some(pred)) => self.test(pred, done, Some(RSI)),
+            (RepeatAtom::Char { cp, .. }, None) => {
+                self.compare_unit(*cp);
+                dynasm!(self.ops ; .arch x64 ; jne =>done);
+            }
+            (_, None) => self.line_terminator(done),
+        }
+        dynasm!(self.ops ; .arch x64 ; add r14, 1 ; jmp =>next);
     }
 
     /// The resume code of each fused repeat's frame: schedule the next length

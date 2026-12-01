@@ -349,17 +349,19 @@ impl Interpreter {
 /// effect, when the operands need the general ladder ([`exec_direct`]'s
 /// terms), when `test` cannot
 /// prove the receiver reads the built-in `exec`, when `exec` builds
-/// indices or named groups, when a match's work overran the budget, or
-/// when the match array cannot be carved from the ready nursery buffer.
-/// The buffer-room check precedes the `lastIndex` write and the legacy
-/// statics, so a declined call left nothing behind and its committed retry
-/// is exact.
-pub(crate) fn exec_leaf(
+/// indices or named groups, or when the match layout or nursery room is
+/// unavailable. Enforced work policies use the committed entry, whose
+/// checkpoint can reject or rotate a slice before allocating the result.
+/// For an observing policy, the allocation probe precedes the work charge,
+/// the `lastIndex` write and the legacy statics.
+pub(crate) fn exec_leaf<const TEST: bool>(
     interp: &mut Interpreter,
     receiver: Value,
     input: Value,
-    test: bool,
 ) -> Option<Value> {
+    if interp.work_budget.enforces_on_exceedance() {
+        return None;
+    }
     let regexp = receiver.as_regexp()?;
     let text = input.as_string(&interp.gc_heap)?.handle();
     let state = regexp.exec_state(&interp.gc_heap);
@@ -370,7 +372,7 @@ pub(crate) fn exec_leaf(
     // `test` reads the receiver's `exec`: only the untouched built-in
     // protocol has a known answer. An `exec` with match indices builds
     // its array on the general path.
-    if test {
+    if TEST {
         if state.jit_guard_flags != 0 || !interp.regexp_protocol_proved() {
             return None;
         }
@@ -383,21 +385,28 @@ pub(crate) fn exec_leaf(
     } else {
         0
     };
-    let missed = if test {
+    let missed = if TEST {
         Value::boolean(false)
     } else {
         Value::NULL
     };
-    let step_limit = interp.regex_step_limit();
     // SAFETY: the pattern record is shared, never moves, and the body keeps
     // it alive; nothing here collects.
     let regex = unsafe { &*regexp.regex_ptr(&interp.gc_heap) };
-    if !test && regex.has_named_groups() {
+    if !TEST && regex.has_named_groups() {
         return None;
     }
     let (source, result, steps) = {
         let heap = &interp.gc_heap;
-        let (source, units) = crate::string::gc_body::SubstringSource::with_units(heap, text)?;
+        let (source, units) = if TEST {
+            (
+                None,
+                crate::string::gc_body::contiguous_code_units(heap, text)?,
+            )
+        } else {
+            let (source, units) = crate::string::gc_body::SubstringSource::with_units(heap, text)?;
+            (Some(source), units)
+        };
         if start > units.len() {
             regexp.set_last_index(heap, 0);
             return Some(missed);
@@ -405,34 +414,37 @@ pub(crate) fn exec_leaf(
         let scratch = interp.regex_scratch.get_mut();
         let (result, steps) = match units {
             crate::string::CodeUnits::Latin1(bytes) => {
-                regex.search_first(bytes, start, state.flags.sticky, step_limit, scratch)
+                regex.search_first(bytes, start, state.flags.sticky, u64::MAX, scratch)
             }
             crate::string::CodeUnits::Utf16(units) => {
-                regex.search_first(units, start, state.flags.sticky, step_limit, scratch)
+                regex.search_first(units, start, state.flags.sticky, u64::MAX, scratch)
             }
         };
         (source, result, steps)
     };
-    // A budget error is the committed path's to raise.
-    if interp.charge_regex_backtrack_steps(steps).is_err() {
-        return None;
-    }
-    if result != Ok(true) {
-        if result.is_err() {
-            return None;
-        }
+    let matched = result.ok()?;
+    let result = if !matched {
+        missed
+    } else if TEST {
+        Value::boolean(true)
+    } else {
+        let shape = interp.cached_regexp_match_shape()?;
+        let slots = interp.regex_scratch.get_mut().last_match(regex);
+        crate::regexp_result::carve_match_result(
+            &mut interp.gc_heap,
+            &source?,
+            shape,
+            input,
+            slots,
+        )?
+    };
+    interp.charge_regex_backtrack_steps(steps).ok()?;
+    if !matched {
         if tracks_last_index {
             regexp.set_last_index(&interp.gc_heap, 0);
         }
-        return Some(missed);
+        return Some(result);
     }
-    let result = if test {
-        Value::boolean(true)
-    } else {
-        let shape = interp.regexp_match_shape().ok()??;
-        let slots = interp.regex_scratch.get_mut().last_match(regex);
-        crate::regexp_result::carve_match_result(&mut interp.gc_heap, &source, shape, input, slots)?
-    };
     let slots = interp.regex_scratch.get_mut().last_match(regex);
     if tracks_last_index {
         regexp.set_last_index(&interp.gc_heap, slots.range().end as u32);

@@ -43,20 +43,23 @@ impl Codegen<'_> {
                 byte,
                 width,
             ),
-            Kind::LoadElementsBase {
+            Kind::LoadElementsBase { byte } => self.emit_body_load(
+                Self::gp(input(0)),
+                Self::gp(assigned.result.expect("element base")),
                 byte,
-                check_nonnull,
-            } => {
+                otter_vm::jit::JitGuardWidth::Word64,
+            ),
+            Kind::LoadTypedElementsBase { byte, view_length } => {
                 let receiver = Self::gp(input(0));
-                let destination = Self::gp(assigned.result.expect("element base"));
-                self.emit_body_load(
-                    receiver,
-                    if check_nonnull { 10 } else { destination },
-                    byte,
-                    otter_vm::jit::JitGuardWidth::Word64,
-                );
-                if check_nonnull {
-                    let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                let destination = Self::gp(assigned.result.expect("checked typed base"));
+                let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                let width = otter_vm::jit::JitGuardWidth::Word64;
+                if view_length {
+                    let length = Self::gp(input(1));
+                    dynasm!(self.ops ; .arch x64 ; test Rq(length), Rq(length) ; js =>exit);
+                    self.emit_body_load(receiver, destination, byte, width);
+                } else {
+                    self.emit_body_load(receiver, 10, byte, width);
                     dynasm!(self.ops ; .arch x64 ; test r10, r10 ; jz =>exit ; mov Rq(destination), r10);
                 }
             }

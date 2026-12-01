@@ -21,8 +21,9 @@
 //! - An indexed access validates the whole fixed view or the current AUTO
 //!   extent against the very bytes it accesses, including while a shared
 //!   buffer is locked.
-//! - A non-null data cache requires a fixed-length local buffer. Generated
-//!   element access also proves the isolate's detach protector.
+//! - The data cache and geometry are set during construction. A non-null
+//!   cache requires a fixed-length local buffer. Detaching leaves its
+//!   cached address guarded by the isolate's detach protector.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-typedarray-objects>
@@ -381,11 +382,11 @@ pub struct TypedArrayBodyGc {
     /// Map word at body offset 0, with the immutable element kind.
     map: otter_gc::cell_map::CellMap,
     /// Backing buffer.
-    pub buffer: JsArrayBuffer,
+    buffer: JsArrayBuffer,
     /// Byte offset into the backing buffer at construction time.
-    pub byte_offset: usize,
+    byte_offset: usize,
     /// Element count at construction time.
-    pub length: usize,
+    length: usize,
     /// Lazy expando bag for non-canonical-numeric own properties; the null
     /// handle until the first one is created, so generated code proves its
     /// absence by reading one zero word.
@@ -400,13 +401,13 @@ pub struct TypedArrayBodyGc {
     /// §23.2.5.1 — `true` when constructed over a resizable buffer
     /// without an explicit length: [[ArrayLength]] is AUTO and tracks
     /// the buffer's current byte length.
-    pub length_tracking: bool,
+    length_tracking: bool,
     /// Cached element base (`buffer data + byte_offset`) for a view over a
     /// fixed-length local buffer, null otherwise. Such storage never moves,
     /// so the base stays valid until a detach, which first trips the
     /// isolate's detach protector; generated access trusts it only while
     /// that protector is intact.
-    pub data: std::cell::Cell<*mut u8>,
+    data: *mut u8,
 }
 
 /// Byte offset of [`TypedArrayBodyGc::data`] from the body start.
@@ -416,7 +417,7 @@ impl otter_gc::trace::SeverRestoredPayload for TypedArrayBodyGc {
     /// A restored image carries another process's address: drop the cache,
     /// leaving access on the buffer-reading path.
     fn sever_restored_payload(&mut self) {
-        self.data.set(std::ptr::null_mut());
+        self.data = std::ptr::null_mut();
     }
 }
 
@@ -491,39 +492,6 @@ impl TypedArrayBodyGc {
 /// Packs into [`crate::Value`] under `TAG_PTR_OBJECT`.
 pub type TypedArrayHandle = otter_gc::Gc<TypedArrayBodyGc>;
 
-/// Allocate a TypedArray body on the GC heap.
-///
-/// # Errors
-///
-/// Surfaces [`otter_gc::OutOfMemory`] verbatim.
-pub fn alloc_typed_array(
-    heap: &mut otter_gc::GcHeap,
-    buffer: JsArrayBuffer,
-    kind: TypedArrayKind,
-    byte_offset: usize,
-    length: usize,
-) -> Result<TypedArrayHandle, otter_gc::OutOfMemory> {
-    // SAFETY: construction validated `byte_offset` inside the buffer.
-    let data = buffer
-        .fixed_data_base(heap)
-        .map_or(std::ptr::null_mut(), |base| unsafe {
-            base.add(byte_offset)
-        });
-    // A view is as short-lived as the code that makes it: born young, it
-    // dies in the next scavenge unless something keeps it.
-    heap.alloc(TypedArrayBodyGc {
-        map: kind.cell_map(),
-        buffer,
-        byte_offset,
-        length,
-        length_tracking: false,
-        expando: crate::object::JsObject::null(),
-        custom_proto: None,
-        lookup_start: crate::object::JsObject::null(),
-        data: std::cell::Cell::new(data),
-    })
-}
-
 /// Cheap-to-copy TypedArray view.
 ///
 /// Backed by a 4-byte compressed GC handle; `Copy + Eq + Hash`.
@@ -583,7 +551,39 @@ impl JsTypedArray {
         byte_offset: usize,
         length: usize,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let handle = alloc_typed_array(heap, buffer, kind, byte_offset, length)?;
+        Self::new_with_extent(heap, buffer, kind, byte_offset, length, false)
+    }
+
+    /// Construct the final extent and cache before publishing the view.
+    pub(crate) fn new_with_extent(
+        heap: &mut otter_gc::GcHeap,
+        buffer: JsArrayBuffer,
+        kind: TypedArrayKind,
+        byte_offset: usize,
+        length: usize,
+        length_tracking: bool,
+    ) -> Result<Self, otter_gc::OutOfMemory> {
+        let data = if length_tracking {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: construction validated the offset within the buffer.
+            buffer
+                .fixed_data_base(heap)
+                .map_or(std::ptr::null_mut(), |base| unsafe {
+                    base.add(byte_offset)
+                })
+        };
+        let handle = heap.alloc(TypedArrayBodyGc {
+            map: kind.cell_map(),
+            buffer,
+            byte_offset,
+            length,
+            length_tracking,
+            expando: crate::object::JsObject::null(),
+            custom_proto: None,
+            lookup_start: crate::object::JsObject::null(),
+            data,
+        })?;
         Ok(Self {
             handle,
             cached_kind: kind,
@@ -758,15 +758,6 @@ impl JsTypedArray {
     #[must_use]
     pub fn is_length_tracking(self, heap: &otter_gc::GcHeap) -> bool {
         heap.read_payload(self.handle, |body| body.length_tracking)
-    }
-
-    /// Flip [[ArrayLength]] to AUTO. Called by the constructor path
-    /// when the length argument is absent over a resizable buffer.
-    pub fn set_length_tracking(self, heap: &mut otter_gc::GcHeap) {
-        heap.with_payload(self.handle, |body| {
-            body.length_tracking = true;
-            body.data.set(std::ptr::null_mut());
-        });
     }
 
     /// Construction-time element count, ignoring detached state and

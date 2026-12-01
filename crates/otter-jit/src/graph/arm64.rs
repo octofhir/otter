@@ -2104,6 +2104,24 @@ impl<'a> Codegen<'a> {
                     );
                 }
             }
+            Kind::ProbeTypedView(view) => {
+                let receiver = Self::gp(input(0));
+                let destination = Self::gp(result.expect("typed view count"));
+                let no = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                let layout = otter_vm::jit::JitElementReceiver::Map(view.map);
+                let base = view.cached_base;
+                let length = view.length;
+                dynasm!(self.ops ; .arch aarch64
+                    ; tst X(receiver), #0xfffe_0000_0000_0007
+                    ; b.ne =>no ; cbz X(receiver), =>no);
+                self.emit_body_guard(receiver, layout.guard(), no);
+                dynasm!(self.ops ; .arch aarch64
+                    ; ldr x16, [X(receiver), base] ; cbz x16, =>no
+                    ; ldr X(destination), [X(receiver), length] ; b =>done ; =>no);
+                self.load_immediate(destination, u64::MAX);
+                dynasm!(self.ops ; .arch aarch64 ; =>done);
+            }
             Kind::CheckElementPresent => {
                 let (base, index) = (Self::gp(input(0)), Self::gp(input(1)));
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
@@ -2186,19 +2204,25 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            Kind::LoadElementsBase {
-                byte,
-                check_nonnull,
-            } => {
+            Kind::LoadElementsBase { byte } => {
                 let receiver = Self::gp(input(0));
-                let destination = Self::gp(result.expect("a result"));
+                let destination = Self::gp(result.expect("element base"));
                 let byte = *byte;
-                if *check_nonnull {
-                    let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(receiver), byte]);
+            }
+            Kind::LoadTypedElementsBase { byte, view_length } => {
+                let receiver = Self::gp(input(0));
+                let destination = Self::gp(result.expect("checked typed base"));
+                let byte = *byte;
+                let exit = self.eager_exit(node, DeoptReason::WrongShape);
+                if *view_length {
+                    let length = Self::gp(input(1));
+                    dynasm!(self.ops ; .arch aarch64
+                        ; tbnz X(length), #63, =>exit
+                        ; ldr X(destination), [X(receiver), byte]);
+                } else {
                     dynasm!(self.ops ; .arch aarch64 ; ldr x16, [X(receiver), byte]
                         ; cbz x16, =>exit ; mov X(destination), x16);
-                } else {
-                    dynasm!(self.ops ; .arch aarch64 ; ldr X(destination), [X(receiver), byte]);
                 }
             }
             Kind::LoadElement(element) => {

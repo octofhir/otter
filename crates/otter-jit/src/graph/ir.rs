@@ -367,6 +367,14 @@ impl MathOp {
 /// span is reserved at this fixed size.
 pub(crate) const APPLY_ARRAY_MAX: u32 = 16;
 
+/// Layout needed to recognize a fixed typed view and read its immutable count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TypedViewLayout {
+    pub(crate) map: u32,
+    pub(crate) cached_base: u32,
+    pub(crate) length: u32,
+}
+
 /// Every graph operation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Kind {
@@ -693,6 +701,9 @@ pub(crate) enum Kind {
         /// which must be non-null under a dominating buffer protector check.
         cached_base: Option<u32>,
     },
+    /// The immutable count of a matching fixed typed view with a cached
+    /// base, or all ones. This Word never contains a storage pointer.
+    ProbeTypedView(TypedViewLayout),
     /// Eager deopt if the boxed element at `input0 + input1 * 8` is a hole.
     CheckElementPresent,
     /// The boxed element at `input0 + input1 * 8`; eager deopt if it is a
@@ -928,10 +939,15 @@ pub(crate) enum Kind {
         width: JitGuardWidth,
     },
     /// Element base of a proved receiver input0, a word at `byte` of its body.
-    /// A guarded typed view may still need to reject a missing cached base.
     LoadElementsBase {
         byte: u32,
-        check_nonnull: bool,
+    },
+    /// Load the non-null cached base of a fixed TypedArray. Its detach
+    /// protector is checked separately. The receiver kind is either already
+    /// proved or checked by the view count supplied as input1.
+    LoadTypedElementsBase {
+        byte: u32,
+        view_length: bool,
     },
     /// The element at `input0 + input1 << stride` in the element's
     /// representation: a tagged value (eager deopt on a hole), an int32, or a
@@ -1388,17 +1404,12 @@ impl Kind {
             | Self::LoadContextParent
             | Self::LoadClosureContext
             | Self::LoadElementsLength { .. }
-            | Self::LoadElementsBase {
-                check_nonnull: false,
-                ..
-            }
+            | Self::LoadElementsBase { .. }
+            | Self::ProbeTypedView(_)
             | Self::LoadReceiverShape
             | Self::BooleanToInt32
             | Self::LoadElementUint32ToFloat64 => pure,
-            Self::LoadElementsBase {
-                check_nonnull: true,
-                ..
-            } => eager,
+            Self::LoadTypedElementsBase { .. } => eager,
             Self::LoadElement(element) => {
                 if matches!(element, JitElementRepr::Boxed | JitElementRepr::Uint32) {
                     eager
@@ -2357,6 +2368,10 @@ impl Kind {
             Self::CheckNumber | Self::CheckString => simple(1, ResultPolicy::None),
             Self::CheckNotNullish { .. } => simple(1, ResultPolicy::None),
             Self::CheckShapes { .. } => simple(1, ResultPolicy::None),
+            Self::ProbeTypedView(_) => simple(1, ResultPolicy::Register),
+            Self::LoadTypedElementsBase { view_length, .. } => {
+                simple(1 + usize::from(*view_length), ResultPolicy::Register)
+            }
             Self::CheckElements { cached_base, .. } => simple(
                 1,
                 if cached_base.is_some() {

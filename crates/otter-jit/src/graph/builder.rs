@@ -5717,14 +5717,7 @@ impl<'a> Builder<'a> {
                     Repr::None,
                 );
             }
-            self.add(
-                Kind::LoadElementsBase {
-                    byte,
-                    check_nonnull: false,
-                },
-                &[receiver],
-                Repr::Word,
-            )
+            self.add(Kind::LoadElementsBase { byte }, &[receiver], Repr::Word)
         };
         let length = self.add(
             Kind::LoadElementsLength {

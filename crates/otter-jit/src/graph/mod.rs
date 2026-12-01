@@ -249,7 +249,12 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     let zero_insensitive = truncation::zero_insensitive(&built.graph, &built.layout);
     check_cancellation(cancellation)?;
-    range::narrow_checked_arithmetic(&mut built.graph, &built.layout, &zero_insensitive);
+    range::optimize(
+        &mut built.graph,
+        &mut built.layout,
+        &mut built.loop_headers,
+        &zero_insensitive,
+    );
     check_cancellation(cancellation)?;
     truncation::wrap_truncated_arithmetic(&mut built.graph, &built.layout);
     exact_integer_arithmetic::lower(&mut built.graph, &built.layout, built.osr_entry);

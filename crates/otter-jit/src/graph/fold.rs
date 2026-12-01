@@ -370,7 +370,7 @@ pub(crate) fn fold(
         }
         graph.block_mut(block).body = kept;
     }
-    let mut folded_count = replaced.len();
+    let folded_values = replaced.len();
     if !replaced.is_empty() {
         for &block in layout.iter() {
             let data = graph.block(block).clone();
@@ -395,8 +395,25 @@ pub(crate) fn fold(
             }
         }
     }
-    // Branches.
     let implied = implied_by_dominating_branches(graph, layout);
+    fold_edges(
+        graph,
+        layout,
+        loop_headers,
+        folded_values,
+        |graph, control| decided(graph, control).or_else(|| implied.get(&control).copied()),
+    )
+}
+
+/// Apply already-proved branch decisions, repairing predecessor order, phi
+/// inputs and loop metadata in the same way for every deciding pass.
+pub(super) fn fold_edges(
+    graph: &mut Graph,
+    layout: &mut Vec<BlockId>,
+    loop_headers: &mut Vec<LoopHeader>,
+    mut folded_count: usize,
+    mut decision: impl FnMut(&Graph, NodeId) -> Option<bool>,
+) -> usize {
     let entries: Vec<BlockId> = layout
         .iter()
         .copied()
@@ -407,7 +424,7 @@ pub(crate) fn fold(
         let Some(control) = graph.block(block).control else {
             continue;
         };
-        let Some(taken) = decided(graph, control).or_else(|| implied.get(&control).copied()) else {
+        let Some(taken) = decision(graph, control) else {
             continue;
         };
         let Kind::Branch {

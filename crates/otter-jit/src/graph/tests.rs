@@ -780,6 +780,15 @@ fn every_kind() -> Vec<super::ir::Kind> {
             holes: Some(holes),
             cached_base: None,
         },
+        Kind::ProbeTypedView(super::ir::TypedViewLayout {
+            map: 0,
+            cached_base: 72,
+            length: 32,
+        }),
+        Kind::LoadTypedElementsBase {
+            byte: 8,
+            view_length: true,
+        },
         Kind::CheckElementPresent,
         Kind::LoadPresentElement { exact_int32: false },
         Kind::LoadPresentElement { exact_int32: true },
@@ -877,10 +886,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
             byte: 8,
             width: Default::default(),
         },
-        Kind::LoadElementsBase {
-            byte: 8,
-            check_nonnull: false,
-        },
+        Kind::LoadElementsBase { byte: 8 },
         Kind::LoadElement(JitElementRepr::default()),
         Kind::LoadElementUint32ToFloat64,
         Kind::LoadHoleyNumericElement {
@@ -1105,6 +1111,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::CheckArrayBufferProtector
         | K::CheckArrayIndexProtector
         | K::CheckElements { .. }
+        | K::ProbeTypedView(_)
+        | K::LoadTypedElementsBase { .. }
         | K::CheckElementPresent
         | K::LoadPresentElement { .. }
         | K::LoadElementOrUndefined

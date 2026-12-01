@@ -1,10 +1,8 @@
-//! Int32 value ranges and the arithmetic checks they rule out.
+//! Int32 value ranges, control-flow facts and the checks they rule out.
 //!
 //! # Contents
-//! - [`narrow_checked_arithmetic`] — a forward range analysis of the int32
-//!   nodes and the rewrite of checked additions, subtractions and
-//!   multiplications that cannot overflow, or produce `-0`, into their
-//!   unchecked forms.
+//! - [`optimize`] — global Int32 intervals, arithmetic narrowed by incoming
+//!   branch facts, and redundant comparisons in effect-free branch chains.
 //!
 //! # Invariants
 //! - A node's range bounds every value it produces on any execution that
@@ -14,6 +12,11 @@
 //! - Phis merge the ranges of their inputs. A loop phi starts from its
 //!   entry inputs; a back edge that widens it moves the widened bound
 //!   straight to the int32 limit, so the analysis settles in a few passes.
+//! - A single-predecessor chain supplies extra range facts about immutable
+//!   SSA operands. A merge, loop entry or non-local edge stops the walk.
+//! - A comparison may be skipped when every feasible path through a
+//!   bounded, empty suffix reaches the same phi-free target of its taken
+//!   edge. Intermediate blocks contain no source effect to replay.
 //! - A rewritten node computes the exact result its checked form would have
 //!   produced on every execution, up to the sign of a zero no use tells
 //!   apart, so frame states may record it; one that no longer deopts drops
@@ -23,9 +26,11 @@
 //! - [`super::truncation`] — wraps the checked additions whose uses only
 //!   truncate, which ranges cannot prove exact.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
-use super::ir::{BlockId, Graph, Kind, NodeId, Repr};
+use super::builder::LoopHeader;
+use super::ir::{BlockId, BranchKind, Condition, Graph, Kind, NodeId, Repr};
 use otter_vm::jit::JitElementRepr;
 
 /// An inclusive interval of int32 values, held wide so arithmetic on two
@@ -52,7 +57,10 @@ impl Range {
 
     /// The range of a checked operation whose exact result is `self`.
     fn clamped(self) -> Self {
-        Self::new(self.lo.max(INT32.lo), self.hi.min(INT32.hi))
+        Self::new(
+            self.lo.clamp(INT32.lo, INT32.hi),
+            self.hi.clamp(INT32.lo, INT32.hi),
+        )
     }
 
     /// The range of an unchecked operation whose exact result is `self`.
@@ -66,6 +74,19 @@ impl Range {
 
     fn contains(self, value: i64) -> bool {
         self.lo <= value && value <= self.hi
+    }
+
+    fn intersect(self, other: Self) -> Option<Self> {
+        let result = Self::new(self.lo.max(other.lo), self.hi.min(other.hi));
+        (result.lo <= result.hi).then_some(result)
+    }
+
+    fn exclude_bound(self, value: i64) -> Option<Self> {
+        let result = Self::new(
+            self.lo + i64::from(self.lo == value),
+            self.hi - i64::from(self.hi == value),
+        );
+        (result.lo <= result.hi).then_some(result)
     }
 
     fn add(self, other: Self) -> Self {
@@ -103,7 +124,7 @@ impl Range {
 }
 
 /// The range a node produces from the ranges of its inputs.
-fn transfer(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> Option<Range> {
+fn transfer(graph: &Graph, node: NodeId, ranges: &[Option<Range>]) -> Option<Range> {
     let data = graph.node(node);
     if data.repr != Repr::Int32 {
         return None;
@@ -125,6 +146,9 @@ fn transfer(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> O
         Kind::Phi => {
             let mut merged: Option<Range> = None;
             for &input in &data.inputs {
+                if graph.node(input).repr != Repr::Int32 {
+                    return Some(INT32);
+                }
                 if let Some(range) = range_of(graph, input, ranges) {
                     merged = Some(merged.map_or(range, |merged| merged.union(range)));
                 }
@@ -210,7 +234,8 @@ fn transfer(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> O
                         Range::new(0, i64::from(u32::MAX >> count))
                     }
                 }
-                _ if value.lo >= 0 => value,
+                Some(_) if value.lo >= 0 => value,
+                None if value.lo >= 0 => Range::new(0, value.hi),
                 _ => Range::new(0, INT32.hi),
             }
         }
@@ -229,26 +254,34 @@ fn transfer(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> O
     })
 }
 
-fn range_of(graph: &Graph, node: NodeId, ranges: &FxHashMap<NodeId, Range>) -> Option<Range> {
+fn range_of(graph: &Graph, node: NodeId, ranges: &[Option<Range>]) -> Option<Range> {
     match graph.node(node).kind {
         Kind::ConstInt32(value) => Some(Range::new(i64::from(value), i64::from(value))),
-        _ => ranges.get(&node).copied(),
+        _ => ranges[node.0 as usize],
     }
 }
 
-/// Compute the int32 ranges of the graph, then drop the overflow and
-/// minus-zero checks they prove impossible. A multiplication in
-/// `zero_insensitive` needs no minus-zero check at all.
-pub(crate) fn narrow_checked_arithmetic(
+/// Reuse one interval table for arithmetic and control flow.
+pub(crate) fn optimize(
     graph: &mut Graph,
-    layout: &[BlockId],
-    zero_insensitive: &rustc_hash::FxHashSet<NodeId>,
+    layout: &mut Vec<BlockId>,
+    headers: &mut Vec<LoopHeader>,
+    zero_insensitive: &FxHashSet<NodeId>,
 ) {
-    let mut ranges: FxHashMap<NodeId, Range> = FxHashMap::default();
-    // Every pass visits the blocks in order, so a forward edge's value is
-    // current and only back edges lag. A phi bound a back edge widens again
-    // goes to the int32 limit, so each bound changes at most twice.
-    let mut widened: FxHashMap<NodeId, Range> = FxHashMap::default();
+    let ranges = infer(graph, layout);
+    narrow_arithmetic(graph, layout, &ranges, zero_insensitive);
+    let decisions = branch_decisions(graph, layout, &ranges);
+    if !decisions.is_empty() {
+        super::fold::fold_edges(graph, layout, headers, 0, |_, node| {
+            decisions.get(&node).copied()
+        });
+    }
+}
+
+fn infer(graph: &Graph, layout: &[BlockId]) -> Vec<Option<Range>> {
+    let mut ranges = vec![None; graph.nodes.len()];
+    // A phi whose backedge continues to widen an endpoint moves that
+    // endpoint directly to the Int32 limit.
     loop {
         let mut changed = false;
         for &block in layout {
@@ -257,60 +290,349 @@ pub(crate) fn narrow_checked_arithmetic(
                 let Some(mut range) = transfer(graph, node, &ranges) else {
                     continue;
                 };
-                let previous = ranges.get(&node).copied();
-                if let Some(previous) = previous
+                let slot = &mut ranges[node.0 as usize];
+                if let Some(previous) = *slot
                     && graph.node(node).kind == Kind::Phi
-                    && range != previous
                 {
-                    let floor = widened.entry(node).or_insert(previous);
-                    if range.lo < floor.lo {
+                    if range.lo < previous.lo {
                         range.lo = INT32.lo;
                     }
-                    if range.hi > floor.hi {
+                    if range.hi > previous.hi {
                         range.hi = INT32.hi;
                     }
-                    *floor = range;
                 }
-                if previous != Some(range) {
-                    ranges.insert(node, range);
-                    changed = true;
-                }
+                changed |= *slot != Some(range);
+                *slot = Some(range);
             }
         }
         if !changed {
-            break;
+            return ranges;
         }
     }
+}
+
+fn narrow_arithmetic(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    ranges: &[Option<Range>],
+    zero_insensitive: &FxHashSet<NodeId>,
+) {
     for &block in layout {
-        let body = graph.block(block).body.clone();
-        for node in body {
+        let mut incoming = None;
+        for index in 0..graph.block(block).body.len() {
+            let node = graph.block(block).body[index];
             let data = graph.node(node);
-            let operands = |index: usize| {
-                data.inputs
-                    .get(index)
-                    .and_then(|&input| range_of(graph, input, &ranges))
-                    .unwrap_or(INT32)
+            if !matches!(data.kind, Kind::Int32Add | Kind::Int32Sub | Kind::Int32Mul) {
+                continue;
+            }
+            let [left, right] = data.inputs[..] else {
+                unreachable!("binary Int32 arithmetic");
             };
-            let (a, b) = (operands(0), operands(1));
+            let global = |value| range_of(graph, value, ranges).unwrap_or(INT32);
             let identifies_zeros = zero_insensitive.contains(&node);
-            let narrowed = match data.kind {
-                Kind::Int32Add if a.add(b).fits() => Kind::Int32AddWrapping,
-                Kind::Int32Sub if a.sub(b).fits() => Kind::Int32SubWrapping,
+            let rewrite = |a: Range, b: Range| match data.kind {
+                Kind::Int32Add if a.add(b).fits() => Some(Kind::Int32AddWrapping),
+                Kind::Int32Sub if a.sub(b).fits() => Some(Kind::Int32SubWrapping),
                 Kind::Int32Mul
                     if a.mul(b).fits() && (identifies_zeros || !a.product_may_be_minus_zero(b)) =>
                 {
-                    Kind::Int32MulWrapping
+                    Some(Kind::Int32MulWrapping)
                 }
-                Kind::Int32Mul if identifies_zeros => Kind::Int32MulIdentifyZeros,
-                _ => continue,
+                _ => None,
             };
-            let data = graph.node_mut(node);
-            data.kind = narrowed;
-            if data.kind != Kind::Int32MulIdentifyZeros {
-                data.eager = None;
+            let narrowed = rewrite(global(left), global(right))
+                .or_else(|| {
+                    let facts = incoming.get_or_insert_with(|| entry_facts(graph, block, ranges));
+                    rewrite(facts.get(left, global), facts.get(right, global))
+                })
+                .or_else(|| {
+                    (data.kind == Kind::Int32Mul && identifies_zeros)
+                        .then_some(Kind::Int32MulIdentifyZeros)
+                });
+            if let Some(narrowed) = narrowed {
+                let data = graph.node_mut(node);
+                data.kind = narrowed;
+                if data.kind != Kind::Int32MulIdentifyZeros {
+                    data.eager = None;
+                }
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Compare {
+    condition: Condition,
+    left: NodeId,
+    right: NodeId,
+    on_true: BlockId,
+    on_false: BlockId,
+}
+
+impl Compare {
+    fn at(graph: &Graph, control: NodeId) -> Option<Self> {
+        let data = graph.node(control);
+        let Kind::Branch {
+            kind: BranchKind::Int32(condition),
+            if_true,
+            if_false,
+        } = data.kind
+        else {
+            return None;
+        };
+        let [left, right] = data.inputs[..] else {
+            return None;
+        };
+        Some(Self {
+            condition,
+            left,
+            right,
+            on_true: if_true,
+            on_false: if_false,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Facts(SmallVec<[(NodeId, Range); 8]>);
+
+impl Facts {
+    fn get(&self, value: NodeId, global: impl Fn(NodeId) -> Range) -> Range {
+        self.0
+            .iter()
+            .find(|&&(node, _)| node == value)
+            .map_or_else(|| global(value), |&(_, range)| range)
+    }
+
+    fn set(&mut self, value: NodeId, range: Range) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(node, _)| *node == value) {
+            *old = range;
+        } else {
+            self.0.push((value, range));
+        }
+    }
+
+    fn assume(
+        &mut self,
+        compare: Compare,
+        taken: bool,
+        global: impl Fn(NodeId) -> Range + Copy,
+    ) -> bool {
+        let condition = if taken {
+            compare.condition
+        } else {
+            negate(compare.condition)
+        };
+        let (left, right) = (compare.left, compare.right);
+        if left == right {
+            return matches!(
+                condition,
+                Condition::Equal | Condition::LessEqual | Condition::GreaterEqual
+            );
+        }
+        let a = self.get(left, global);
+        let b = self.get(right, global);
+        let Some((x, y)) = constrain(condition, a, b) else {
+            return false;
+        };
+        if a != x {
+            self.set(left, x);
+        }
+        if b != y {
+            self.set(right, y);
+        }
+        true
+    }
+}
+
+fn negate(condition: Condition) -> Condition {
+    match condition {
+        Condition::Equal => Condition::NotEqual,
+        Condition::NotEqual => Condition::Equal,
+        Condition::Less => Condition::GreaterEqual,
+        Condition::LessEqual => Condition::Greater,
+        Condition::Greater => Condition::LessEqual,
+        Condition::GreaterEqual => Condition::Less,
+    }
+}
+
+fn constrain(condition: Condition, a: Range, b: Range) -> Option<(Range, Range)> {
+    match condition {
+        Condition::Equal => {
+            let both = a.intersect(b)?;
+            Some((both, both))
+        }
+        Condition::NotEqual => {
+            let x = if b.lo == b.hi {
+                a.exclude_bound(b.lo)?
+            } else {
+                a
+            };
+            let y = if a.lo == a.hi {
+                b.exclude_bound(a.lo)?
+            } else {
+                b
+            };
+            Some((x, y))
+        }
+        Condition::Less | Condition::LessEqual => {
+            let gap = i64::from(condition == Condition::Less);
+            let x = a.intersect(Range::new(INT32.lo, b.hi - gap))?;
+            let y = b.intersect(Range::new(a.lo + gap, INT32.hi))?;
+            Some((x, y))
+        }
+        Condition::Greater | Condition::GreaterEqual => {
+            let (y, x) = constrain(condition.reverse_operands(), b, a)?;
+            Some((x, y))
+        }
+    }
+}
+
+/// Branch constraints reached through a short chain with no alternate entry.
+fn entry_facts(graph: &Graph, mut block: BlockId, ranges: &[Option<Range>]) -> Facts {
+    let global = |value| range_of(graph, value, ranges).unwrap_or(INT32);
+    let mut chain = SmallVec::<[(Compare, bool); 8]>::new();
+    for _ in 0..8 {
+        let data = graph.block(block);
+        let [above] = data.predecessors[..] else {
+            break;
+        };
+        if data.is_loop {
+            break;
+        }
+        let Some(control) = graph.block(above).control else {
+            break;
+        };
+        if let Some(cmp) = Compare::at(graph, control) {
+            let taken = cmp.on_true == block;
+            let skipped = cmp.on_false == block;
+            if taken == skipped {
+                break;
+            }
+            chain.push((cmp, taken));
+        } else if !matches!(graph.node(control).kind, Kind::Jump(target) if target == block) {
+            break;
+        }
+        block = above;
+    }
+    let mut facts = Facts::default();
+    for (comparison, taken) in chain.into_iter().rev() {
+        if !facts.assume(comparison, taken, global) {
+            // Keep static ranges for code on an infeasible path.
+            return Facts::default();
+        }
+    }
+    facts
+}
+
+/// Skip a comparison whose taken edge and every feasible alternative
+/// reach the same block. The comparison and its intermediate paths are pure.
+fn branch_decisions(
+    graph: &Graph,
+    layout: &[BlockId],
+    ranges: &[Option<Range>],
+) -> FxHashMap<NodeId, bool> {
+    let global = |value| range_of(graph, value, ranges).unwrap_or(INT32);
+    let mut decisions = FxHashMap::default();
+    for &block in layout {
+        let Some(control) = graph.block(block).control else {
+            continue;
+        };
+        let Some(cmp) = Compare::at(graph, control) else {
+            continue;
+        };
+        let mut on_true = Facts::default();
+        let mut on_false = Facts::default();
+        let can_take = on_true.assume(cmp, true, global);
+        let can_skip = on_false.assume(cmp, false, global);
+        if !can_take || !can_skip {
+            decisions.insert(control, can_take);
+            continue;
+        }
+
+        // Trace an equality arm only. The equality pins one side and may
+        // let the remaining comparisons cover that arm without replay.
+        let (taken, other, facts, equality_goes_true) = match cmp.condition {
+            Condition::Equal => (cmp.on_true, cmp.on_false, on_true, true),
+            Condition::NotEqual => (cmp.on_false, cmp.on_true, on_false, false),
+            _ => continue,
+        };
+        if global(cmp.left).lo != global(cmp.left).hi
+            && global(cmp.right).lo != global(cmp.right).hi
+        {
+            continue;
+        }
+        let Some(target) = jump_target(graph, taken) else {
+            continue;
+        };
+        let mut remaining = 8;
+        if graph.block(target).phis.is_empty()
+            && !graph.block(target).is_loop
+            && reaches(graph, other, target, facts, global, &mut remaining)
+        {
+            decisions.insert(control, !equality_goes_true);
+        }
+    }
+    decisions
+}
+
+/// Follow empty, single-entry jumps from a branch arm.
+fn jump_target(graph: &Graph, mut block: BlockId) -> Option<BlockId> {
+    for _ in 0..8 {
+        let data = graph.block(block);
+        if data.predecessors.len() != 1
+            || data.is_loop
+            || !data.body.is_empty()
+            || !data.phis.is_empty()
+        {
+            return Some(block);
+        }
+        let Kind::Jump(next) = graph.node(data.control?).kind else {
+            return Some(block);
+        };
+        block = next;
+    }
+    None
+}
+
+fn reaches(
+    graph: &Graph,
+    block: BlockId,
+    target: BlockId,
+    facts: Facts,
+    global: impl Fn(NodeId) -> Range + Copy,
+    remaining: &mut u8,
+) -> bool {
+    if block == target {
+        return true;
+    }
+    let Some(left) = remaining.checked_sub(1) else {
+        return false;
+    };
+    *remaining = left;
+    let data = graph.block(block);
+    if data.predecessors.len() != 1
+        || data.is_loop
+        || !data.phis.is_empty()
+        || !data.body.is_empty()
+    {
+        return false;
+    }
+    let Some(control) = data.control else {
+        return false;
+    };
+    if let Kind::Jump(next) = graph.node(control).kind {
+        return reaches(graph, next, target, facts, global, remaining);
+    }
+    let Some(cmp) = Compare::at(graph, control) else {
+        return false;
+    };
+    let mut on_true = facts.clone();
+    let mut on_false = facts;
+    (!on_true.assume(cmp, true, global)
+        || reaches(graph, cmp.on_true, target, on_true, global, remaining))
+        && (!on_false.assume(cmp, false, global)
+            || reaches(graph, cmp.on_false, target, on_false, global, remaining))
 }
 
 #[cfg(test)]
@@ -332,5 +654,77 @@ mod tests {
         assert_eq!(Range::bits_up_to(0x3fff), Range::new(0, 0x3fff));
         assert_eq!(Range::bits_up_to(0x4000), Range::new(0, 0x7fff));
         assert_eq!(Range::bits_up_to(0), Range::new(0, 0));
+    }
+
+    #[test]
+    fn a_dynamic_unsigned_shift_can_reduce_a_positive_value_to_zero() {
+        let mut graph = Graph::default();
+        let value = graph.constant(Kind::ConstInt32(16));
+        let count = graph.add_node(Kind::InitialRegister(0), &[], Repr::Int32);
+        let shift = graph.add_node(Kind::Int32ShiftRightLogical, &[value, count], Repr::Int32);
+        let mut table = vec![None; graph.nodes.len()];
+        table[count.0 as usize] = Some(INT32);
+        assert_eq!(transfer(&graph, shift, &table), Some(Range::new(0, 16)));
+    }
+
+    #[test]
+    fn branch_chain_covers_a_zero_case_and_proves_safe_subtraction() {
+        for effect in [false, true] {
+            let mut graph = Graph::default();
+            let [first, compare, check_zero, good, bad] =
+                [BlockId(0), BlockId(1), BlockId(2), BlockId(3), BlockId(4)];
+            graph.blocks.resize(5, Default::default());
+            graph.block_mut(compare).predecessors.push(first);
+            graph.block_mut(check_zero).predecessors.push(compare);
+            graph.block_mut(good).predecessors.push(check_zero);
+            graph.block_mut(bad).predecessors = vec![first, compare, check_zero];
+
+            let bits = graph.add_node(Kind::InitialRegister(0), &[], Repr::Int32);
+            let used = graph.add_node(Kind::LoadElement(JitElementRepr::Uint32), &[], Repr::Int32);
+            for node in [bits, used] {
+                graph.node_mut(node).block = Some(first);
+                graph.block_mut(first).body.push(node);
+            }
+            if effect {
+                let update = graph.add_node(Kind::StoreBackedgeFuel, &[], Repr::None);
+                graph.node_mut(update).block = Some(compare);
+                graph.block_mut(compare).body.push(update);
+            }
+            let zero = graph.constant(Kind::ConstInt32(0));
+            let sub = graph.add_node(Kind::Int32Sub, &[bits, used], Repr::Int32);
+            graph.node_mut(sub).block = Some(good);
+            graph.block_mut(good).body.push(sub);
+            let mut branch = |owner, condition, operands: [NodeId; 2], next| {
+                let node = graph.add_node(
+                    Kind::Branch {
+                        kind: BranchKind::Int32(condition),
+                        if_true: bad,
+                        if_false: next,
+                    },
+                    &operands,
+                    Repr::None,
+                );
+                graph.node_mut(node).block = Some(owner);
+                graph.block_mut(owner).control = Some(node);
+                node
+            };
+            let decision = branch(first, Condition::Equal, [bits, zero], compare);
+            branch(compare, Condition::Less, [bits, used], check_zero);
+            branch(check_zero, Condition::Equal, [used, zero], good);
+            let mut layout = vec![first, compare, check_zero, good, bad];
+            optimize(
+                &mut graph,
+                &mut layout,
+                &mut Vec::new(),
+                &FxHashSet::default(),
+            );
+            assert_eq!(graph.node(sub).kind, Kind::Int32SubWrapping);
+            if effect {
+                assert!(matches!(graph.node(decision).kind, Kind::Branch { .. }));
+            } else {
+                assert_eq!(graph.node(decision).kind, Kind::Jump(compare));
+                assert_eq!(graph.block(bad).predecessors, vec![compare, check_zero]);
+            }
+        }
     }
 }

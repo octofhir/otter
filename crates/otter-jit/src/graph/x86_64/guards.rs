@@ -177,6 +177,23 @@ impl Codegen<'_> {
                         ; cmp r10d, holes.holey_kind as i32 ; jne =>exit ; =>matched);
                 }
             }
+            Kind::ProbeTypedView(view) => {
+                let receiver = input(0);
+                let destination = Self::gp(assigned.result.expect("typed view count"));
+                let no = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                let map_byte = otter_vm::jit::JitElementReceiver::Map(view.map)
+                    .guard()
+                    .byte as i32;
+                self.emit_cell_guard(receiver, no);
+                dynasm!(self.ops ; .arch x64
+                    ; cmp DWORD [Rq(receiver) + map_byte], view.map as i32 ; jne =>no
+                    ; cmp QWORD [Rq(receiver) + view.cached_base as i32], 0 ; je =>no
+                    ; mov Rq(destination), [Rq(receiver) + view.length as i32] ; jmp =>done
+                    ; =>no);
+                self.load_immediate(destination, u64::MAX);
+                dynasm!(self.ops ; .arch x64 ; =>done);
+            }
             Kind::CheckElementPresent => {
                 let exit = self.eager_exit(node, DeoptReason::OutOfBounds);
                 self.load_immediate(11, tag::VALUE_HOLE);

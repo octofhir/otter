@@ -246,6 +246,7 @@ fn proves_inputs(kind: &Kind) -> bool {
         | Kind::CheckArrayIndexProtector
         | Kind::CheckPackedAppendEntry
         | Kind::CheckElements { .. }
+        | Kind::LoadTypedElementsBase { .. }
         | Kind::CheckElementPresent
         | Kind::LoadPresentElement { .. }
         | Kind::LoadElementOrUndefined
@@ -406,6 +407,12 @@ fn heap_effects(kind: &Kind) -> Effects {
             Effects::reads(&[H::Fields, H::MapWords])
         }
         Kind::CheckElements { .. } => Effects::reads(&[H::ElementStorage, H::MapWords]),
+        // Kind, cache eligibility and construction count are immutable.
+        // A live access relies separately on the detach protector.
+        Kind::ProbeTypedView(_) => Effects::default(),
+        Kind::LoadTypedElementsBase { .. } => {
+            Effects::reads(&[H::ElementStorage, H::Movement, H::ArrayBufferProtector])
+        }
         Kind::CheckArrayBufferProtector => Effects::reads(&[H::ArrayBufferProtector]),
         Kind::CheckArrayIndexProtector => Effects::reads(&[H::ChainFacts]),
         Kind::CheckPackedAppendEntry => {
@@ -680,10 +687,7 @@ mod tests {
             cell_proved: false,
         });
         let field_types = clobberize(&Kind::CheckFieldTypes(Default::default()));
-        let base = clobberize(&Kind::LoadElementsBase {
-            byte: 8,
-            check_nonnull: false,
-        });
+        let base = clobberize(&Kind::LoadElementsBase { byte: 8 });
         for kind in [
             Kind::NewObject,
             Kind::NewArrayEmpty,

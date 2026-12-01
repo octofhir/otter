@@ -160,7 +160,6 @@ fn recognize(graph: &Graph, header: BlockId) -> Option<Plan> {
             if base.kind
                 != (Kind::LoadElementsBase {
                     byte: layout.base_byte,
-                    check_nonnull: false,
                 })
             {
                 return None;

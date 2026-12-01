@@ -497,17 +497,20 @@ fn construct_typed_array_with_roots(
                 n
             }
         };
-        let view = JsTypedArray::new(interp.gc_heap_mut(), buf, kind, byte_offset, length)
-            .map_err(oom_to_vm)?;
+        // §23.2.5.1 — an absent length over a resizable or growable
+        // buffer makes [[ArrayLength]] AUTO.
+        let tracking = requested_length.is_none()
+            && (buf.is_resizable(interp.gc_heap()) || buf.is_growable(interp.gc_heap()));
+        let view = JsTypedArray::new_with_extent(
+            interp.gc_heap_mut(),
+            buf,
+            kind,
+            byte_offset,
+            length,
+            tracking,
+        )
+        .map_err(oom_to_vm)?;
         interp.register_typed_array_realm_proto(view);
-        // §23.2.5.1 — absent length over a length-resizable buffer (a
-        // resizable ArrayBuffer or a growable SharedArrayBuffer) makes
-        // [[ArrayLength]] AUTO (length-tracking).
-        if requested_length.is_none()
-            && (buf.is_resizable(interp.gc_heap()) || buf.is_growable(interp.gc_heap()))
-        {
-            view.set_length_tracking(interp.gc_heap_mut());
-        }
         return Ok(Value::typed_array(view));
     }
     if let Some(src) = first.as_typed_array(interp.gc_heap()) {

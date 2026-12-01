@@ -47,7 +47,6 @@ pub use data_view::{
 };
 pub use typed_array::{
     JsTypedArray, TYPED_ARRAY_BODY_TYPE_TAG, TypedArrayBodyGc, TypedArrayHandle, TypedArrayKind,
-    alloc_typed_array,
 };
 
 use crate::Value;

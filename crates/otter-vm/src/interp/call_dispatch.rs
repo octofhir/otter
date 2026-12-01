@@ -4,6 +4,7 @@
 //! - [`DispatchOutcome`] returns completion or a pending call to assembly.
 //! - [`interpreter_entry`] executes one published activation.
 //! - Host invocation publishes one shared execution context for its extent.
+//! - asm.js linking borrows the exact source from the activation's chunk.
 //!
 //! # Invariants
 //! An interpreter entry never dispatches its caller or child. Child requests
@@ -69,18 +70,25 @@ fn link_asm_module(
     let Some(source) = context.function_source_text(function_id) else {
         return Ok(None);
     };
-    let source = crate::JsString::from_str(source, vm.gc_heap_mut()).map_err(crate::oom_to_vm)?;
-    let active =
-        unsafe { crate::ActiveFrameMut::from_ptr(frame) }.map_err(|_| VmError::InvalidOperand)?;
-    let mut args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-    args.push(Value::string(source));
-    args.push(Value::number_i32(function_id as i32));
-    for register in 0..3u16 {
-        args.push(active.read(register).unwrap_or(Value::undefined()));
-    }
-    let exports =
-        vm.run_callable_sync_rooted(stack, Some(context), &linker, Value::undefined(), args)?;
-    Ok((!exports.is_undefined()).then_some(exports))
+    vm.with_handle_scope(|vm, scope| {
+        let linker = vm.scoped_value(scope, linker);
+        let source =
+            crate::JsString::from_str(source, vm.gc_heap_mut()).map_err(crate::oom_to_vm)?;
+        // SAFETY: the original activation stays published and its
+        // collector-rewritten registers are read after allocating the source.
+        let active = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
+            .map_err(|_| VmError::InvalidOperand)?;
+        let mut args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
+        args.push(Value::string(source));
+        args.push(Value::number_i32(function_id as i32));
+        for register in 0..3u16 {
+            args.push(active.read(register).unwrap_or(Value::undefined()));
+        }
+        let linker = vm.escape_scoped(linker);
+        let exports =
+            vm.run_callable_sync_rooted(stack, Some(context), &linker, Value::undefined(), args)?;
+        Ok((!exports.is_undefined()).then_some(exports))
+    })
 }
 
 pub(crate) extern "C" fn interpreter_entry(ctx: *mut JitCtx) -> NativeResultPair {

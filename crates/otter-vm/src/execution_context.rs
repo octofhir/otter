@@ -23,8 +23,9 @@
 //! - One context owns one live chunk payload in the interpreter's shared
 //!   [`crate::code_space::CodeSpace`]. Table reads are chunk-local; callers
 //!   resolve a foreign function id to its owning context before reading.
-//! - Source labels resolve only within that payload's immutable registry;
-//!   a later chunk using the same URL cannot replace an older function's text.
+//! - Source labels resolve only within that payload's immutable registry.
+//!   Compiled functions with validated ranges use that text when the
+//!   bytecode carries no separate source snapshot.
 //!
 //! # See also
 //!
@@ -399,20 +400,14 @@ impl ExecutionContext {
         let module = &self.payload.module;
         let function = module.functions.get(local)?;
         let (start, end) = function.source_text_range?;
-        let source = match module.function_source.as_deref() {
-            Some(source) => source,
-            // A lazily compiled body indexes the text of the chunk that
-            // created it, which its source registry shares.
-            None if self.payload.executable.alias().is_some() => {
-                let url = if function.module_url.is_empty() {
-                    module.module.as_str()
-                } else {
-                    function.module_url.as_str()
-                };
-                self.payload.sources.get(url)?.text()
-            }
-            None => return None,
-        };
+        let source = module.function_source.as_deref().or_else(|| {
+            let url = if function.module_url.is_empty() {
+                module.module.as_str()
+            } else {
+                function.module_url.as_str()
+            };
+            self.payload.sources.get(url).map(|source| source.text())
+        })?;
         source.get(start as usize..end as usize)
     }
 

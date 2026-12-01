@@ -2009,8 +2009,9 @@ pub struct Function {
     /// return the module's exports in place of running the body.
     #[serde(default)]
     pub asm_module: bool,
-    /// Byte range into [`BytecodeModule::function_source`] for the
-    /// function / class definition (§20.2.3.5 [[SourceText]]). Validated
+    /// Byte range into the bytecode source snapshot or the chunk's exact
+    /// linked source for the function / class definition
+    /// (§20.2.3.5 [[SourceText]]). Validated
     /// at compile time by slicing the source over `source_text_span` (or
     /// `span` when unset); `None` for synthesized functions with no
     /// backing source, which `toString` renders in the `NativeFunction`
@@ -2786,8 +2787,8 @@ pub struct BytecodeModule {
     pub functions: Vec<Function>,
     /// One shared source snapshot each function's
     /// [`Function::source_text_range`] slices for [[SourceText]].
-    /// `None` when no function retains source (fixtures, synthesized
-    /// modules).
+    /// `None` when the linked chunk owns the exact source or when the
+    /// module has no source.
     #[serde(default)]
     pub function_source: Option<String>,
     /// Module-wide constant pool.

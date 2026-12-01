@@ -384,8 +384,9 @@ pub(crate) fn typed_array_from_values_with_roots(
     // encoded into the (old, unmoving) buffer before the view allocation
     // can move a BigInt among them.
     let mut encoded = vec![0u8; byte_len];
-    for (i, value) in values.iter().enumerate() {
-        kind.write(interp.gc_heap_mut(), &mut encoded, i * bpe, value);
+    for (slot, value) in encoded.chunks_exact_mut(bpe).zip(values) {
+        let bits = kind.encode_bits(interp.gc_heap(), value);
+        slot.copy_from_slice(&bits.to_le_bytes()[..bpe]);
     }
     new_buf.with_bytes_mut(interp.gc_heap_mut(), |bytes| {
         bytes.copy_from_slice(&encoded)

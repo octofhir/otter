@@ -18,9 +18,8 @@
 //!
 //! # Invariants
 //! - `Local`: when `detached == true`, the byte buffer is empty.
-//!   Every operation that needs the bytes must check
-//!   [`JsArrayBuffer::is_detached`] first per §25.1.3.1
-//!   `IsDetachedBuffer`.
+//!   Operations that distinguish a detached buffer from a live empty buffer
+//!   use [`JsArrayBuffer::is_detached`] or the attached byte length.
 //! - `Shared`: never detached (§25.2.4.1 step 2). Only growth via
 //!   [`JsArrayBuffer::grow`] is allowed.
 //! - For resizable / growable buffers, `max_byte_length` is
@@ -645,14 +644,19 @@ impl JsArrayBuffer {
     /// Current byte length. `0` for a detached buffer.
     #[must_use]
     pub fn byte_length(self, heap: &otter_gc::GcHeap) -> usize {
+        self.attached_byte_length(heap).unwrap_or(0)
+    }
+
+    /// Current size, distinguishing a detached buffer from a live empty one.
+    #[inline]
+    pub(super) fn attached_byte_length(self, heap: &otter_gc::GcHeap) -> Option<usize> {
         match self.storage {
             BufferStorage::Local(h) => {
-                heap.read_payload(h, |body| if body.detached { 0 } else { body.bytes().len() })
+                heap.read_payload(h, |body| (!body.detached).then(|| body.bytes().len()))
             }
-            BufferStorage::Shared(h) => {
-                let arc = heap.read_payload(h, |body| body.inner.clone());
-                arc.bytes.lock().map(|g| g.len()).unwrap_or(0)
-            }
+            BufferStorage::Shared(h) => Some(heap.read_payload(h, |body| {
+                body.inner.bytes.lock().map(|g| g.len()).unwrap_or(0)
+            })),
         }
     }
 
@@ -755,10 +759,10 @@ impl JsArrayBuffer {
         })
     }
 
-    /// Closure-style read over the byte buffer. Callers must check
-    /// [`Self::is_detached`] first; a detached buffer yields an
-    /// empty slice. The closure runs under the heap borrow — never
-    /// retain the slice past its scope.
+    /// Borrow the current bytes. A detached buffer gives an empty slice.
+    /// Callers that distinguish detachment from an attached empty buffer
+    /// check [`Self::is_detached`] separately. Shared bytes stay locked
+    /// for the closure, and the slice cannot outlive the borrow.
     pub fn with_bytes<F, R>(self, heap: &otter_gc::GcHeap, f: F) -> R
     where
         F: FnOnce(&[u8]) -> R,
@@ -771,27 +775,33 @@ impl JsArrayBuffer {
                 );
                 f(body.bytes())
             }),
-            BufferStorage::Shared(h) => {
-                let arc = heap.read_payload(h, |body| body.inner.clone());
-                let guard = arc.bytes.lock().expect("SharedArrayBuffer mutex poisoned");
+            BufferStorage::Shared(h) => heap.read_payload(h, |body| {
+                let guard = body
+                    .inner
+                    .bytes
+                    .lock()
+                    .expect("SharedArrayBuffer mutex poisoned");
                 f(&guard[..])
-            }
+            }),
         }
     }
 
-    /// Closure-style mutable read over the byte buffer. Callers must
-    /// check [`Self::is_detached`] first.
+    /// Borrow the current bytes exclusively. Like [`Self::with_bytes`], a
+    /// detached buffer gives an empty slice.
     pub fn with_bytes_mut<F, R>(self, heap: &mut otter_gc::GcHeap, f: F) -> R
     where
         F: FnOnce(&mut [u8]) -> R,
     {
         match self.storage {
             BufferStorage::Local(h) => heap.with_payload(h, |body| body.with_bytes_mut(f)),
-            BufferStorage::Shared(h) => {
-                let arc = heap.read_payload(h, |body| body.inner.clone());
-                let mut guard = arc.bytes.lock().expect("SharedArrayBuffer mutex poisoned");
+            BufferStorage::Shared(h) => heap.read_payload(h, |body| {
+                let mut guard = body
+                    .inner
+                    .bytes
+                    .lock()
+                    .expect("SharedArrayBuffer mutex poisoned");
                 f(&mut guard[..])
-            }
+            }),
         }
     }
 

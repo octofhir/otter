@@ -685,9 +685,11 @@ impl Interpreter {
         key: Value,
     ) -> Result<Value, CommittedValueError> {
         self.record_jit_runtime_property_stub();
-        if let Some(code_block) = context.exec_function(function_id) {
-            self.record_element_family_feedback(code_block, instruction_pc, receiver);
-            self.record_element_bounds_feedback(code_block, instruction_pc, receiver, key);
+        if let Some(code_block) = context.exec_function(function_id)
+            && let Some(instruction) = code_block.instr_at_index(instruction_pc as usize)
+            && let Some(feedback) = code_block.feedback_recorder_at(instruction_pc as usize)
+        {
+            self.record_element_access_feedback(feedback, instruction.op, receiver, key);
         }
         self.load_element_values(stack, context, receiver, key)
     }
@@ -843,9 +845,11 @@ impl Interpreter {
         value: Value,
     ) -> Result<(), CommittedValueError> {
         self.record_jit_runtime_property_stub();
-        if let Some(code_block) = context.exec_function(function_id) {
-            self.record_element_family_feedback(code_block, instruction_pc, receiver);
-            self.record_element_bounds_feedback(code_block, instruction_pc, receiver, key_value);
+        if let Some(code_block) = context.exec_function(function_id)
+            && let Some(instruction) = code_block.instr_at_index(instruction_pc as usize)
+            && let Some(feedback) = code_block.feedback_recorder_at(instruction_pc as usize)
+        {
+            self.record_element_access_feedback(feedback, instruction.op, receiver, key_value);
         }
         self.store_element_values(
             stack,
@@ -872,6 +876,11 @@ impl Interpreter {
         mut value: Value,
         force_strict: bool,
     ) -> Result<(), CommittedValueError> {
+        if let Some(result) =
+            self.store_typed_number_element(stack, context, receiver, key_value, value)
+        {
+            return result;
+        }
         // Complete the dense-array miss without allocating a property key.
         // Existing slots need only the write barrier; plain holes, appends
         // and dense gaps are also safe while no indexed property has ever
@@ -1022,6 +1031,11 @@ impl Interpreter {
             roots.add_value(&mut property_key);
         }
         property_key = self.coerce_property_key_value(stack, context, key_value)?;
+        if let Some(result) =
+            self.store_typed_number_element(stack, context, receiver, property_key, value)
+        {
+            return result;
+        }
 
         let name: std::sync::Arc<str>;
         let mut digits = itoa::Buffer::new();

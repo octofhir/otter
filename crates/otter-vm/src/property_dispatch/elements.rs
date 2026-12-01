@@ -3,7 +3,7 @@
 //! # Contents
 //! - The receiver family an element site records.
 //! - The register and value forms of `LoadElement`.
-//! - Typed-array element coercion.
+//! - Integer-indexed TypedArray loads, stores and element coercion.
 //!
 //! # Invariants
 //! - Feedback selects dense own-slot access only while the receiver's cached
@@ -12,6 +12,8 @@
 //!   accessor protector remains intact.
 //! - Numeric keys are classified by their Number value; integral Double
 //!   words and Int32 words address the same indexed element, including `-0`.
+//! - TypedArray writes convert their value before checking the live index,
+//!   reloading the rooted view if conversion can enter JavaScript.
 //! - Expando storage never replaces the original Array receiver during
 //!   prototype lookup or accessor invocation.
 //!
@@ -22,8 +24,9 @@
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;
 
-use super::{canonical_numeric_index_string, typed_array_valid_index};
+use super::typed_array_integer_index;
 use crate::activation_stack::ActivationStack;
+use crate::binary::JsTypedArray;
 use crate::{
     ExecutionContext, Interpreter, Value, VmError, VmGetOutcome, VmPropertyKey, binary, object,
     read_register, rooting::RootScopeExt, write_register,
@@ -163,6 +166,89 @@ impl Interpreter {
         })
     }
 
+    /// Numeric keys address an actual TypedArray directly, including an
+    /// invalid element. Proxy traps and non-numeric keys use ordinary lookup.
+    #[inline]
+    pub(crate) fn load_typed_number_element(
+        &mut self,
+        recv: Value,
+        key: Value,
+    ) -> Option<Result<Value, CommittedValueError>> {
+        let number = key.as_number()?;
+        let view = recv.as_typed_array(&self.gc_heap)?;
+        Some(self.load_typed_element(view, number_element_index(number)))
+    }
+
+    pub(crate) fn load_typed_element(
+        &mut self,
+        view: JsTypedArray,
+        index: Option<usize>,
+    ) -> Result<Value, CommittedValueError> {
+        match index {
+            Some(index) => view
+                .get(&mut self.gc_heap, index)
+                .map_err(crate::oom_to_vm)
+                .map_err(CommittedValueError::JavaScript),
+            None => Ok(Value::undefined()),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn store_typed_number_element(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        recv: Value,
+        key: Value,
+        value: Value,
+    ) -> Option<Result<(), CommittedValueError>> {
+        let number = key.as_number()?;
+        let view = recv.as_typed_array(&self.gc_heap)?;
+        Some(self.store_typed_element(stack, context, view, number_element_index(number), value))
+    }
+
+    /// TypedArraySetElement converts before examining even an invalid index.
+    /// Primitive values already of the right kind need no scope or coercion.
+    pub(crate) fn store_typed_element(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        view: JsTypedArray,
+        index: Option<usize>,
+        value: Value,
+    ) -> Result<(), CommittedValueError> {
+        let kind = view.kind();
+        let already_converted = if kind.is_bigint() {
+            value.is_big_int()
+        } else {
+            value.is_number()
+        };
+        if already_converted {
+            if let Some(index) = index {
+                view.set(&mut self.gc_heap, index, &value);
+            }
+            return Ok(());
+        }
+        self.with_handle_scope(|interp, scope| {
+            let view = interp.scoped_value(scope, Value::typed_array(view));
+            let value = interp.scoped_value(scope, value);
+            let value = interp.typed_array_coerce_element(
+                stack,
+                context,
+                kind,
+                interp.escape_scoped(value),
+            )?;
+            if let Some(index) = index {
+                let view = interp
+                    .escape_scoped(view)
+                    .as_typed_array(&interp.gc_heap)
+                    .expect("root stays a typed array through coercion");
+                view.set(&mut interp.gc_heap, index, &value);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn load_element_values(
         &mut self,
         stack: &mut ActivationStack,
@@ -170,6 +256,9 @@ impl Interpreter {
         mut recv: Value,
         mut idx_value_raw: Value,
     ) -> Result<Value, CommittedValueError> {
+        if let Some(result) = self.load_typed_number_element(recv, idx_value_raw) {
+            return result;
+        }
         // Generated dense loads enter this Rust completion only for a failed
         // guard. The common misses are a hole and an index past the end. When
         // the one-shot indexed-accessor protector is still intact and the
@@ -411,77 +500,21 @@ impl Interpreter {
             } else {
                 return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
             }
-        } else if let Some(t) = recv.as_typed_array(&self.gc_heap) {
-            if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                let name = key.to_key_spelling(&self.gc_heap);
-                if let Some(n) = canonical_numeric_index_string(&name) {
-                    match typed_array_valid_index(&t, &self.gc_heap, n) {
-                        Some(idx) => t
-                            .get(&mut self.gc_heap, idx)
-                            .map_err(crate::oom_to_vm)
-                            .map_err(CommittedValueError::JavaScript)?,
-                        None => Value::undefined(),
-                    }
-                } else {
-                    let mut value = Value::undefined();
-                    let mut found = false;
-                    if let Some(bag) = t.expando(&self.gc_heap)
-                        && let Some(outcome) =
-                            Self::expando_own_get_outcome(bag, &self.gc_heap, &name)
-                    {
-                        value = match outcome {
-                            VmGetOutcome::Value(v) => v,
-                            VmGetOutcome::InvokeGetter { getter } => {
-                                let args: SmallVec<[Value; 8]> = SmallVec::new();
-                                self.run_callable_sync_rooted(
-                                    stack,
-                                    Some(context),
-                                    &getter,
-                                    recv,
-                                    args,
-                                )
-                                .map_err(CommittedValueError::completed_call)?
-                            }
-                        };
-                        found = true;
-                    }
-                    if !found {
-                        let direct =
-                            binary::typed_array_prototype::load_property(&t, &self.gc_heap, &name);
-                        value = if direct.is_undefined() {
-                            let kind_name = t.kind().name();
-                            self.load_from_constructor_prototype(
-                                stack, context, kind_name, &recv, &name,
-                            )?
-                        } else {
-                            direct
-                        };
-                    }
-                    value
-                }
-            } else if let Some(n) = idx_value.as_number() {
-                match crate::array::index_from_number(n) {
-                    Some(idx) => match t.get_uint8_value(&self.gc_heap, idx) {
-                        Some(value) => value,
-                        None => t
-                            .get(&mut self.gc_heap, idx)
-                            .map_err(crate::oom_to_vm)
-                            .map_err(CommittedValueError::JavaScript)?,
-                    },
-                    None => Value::undefined(),
-                }
+        } else if recv.is_typed_array() {
+            let key = if let Some(key) = idx_value.as_string(&self.gc_heap) {
+                VmPropertyKey::OwnedString(key.to_key_spelling(&self.gc_heap))
             } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                let key = VmPropertyKey::Symbol(sym);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
+                VmPropertyKey::Symbol(sym)
+            } else if let Some(result) = self.load_typed_number_element(recv, idx_value) {
+                return result;
             } else {
                 return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
+            };
+            match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
+                VmGetOutcome::Value(v) => v,
+                VmGetOutcome::InvokeGetter { getter } => self
+                    .run_callable_sync_rooted(stack, Some(context), &getter, recv, SmallVec::new())
+                    .map_err(CommittedValueError::completed_call)?,
             }
         } else if let Some(s) = recv.as_string(&self.gc_heap) {
             // §10.4.3 String exotic [[GetOwnProperty]] — UTF-16 code
@@ -613,16 +646,16 @@ impl Interpreter {
     /// §10.4.5.16 step 2 — convert a value being stored into a typed
     /// array with `ToBigInt` for BigInt element kinds and `ToNumber`
     /// otherwise (firing the operand's coercion and throwing for a
-    /// Symbol / cross-numeric type), then narrow it to the element
-    /// representation. The conversion runs before the index check.
+    /// Symbol / cross-numeric type). The storage write narrows the result
+    /// to the element representation after the index check.
     pub(crate) fn typed_array_coerce_element(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        kind: crate::binary::TypedArrayKind,
+        kind: binary::TypedArrayKind,
         value: Value,
     ) -> Result<Value, CommittedValueError> {
-        let converted = if kind.is_bigint() {
+        Ok(if kind.is_bigint() {
             Value::big_int(crate::coerce::to_big_int_or_throw(
                 self, stack, context, &value,
             )?)
@@ -630,8 +663,16 @@ impl Interpreter {
             Value::number(crate::coerce::to_number_or_throw(
                 self, stack, context, &value,
             )?)
-        };
-        binary::dispatch::coerce_element_for_store(&mut self.gc_heap, kind, &converted)
-            .map_err(CommittedValueError::JavaScript)
+        })
     }
+}
+
+/// A Number used as a property key spells either zero as "0".
+#[inline]
+fn number_element_index(number: crate::number::NumberValue) -> Option<usize> {
+    if let crate::number::NumberValue::Smi(integer) = number {
+        return usize::try_from(integer).ok();
+    }
+    let n = number.as_f64();
+    typed_array_integer_index(if n == 0.0 { 0.0 } else { n })
 }

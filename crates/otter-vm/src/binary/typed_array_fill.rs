@@ -16,7 +16,7 @@
 //! # See also
 //! - `crate::array_prototype::mutate` owns the Array protocol and scoped operands.
 //! - `super::typed_array_prototype::fill` owns TypedArray preparation and roots.
-//! - `crate::binary::typed_array::TypedArrayKind::write` owns scalar encoding.
+//! - `crate::binary::typed_array::TypedArrayKind::encode_bits` owns scalar encoding.
 
 use crate::{Interpreter, Value, VmError};
 
@@ -55,8 +55,7 @@ impl Interpreter {
         }
         let width = kind.bytes_per_element();
         let offset = view.raw_byte_offset(heap);
-        let mut scalar = [0u8; 8];
-        kind.write(heap, &mut scalar[..width], 0, &value);
+        let scalar = kind.encode_bits(heap, &value).to_le_bytes();
         let mut next = start;
         while next < end {
             let stop = end.min(next + FILL_BATCH_BYTES / width);

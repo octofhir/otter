@@ -18,6 +18,9 @@
 //! # Invariants
 //! - The first body word identifies both the cell family and its immutable
 //!   element kind. A moving collection preserves that word.
+//! - An indexed access validates the whole fixed view or the current AUTO
+//!   extent against the very bytes it accesses, including while a shared
+//!   buffer is locked.
 //! - A non-null data cache requires a fixed-length local buffer. Generated
 //!   element access also proves the isolate's detach protector.
 //!
@@ -164,138 +167,44 @@ impl TypedArrayKind {
         matches!(self, Self::BigInt64 | Self::BigUint64)
     }
 
-    /// Decode `bytes_per_element()` bytes at `offset` into a
-    /// JavaScript value per §6.2.10 `GetValueFromBuffer` (always
-    /// little-endian for TypedArray indexed access).
-    ///
-    /// The BigInt-kind arms allocate a fresh body on `heap`; numeric
-    /// kinds short-circuit without touching the heap.
-    pub fn read(
+    /// Decode the low element-width bits as a JavaScript value. BigInt
+    /// allocates its boxed result after the backing-buffer borrow has ended.
+    #[inline]
+    pub(crate) fn decode_bits(
         self,
         heap: &mut otter_gc::GcHeap,
-        bytes: &[u8],
-        offset: usize,
+        bits: u64,
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let bpe = self.bytes_per_element();
-        if offset + bpe > bytes.len() {
-            return match self {
-                Self::BigInt64 | Self::BigUint64 => {
-                    let handle = BigIntValue::from_i32(heap, 0)?;
-                    Ok(Value::big_int(handle))
-                }
-                _ => Ok(Value::number_i32(0)),
-            };
-        }
-        let slice = &bytes[offset..offset + bpe];
         Ok(match self {
-            Self::Int8 => Value::number_i32(i8::from_le_bytes([slice[0]]) as i32),
-            Self::Uint8 | Self::Uint8Clamped => Value::number_i32(slice[0] as i32),
-            Self::Int16 => {
-                let v = i16::from_le_bytes([slice[0], slice[1]]);
-                Value::number_i32(v as i32)
-            }
-            Self::Uint16 => {
-                let v = u16::from_le_bytes([slice[0], slice[1]]);
-                Value::number_i32(v as i32)
-            }
-            Self::Int32 => {
-                let v = i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-                Value::number_i32(v)
-            }
-            Self::Uint32 => {
-                let v = u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-                Value::number_f64(v as f64)
-            }
-            Self::Float16 => {
-                let bits = u16::from_le_bytes([slice[0], slice[1]]);
-                Value::number_f64(f16_bits_to_f64(bits))
-            }
-            Self::Float32 => {
-                let v = f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-                Value::number_f64(v as f64)
-            }
-            Self::Float64 => {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(slice);
-                Value::number_f64(f64::from_le_bytes(buf))
-            }
-            Self::BigInt64 => {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(slice);
-                let v = i64::from_le_bytes(buf);
-                let handle = BigIntValue::from_i64(heap, v)?;
-                Value::big_int(handle)
-            }
-            Self::BigUint64 => {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(slice);
-                let v = u64::from_le_bytes(buf);
-                let handle = BigIntValue::from_u64(heap, v)?;
-                Value::big_int(handle)
-            }
+            Self::Int8 => Value::number_i32(bits as i8 as i32),
+            Self::Uint8 | Self::Uint8Clamped => Value::number_i32(bits as u8 as i32),
+            Self::Int16 => Value::number_i32(bits as i16 as i32),
+            Self::Uint16 => Value::number_i32(bits as u16 as i32),
+            Self::Int32 => Value::number_i32(bits as i32),
+            Self::Uint32 => Value::number_f64(bits as u32 as f64),
+            Self::Float16 => Value::number_f64(f16_bits_to_f64(bits as u16)),
+            Self::Float32 => Value::number_f64(f32::from_bits(bits as u32) as f64),
+            Self::Float64 => Value::number_f64(f64::from_bits(bits)),
+            Self::BigInt64 => Value::big_int(BigIntValue::from_i64(heap, bits as i64)?),
+            Self::BigUint64 => Value::big_int(BigIntValue::from_u64(heap, bits)?),
         })
     }
 
-    /// Encode `value` into the kind's element type and write it at
-    /// `offset` per §6.2.10 `SetValueFromBuffer`. Out-of-range
-    /// offsets silently no-op (the caller has already bounds-checked
-    /// the index against `length`). The BigInt-kind arms clone the
-    /// body payload out of `heap`; numeric kinds ignore the heap.
-    pub fn write(self, heap: &otter_gc::GcHeap, bytes: &mut [u8], offset: usize, value: &Value) {
-        let bpe = self.bytes_per_element();
-        if offset + bpe > bytes.len() {
-            return;
-        }
+    /// Encode an element in its low bits, zero-extending narrow kinds.
+    #[inline]
+    pub(crate) fn encode_bits(self, heap: &otter_gc::GcHeap, value: &Value) -> u64 {
         match self {
-            Self::Int8 => {
-                let n = number_to_int32(value, heap);
-                bytes[offset] = (n as i8) as u8;
+            Self::Int8 | Self::Uint8 => number_to_int32(value, heap) as u8 as u64,
+            Self::Uint8Clamped => u64::from(to_uint8_clamp(value, heap)),
+            Self::Int16 | Self::Uint16 => number_to_int32(value, heap) as u16 as u64,
+            Self::Int32 | Self::Uint32 => {
+                u64::from(bitwise::to_uint32(value_to_number(value, heap)))
             }
-            Self::Uint8 => {
-                let n = number_to_int32(value, heap);
-                bytes[offset] = n as u8;
-            }
-            Self::Uint8Clamped => {
-                let n = to_uint8_clamp(value, heap);
-                bytes[offset] = n;
-            }
-            Self::Int16 => {
-                let n = number_to_int32(value, heap) as i16;
-                bytes[offset..offset + 2].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::Uint16 => {
-                let n = number_to_int32(value, heap) as u16;
-                bytes[offset..offset + 2].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::Int32 => {
-                let n = bitwise::to_int32(value_to_number(value, heap));
-                bytes[offset..offset + 4].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::Uint32 => {
-                let n = bitwise::to_uint32(value_to_number(value, heap));
-                bytes[offset..offset + 4].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::Float16 => {
-                let n = value_to_number(value, heap).as_f64();
-                let bits = f64_to_f16_bits(n);
-                bytes[offset..offset + 2].copy_from_slice(&bits.to_le_bytes());
-            }
-            Self::Float32 => {
-                let n = value_to_number(value, heap).as_f64() as f32;
-                bytes[offset..offset + 4].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::Float64 => {
-                let n = value_to_number(value, heap).as_f64();
-                bytes[offset..offset + 8].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::BigInt64 => {
-                let n = value_to_bigint64(value, heap);
-                bytes[offset..offset + 8].copy_from_slice(&n.to_le_bytes());
-            }
-            Self::BigUint64 => {
-                let n = value_to_biguint64(value, heap);
-                bytes[offset..offset + 8].copy_from_slice(&n.to_le_bytes());
-            }
+            Self::Float16 => u64::from(f64_to_f16_bits(value_to_number(value, heap).as_f64())),
+            Self::Float32 => u64::from((value_to_number(value, heap).as_f64() as f32).to_bits()),
+            Self::Float64 => value_to_number(value, heap).as_f64().to_bits(),
+            Self::BigInt64 => value_to_bigint64(value, heap) as u64,
+            Self::BigUint64 => value_to_biguint64(value, heap),
         }
     }
 }
@@ -626,6 +535,40 @@ pub struct JsTypedArray {
     cached_kind: TypedArrayKind,
 }
 
+#[derive(Clone, Copy)]
+struct ViewExtent {
+    offset: usize,
+    length: usize,
+    tracking: bool,
+}
+
+impl ViewExtent {
+    #[inline]
+    fn length_in(self, bytes: usize, width: usize) -> Option<usize> {
+        let available = bytes.checked_sub(self.offset)? / width;
+        if self.tracking {
+            Some(available)
+        } else {
+            (self.length <= available).then_some(self.length)
+        }
+    }
+
+    #[inline]
+    fn element_range(
+        self,
+        index: usize,
+        bytes: usize,
+        width: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        if index >= self.length_in(bytes, width)? {
+            return None;
+        }
+        // The length proof bounds both operations by the live byte slice.
+        let start = self.offset + index * width;
+        Some(start..start + width)
+    }
+}
+
 impl JsTypedArray {
     /// Build a view at `byte_offset` over `length` elements of `kind`.
     /// Caller must already have validated alignment and bounds.
@@ -772,53 +715,42 @@ impl JsTypedArray {
         heap.read_payload(self.handle, |body| body.byte_offset)
     }
 
-    /// Element count. `0` when the backing buffer is detached.
-    #[must_use]
-    pub fn length(self, heap: &otter_gc::GcHeap) -> usize {
-        let (buffer, off, len) = heap.read_payload(self.handle, |body| {
-            (body.buffer, body.byte_offset, body.length)
-        });
-        if buffer.is_detached(heap) {
-            return 0;
-        }
-        // Honour buffer shrinkage for resizable backing buffers: the
-        // effective length clamps to whatever the backing buffer
-        // currently holds at our offset.
-        let bpe = self.cached_kind.bytes_per_element();
-        let buf_bytes = buffer.byte_length(heap);
-        if self.is_length_tracking(heap) {
-            // §23.2.5.1 AUTO length — tracks the live buffer size in
-            // both directions (grow and shrink).
-            return buf_bytes.saturating_sub(off) / bpe;
-        }
-        // Fixed [[ArrayLength]]: IsTypedArrayOutOfBounds — a view that
-        // no longer fits entirely within the (possibly shrunk) buffer
-        // is out of bounds, reporting length 0 rather than a partial
-        // clamp. A view that still fits keeps its full length.
-        let needed = off.saturating_add(len.saturating_mul(bpe));
-        if off > buf_bytes || needed > buf_bytes {
-            return 0;
-        }
-        len
+    #[inline]
+    fn storage(self, heap: &otter_gc::GcHeap) -> (JsArrayBuffer, ViewExtent) {
+        heap.read_payload(self.handle, |body| {
+            (
+                body.buffer,
+                ViewExtent {
+                    offset: body.byte_offset,
+                    length: body.length,
+                    tracking: body.length_tracking,
+                },
+            )
+        })
     }
 
-    /// IsTypedArrayOutOfBounds — `true` when the view no longer fits
-    /// inside its backing buffer (detached, offset past the end, or a
-    /// fixed-length view whose end exceeds a shrunk resizable buffer).
+    /// Element count. `0` for a detached or out-of-bounds view.
+    #[must_use]
+    pub fn length(self, heap: &otter_gc::GcHeap) -> usize {
+        let (buffer, extent) = self.storage(heap);
+        extent
+            .length_in(
+                buffer.byte_length(heap),
+                self.cached_kind.bytes_per_element(),
+            )
+            .unwrap_or(0)
+    }
+
+    /// IsTypedArrayOutOfBounds — the view has a detached buffer, starts past
+    /// its end, or has a fixed length extending past the current bytes.
     #[must_use]
     pub fn is_out_of_bounds(self, heap: &otter_gc::GcHeap) -> bool {
-        let (buffer, off, len) = heap.read_payload(self.handle, |body| {
-            (body.buffer, body.byte_offset, body.length)
-        });
-        if buffer.is_detached(heap) {
-            return true;
-        }
-        let buf_bytes = buffer.byte_length(heap);
-        if self.is_length_tracking(heap) {
-            return off > buf_bytes;
-        }
-        let bpe = self.cached_kind.bytes_per_element();
-        off > buf_bytes || off.saturating_add(len.saturating_mul(bpe)) > buf_bytes
+        let (buffer, extent) = self.storage(heap);
+        buffer.attached_byte_length(heap).is_none_or(|bytes| {
+            extent
+                .length_in(bytes, self.cached_kind.bytes_per_element())
+                .is_none()
+        })
     }
 
     /// §23.2.5.1 — whether [[ArrayLength]] is AUTO (constructed over a
@@ -858,84 +790,32 @@ impl JsTypedArray {
         heap: &mut otter_gc::GcHeap,
         index: usize,
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        if self.buffer(heap).is_detached(heap) || index >= self.length(heap) {
+        let Some(raw) = self.element_bits(heap, index) else {
             return Ok(Value::undefined());
-        }
-        let bpe = self.cached_kind.bytes_per_element();
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index * bpe;
-        let mut snapshot = [0u8; 8];
-        let present = buffer.with_bytes(heap, |bytes| {
-            if offset + bpe <= bytes.len() {
-                snapshot[..bpe].copy_from_slice(&bytes[offset..offset + bpe]);
-                true
-            } else {
-                false
-            }
-        });
-        if present {
-            self.cached_kind.read(heap, &snapshot[..bpe], 0)
-        } else {
-            Ok(Value::undefined())
-        }
+        };
+        self.cached_kind.decode_bits(heap, raw)
     }
 
-    /// Fast `Uint8Array` indexed read for byte-copy hot paths.
-    #[must_use]
-    pub fn get_uint8_value(self, heap: &otter_gc::GcHeap, index: usize) -> Option<Value> {
-        if self.cached_kind != TypedArrayKind::Uint8
-            || self.buffer(heap).is_detached(heap)
-            || index >= self.length(heap)
-        {
-            return None;
-        }
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index;
-        buffer.with_bytes(heap, |bytes| {
-            bytes
-                .get(offset)
-                .map(|byte| Value::number(crate::number::NumberValue::from_f64(f64::from(*byte))))
-        })
-    }
-
-    /// Write `value` at element `index`. Out-of-range indices and
-    /// detached buffers silently drop the write per §10.4.5.14
-    /// `IntegerIndexedElementSet`.
+    /// Write an already converted element. Invalid indices discard the write.
     pub fn set(self, heap: &mut otter_gc::GcHeap, index: usize, value: &Value) {
-        if self.buffer(heap).is_detached(heap) || index >= self.length(heap) {
-            return;
-        }
-        let bpe = self.cached_kind.bytes_per_element();
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index * bpe;
-        let kind = self.cached_kind;
-        // Convert the Value to a raw byte snapshot first (BigInt
-        // writes only need read access to the source body), then
-        // commit under exclusive heap access.
-        let mut staging = [0u8; 8];
-        kind.write(heap, &mut staging[..bpe], 0, value);
-        buffer.with_bytes_mut(heap, |bytes| {
-            if offset + bpe <= bytes.len() {
-                bytes[offset..offset + bpe].copy_from_slice(&staging[..bpe]);
-            }
-        });
+        let bits = self.cached_kind.encode_bits(heap, value);
+        self.set_element_bits(heap, index, bits);
     }
 
     /// Element `index` as its raw little-endian bytes, zero-extended to 64
     /// bits, or `None` when the view does not cover the index. Unlike
-    /// [`Self::get`] it decodes nothing, so a BigInt element allocates no
-    /// body.
+    /// [`Self::get`] it decodes nothing, so a BigInt element allocates no body.
     #[must_use]
     pub fn element_bits(self, heap: &otter_gc::GcHeap, index: usize) -> Option<u64> {
-        if self.buffer(heap).is_detached(heap) || index >= self.length(heap) {
-            return None;
-        }
-        let bpe = self.cached_kind.bytes_per_element();
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index * bpe;
+        let width = self.cached_kind.bytes_per_element();
+        let (buffer, extent) = self.storage(heap);
         buffer.with_bytes(heap, |bytes| {
-            let mut raw = [0u8; 8];
-            raw[..bpe].copy_from_slice(bytes.get(offset..offset + bpe)?);
+            let range = extent.element_range(index, bytes.len(), width)?;
+            if width == 1 {
+                return Some(u64::from(bytes[range.start]));
+            }
+            let mut raw = [0; 8];
+            raw[..width].copy_from_slice(&bytes[range]);
             Some(u64::from_le_bytes(raw))
         })
     }
@@ -943,62 +823,17 @@ impl JsTypedArray {
     /// Store the low `bytes_per_element()` bytes of `bits` at element
     /// `index`, dropping the write where [`Self::set`] would.
     pub fn set_element_bits(self, heap: &mut otter_gc::GcHeap, index: usize, bits: u64) {
-        if self.buffer(heap).is_detached(heap) || index >= self.length(heap) {
-            return;
-        }
-        let bpe = self.cached_kind.bytes_per_element();
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index * bpe;
+        let width = self.cached_kind.bytes_per_element();
+        let (buffer, extent) = self.storage(heap);
         buffer.with_bytes_mut(heap, |bytes| {
-            if let Some(slot) = bytes.get_mut(offset..offset + bpe) {
-                slot.copy_from_slice(&bits.to_le_bytes()[..bpe]);
+            if let Some(range) = extent.element_range(index, bytes.len(), width) {
+                if width == 1 {
+                    bytes[range.start] = bits as u8;
+                } else {
+                    bytes[range].copy_from_slice(&bits.to_le_bytes()[..width]);
+                }
             }
         });
-    }
-
-    /// Fast `Uint8Array` indexed write for byte-copy hot paths.
-    ///
-    /// Returns `true` when the write was fully handled.
-    pub fn set_uint8_value(self, heap: &mut otter_gc::GcHeap, index: usize, value: &Value) -> bool {
-        if self.cached_kind != TypedArrayKind::Uint8
-            || self.buffer(heap).is_detached(heap)
-            || index >= self.length(heap)
-        {
-            return false;
-        }
-        let n = number_to_int32(value, heap) as u8;
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index;
-        buffer.with_bytes_mut(heap, |bytes| {
-            if let Some(slot) = bytes.get_mut(offset) {
-                *slot = n;
-            }
-        });
-        true
-    }
-
-    /// Fast `Uint8Array` indexed write when the input is already a Number.
-    pub fn set_uint8_number(
-        self,
-        heap: &mut otter_gc::GcHeap,
-        index: usize,
-        number: crate::number::NumberValue,
-    ) -> bool {
-        if self.cached_kind != TypedArrayKind::Uint8
-            || self.buffer(heap).is_detached(heap)
-            || index >= self.length(heap)
-        {
-            return false;
-        }
-        let n = bitwise::to_int32(number) as u8;
-        let (buffer, off) = heap.read_payload(self.handle, |body| (body.buffer, body.byte_offset));
-        let offset = off + index;
-        buffer.with_bytes_mut(heap, |bytes| {
-            if let Some(slot) = bytes.get_mut(offset) {
-                *slot = n;
-            }
-        });
-        true
     }
 
     /// Identity comparison via GC handle offset.

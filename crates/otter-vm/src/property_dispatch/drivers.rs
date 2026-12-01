@@ -479,33 +479,26 @@ impl Interpreter {
         }
     }
 
-    /// Drive one tick of [`Op::LoadElement`] for computed ordinary
-    /// object/proxy reads whose resolved descriptor is an accessor.
+    /// Complete computed own elements and computed OrdinaryGet or accessor
+    /// cases. Dispatch supplies the verified registers and current operands.
     pub(crate) fn drive_load_element(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        operands: impl crate::executable::OperandSource,
+        (dst, key_reg): (u16, u16),
+        (receiver, key_value_raw): (Value, Value),
     ) -> Result<bool, CommittedValueError> {
-        let dst = register_operand(operands.first()).map_err(CommittedValueError::Fatal)?;
-        let obj_reg = register_operand(operands.get(1)).map_err(CommittedValueError::Fatal)?;
-        let key_reg = register_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
         let top_idx = stack.len() - 1;
-        let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
-        let key_value_raw =
-            *read_register(&stack[top_idx], key_reg).map_err(CommittedValueError::Fatal)?;
-        // An own dense element of a plain array is the whole `[[Get]]` answer
-        // and is the dominant computed-index shape. Everything below first
-        // spells the index as a fresh heap string through `ToPropertyKey`,
-        // then declines the array receiver to the element path, which coerces
-        // it a second time.
-        if let Some(arr) = receiver.as_array()
-            && let Some(index) = key_value_raw
+        let own = if let Some(arr) = receiver.as_array() {
+            key_value_raw
                 .as_i32()
                 .and_then(|index| usize::try_from(index).ok())
-            && let Some(value) = crate::array::plain_dense_element(arr, &self.gc_heap, index)
-        {
+                .and_then(|index| crate::array::plain_dense_element(arr, &self.gc_heap, index))
+        } else {
+            self.load_typed_number_element(receiver, key_value_raw)
+                .transpose()?
+        };
+        if let Some(value) = own {
             let frame = &mut stack[top_idx];
             write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
             frame.advance_pc().map_err(CommittedValueError::Fatal)?;
@@ -542,6 +535,15 @@ impl Interpreter {
         write_register(&mut stack[top_idx], key_reg, key_value)
             .map_err(CommittedValueError::Fatal)?;
         let receiver = self.escape_scoped(receiver_root);
+        if let Some(value) = self
+            .load_typed_number_element(receiver, key_value)
+            .transpose()?
+        {
+            let frame = &mut stack[top_idx];
+            write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
+            frame.advance_pc().map_err(CommittedValueError::Fatal)?;
+            return Ok(true);
+        }
         let mut digits = itoa::Buffer::new();
         let key = if let Some(s) = key_value.as_string(&self.gc_heap) {
             VmPropertyKey::OwnedString(s.to_key_spelling(&self.gc_heap))

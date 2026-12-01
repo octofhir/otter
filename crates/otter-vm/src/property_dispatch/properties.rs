@@ -25,7 +25,7 @@ use otter_gc::raw::RawGc;
 
 use super::{
     MetadataProtoSet, canonical_numeric_index_string, regexp_ensure_expando,
-    typed_array_valid_index,
+    typed_array_integer_index,
 };
 use crate::activation_stack::ActivationStack;
 use crate::{
@@ -541,13 +541,7 @@ impl Interpreter {
                 // the element value, or `undefined` when invalid
                 // (out-of-bounds, fractional, `-0`, detached buffer).
                 if let Some(n) = canonical_numeric_index_string(name) {
-                    match typed_array_valid_index(&t, &interp.gc_heap, n) {
-                        Some(idx) => t
-                            .get(&mut interp.gc_heap, idx)
-                            .map_err(crate::oom_to_vm)
-                            .map_err(CommittedValueError::JavaScript)?,
-                        None => Value::undefined(),
-                    }
+                    interp.load_typed_element(t, typed_array_integer_index(n))?
                 } else if let Some(bag) = t.expando(&interp.gc_heap)
                     && let Some(outcome) = Self::expando_own_get_outcome(bag, &interp.gc_heap, name)
                 {
@@ -966,34 +960,11 @@ impl Interpreter {
                     None
                 }
             }
-        } else if let Some(t) = receiver.as_typed_array(&self.gc_heap) {
-            if let Some(n) = canonical_numeric_index_string(name) {
-                // §10.4.5.16 step 2 — convert the value (firing its
-                // coercion, throwing for a Symbol / cross-type) before
-                // the index check, so side effects run even for an
-                // out-of-bounds write, which then discards the result.
-                let converted = self.typed_array_coerce_element(stack, context, t.kind(), value)?;
-                if !t.buffer(&self.gc_heap).is_detached(&self.gc_heap)
-                    && n.is_finite()
-                    && n.fract() == 0.0
-                    && n >= 0.0
-                    && (n as usize) < t.length(&self.gc_heap)
-                {
-                    t.set(&mut self.gc_heap, n as usize, &converted);
-                }
-            } else {
-                // §10.1.9 — non-numeric keys run the full [[Set]]
-                // funnel: own expando, then the prototype chain
-                // (accessors on %TypedArray.prototype% must fire),
-                // receiver-phase define on a fully-absent chain.
-                let vm_key = VmPropertyKey::OwnedString(name.to_string());
-                let ok = self.ordinary_set_data_value(
-                    stack, context, receiver, &vm_key, value, receiver, 0,
-                )?;
-                if !ok {
-                    self.failed_set_result(strict, format!("Cannot assign to property '{name}'"))
-                        .map_err(CommittedValueError::JavaScript)?;
-                }
+        } else if receiver.is_typed_array() {
+            let key = VmPropertyKey::String(name);
+            if !self.ordinary_set_data_value(stack, context, receiver, &key, value, receiver, 0)? {
+                self.failed_set_result(strict, format!("Cannot assign to property '{name}'"))
+                    .map_err(CommittedValueError::JavaScript)?;
             }
             None
         } else if let Some(fid) = receiver.as_function().or_else(|| {

@@ -330,25 +330,13 @@ fn view_arg(args: ValueWindow<'_>, heap: &otter_gc::GcHeap) -> Result<JsTypedArr
         .ok_or(NativeError::InvalidOperand)
 }
 
-/// `value` as one element of `kind` would store it (NumericToRawBytes),
-/// zero-extended to 64 bits. Read-modify-write operations combine these
-/// bits: `add`, `sub`, `and`, `or` and `xor` modulo 2^n depend only on the
-/// low n bits of their operands, and `compareExchange` / `wait` compare raw
-/// element bytes.
-fn raw_element(heap: &mut otter_gc::GcHeap, kind: TypedArrayKind, value: &Value) -> u64 {
-    let mut raw = [0u8; 8];
-    kind.write(heap, &mut raw, 0, value);
-    u64::from_le_bytes(raw)
-}
-
 /// The element value whose raw bytes are `bits`.
 fn element_value(
     heap: &mut otter_gc::GcHeap,
     kind: TypedArrayKind,
     bits: u64,
 ) -> Result<Value, NativeError> {
-    kind.read(heap, &bits.to_le_bytes()[..kind.bytes_per_element()], 0)
-        .map_err(NativeError::from)
+    kind.decode_bits(heap, bits).map_err(NativeError::from)
 }
 
 fn native_load(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
@@ -394,7 +382,7 @@ fn native_store(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
     )?;
     // Nothing allocates between the coercion and the return, so `value`
     // stays current.
-    let bits = raw_element(ctx.interp_mut().gc_heap_mut(), kind, &value);
+    let bits = kind.encode_bits(ctx.heap(), &value);
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, "Atomics.store")?;
     ta.set_element_bits(ctx.interp_mut().gc_heap_mut(), idx, bits);
@@ -428,7 +416,7 @@ fn rmw_operands(
         args.get(2).unwrap_or(&Value::UNDEFINED),
         method_name,
     )?;
-    let operand = raw_element(ctx.interp_mut().gc_heap_mut(), kind, &operand);
+    let operand = kind.encode_bits(ctx.heap(), &operand);
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, method_name)?;
     Ok((ta, idx, operand))
@@ -495,10 +483,10 @@ fn native_compare_exchange(
     // store (an Int16 view stores `123456789` as `-13035`), so both
     // operands are encoded as soon as they are coerced.
     let expected = coerce_element_value(ctx, kind, args.get(2).unwrap_or(&Value::UNDEFINED), NAME)?;
-    let expected = raw_element(ctx.interp_mut().gc_heap_mut(), kind, &expected);
+    let expected = kind.encode_bits(ctx.heap(), &expected);
     let replacement =
         coerce_element_value(ctx, kind, args.get(3).unwrap_or(&Value::UNDEFINED), NAME)?;
-    let replacement = raw_element(ctx.interp_mut().gc_heap_mut(), kind, &replacement);
+    let replacement = kind.encode_bits(ctx.heap(), &replacement);
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, NAME)?;
     let heap = ctx.interp_mut().gc_heap_mut();
@@ -608,7 +596,7 @@ fn do_wait(
         args.get(2).unwrap_or(&Value::UNDEFINED),
         method_name,
     )?;
-    let expected = raw_element(ctx.interp_mut().gc_heap_mut(), kind, &expected);
+    let expected = kind.encode_bits(ctx.heap(), &expected);
     // §25.4.3.13 step 11 — timeout is `ToNumber(q)`; NaN → +∞;
     // observable side-effects fire even on a single-threaded VM.
     let timeout = match args.get(3) {

@@ -1286,6 +1286,11 @@ impl<'a> InstructionFeedbackRecorder<'a> {
         self.note_transition(self.cell.record_element_family(observed))
     }
 
+    #[inline]
+    pub(crate) fn element_out_of_bounds(self) -> bool {
+        self.cell.element_out_of_bounds()
+    }
+
     /// Record an indexed access past its receiver's dense elements and
     /// advance the epoch the first time.
     pub(crate) fn record_element_out_of_bounds(self) -> bool {

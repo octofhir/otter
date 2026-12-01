@@ -1425,35 +1425,47 @@ pub(crate) fn canonical_numeric_index_string(s: &str) -> Option<f64> {
     if s == "-0" {
         return Some(-0.0);
     }
+    // These integers have an exact Number representation and their decimal
+    // spelling is already canonical. Longer strings still need a round-trip.
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    if digits.len() <= 15
+        && let Some(first) = digits.as_bytes().first()
+        && first.is_ascii_digit()
+        && (*first != b'0' || digits.len() == 1)
+        && let Ok(integer) = digits.parse::<u64>()
+    {
+        let integer = integer as f64;
+        return Some(if s.starts_with('-') {
+            -integer
+        } else {
+            integer
+        });
+    }
     let n: f64 = s.parse().ok()?;
-    let formatted = crate::number::NumberValue::from_f64(n).to_display_string();
-    if formatted == s { Some(n) } else { None }
+    let mut spelling = [0; crate::number::ecma::ECMA_BUF_LEN];
+    let len = crate::number::ecma::f64_to_ecma_string_buf(n, &mut spelling);
+    (spelling[..len] == *s.as_bytes()).then_some(n)
 }
 
-/// §10.4.5.14 IsValidIntegerIndex — `Some(index)` when `n` addresses
-/// a live element of `t`: the buffer is attached, `n` is an integer,
-/// not `-0`, non-negative, and below the view length. Every
-/// TypedArray exotic internal method funnels its canonical-numeric
-/// validity check through here so `-0` / fractional / out-of-bounds
-/// keys behave identically across [[Get]] / [[Set]] /
-/// [[GetOwnProperty]] / [[DefineOwnProperty]] / [[HasProperty]] /
-/// [[Delete]].
+/// Convert a canonical numeric key to an index without consulting the view.
+/// Textual "-0" stays invalid. Number operands normalize their zero first.
+#[inline]
+pub(crate) fn typed_array_integer_index(n: f64) -> Option<usize> {
+    if !n.is_finite() || n.fract() != 0.0 || n.is_sign_negative() {
+        return None;
+    }
+    Some(n as usize)
+}
+
+/// §10.4.5.14 IsValidIntegerIndex — check a canonical numeric key against the
+/// attached view's current extent. A detached or out-of-bounds view has length
+/// zero, so neither can admit an index.
 pub(crate) fn typed_array_valid_index(
     t: &crate::binary::typed_array::JsTypedArray,
     heap: &otter_gc::GcHeap,
     n: f64,
 ) -> Option<usize> {
-    if t.buffer(heap).is_detached(heap) {
-        return None;
-    }
-    if !n.is_finite() || n.fract() != 0.0 || n.is_sign_negative() {
-        return None;
-    }
-    let idx = n as usize;
-    if idx >= t.length(heap) {
-        return None;
-    }
-    Some(idx)
+    typed_array_integer_index(n).filter(|&index| index < t.length(heap))
 }
 
 impl Interpreter {

@@ -755,9 +755,7 @@ impl Interpreter {
                     // descriptor value with ToNumber / ToBigInt (firing
                     // its coercion and throwing for a Symbol / cross-type)
                     // before storing it.
-                    let coerced =
-                        self.typed_array_coerce_element(stack, context, t.kind(), value)?;
-                    t.set(&mut self.gc_heap, idx, &coerced);
+                    self.store_typed_element(stack, context, t, Some(idx), value)?;
                 }
                 return Ok(true);
             }

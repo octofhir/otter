@@ -666,32 +666,14 @@ impl Interpreter {
             };
         }
         if let Some(t) = base.as_typed_array(&self.gc_heap) {
-            // §10.4.5.4 — a CanonicalNumericIndexString key reads the
-            // integer-indexed element via IntegerIndexedElementGet
-            // (the element value, or `undefined` when the index is
-            // out of bounds / fractional / the buffer is detached). It
-            // does NOT consult the expando bag or walk the prototype.
-            // The element-opcode path resolves these, but a string-key
-            // `[[Get]]` (`Reflect.get`, generic `Array.prototype.*`,
-            // HasProperty) reached `load_property`, which only knew the
-            // named accessors — so `ta["0"]` came back `undefined`.
-            if !matches!(key, VmPropertyKey::Symbol(_)) {
-                let name = key
-                    .string_name()
-                    .expect("non-symbol key has string spelling");
-                if let Some(n) = crate::property_dispatch::canonical_numeric_index_string(name) {
-                    let value = match crate::property_dispatch::typed_array_valid_index(
-                        &t,
-                        &self.gc_heap,
-                        n,
-                    ) {
-                        Some(idx) => t
-                            .get(&mut self.gc_heap, idx)
-                            .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
-                        None => Value::undefined(),
-                    };
-                    return Ok(VmGetOutcome::Value(value));
-                }
+            // §10.4.5.4: canonical numeric keys belong to the view even
+            // when the element is invalid. Only other keys walk prototypes.
+            if let Some(n) = key
+                .string_name()
+                .and_then(crate::property_dispatch::canonical_numeric_index_string)
+            {
+                let index = crate::property_dispatch::typed_array_integer_index(n);
+                return self.load_typed_element(t, index).map(VmGetOutcome::Value);
             }
             // TypedArray [[Get]] for non-index keys — expando own
             // properties first (so user-assigned `constructor` /
@@ -1144,16 +1126,8 @@ impl Interpreter {
         if let Some(t) = base.as_typed_array(&self.gc_heap) {
             if let Some(name) = key.string_name() {
                 if let Some(n) = crate::property_dispatch::canonical_numeric_index_string(name) {
-                    let Some(idx) =
-                        crate::property_dispatch::typed_array_valid_index(&t, &self.gc_heap, n)
-                    else {
-                        return Ok(VmGetOutcome::Value(Value::undefined()));
-                    };
-                    return Ok(VmGetOutcome::Value(
-                        t.get(&mut self.gc_heap, idx)
-                            .map_err(crate::oom_to_vm)
-                            .map_err(CommittedValueError::JavaScript)?,
-                    ));
+                    let index = crate::property_dispatch::typed_array_integer_index(n);
+                    return self.load_typed_element(t, index).map(VmGetOutcome::Value);
                 }
                 if let Some(bag) = t.expando(&self.gc_heap)
                     && let Some(v) = crate::object::get(bag, &self.gc_heap, name)

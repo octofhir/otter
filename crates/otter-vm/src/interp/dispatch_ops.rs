@@ -1178,7 +1178,9 @@ impl Interpreter {
         if cursor != crate::iterator_record::RecordCursor::Generic {
             if let crate::iterator_record::RecordCursor::Fast(_) = cursor {
                 let array = *read_register(&(*top_frame!(top_ptr)), iter_reg)?;
-                self.record_element_family_feedback(function, instr.instruction_pc, array);
+                if let Some(feedback) = function.feedback_recorder_at(idx) {
+                    feedback.record_element_family(self.element_family_of(array));
+                }
             }
             let (value, done) = match self.step_fast_array_record(context, stack, top_idx, iter_reg)
             {
@@ -1435,57 +1437,43 @@ impl Interpreter {
         let jit_installed: bool = run.jit_installed;
         // SAFETY: the loop fetched this index.
         let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let operands = function.operand_view(instr);
-        if jit_installed
-            && let Some(recv_reg) = function.register(instr, 1)
-            && let Ok(recv) = read_register(&(*top_frame!(top_ptr)), recv_reg)
-        {
-            let recv = *recv;
-            self.record_element_family_feedback(function, instr.instruction_pc, recv);
-            if let Some(key_reg) = function.register(instr, 2)
-                && let Ok(key) = read_register(&(*top_frame!(top_ptr)), key_reg)
+        let (dst, recv_reg, key_reg) = instr.reg3();
+        let frame = &(*top_frame!(top_ptr));
+        let (recv, key) = match (
+            read_register(frame, recv_reg),
+            read_register(frame, key_reg),
+        ) {
+            (Ok(&recv), Ok(&key)) => (recv, key),
+            (Err(error), _) | (_, Err(error)) => {
+                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
+            }
+        };
+        if jit_installed && let Some(feedback) = function.feedback_recorder_at(idx) {
+            self.record_element_access_feedback(feedback, instr.op, recv, key);
+        }
+        if recv.as_object().is_some() {
+            // The site's generated shape cache is filled from the shared table.
+            if key.is_string()
+                && let Some(slot) = context.property_feedback_slot(
+                    function_id,
+                    instr.instruction_pc,
+                    crate::property_ic::PropertyIcKind::Load,
+                )
             {
-                let key = *key;
-                self.record_element_bounds_feedback(function, instr.instruction_pc, recv, key);
+                slot.native().allocate_site_cache();
+            }
+            // Symbol and nonnegative integer keys can bind to a named site.
+            if (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))
+                && let Some(value) =
+                    self.keyed_name_load(context, function_id, instr.instruction_pc, recv, key)
+            {
+                let frame = &mut (*top_frame!(top_ptr));
+                write_register(frame, dst, value)?;
+                frame.advance_pc()?;
+                return Ok(OpStep::Activation);
             }
         }
-        // A string key read from an object: generated code serves the site
-        // from its own shape cache, which the shared table's hits fill.
-        if let (Some(recv_reg), Some(key_reg)) =
-            (function.register(instr, 1), function.register(instr, 2))
-            && let (Ok(&recv), Ok(&key)) = (
-                read_register(&(*top_frame!(top_ptr)), recv_reg),
-                read_register(&(*top_frame!(top_ptr)), key_reg),
-            )
-            && key.is_string()
-            && recv.as_object().is_some()
-            && let Some(slot) = context.property_feedback_slot(
-                function_id,
-                instr.instruction_pc,
-                crate::property_ic::PropertyIcKind::Load,
-            )
-        {
-            slot.native().allocate_site_cache();
-        }
-        // A symbol or integer index read from an ordinary object
-        // goes through the site's cache bound to that key.
-        if let (Some(recv_reg), Some(key_reg)) =
-            (function.register(instr, 1), function.register(instr, 2))
-            && let (Ok(&recv), Ok(&key)) = (
-                read_register(&(*top_frame!(top_ptr)), recv_reg),
-                read_register(&(*top_frame!(top_ptr)), key_reg),
-            )
-            && (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))
-            && let Some(value) =
-                self.keyed_name_load(context, function_id, instr.instruction_pc, recv, key)
-            && let Some(dst) = function.register(instr, 0)
-        {
-            let frame = &mut (*top_frame!(top_ptr));
-            write_register(frame, dst, value)?;
-            frame.advance_pc()?;
-            return Ok(OpStep::Activation);
-        }
-        if match self.drive_load_element(stack, context, operands) {
+        if match self.drive_load_element(stack, context, (dst, key_reg), (recv, key)) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1494,8 +1482,7 @@ impl Interpreter {
         } {
             return Ok(OpStep::Activation);
         }
-        let (dst, recv_reg, idx_reg) = instr.reg3();
-        (match self.run_load_element_regs(context, stack, top_idx, dst, recv_reg, idx_reg) {
+        (match self.run_load_element_regs(context, stack, top_idx, dst, recv_reg, key_reg) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1752,38 +1739,21 @@ impl Interpreter {
         let jit_installed: bool = run.jit_installed;
         // SAFETY: the loop fetched this index.
         let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
-        let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
-        } else {
-            None
+        let strict = instr.op == Op::StoreElementStrict;
+        let (recv_reg, idx_reg, src_reg) = instr.reg3();
+        let read_operands = |frame: &Frame| -> Result<_, VmError> {
+            Ok((
+                *read_register(frame, recv_reg)?,
+                *read_register(frame, idx_reg)?,
+                *read_register(frame, src_reg)?,
+            ))
         };
-        let strict = op == Op::StoreElementStrict;
-        let recv_reg = instr.reg(0);
-        let idx_reg = instr.reg(1);
-        let src_reg = instr.reg(2);
-        if let Some(feedback) = feedback {
-            let value = *read_register(&(*top_frame!(top_ptr)), src_reg)?;
+        let function_id = run.function_id;
+        let (mut receiver, mut key, mut value) = read_operands(&(*top_frame!(top_ptr)))?;
+        if jit_installed && let Some(feedback) = function.feedback_recorder_at(idx) {
             feedback.record_arith(value, value);
+            self.record_element_access_feedback(feedback, instr.op, receiver, key);
         }
-        if jit_installed {
-            let recv = *read_register(&(*top_frame!(top_ptr)), recv_reg)?;
-            let key = *read_register(&(*top_frame!(top_ptr)), idx_reg)?;
-            self.record_element_family_feedback(function, instr.instruction_pc, recv);
-            self.record_element_bounds_feedback(function, instr.instruction_pc, recv, key);
-        }
-        // Copy the operands through a short representation-neutral
-        // view, then end the frame borrow before `[[Set]]` can
-        // allocate, collect, or synchronously re-enter JavaScript.
-        let (function_id, receiver, key, value) = {
-            let frame = ActiveFrameRef::from_frame(&(*top_frame!(top_ptr)));
-            (
-                frame.function_id(),
-                frame.read(recv_reg)?,
-                frame.read(idx_reg)?,
-                frame.read(src_reg)?,
-            )
-        };
         if (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))
             && receiver.as_object().is_some()
         {
@@ -1800,22 +1770,16 @@ impl Interpreter {
                     top_frame!(top_ptr).advance_pc()?;
                     return Ok(OpStep::Activation);
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    // A keyed store miss may collect while trying to add a slot.
+                    (receiver, key, value) = read_operands(&(*top_frame!(top_ptr)))?;
+                }
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
                     return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
                 }
             }
         }
-        // The store above may have collected: re-read the operands.
-        let (receiver, key, value) = {
-            let frame = ActiveFrameRef::from_frame(&(*top_frame!(top_ptr)));
-            (
-                frame.read(recv_reg)?,
-                frame.read(idx_reg)?,
-                frame.read(src_reg)?,
-            )
-        };
         (match self.store_element_values(stack, context, function_id, receiver, key, value, strict)
         {
             Ok(value) => value,

@@ -5,7 +5,7 @@
 //! - Owned snapshots remaining independent of subsequent matcher writes.
 //! - Kept lending captures surviving a terminal miss on either tier.
 //! - Progress marks excluded from lending, single and batch capture results.
-//! - Single-window searches retain the same captures and work count.
+//! - Unfiltered and first-set native windows preserve captures and work.
 //!
 //! # Invariants
 //! - The native tier's retained capacity never becomes a logical capture count.
@@ -42,6 +42,41 @@ fn complete_native_window_preserves_first_match_and_budget() {
             assert_eq!(scratch.last_match(&regex).capture_length_i32(), sum);
         }
     }
+}
+
+#[test]
+fn first_set_window_preserves_captures_and_candidate_steps() {
+    fn check<U: Unit>(regex: &Regex, text: &[U]) {
+        let code = native::compile::<U>(regex.program()).expect("native first-set fixture");
+        code.prepare();
+        for start in 0..=text.len() + 1 {
+            for budget in [0, 3, u64::MAX] {
+                let mut oracle =
+                    regex.find_on_tier(text, start, ExecConfig { step_limit: budget }, None);
+                let expected = oracle
+                    .next_slots()
+                    .transpose()
+                    .map(|first| first.map(|slots| [slots.group(0), slots.group(1)]));
+                let mut scratch = MatchScratch::default();
+                let (found, steps) = regex
+                    .native_first_window(text, start, false, budget, &mut scratch, &code)
+                    .expect("the first set fits in a single window");
+                let got = found.map(|hit| {
+                    hit.then(|| {
+                        let slots = scratch.last_match(regex);
+                        [slots.group(0), slots.group(1)]
+                    })
+                });
+                assert_eq!(got, expected, "start={start}");
+                assert_eq!(steps, oracle.steps_executed());
+            }
+        }
+    }
+    let regex = Regex::compile_str("[ab]([0-9])", Flags::default()).unwrap();
+    assert!(regex.program().required_literal.is_none());
+    assert!(regex.program().prefilter.is_some());
+    check(&regex, b"ax b ab7 a3");
+    check(&regex, &"ax Āb ab7 a3".encode_utf16().collect::<Vec<_>>());
 }
 
 #[test]

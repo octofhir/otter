@@ -310,6 +310,42 @@ pub(crate) struct Window {
     pub(crate) filter: bool,
 }
 
+/// The one window covering every start admitted by a first-set filter.
+/// The vectorized prefix scan skips the first impossible run; generated
+/// code owns the same filter for the remaining starts.
+#[inline]
+pub(crate) fn first_set_window<U: Unit>(
+    text: &[U],
+    pos: usize,
+    filter: &crate::program::Prefilter,
+) -> Option<Window> {
+    let len = text.len();
+    if pos > len {
+        return None;
+    }
+    let (start, end) = if let Some(unit) = filter.single() {
+        // A single-unit scan never tries the subject's end.
+        let offset = U::position(&text[pos..], U::narrow(unit)?)?;
+        (pos + offset, len - 1)
+    } else if let (Some(bytes), Some(few)) = (U::as_latin1(text), filter.few_latin1()) {
+        let rest = &bytes[pos..];
+        let offset = match *few {
+            [a] => memchr::memchr(a, rest),
+            [a, b] => memchr::memchr2(a, b, rest),
+            [a, b, c] => memchr::memchr3(a, b, c, rest),
+            _ => unreachable!("a first-set fast filter holds one to three bytes"),
+        };
+        (offset.map_or(len, |offset| pos + offset), len)
+    } else {
+        (pos, len)
+    };
+    Some(Window {
+        start,
+        end,
+        filter: true,
+    })
+}
+
 /// How a native search ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {

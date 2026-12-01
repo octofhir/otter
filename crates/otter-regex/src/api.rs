@@ -459,8 +459,8 @@ impl Regex {
 
     /// First-match search whose machine code can decide all candidates in
     /// one window. Sticky and start-anchored searches admit one start.
-    /// Without a leading filter or required literal the whole remaining
-    /// subject is one window, so no iterator state is needed.
+    /// Without a required literal, the whole remaining subject fits in one
+    /// window. A first-set filter skips impossible starts within that window.
     #[inline]
     fn native_first_window<U: Unit>(
         &self,
@@ -473,35 +473,43 @@ impl Regex {
     ) -> Option<(Result<bool, ExecError>, u64)> {
         let program = &self.program;
         let exact = anchored || program.start_anchored;
-        if !exact && (program.required_literal.is_some() || program.prefilter.is_some()) {
+        if !exact && program.required_literal.is_some() {
             return None;
         }
         let pos = search_start(text, start, program.unicode);
-        let admitted = if anchored {
-            self.may_start_at(text, pos)
-        } else if program.start_anchored {
-            pos == 0
-                && program
-                    .prefilter
-                    .as_ref()
-                    .is_none_or(|pf| pos < text.len() && pf.cp_may_start(text[pos].into()))
+        let window = if !exact && let Some(filter) = &program.prefilter {
+            let Some(window) = native::first_set_window(text, pos, filter) else {
+                return Some((Ok(false), 0));
+            };
+            window
         } else {
-            pos <= text.len()
+            let admitted = if anchored {
+                self.may_start_at(text, pos)
+            } else if program.start_anchored {
+                pos == 0
+                    && program
+                        .prefilter
+                        .as_ref()
+                        .is_none_or(|pf| pos < text.len() && pf.cp_may_start(text[pos].into()))
+            } else {
+                pos <= text.len()
+            };
+            if !admitted {
+                return Some((Ok(false), 0));
+            }
+            Window {
+                start: pos,
+                end: if exact { pos } else { text.len() },
+                filter: false,
+            }
         };
-        if !admitted {
-            return Some((Ok(false), 0));
-        }
         let buffers = scratch.0.get_or_insert_with(Box::default);
         let mut budget = step_limit;
         let outcome = native::search(
             code,
             program,
             text,
-            Window {
-                start: pos,
-                end: if exact { pos } else { text.len() },
-                filter: false,
-            },
+            window,
             &mut budget,
             &mut buffers.native,
         );
@@ -899,45 +907,11 @@ impl<U: Unit> Matches<'_, '_, U> {
                     end: at - lit.min_offset,
                     filter: false,
                 }
-            } else if let Some(pf) = &program.prefilter {
-                // The vectorized scans find the first candidate; the code's
-                // start filter, which admits exactly the same units, finds
-                // the rest. A single-unit scan never tries the subject's end,
-                // so neither does its window.
-                if let Some(unit) = pf.single() {
-                    match U::narrow(unit)
-                        .and_then(|unit| self.text.get(pos..).and_then(|t| U::position(t, unit)))
-                    {
-                        Some(offset) => pos += offset,
-                        None => break,
-                    }
-                    Window {
-                        start: pos,
-                        end: len - 1,
-                        filter: true,
-                    }
-                } else if let (Some(bytes), Some(few)) = (U::as_latin1(self.text), pf.few_latin1())
-                {
-                    let rest = bytes.get(pos..).unwrap_or(&[]);
-                    let found = match *few {
-                        [a] => memchr::memchr(a, rest),
-                        [a, b] => memchr::memchr2(a, b, rest),
-                        [a, b, c] => memchr::memchr3(a, b, c, rest),
-                        _ => unreachable!("a prefilter holds one to three bytes"),
-                    };
-                    pos = found.map_or(pos.max(len), |offset| pos + offset);
-                    Window {
-                        start: pos,
-                        end: len,
-                        filter: true,
-                    }
-                } else {
-                    Window {
-                        start: pos,
-                        end: len,
-                        filter: true,
-                    }
-                }
+            } else if let Some(filter) = &program.prefilter {
+                let Some(window) = native::first_set_window(self.text, pos, filter) else {
+                    break;
+                };
+                window
             } else {
                 Window {
                     start: pos,

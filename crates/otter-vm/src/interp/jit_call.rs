@@ -296,69 +296,82 @@ impl Interpreter {
     }
 
     /// At an executed backedge, select OSR using the function's canonical
-    /// source-work budget. The dispatched jump already charged its attempt;
-    /// this boundary contributes no additional work or static span estimate.
-    #[inline]
-    pub(crate) fn note_backedge_and_maybe_osr(
+    /// source-work budget. A running or completed compilation is handled
+    /// before asking whether an additional compile would pay for itself.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_backedge_and_maybe_osr(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         top_idx: usize,
+        source_work: &mut super::dispatch::PendingSourceWork<'_>,
     ) -> Result<Option<usize>, VmError> {
-        // Interpreter-only (no JIT installed): pay nothing beyond this branch.
-        if self.jit_hook.is_none() {
-            return Ok(None);
+        // This is a retry bound for changes in headroom or same-source work
+        // earned by a synchronous reentry, not a second tiering budget.
+        const RECHECK_WORK: u64 = 256;
+        source_work.publish();
+        if self.jit_compile_queue.has_finished() {
+            self.install_finished_optimized_compiles();
         }
+        let key = (stack[top_idx].function_id, stack[top_idx].pc);
+        source_work.defer_osr(key.1, RECHECK_WORK);
         self.note_interpreted_retraining_backedge(&mut stack[top_idx]);
-        if self.jit_retraining_blocks(stack[top_idx].function_id) {
+        if self.jit_retraining_blocks(key.0) {
             return Ok(None);
         }
-        let frame = &stack[top_idx];
-        let key = (frame.function_id, frame.pc);
-        // A header that already proved un-tierable, or a whole uncompilable
-        // function, never counts again.
+        // A header that already proved untierable, or a whole uncompilable
+        // function, requires no admission decision.
         if self.jit_osr_disabled.contains(&key)
             || self.jit_osr_disabled.contains(&(key.0, u32::MAX))
         {
             return Ok(None);
         }
-        // This boundary only wakes policy. The dispatched jump already
-        // charged its actual attempt in the source CodeBlock.
         let optimizing_enabled = self
             .jit_hook
             .as_ref()
             .is_some_and(|hook| hook.optimizing_tier_enabled());
+        if optimizing_enabled && self.installed_optimized_osr(key.0, key.1).is_some() {
+            self.jit_runtime_stats.osr_attempts =
+                self.jit_runtime_stats.osr_attempts.saturating_add(1);
+            return self.prepare_osr(stack, context, top_idx, true);
+        }
         let selected = if optimizing_enabled {
             crate::tier_policy::CostedTier::Optimizing
         } else {
             crate::tier_policy::CostedTier::Template
         };
-        let available_code_bytes = self.jit_code_registry.available_code_bytes();
-        if !self
-            .jit_tier_work_decision(context, key.0, selected, available_code_bytes)
-            .is_some_and(crate::tier_policy::TierWorkDecision::should_compile)
-        {
+        let decision = if self.jit_compile_queue.is_pending(key.0) {
+            None
+        } else {
+            let available_code_bytes = self.jit_code_registry.available_code_bytes();
+            self.jit_tier_work_decision(context, key.0, selected, available_code_bytes)
+        };
+        if !decision.is_some_and(crate::tier_policy::TierWorkDecision::should_compile) {
             // A loop that already has a baseline body runs it while the
             // optimizing window fills: the baseline counts its own back-edges
             // and hands the header back once optimizing OSR is due. Only a
             // function with no baseline yet keeps interpreting.
-            let baseline_entry = optimizing_enabled
-                && self
-                    .jit_code
-                    .get(&key.0)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|code| {
-                        self.jit_code_registry.is_current_for_entry(code.as_ref())
-                            && code.osr_entry_addr(key.1).is_some()
-                    });
+            let baseline_entry = self
+                .jit_code
+                .get(&key.0)
+                .and_then(Option::as_ref)
+                .is_some_and(|code| {
+                    self.jit_code_registry.is_current_for_entry(code.as_ref())
+                        && code.osr_entry_addr(key.1).is_some()
+                });
             if baseline_entry {
                 return self.prepare_osr(stack, context, top_idx, false);
             }
+            if let Some(decision) = decision.filter(|decision| !decision.resource_blocked()) {
+                let deficit = decision
+                    .required_work
+                    .saturating_sub(decision.observed_work);
+                source_work.defer_osr(key.1, deficit.clamp(1, RECHECK_WORK));
+            }
             return Ok(None);
         }
-        // Threshold reached: drop this header's counter (it tiers up now or is
-        // marked disabled by `prepare_osr`, so it should not keep counting) and
-        // attempt OSR.
+        // Enough actual source attempts to submit a new generation.
         self.jit_runtime_stats.osr_attempts = self.jit_runtime_stats.osr_attempts.saturating_add(1);
 
         self.prepare_osr(stack, context, top_idx, optimizing_enabled)
@@ -398,15 +411,11 @@ impl Interpreter {
         {
             return false;
         }
-        match self.jit_optimized_code.get(&fid) {
-            Some(None) => return false,
-            Some(Some(code))
-                if code.enters_optimized_osr_header(header_pc)
-                    && self.jit_code_registry.is_current_for_entry(code.as_ref()) =>
-            {
-                return true;
-            }
-            _ => {}
+        if matches!(self.jit_optimized_code.get(&fid), Some(None)) {
+            return false;
+        }
+        if self.installed_optimized_osr(fid, header_pc).is_some() {
+            return true;
         }
         if self.jit_compile_queue.is_pending(fid) {
             return false;
@@ -548,10 +557,10 @@ impl Interpreter {
         osr_pc: u32,
         bail_pc: u32,
     ) -> bool {
-        let Some(view) = context.jit_compile_snapshot(fid) else {
+        let Some(function) = context.exec_function(fid) else {
             return true;
         };
-        Self::osr_bail_inside_target_loop_instructions(&view.code_block, osr_pc, bail_pc)
+        Self::osr_bail_inside_target_loop_instructions(function, osr_pc, bail_pc)
     }
 
     pub(crate) fn osr_bail_inside_target_loop_instructions(
@@ -1781,6 +1790,81 @@ mod tests {
     }
 
     #[test]
+    fn finished_osr_wakes_the_loop_before_the_next_compile_budget() {
+        use crate::tier_policy::CostedTier;
+        use std::time::{Duration, Instant};
+
+        let (context, headers) = multi_loop_context(1);
+        let header = headers[0];
+        let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
+        vm.set_jit_compiler_threads(1);
+        let hook = Arc::new(SingleHeaderOptimizingHook {
+            requests: AtomicUsize::new(0),
+            decline_replacement: false,
+            spliced: Box::default(),
+            release: Mutex::new(()),
+        });
+        vm.jit_hook = Some(hook.clone());
+        let in_flight = hook.release.lock().unwrap();
+        fund_compile_work(&mut vm, &context, 0, CostedTier::Optimizing);
+        let mut stack = crate::test_support::FrameChainFixture::new();
+        let mut frame = vm.test_frame_for_function(&Function::default()).unwrap();
+        frame.pc = header;
+        stack.push(frame);
+        let function = context.exec_function(0).unwrap();
+        let mut work = super::super::dispatch::PendingSourceWork::new(function.source_work());
+
+        assert!(
+            vm.note_backedge_and_maybe_osr(&mut stack, &context, 0, &mut work)
+                .unwrap()
+                .is_none()
+        );
+        assert!(vm.jit_compile_queue.is_pending(0));
+        assert!(!work.osr_due(header, &vm));
+
+        drop(in_flight);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !vm.jit_compile_queue.has_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "worker never finished the OSR body"
+            );
+            std::thread::yield_now();
+        }
+        assert!(work.osr_due(header, &vm));
+        let entry = vm
+            .note_backedge_and_maybe_osr(&mut stack, &context, 0, &mut work)
+            .unwrap()
+            .expect("a finished worker wakes this header");
+        assert!(
+            !vm.jit_tier_work_decision(
+                &context,
+                0,
+                CostedTier::Optimizing,
+                vm.jit_code_registry.available_code_bytes()
+            )
+            .unwrap()
+            .should_compile(),
+            "the installed generation counts as a compile, with no further source work"
+        );
+
+        // A distinct interpreted activation of this header can use the
+        // installed generation without earning its successor's budget.
+        let mut next = crate::test_support::FrameChainFixture::new();
+        let mut frame = vm.test_frame_for_function(&Function::default()).unwrap();
+        frame.pc = header;
+        next.push(frame);
+        let mut work = super::super::dispatch::PendingSourceWork::new(function.source_work());
+        assert_eq!(
+            vm.note_backedge_and_maybe_osr(&mut next, &context, 0, &mut work)
+                .unwrap(),
+            Some(entry),
+        );
+        assert_eq!(hook.requests.load(Ordering::Relaxed), 1);
+        assert_eq!(vm.jit_runtime_stats.optimized_osr_entries, 2);
+    }
+
+    #[test]
     fn cancellation_rejects_active_and_completed_results_without_caching_a_decline() {
         let (context, headers) = multi_loop_context(1);
         for cancel_at in [None, Some("active"), Some("completed"), Some("bad-splice")] {
@@ -2233,8 +2317,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let function = context.exec_function(0).unwrap();
+        let mut work = super::super::dispatch::PendingSourceWork::new(function.source_work());
         assert!(
-            vm.note_backedge_and_maybe_osr(&mut stack, &context, 0)
+            vm.note_backedge_and_maybe_osr(&mut stack, &context, 0, &mut work)
                 .unwrap()
                 .is_none()
         );

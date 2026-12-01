@@ -507,6 +507,18 @@ impl Interpreter {
         None
     }
 
+    /// A current optimizing mapping owns only the OSR header it compiled.
+    pub(super) fn installed_optimized_osr(
+        &self,
+        fid: u32,
+        header_pc: u32,
+    ) -> Option<&std::sync::Arc<dyn jit::JitFunctionCode>> {
+        self.jit_optimized_code.get(&fid)?.as_ref().filter(|code| {
+            code.enters_optimized_osr_header(header_pc)
+                && self.jit_code_registry.is_current_for_entry(code.as_ref())
+        })
+    }
+
     /// Resolve or compile one whole-body optimizer object for loop OSR.
     ///
     /// Entry and OSR share the function's exact source-work owner, so a
@@ -539,12 +551,12 @@ impl Interpreter {
         {
             return None;
         }
+        if let Some(code) = self.installed_optimized_osr(fid, osr_pc) {
+            return Some(code.clone());
+        }
         if let Some(Some(code)) = self.jit_optimized_code.get(&fid) {
             if !self.jit_code_registry.is_current_for_entry(code.as_ref()) {
                 return None;
-            }
-            if code.enters_optimized_osr_header(osr_pc) {
-                return Some(code.clone());
             }
         } else if !self.jit_optimized_code.contains_key(&fid)
             && self.jit_code_registry.counted_entries(fid) >= OSR_ENTRY_TIER_MIN_ENTRIES

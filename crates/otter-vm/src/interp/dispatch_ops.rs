@@ -4035,10 +4035,9 @@ impl Interpreter {
         apply_branch(top_frame!(top_ptr), offset, &self.interrupt)?;
         if jit_installed
             && offset < 0
-            && let Some(entry) = {
-                source_work.publish();
-                self.note_backedge_and_maybe_osr(stack, context, top_idx)?
-            }
+            && source_work.osr_due(top_frame!(top_ptr).pc, self)
+            && let Some(entry) =
+                self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
         {
             return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
         }
@@ -4079,10 +4078,9 @@ impl Interpreter {
             apply_branch(frame, offset, &self.interrupt)?;
             if jit_installed
                 && offset < 0
-                && let Some(entry) = {
-                    source_work.publish();
-                    self.note_backedge_and_maybe_osr(stack, context, top_idx)?
-                }
+                && source_work.osr_due(frame.pc, self)
+                && let Some(entry) =
+                    self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
             {
                 return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
             }
@@ -4126,10 +4124,9 @@ impl Interpreter {
             apply_branch(frame, offset, &self.interrupt)?;
             if jit_installed
                 && offset < 0
-                && let Some(entry) = {
-                    source_work.publish();
-                    self.note_backedge_and_maybe_osr(stack, context, top_idx)?
-                }
+                && source_work.osr_due(frame.pc, self)
+                && let Some(entry) =
+                    self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
             {
                 return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
             }

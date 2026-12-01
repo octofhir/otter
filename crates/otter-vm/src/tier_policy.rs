@@ -250,6 +250,11 @@ pub(crate) struct TierPolicy {
 
 impl TierPolicy {
     pub(crate) fn bind_source(&mut self, function: &CodeBlock) {
+        self.source_state(function);
+    }
+
+    /// Bind and retrieve a source through the same hash-table entry.
+    fn source_state(&mut self, function: &CodeBlock) -> &mut FunctionTierState {
         let state = self.functions.entry(function.id).or_default();
         if let Some(work) = &state.work {
             assert!(
@@ -259,6 +264,7 @@ impl TierPolicy {
         } else {
             state.work = Some(Arc::clone(function.source_work()));
         }
+        state
     }
 
     pub(crate) fn begin_retraining(&mut self, function_id: u32) {
@@ -309,8 +315,7 @@ impl TierPolicy {
     }
 
     pub(crate) fn observe_template_generation(&mut self, function: &CodeBlock) {
-        self.bind_source(function);
-        let state = self.functions.get_mut(&function.id).expect("bound source");
+        let state = self.source_state(function);
         if state.last_feedback_epoch.is_none() {
             state.last_feedback_epoch = Some(function.feedback_epoch());
             state.stable_work_origin = function.source_work().total();
@@ -335,8 +340,7 @@ impl TierPolicy {
         tier: CostedTier,
         retained_bytes: u64,
     ) {
-        self.bind_source(function);
-        let state = self.functions.get_mut(&function.id).expect("bound source");
+        let state = self.source_state(function);
         state.refused_code_bytes[tier.index()] =
             state.refused_code_bytes[tier.index()].max(retained_bytes);
     }
@@ -354,8 +358,7 @@ impl TierPolicy {
         tier: CostedTier,
         available_code_bytes: u64,
     ) -> TierWorkDecision {
-        self.bind_source(function);
-        let state = self.functions.get_mut(&function.id).expect("bound source");
+        let state = self.source_state(function);
         let total = function.source_work().total();
         let epoch = function.feedback_epoch();
         match state.last_feedback_epoch {

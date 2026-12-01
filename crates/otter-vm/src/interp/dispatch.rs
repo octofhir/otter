@@ -13,7 +13,9 @@
 //! activation continue at `'activation`, which tests for both; arms that only
 //! compute in registers and the PC continue at `'dispatch`. Opcode work and
 //! source work are metered in registers and published when the run leaves
-//! (source work also before every back-edge decision).
+//! (source work also before a scheduled back-edge decision). Within a
+//! dispatch run, a cold loop can accumulate source work privately until
+//! its wakeup, a compiler completion, or retraining needs a decision.
 //! Retraining charges only fetched interpreter opcodes, never static loop
 //! spans or compiled execution. Activation-local evidence survives staged calls.
 //! Completed terminal semantic failures leave through `DispatchOutcome::Fatal`;
@@ -31,12 +33,19 @@ use crate::*;
 pub(super) struct PendingSourceWork<'a> {
     cell: &'a crate::native_abi::SourceWork,
     pending: u64,
+    osr_header: u32,
+    osr_wakeup: u64,
 }
 
 impl<'a> PendingSourceWork<'a> {
     #[inline]
-    fn new(cell: &'a crate::native_abi::SourceWork) -> Self {
-        Self { cell, pending: 0 }
+    pub(super) fn new(cell: &'a crate::native_abi::SourceWork) -> Self {
+        Self {
+            cell,
+            pending: 0,
+            osr_header: 0,
+            osr_wakeup: 0,
+        }
     }
 
     #[inline]
@@ -49,6 +58,22 @@ impl<'a> PendingSourceWork<'a> {
         if self.pending != 0 {
             self.cell.charge(std::mem::take(&mut self.pending));
         }
+    }
+
+    /// A different loop may have its own installed entry. Retraining needs
+    /// the exact interpreted backedges; a finished worker bypasses the
+    /// pending work window so its result is visible on this backedge.
+    #[inline]
+    pub(super) fn osr_due(&self, header: u32, vm: &Interpreter) -> bool {
+        self.osr_header != header
+            || self.pending >= self.osr_wakeup
+            || vm.optimizing_tier_policy.has_retraining()
+            || vm.jit_compile_queue.has_finished()
+    }
+
+    pub(super) fn defer_osr(&mut self, header: u32, additional_work: u64) {
+        self.osr_header = header;
+        self.osr_wakeup = self.pending + additional_work;
     }
 }
 
@@ -382,9 +407,9 @@ impl Interpreter {
                     *registers.add(register as usize) = value
                 };
                 // Take the branch at operand 0: a back edge polls for
-                // interruption and, under a JIT, publishes source work and
-                // may enter compiled code. Anything apply_branch would reject
-                // runs the opcode's handler.
+                // interruption. A scheduled JIT wakeup publishes source work
+                // and can enter compiled code. Anything apply_branch would
+                // reject runs the opcode's handler.
                 macro_rules! take_branch {
                     () => {{
                         let offset = word(0) as i32;
@@ -393,13 +418,15 @@ impl Interpreter {
                             && (offset >= 0 || !self.interrupt.is_set())
                         {
                             pc = target as u32;
-                            if jit_installed && offset < 0 {
+                            if jit_installed && offset < 0 && run.source_work.osr_due(pc, self) {
                                 top_frame!().pc = pc;
                                 tick.pc = pc;
-                                run.source_work.publish();
-                                if let Some(entry) =
-                                    self.note_backedge_and_maybe_osr(run.stack, context, top_idx)?
-                                {
+                                if let Some(entry) = self.note_backedge_and_maybe_osr(
+                                    run.stack,
+                                    context,
+                                    top_idx,
+                                    run.source_work,
+                                )? {
                                     return Ok(DispatchOutcome::Tier(entry));
                                 }
                             }

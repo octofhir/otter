@@ -309,36 +309,12 @@ impl Regex {
         scratch: &mut MatchScratch,
         out: &mut Vec<u32>,
     ) -> (Result<bool, ExecError>, u64) {
-        if let Some(found) = self.native_once_into(text, start, anchored, config, scratch, out) {
-            return found;
-        }
-        let mut matches = self.find_units(text, start, config, std::mem::take(scratch));
-        matches.anchored = anchored;
-        let found = matches.first_offsets(out);
-        let steps = matches.steps_executed;
-        *scratch = matches.into_scratch();
-        (found, steps)
-    }
-
-    /// [`Self::first_offsets_into`] of a search the program's machine code
-    /// decides with one window ([`Self::search_native_once`]), the slots
-    /// copied out as offsets.
-    #[inline]
-    fn native_once_into<U: Unit>(
-        &self,
-        text: &[U],
-        start: usize,
-        anchored: bool,
-        config: ExecConfig,
-        scratch: &mut MatchScratch,
-        out: &mut Vec<u32>,
-    ) -> Option<(Result<bool, ExecError>, u64)> {
-        let found = self.native_once(text, start, anchored, config.step_limit, scratch)?;
-        if let (Ok(true), _) = found {
+        let (found, steps) = self.search_first(text, start, anchored, config.step_limit, scratch);
+        if found == Ok(true) {
             scratch.last_match(self).write_offsets(out);
         }
         scratch.release_oversized();
-        Some(found)
+        (found, steps)
     }
 
     /// One leftmost search for the first match at or after `start`, by
@@ -358,6 +334,23 @@ impl Regex {
         step_limit: u64,
         scratch: &mut MatchScratch,
     ) -> (Result<bool, ExecError>, u64) {
+        if let Some(buffers) = scratch.0.as_mut() {
+            buffers.last = LastSlots::None;
+        }
+        if let Some(literal) = self.complete_literal() {
+            let (found, steps) =
+                self.literal_range(literal, text, start, anchored, step_limit == 0);
+            return (
+                found.map(|range| {
+                    let Some(range) = range else { return false };
+                    let buffers = scratch.0.get_or_insert_with(Box::default);
+                    buffers.literal = range;
+                    buffers.last = LastSlots::Literal;
+                    true
+                }),
+                steps,
+            );
+        }
         if let Some(found) = self.native_once(text, start, anchored, step_limit, scratch) {
             return found;
         }
@@ -369,15 +362,36 @@ impl Regex {
             Some(found) => found.map(|()| true),
         };
         let steps = matches.steps_executed;
-        *scratch = matches.into_scratch_kept();
+        *scratch = if found == Ok(true) {
+            matches.into_scratch_kept()
+        } else {
+            MatchScratch(Some(matches.scratch))
+        };
         (found, steps)
+    }
+
+    fn complete_literal(&self) -> Option<&RequiredLiteral> {
+        self.program
+            .required_literal
+            .as_ref()
+            .filter(|literal| literal.is_complete())
+    }
+
+    /// Whether the program can begin at this exact code-unit position.
+    fn may_start_at<U: Unit>(&self, text: &[U], pos: usize) -> bool {
+        let program = &self.program;
+        if pos > text.len() || (program.start_anchored && pos > 0) {
+            return false;
+        }
+        program.prefilter.as_ref().is_none_or(|pf| {
+            pos < text.len() && pf.cp_may_start(decode_at(text, pos, program.unicode).0)
+        })
     }
 
     /// [`Self::search_first`] of a search the program's machine code
     /// decides with one window: a sticky (`anchored`) search, or a
-    /// start-anchored program. `None` when another execution owns the
-    /// search: a complete literal, no machine code yet, or several
-    /// candidate starts.
+    /// start-anchored program. `None` when machine code is unavailable or
+    /// the search admits several candidate starts. Literal scans enter first.
     #[inline]
     fn native_once<U: Unit>(
         &self,
@@ -388,12 +402,7 @@ impl Regex {
         scratch: &mut MatchScratch,
     ) -> Option<(Result<bool, ExecError>, u64)> {
         let program = &self.program;
-        if !(anchored || program.start_anchored)
-            || program
-                .required_literal
-                .as_ref()
-                .is_some_and(|lit| lit.is_complete())
-        {
+        if !(anchored || program.start_anchored) {
             return None;
         }
         let code = self.native.code::<U>(program)?;
@@ -450,11 +459,7 @@ impl Regex {
         config: ExecConfig,
         scratch: MatchScratch,
     ) -> Matches<'r, 't, U> {
-        let literal = self
-            .program
-            .required_literal
-            .as_ref()
-            .filter(|lit| lit.is_complete());
+        let literal = self.complete_literal();
         let execution = if let Some(literal) = literal {
             Execution::Literal(literal)
         } else if let Some(code) = self.native.code::<U>(&self.program) {
@@ -584,13 +589,7 @@ impl<U: Unit> Matches<'_, '_, U> {
     /// can begin one. A prefilter exists only for a pattern that cannot
     /// match the empty string, so the subject's end never qualifies then.
     fn may_start_at(&self, pos: usize) -> bool {
-        let program = &self.regex.program;
-        if pos > self.text.len() || (program.start_anchored && pos > 0) {
-            return false;
-        }
-        program.prefilter.as_ref().is_none_or(|pf| {
-            pos < self.text.len() && pf.cp_may_start(decode_at(self.text, pos, program.unicode).0)
-        })
+        self.regex.may_start_at(self.text, pos)
     }
 
     /// Number of backtrack points explored by this search so far.

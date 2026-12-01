@@ -1137,8 +1137,12 @@ impl SubstringSource {
     pub(crate) fn plan(
         &self,
         heap: &GcHeap,
+        subject: JsStringHandle,
         range: std::ops::Range<usize>,
     ) -> (SubstringCell, usize) {
+        if range.start == 0 && range.end == self.span.len as usize {
+            return (SubstringCell::Shared(subject), 0);
+        }
         let length = range.len() as u32;
         let start = self.span.base + range.start as u32;
         if range.len() <= 1 {

@@ -33,6 +33,7 @@ fn observe<U: Unit>(mut search: Matches<'_, '_, U>) -> Observation {
 }
 
 fn agree<U: Unit>(regex: &Regex, text: &[U]) {
+    let mut scratch = MatchScratch::default();
     for start in 0..=text.len() + 1 {
         for sticky in [false, true] {
             for limit in [0, 1, 2, 3, u64::MAX] {
@@ -48,6 +49,22 @@ fn agree<U: Unit>(regex: &Regex, text: &[U]) {
                         .anchored(sticky),
                 );
                 assert_eq!(got, expected, "start={start} sticky={sticky} limit={limit}");
+                let mut first = regex
+                    .find_on_tier(text, start, config, None)
+                    .anchored(sticky);
+                let expected = first
+                    .next_slots()
+                    .transpose()
+                    .map(|slots| slots.map(MatchSlots::range));
+                let (found, steps) = regex.search_first(text, start, sticky, limit, &mut scratch);
+                assert_eq!(steps, first.steps_executed());
+                assert_eq!(
+                    found.map(|hit| hit.then(|| scratch.last_match(regex).range())),
+                    expected
+                );
+                if found != Ok(true) {
+                    assert_eq!(scratch.last_match(regex).groups(), 0);
+                }
             }
         }
     }

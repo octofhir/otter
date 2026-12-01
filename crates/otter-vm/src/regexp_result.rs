@@ -18,7 +18,8 @@
 //!   generalized, so the record is written without observing its values.
 //! - The cells are the ones the scoped builder
 //!   ([`crate::regexp_prototype::build_match_result_native`]) makes: a
-//!   substring per participating group, `undefined` for the others, a dense
+//!   string per participating group (reusing the input for a whole-subject
+//!   capture), `undefined` for the others, a dense
 //!   tagged array of them, and an object of the record layout's shape,
 //!   field types seeded, attached as the array's expando.
 //! - A declined reservation (collector stress, marking, bootstrap tenuring)
@@ -33,85 +34,97 @@
 
 use crate::regexp::engine::{MatchGroups, MatchOffsets};
 use crate::rooting::RootScopeExt;
+use crate::string::gc_body::{SubstringCell, SubstringSource};
 use crate::{Interpreter, Value, VmError};
 
-/// Groups a match array is planned for on the stack; a match with more
-/// plans each group twice instead.
+/// Common results keep their entire plan on the stack. Large capture lists
+/// recompute the excess entries during placement within the same reservation.
 const PLANNED_GROUPS: usize = 16;
 
-/// The array `exec` returns for `matched` in the string `input`, read
-/// through `source` (its contiguous units), its record of the kept `shape`
-/// ([`Interpreter::regexp_match_shape`]), carved from the allocation buffer
-/// in one group when it already holds every cell: the slab first, each
-/// group's substring written straight into its slot, then the record and
-/// the array over them. Nothing here collects or moves a value. The caller
-/// rules out named groups. `None` when the buffer has no room.
+struct MatchResultPlan {
+    bytes: usize,
+    cells: [Option<SubstringCell>; PLANNED_GROUPS],
+}
+
+impl MatchResultPlan {
+    /// Resolve capture cells from a contiguous source. The plan can hold
+    /// moving handles and is used only while no collection has occurred.
+    fn new(
+        heap: &otter_gc::GcHeap,
+        source: &SubstringSource,
+        shape: crate::object::ShapeHandle,
+        input: Value,
+        matched: impl MatchGroups,
+    ) -> Self {
+        let groups = matched.groups();
+        let subject = input.as_string_gc().expect("match subject is a string");
+        let mut bytes = crate::array::tagged_array_cell_bytes(groups)
+            + crate::object::object_cell_bytes(crate::object::shape_body::inline_capacity_of(
+                shape,
+            ));
+        let mut cells = [None; PLANNED_GROUPS];
+        for index in 0..groups {
+            if let Some(range) = matched.group(index) {
+                let (cell, cell_bytes) = source.plan(heap, subject, range);
+                bytes += cell_bytes;
+                if let Some(slot) = cells.get_mut(index) {
+                    *slot = Some(cell);
+                }
+            }
+        }
+        Self { bytes, cells }
+    }
+
+    fn place(
+        self,
+        heap: &mut otter_gc::GcHeap,
+        source: &SubstringSource,
+        shape: crate::object::ShapeHandle,
+        input: Value,
+        matched: impl MatchGroups,
+    ) -> Option<Value> {
+        let mut carve = heap.carve(self.bytes)?;
+        let groups = matched.groups();
+        let slab = crate::array::place_tagged_slab(heap, &mut carve, groups);
+        for index in 0..groups {
+            let cell = match self.cells.get(index) {
+                Some(cell) => *cell,
+                None => matched.group(index).map(|range| {
+                    let subject = input.as_string_gc().expect("match subject is a string");
+                    source.plan(heap, subject, range).0
+                }),
+            };
+            let value = match cell {
+                Some(cell) => Value::string_gc(source.place(heap, &mut carve, cell)),
+                None => Value::undefined(),
+            };
+            // SAFETY: `index < groups`, the slab's live length.
+            unsafe { crate::array::write_placed_tagged_slot(slab, index, value) };
+        }
+        let record = [
+            Value::number_f64(matched.range().start as f64),
+            input,
+            Value::undefined(),
+        ];
+        let bag = crate::object::place_generalized_object(heap, &mut carve, shape, &record);
+        let array = crate::array::place_tagged_array(heap, &mut carve, slab, groups, bag);
+        debug_assert_eq!(carve.remaining(), 0, "the group placed what it carved");
+        Some(Value::array(array))
+    }
+}
+
+/// The array `exec` returns for `matched` in the contiguous `input`, carved
+/// from the allocation buffer in one group when it holds every cell. No
+/// handle moves. The caller rules out named groups and `hasIndices`.
 pub(crate) fn carve_match_result(
     heap: &mut otter_gc::GcHeap,
-    source: &crate::string::gc_body::SubstringSource,
+    source: &SubstringSource,
     shape: crate::object::ShapeHandle,
     input: Value,
     matched: impl MatchGroups,
 ) -> Option<Value> {
-    use crate::string::gc_body::SubstringCell;
-    let groups = matched.groups();
-    let mut bytes = crate::array::tagged_array_cell_bytes(groups)
-        + crate::object::object_cell_bytes(crate::object::shape_body::inline_capacity_of(shape));
-    // Each group's cell, planned once; `None` for a group that did not
-    // participate.
-    let mut planned: [Option<SubstringCell>; PLANNED_GROUPS] = [None; PLANNED_GROUPS];
-    let plan = |heap: &otter_gc::GcHeap, index: usize| {
-        matched.group(index).map(|range| source.plan(heap, range))
-    };
-    for index in 0..groups {
-        if let Some((cell, cell_bytes)) = plan(heap, index) {
-            bytes += cell_bytes;
-            if let Some(slot) = planned.get_mut(index) {
-                *slot = Some(cell);
-            }
-        }
-    }
-    let mut carve = heap.carve(bytes)?;
-    let slab = crate::array::place_tagged_slab(heap, &mut carve, groups);
-    for index in 0..groups {
-        let cell = match planned.get(index) {
-            Some(cell) => *cell,
-            None => plan(heap, index).map(|(cell, _)| cell),
-        };
-        let value = match cell {
-            Some(cell) => Value::string_gc(source.place(heap, &mut carve, cell)),
-            None => Value::undefined(),
-        };
-        // SAFETY: `index < groups`, the slab's live length.
-        unsafe { crate::array::write_placed_tagged_slot(slab, index, value) };
-    }
-    let record = [
-        Value::number_f64(matched.range().start as f64),
-        input,
-        Value::undefined(),
-    ];
-    let bag = crate::object::place_generalized_object(heap, &mut carve, shape, &record);
-    let array = crate::array::place_tagged_array(heap, &mut carve, slab, groups, bag);
-    debug_assert_eq!(carve.remaining(), 0, "the group placed what it carved");
-    Some(Value::array(array))
-}
-
-/// Allocation-buffer bytes [`carve_match_result`] takes for `matched`.
-fn match_result_bytes(
-    heap: &otter_gc::GcHeap,
-    source: &crate::string::gc_body::SubstringSource,
-    shape: crate::object::ShapeHandle,
-    matched: impl MatchGroups,
-) -> usize {
-    let groups = matched.groups();
-    let mut bytes = crate::array::tagged_array_cell_bytes(groups)
-        + crate::object::object_cell_bytes(crate::object::shape_body::inline_capacity_of(shape));
-    for index in 0..groups {
-        if let Some(range) = matched.group(index) {
-            bytes += source.plan(heap, range).1;
-        }
-    }
-    bytes
+    MatchResultPlan::new(heap, source, shape, input, matched)
+        .place(heap, source, shape, input, matched)
 }
 
 /// The array `exec` of `receiver` returns for `matched` in `input`, or
@@ -143,18 +156,12 @@ pub(crate) fn build_match_result_folded(
     let Some(source) = crate::string::gc_body::SubstringSource::of(&interp.gc_heap, text) else {
         return Ok(None);
     };
-    let bytes = match_result_bytes(&interp.gc_heap, &source, shape, matched);
+    let plan = MatchResultPlan::new(&interp.gc_heap, &source, shape, *input, matched);
     // A buffer that already holds every cell needs no roots; otherwise the
     // reservation may collect, which moves the subject and the receiver,
     // and the source is resolved again over the moved subject.
-    if interp.gc_heap.machine_allocation_ready(bytes) {
-        return Ok(carve_match_result(
-            &mut interp.gc_heap,
-            &source,
-            shape,
-            *input,
-            matched,
-        ));
+    if interp.gc_heap.machine_allocation_ready(plan.bytes) {
+        return Ok(plan.place(&mut interp.gc_heap, &source, shape, *input, matched));
     }
     let mut roots = otter_gc::RootScope::new(&mut interp.gc_heap);
     // SAFETY: both slots belong to the caller and outlive the scope.
@@ -164,7 +171,7 @@ pub(crate) fn build_match_result_folded(
     }
     if !interp
         .gc_heap
-        .ensure_machine_allocation_with_roots(bytes, &mut |_| {})?
+        .ensure_machine_allocation_with_roots(plan.bytes, &mut |_| {})?
     {
         return Ok(None);
     }

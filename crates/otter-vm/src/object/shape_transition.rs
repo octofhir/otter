@@ -9,15 +9,17 @@
 //! - [`StorePropertyTransition`] — frozen replay record for one own-slot add.
 //! - [`StorePropertyTransitionKind`] — explicit transition categories cached by
 //!   StoreProperty ICs.
-//! - [`capture_store_property_transition`] — apply a resolved `[[Set]]` data
-//!   write and return replay metadata when the path is IC-compatible.
+//! - [`StorePropertyAppend`] — prove an absent own key and a writable chain
+//!   once, then publish the child shape and slot after preparation.
 //! - [`replay_store_property_transition`] — validate guards and add the cached
 //!   own data slot on a fresh matching receiver.
 //! - [`shape_store`] — what a named store does to any object of one exact
 //!   shape, from the shape, its interned children and the live chain alone.
 //!
 //! # Invariants
-//! - Replay only applies to fast-shape ordinary objects.
+//! - Replay only applies to fast-shape ordinary objects. Preparation leaves
+//!   the receiver unchanged and holds no moving pointers except its slots
+//!   explicitly rooted by the caller during child interning.
 //! - Replay guards run before sidecar or slab growth, so a failed probe is
 //!   allocation-free and cannot relocate a caller-owned receiver handle.
 //! - Capture and replay publish Value-valid words without changing layout for
@@ -81,6 +83,17 @@ pub(crate) enum StorePropertyTransitionKind {
         /// Shared proof includes descriptor and value mutations.
         validity: Arc<PrototypeValidity>,
     },
+}
+
+impl StorePropertyTransitionKind {
+    fn is_live(&self) -> bool {
+        match self {
+            Self::OwnAdd => true,
+            Self::PrototypeChainMissing { validity } | Self::PrototypeWritableData { validity } => {
+                validity.is_valid()
+            }
+        }
+    }
 }
 
 /// Apply a resolved data assignment and capture replay metadata.
@@ -174,71 +187,114 @@ pub(crate) fn capture_store_property_transition(
     Some(transition)
 }
 
+/// An absent own key and the live prototype proof authorizing an ordinary
+/// addition. Preparing this before interning the child avoids allocating
+/// shape metadata for a rejected store and re-walking the same chain.
+pub(crate) struct StorePropertyAppend {
+    pub(crate) parent: ShapeHandle,
+    atom: AtomId,
+    from_shape_id: ShapeId,
+    slot: u16,
+    kind: StorePropertyTransitionKind,
+}
+
+impl StorePropertyAppend {
+    pub(crate) fn prepare(
+        obj: JsObject,
+        heap: &otter_gc::GcHeap,
+        key: AtomizedPropertyKey<'_>,
+        has_own_slot: impl FnOnce(ShapeHandle, AtomId) -> bool,
+    ) -> Option<Self> {
+        let (parent, prototype) = heap.read_payload(obj, |body| {
+            (is_fast_shape_body(body)
+                && body.extensible()
+                && (key.symbol_handle().is_none() || body.symbol_props().is_empty()))
+            .then(|| (body.shape, body.prototype()))
+        })?;
+        let slot = super::shape_body::property_count_of(parent);
+        if slot >= super::MAX_NAMED_FAST_PROPERTIES {
+            return None;
+        }
+        let atom = key.atom().id();
+        if atom != AtomId::NONE && has_own_slot(parent, atom) {
+            return None;
+        }
+        let kind = append_kind(heap, prototype, key)?;
+        Some(Self {
+            parent,
+            atom,
+            from_shape_id: super::shape_body::id_of(parent),
+            slot: u16::try_from(slot).ok()?,
+            kind,
+        })
+    }
+
+    /// Commit the prepared write. Reservation may collect; the proof and
+    /// exact parent are revalidated before publishing any slot or shape.
+    pub(crate) fn install(
+        self,
+        obj: &mut JsObject,
+        heap: &mut otter_gc::GcHeap,
+        value: &mut Value,
+        mut child: ShapeHandle,
+    ) -> Result<Option<StorePropertyTransition>, otter_gc::OutOfMemory> {
+        let index = usize::from(self.slot);
+        if super::shape_body::parent_of(child) != self.parent
+            || super::shape_body::property_count_of(child) as usize != index + 1
+            || !self.kind.is_live()
+        {
+            return Ok(None);
+        }
+        let mut roots = otter_gc::RootScope::new(heap);
+        // SAFETY: these slots stay stationary during slab reservation.
+        unsafe {
+            roots.add_object(obj);
+            roots.add_value(value);
+            roots.add_raw_slot(std::ptr::from_mut(&mut child).cast());
+        }
+        super::reserve_slot_capacity(obj, heap, index + 1, std::slice::from_mut(value))?;
+        let to_shape_id = super::shape_body::id_of(child);
+        let physical = *value;
+        let transition = heap.with_payload(*obj, |body| {
+            if body.shape != self.parent || !body.extensible() || !self.kind.is_live() {
+                return None;
+            }
+            body.invalidate_prototype_proofs();
+            body.adopt_shape(child);
+            body.push_slot(index, SlotMeta::data_default(), physical);
+            Some(StorePropertyTransition {
+                from_shape_id: self.from_shape_id,
+                atom_id: self.atom,
+                to_shape_id,
+                to_shape: Cell::new(child),
+                kind: self.kind,
+                slot: self.slot,
+            })
+        });
+        if transition.is_some() {
+            super::record_slot_write(heap, *obj, physical);
+            heap.record_write(*obj, &child);
+        }
+        Ok(transition)
+    }
+}
+
+/// Install a real prepared append in heap-only tests that create the child
+/// while setting up the fixture.
+#[cfg(test)]
 pub(crate) fn capture_store_property_transition_with_shape(
     obj: &mut JsObject,
     heap: &mut otter_gc::GcHeap,
     key: AtomizedPropertyKey<'_>,
     value: &mut Value,
-    mut next_shape: ShapeHandle,
+    child: ShapeHandle,
 ) -> Result<Option<StorePropertyTransition>, otter_gc::OutOfMemory> {
-    let to_shape_count = heap.read_payload(next_shape, |s| s.property_count());
-    // The appended slot's flat index is the new shape's last offset.
-    let index = to_shape_count as usize - 1;
-    let Ok(slot) = u16::try_from(index) else {
+    let Some(append) = StorePropertyAppend::prepare(*obj, heap, key, |parent, atom| {
+        super::shape_body::shape_slot_of_atom(heap, parent, atom).is_some()
+    }) else {
         return Ok(None);
     };
-    if super::shape_body::parent_of(next_shape) != super::shape(*obj, heap) {
-        return Ok(None);
-    }
-    let Some(kind) = transition_kind(*obj, heap, key) else {
-        return Ok(None);
-    };
-    let from_shape_id = super::shape_id(*obj, heap);
-    let existing_offset =
-        heap.read_payload(*obj, |body| super::body_offset_of_atom(heap, body, key));
-    if existing_offset.is_some() || !heap.read_payload(*obj, |body| body.extensible()) {
-        return Ok(None);
-    }
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the actual receiver, canonical incoming word and proposed child
-    // stay stationary through preparation and reservation, then publish without
-    // another allocation. The immutable child is the exact publication target.
-    unsafe {
-        roots.add_object(obj);
-        roots.add_value(value);
-        roots.add_raw_slot((&mut next_shape as *mut ShapeHandle).cast());
-    }
-    super::reserve_slot_capacity(obj, heap, index + 1, std::slice::from_mut(value))?;
-    let to_shape_id = heap.read_payload(next_shape, |s| s.id());
-    let physical = *value;
-    let transition = heap.with_payload(*obj, |body| {
-        if !is_fast_shape_body(body)
-            || !body.extensible()
-            || !transition_kind_matches_receiver_body(body, &kind)
-        {
-            return None;
-        }
-        if existing_offset.is_some() {
-            return None;
-        }
-        body.invalidate_prototype_proofs();
-        body.adopt_shape(next_shape);
-        body.push_slot(index, SlotMeta::data_default(), physical);
-        Some(StorePropertyTransition {
-            from_shape_id,
-            atom_id: key.atom().id(),
-            to_shape_id,
-            to_shape: Cell::new(next_shape),
-            kind,
-            slot,
-        })
-    });
-    let Some(transition) = transition else {
-        return Ok(None);
-    };
-    super::record_slot_write(heap, *obj, physical);
-    heap.record_write(*obj, &next_shape);
-    Ok(Some(transition))
+    append.install(obj, heap, value, child)
 }
 
 /// Replay a cached add-property transition for a fresh matching receiver.
@@ -360,10 +416,12 @@ pub(crate) fn replay_store_property_transition(
     )?;
     // Read the actual retained child word after every collecting reservation.
     let to_shape = read_target();
-    let key_atom = crate::isolate_names::names_mut(heap).intern(key.name());
+    let key_atom = to_shape
+        .is_null()
+        .then(|| crate::isolate_names::names_mut(heap).intern(key.name()));
     heap.with_payload(obj, |body| {
         let offset = usize::from(slot);
-        if to_shape.is_null() {
+        if let Some(key_atom) = key_atom {
             let advance_layout = !body.is_dictionary();
             body.enter_dictionary_mode_as(target_shape_id, advance_layout);
             if let Some(table) = dict_table {
@@ -387,14 +445,24 @@ pub(crate) fn replay_store_property_transition(
     Ok(Some(()))
 }
 
+#[cfg(test)]
 fn transition_kind(
     obj: JsObject,
     heap: &otter_gc::GcHeap,
     key: AtomizedPropertyKey<'_>,
 ) -> Option<StorePropertyTransitionKind> {
-    match heap.read_payload(obj, |body| {
+    let prototype = heap.read_payload(obj, |body| {
         is_fast_shape_body(body).then(|| body.prototype())
-    })? {
+    })?;
+    append_kind(heap, prototype, key)
+}
+
+fn append_kind(
+    heap: &otter_gc::GcHeap,
+    prototype: ObjectPrototype,
+    key: AtomizedPropertyKey<'_>,
+) -> Option<StorePropertyTransitionKind> {
+    match prototype {
         ObjectPrototype::Null => Some(StorePropertyTransitionKind::OwnAdd),
         ObjectPrototype::Object(first) => chain_append_kind(heap, first, key),
         ObjectPrototype::Value(_) | ObjectPrototype::Proxy(_) => None,
@@ -495,13 +563,7 @@ fn transition_kind_matches(
     heap.read_payload(obj, |body| {
         is_fast_shape_body(body)
             && transition_kind_matches_receiver_body(body, kind)
-            && match kind {
-                StorePropertyTransitionKind::OwnAdd => true,
-                StorePropertyTransitionKind::PrototypeChainMissing { validity }
-                | StorePropertyTransitionKind::PrototypeWritableData { validity } => {
-                    validity.is_valid()
-                }
-            }
+            && kind.is_live()
     })
 }
 

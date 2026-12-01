@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - `ShapeInterner` owns the isolate's one id, transition and state-variant table.
-//! - Heap-only preparation registers roots and interns every append transition.
+//! - Heap-only preparation probes the atom-keyed transition before preparing
+//!   the canonical spelling or allocating the child.
 //! - Root tracing, turn pins, weak pruning and restored-page rebuilding share that owner.
 //! - A weak `[[Prototype]]`-change cache maps a shape and a lineage root to the
 //!   shape its slots replay to there.
@@ -25,7 +26,7 @@ use super::shape_body::ShapeKey;
 use super::shape_body::{self, ShapeBody, ShapeHandle};
 use super::{ShapeId, ShapeState};
 use crate::isolate_names::IsolateNames;
-use crate::property_atom::AtomId;
+use crate::property_atom::{AtomId, AtomizedPropertyKey};
 use crate::string::{JsStringHandle, gc_body::alloc_old_string_body_with_roots};
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::{RawGc, SlotVisitor};
@@ -342,26 +343,47 @@ impl ShapeInterner {
     /// Intern the canonical old-space key, releasing isolate borrows before allocation.
     pub(crate) fn intern_key_with_roots(
         heap: &mut GcHeap,
-        key: &str,
+        key: AtomizedPropertyKey<'_>,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<(JsStringHandle, AtomId), otter_gc::OutOfMemory> {
-        {
-            let isolate = IsolateNames::of(heap);
-            let known = isolate.names().lookup(key);
-            if let Some(handle) = isolate.key_string(known) {
-                return Ok((handle, known));
-            }
+        Self::key_string_with_roots(
+            heap,
+            key.name(),
+            Self::string_atom(heap, key),
+            external_visit,
+        )
+    }
+
+    fn key_string_with_roots(
+        heap: &mut GcHeap,
+        name: &str,
+        atom: AtomId,
+        external_visit: &mut RootSlotVisitor<'_>,
+    ) -> Result<(JsStringHandle, AtomId), otter_gc::OutOfMemory> {
+        if let Some(handle) = IsolateNames::of(heap).key_string(atom) {
+            return Ok((handle, atom));
         }
-        let units: Vec<u16> = crate::wtf16_escape::units(key).collect();
+        let units: smallvec::SmallVec<[u16; 32]> = crate::wtf16_escape::units(name).collect();
         let handle = alloc_old_string_body_with_roots(heap, &units, external_visit)?;
-        let atom = {
-            let isolate = IsolateNames::of_mut(heap);
-            let atom = isolate.names_mut().intern(key);
-            isolate.set_key_string(atom, handle);
+        let isolate = IsolateNames::of_mut(heap);
+        let atom = if atom == AtomId::NONE {
+            isolate.names_mut().intern(name)
+        } else {
             atom
         };
+        isolate.set_key_string(atom, handle);
         heap.with_payload(handle, |body| body.set_cached_atom(atom));
         Ok((handle, atom))
+    }
+
+    fn string_atom(heap: &GcHeap, key: AtomizedPropertyKey<'_>) -> AtomId {
+        debug_assert!(key.symbol_handle().is_none());
+        let atom = key.atom().id();
+        if atom == AtomId::NONE {
+            IsolateNames::of(heap).names().lookup(key.name())
+        } else {
+            atom
+        }
     }
 
     /// Every interned child of `parent`: the shapes one own-property append
@@ -418,16 +440,22 @@ impl ShapeInterner {
     pub(crate) fn child_with_roots(
         heap: &mut GcHeap,
         parent: ShapeHandle,
-        key: &str,
+        key: AtomizedPropertyKey<'_>,
         flags: PropertyFlags,
         is_accessor: bool,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
+        let atom = Self::string_atom(heap, key);
+        if atom != AtomId::NONE
+            && let Some(child) = Self::child_exact_if_cached(heap, parent, atom, flags, is_accessor)
+        {
+            return Ok((child, true));
+        }
         // SAFETY: the parent survives collecting key preparation.
         let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
         let parent = scope.local(parent);
-        let (key, atom) = Self::intern_key_with_roots(heap, key, external_visit)?;
-        Self::child_atom_with_roots(
+        let (key, atom) = Self::key_string_with_roots(heap, key.name(), atom, external_visit)?;
+        Self::allocate_child(
             heap,
             parent.get(),
             ShapeKey::string(key),
@@ -485,6 +513,18 @@ impl ShapeInterner {
         if let Some(child) = Self::child_exact_if_cached(heap, parent, atom, flags, is_accessor) {
             return Ok((child, true));
         }
+        Self::allocate_child(heap, parent, key, atom, flags, is_accessor, external_visit)
+    }
+
+    fn allocate_child(
+        heap: &mut GcHeap,
+        parent: ShapeHandle,
+        key: ShapeKey,
+        atom: AtomId,
+        flags: PropertyFlags,
+        is_accessor: bool,
+        external_visit: &mut RootSlotVisitor<'_>,
+    ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         // SAFETY: the stable stack survives collecting key-table/body allocations.
         let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
         let parent = scope.local(parent);

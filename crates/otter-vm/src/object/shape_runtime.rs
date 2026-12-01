@@ -19,7 +19,7 @@ use super::shape_interner::ShapeInterner;
 use super::{ShapeId, ShapeState};
 use crate::inspect::{ShapeTransitionEvent, ShapeTransitionObserver};
 use crate::isolate_names::IsolateNames;
-use crate::property_atom::NameInterner;
+use crate::property_atom::{AtomizedPropertyKey, NameInterner};
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
 #[cfg(test)]
@@ -139,18 +139,19 @@ impl ShapeRuntime {
         Some(child)
     }
 
-    pub(crate) fn child_with_roots(
+    pub(crate) fn child_with_roots<'a>(
         &mut self,
         heap: &mut GcHeap,
         parent: ShapeHandle,
-        key: &str,
+        key: impl Into<AtomizedPropertyKey<'a>>,
         flags: PropertyFlags,
         is_accessor: bool,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
+        let key = key.into();
         let (child, reused) =
             ShapeInterner::child_with_roots(heap, parent, key, flags, is_accessor, external_visit)?;
-        self.notify_observer(heap, parent, child, key, reused);
+        self.notify_observer(heap, parent, child, key.name(), reused);
         Ok(child)
     }
 

@@ -11,6 +11,7 @@
 //!   named-value `[[Set]]` entry used by JIT miss transitions.
 //! - [`get_walks_prototype_chain`] — the receiver families whose named
 //!   `[[Get]]` always walks the live prototype chain, in every tier.
+//! - Prepare one own-property append before interning its child shape.
 //! - Allocation-free completion for plain dense-array slots after a generated
 //!   element guard rejects a hole or pointer-valued store.
 //!
@@ -66,29 +67,14 @@ impl Interpreter {
         key: AtomizedPropertyKey<'_>,
         value: &mut Value,
     ) -> Result<Option<object::StorePropertyTransition>, VmError> {
-        let parent = object::keyed_shape(*obj, &self.gc_heap);
-        if parent.is_null()
-            || (key.atom().id() != crate::property_atom::AtomId::NONE
-                && self.shape_slot_of_atom(parent, key.atom().id()).is_some())
-        {
+        let Some(append) =
+            object::StorePropertyAppend::prepare(*obj, &self.gc_heap, key, |parent, atom| {
+                self.shape_slot_of_atom(parent, atom).is_some()
+            })
+        else {
             return Ok(None);
-        }
-        // A symbol takes a hidden-class slot only while the object's symbol
-        // side table is empty: one the class does not name may be an own
-        // property there, and any later symbol must follow those entries.
-        if key.symbol_handle().is_some() && object::has_symbol_side_table(*obj, &self.gc_heap) {
-            return Ok(None);
-        }
-        // Normalize to dictionary storage past the fast-property cap:
-        // returning `None` routes the caller to `ordinary_set_data_property`
-        // (which sets `shape = null`), after which every further add sees
-        // a null parent shape above and stays dictionary. This keeps bulk
-        // property addition O(1) instead of growing an O(n) transition
-        // chain that makes lookups — and therefore bulk addition — O(n²).
-        if object::shape_property_count(parent, &self.gc_heap) >= object::MAX_NAMED_FAST_PROPERTIES
-        {
-            return Ok(None);
-        }
+        };
+        let parent = append.parent;
         let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
         let mut operand_roots = otter_gc::RootScope::new(&mut self.gc_heap);
         // SAFETY: these actual caller-owned slots remain stationary throughout
@@ -120,21 +106,16 @@ impl Interpreter {
             None => self.shape_runtime.child_with_roots(
                 &mut self.gc_heap,
                 parent,
-                key.name(),
+                key,
                 object::PropertyFlags::data_default(),
                 false,
                 &mut external_visit,
             ),
         }
         .map_err(VmError::from)?;
-        object::capture_store_property_transition_with_shape(
-            obj,
-            &mut self.gc_heap,
-            key,
-            value,
-            next_shape,
-        )
-        .map_err(VmError::from)
+        append
+            .install(obj, &mut self.gc_heap, value, next_shape)
+            .map_err(VmError::from)
     }
 
     /// §7.1.19 `ToPropertyKey(value)` — primitives round through

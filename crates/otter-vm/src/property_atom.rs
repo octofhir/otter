@@ -291,6 +291,12 @@ pub(crate) struct AtomizedPropertyKey<'a> {
     symbol: crate::symbol::SymbolHandle,
 }
 
+impl<'a> From<&'a str> for AtomizedPropertyKey<'a> {
+    fn from(name: &'a str) -> Self {
+        Self::new(PropertyAtom::new(AtomId::NONE), name)
+    }
+}
+
 impl<'a> AtomizedPropertyKey<'a> {
     /// Create a borrowed atomized key view.
     #[must_use]

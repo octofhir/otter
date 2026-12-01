@@ -428,7 +428,7 @@ impl Interpreter {
                 object::SlotName::Str(key) => self.shape_runtime.child_with_roots(
                     &mut self.gc_heap,
                     current.get(),
-                    key,
+                    &**key,
                     *flags,
                     *is_accessor,
                     &mut external_visit,

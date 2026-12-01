@@ -942,24 +942,11 @@ impl Interpreter {
                 self.property_cache.record_own_store(hit);
                 return Ok(());
             }
-            if let crate::property_cache::PropertyLoad::Data(resolved) =
-                self.resolve_property_load(obj, key)
-                && resolved.hops == 0
-                && resolved.is_writable
-            {
-                object::store_proven_data_slot(obj, &mut self.gc_heap, resolved.hit.slot, value);
-                return Ok(());
-            }
             // The generic keyed store adds a key its receiver's chain lets it
             // add by the receiver class's transition, shared with every site
             // as a named add is, unless the keyed soft limit first leaves the
             // receiver a dictionary.
-            if !object::keyed_addition_normalizes(obj, &self.gc_heap)
-                && matches!(
-                    object::resolve_set_atomized(obj, &self.gc_heap, key),
-                    object::SetOutcome::AssignData
-                )
-            {
+            if !object::keyed_addition_normalizes(obj, &self.gc_heap) {
                 // Interning the child shape may collect; a refused add leaves
                 // the full path below with current receiver and key words.
                 let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);

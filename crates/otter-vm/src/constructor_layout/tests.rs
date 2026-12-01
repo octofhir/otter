@@ -26,7 +26,7 @@ fn receiver(vm: &mut Interpreter, root: ShapeHandle, fields: usize) -> Value {
             .child_with_roots(
                 &mut vm.gc_heap,
                 shape,
-                &format!("f{index}"),
+                format!("f{index}").as_str(),
                 object::PropertyFlags::data_default(),
                 false,
                 &mut |_| {},

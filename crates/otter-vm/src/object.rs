@@ -169,9 +169,11 @@ pub use shape_keys::ShapeLookupLayout;
 pub(crate) use shape_runtime::ShapeRuntime;
 #[cfg(test)]
 pub(crate) use shape_transition::capture_store_property_transition;
+#[cfg(test)]
+pub(crate) use shape_transition::capture_store_property_transition_with_shape;
 pub(crate) use shape_transition::{
-    ShapeStore, StorePropertyTransition, StorePropertyTransitionKind,
-    capture_store_property_transition_with_shape, replay_store_property_transition, shape_store,
+    ShapeStore, StorePropertyAppend, StorePropertyTransition, StorePropertyTransitionKind,
+    replay_store_property_transition, shape_store,
 };
 
 /// Id 0 is reserved: [`ShapeId::UNASSIGNED`].
@@ -4452,13 +4454,6 @@ pub(crate) fn data_slot_value_at(
             _ => None,
         }
     })
-}
-
-/// Whether `obj` keeps symbol-keyed own properties in its side table rather
-/// than in hidden-class slots.
-#[must_use]
-pub(crate) fn has_symbol_side_table(obj: JsObject, heap: &otter_gc::GcHeap) -> bool {
-    heap.read_payload(obj, |body| !body.symbol_props().is_empty())
 }
 
 /// Atom-aware own-property probe for named property bytecodes.

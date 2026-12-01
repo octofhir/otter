@@ -64,7 +64,10 @@ impl Interpreter {
         }
         let (handle, atom) = crate::object::shape_interner::ShapeInterner::intern_key_with_roots(
             &mut self.gc_heap,
-            tag.spelling(),
+            crate::property_atom::AtomizedPropertyKey::new(
+                crate::property_atom::PropertyAtom::new(atom),
+                tag.spelling(),
+            ),
             &mut |_| {},
         )?;
         self.builtin_tag_atoms[index] = atom;

@@ -353,7 +353,7 @@ impl Interpreter {
                 .child_with_roots(
                     &mut self.gc_heap,
                     shape,
-                    &field.name,
+                    &*field.name,
                     crate::object::PropertyFlags::data_default(),
                     false,
                     external_visit,
@@ -655,7 +655,7 @@ impl Interpreter {
                         .child_with_roots(
                             &mut self.gc_heap,
                             shape,
-                            &store.name,
+                            &*store.name,
                             crate::object::PropertyFlags::data_default(),
                             false,
                             &mut external_visit,

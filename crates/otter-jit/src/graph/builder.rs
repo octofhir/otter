@@ -22,7 +22,8 @@
 //! - Blocks are visited in reverse post-order, so every forward predecessor
 //!   of a join has been visited before the join starts; a join's phis are
 //!   created from the complete set of forward states, and back edges append
-//!   their inputs when they arrive.
+//!   their inputs when they arrive. A completed edge transfers its frame
+//!   and facts, and the join reuses their storage after reading the inputs.
 //! - Frame states carry exactly the registers live before (eager) or after
 //!   (lazy) the instruction; dead registers resume as `undefined`.
 //! - A fact in [`Known`] never outlives the path it was proved on: joins keep
@@ -309,23 +310,22 @@ impl Known {
         });
         // A stale proof of stable shapes holds where the other edge proves
         // the same shapes outright.
-        let fresh = |known: &Known, node: &NodeId| {
-            known
+        self.stale_shapes.retain(|node, shapes| {
+            other.stale_shapes.get(node) == Some(shapes)
+                || other
+                    .layouts
+                    .get(node)
+                    .and_then(|layout| layout.shapes.as_ref())
+                    == Some(shapes)
+        });
+        for (node, shapes) in &other.stale_shapes {
+            if self
                 .layouts
                 .get(node)
-                .and_then(|layout| layout.shapes.clone())
-        };
-        let mut stale: FxHashMap<NodeId, SmallVec<[u32; 4]>> = FxHashMap::default();
-        for (node, shapes) in &self.stale_shapes {
-            if other.stale_shapes.get(node) == Some(shapes)
-                || fresh(other, node).as_ref() == Some(shapes)
+                .and_then(|layout| layout.shapes.as_ref())
+                == Some(shapes)
             {
-                stale.insert(*node, shapes.clone());
-            }
-        }
-        for (node, shapes) in &other.stale_shapes {
-            if fresh(self, node).as_ref() == Some(shapes) {
-                stale.insert(*node, shapes.clone());
+                self.stale_shapes.insert(*node, shapes.clone());
             }
         }
         self.layouts.retain(|node, layout| {
@@ -359,7 +359,6 @@ impl Known {
         self.fresh.retain(|cell| other.fresh.contains(cell));
         self.pristine_arrays
             .retain(|array| other.pristine_arrays.contains(array));
-        self.stale_shapes = stale;
         self.stable_checked
             .retain(|shape| other.stable_checked.contains(shape));
         self.field_values.retain(|node, bound| {
@@ -882,7 +881,8 @@ fn build_once(
     };
     let entry = builder.graph.new_block();
     builder.start_entry(entry);
-    let mut layout = vec![entry];
+    let mut layout = Vec::with_capacity(analysis.order.len() + 2);
+    layout.push(entry);
     let mut osr_entry = None;
     if let Some(pc) = osr_pc {
         let header = *analysis
@@ -897,7 +897,7 @@ fn build_once(
         layout.push(block);
         osr_entry = Some(block);
     }
-    layout.extend(builder.build_body());
+    builder.build_body(&mut layout);
     builder.finish_loops();
     builder.prune_field_guards();
     remove_trivial_phis(&mut builder.graph, &layout);
@@ -1040,21 +1040,18 @@ pub(crate) fn remove_trivial_phis(graph: &mut Graph, layout: &[BlockId]) {
 }
 
 impl<'a> Builder<'a> {
-    /// Visit every reachable block of the current body in reverse
-    /// post-order. Returns the body's blocks in emission order.
-    fn build_body(&mut self) -> Vec<BlockId> {
+    /// Append reachable blocks of the current body in their emission order.
+    fn build_body(&mut self, layout: &mut Vec<BlockId>) {
         let analysis = self.analysis.clone();
-        let mut layout = Vec::new();
         for &block in &analysis.order {
             if self.inline.as_ref().is_some_and(|inline| inline.abandoned) {
                 break;
             }
             if let Some(plan) = self.peel_plans.get(&block).cloned() {
-                self.build_peeled_iteration(block, &plan, &mut layout);
+                self.build_peeled_iteration(block, &plan, layout);
             }
-            self.build_block(block, block, &mut layout);
+            self.build_block(block, block, layout);
         }
-        layout
     }
 
     /// Build bytecode block `block` into `slot`, appending its graph
@@ -1384,7 +1381,8 @@ impl<'a> Builder<'a> {
         let inline_loop_headers = self.inline_loop_headers.len();
         // The caller's block jumps to the callee's first block.
         self.goto(0);
-        let layout = self.build_body();
+        let mut layout = Vec::with_capacity(self.analysis.order.len());
+        self.build_body(&mut layout);
         if !self.inline.as_ref().is_some_and(|inline| inline.abandoned) {
             self.finish_loops();
             let mut headers = self.loop_headers();
@@ -1424,10 +1422,6 @@ impl<'a> Builder<'a> {
         self.trailing[owner].push(continuation);
         self.graph.block_mut(continuation).predecessors =
             returns.iter().map(|&(block, _, _)| block).collect();
-        let mut known = returns[0].2.clone();
-        for (_, _, edge) in &returns[1..] {
-            known.intersect(edge);
-        }
         self.current = Some(continuation);
         let bound = field_type::merged_bound(
             &self.graph,
@@ -1438,7 +1432,7 @@ impl<'a> Builder<'a> {
             returns[0].1
         } else {
             let inputs: SmallVec<[NodeId; 4]> = returns
-                .iter_mut()
+                .iter()
                 .map(|(block, value, edge)| self.tagged_at_end(*block, *value, edge))
                 .collect();
             let phi = self.graph.add_node(Kind::Phi, &inputs, Repr::Tagged);
@@ -1446,7 +1440,10 @@ impl<'a> Builder<'a> {
             self.graph.block_mut(continuation).phis.push(phi);
             phi
         };
-        self.known = known;
+        self.known = std::mem::take(&mut returns[0].2);
+        for (_, _, edge) in &returns[1..] {
+            self.known.intersect(edge);
+        }
         if let Some(bound) = bound {
             self.known.field_values.insert(value, bound);
         }
@@ -1483,7 +1480,7 @@ impl<'a> Builder<'a> {
     /// The tagged form of `value` at the end of `block`, before its control
     /// node, as the facts `known` of that block provide or a box placed
     /// there.
-    fn tagged_at_end(&mut self, block: BlockId, value: NodeId, known: &mut Known) -> NodeId {
+    fn tagged_at_end(&mut self, block: BlockId, value: NodeId, known: &Known) -> NodeId {
         let node = self.graph.node(value);
         if node.repr == Repr::Tagged {
             return value;
@@ -1512,7 +1509,6 @@ impl<'a> Builder<'a> {
         let boxed = self.graph.add_node(kind, &[value], Repr::Tagged);
         self.graph.node_mut(boxed).block = Some(block);
         self.graph.block_mut(block).body.push(boxed);
-        known.entry(value).tagged = Some(boxed);
         boxed
     }
 
@@ -1532,7 +1528,7 @@ impl<'a> Builder<'a> {
                 return self.deopt(DeoptReason::Unsupported);
             }
         };
-        let known = self.known.clone();
+        let known = std::mem::take(&mut self.known);
         let inline = self.inline.as_mut().expect("an inlined body");
         inline.returns.push((block, value, known));
         let continuation = inline.continuation;
@@ -1546,7 +1542,6 @@ impl<'a> Builder<'a> {
     fn start_entry(&mut self, entry: BlockId) {
         self.current = Some(entry);
         let params = self.view.code_block.param_count.min(self.register_count);
-        self.frame = vec![self.undefined; usize::from(self.register_count)];
         for register in 0..self.register_count {
             self.frame[usize::from(register)] = if register < params {
                 self.add(Kind::InitialRegister(register), &[], Repr::Tagged)
@@ -1606,7 +1601,8 @@ impl<'a> Builder<'a> {
             && self.osr_header.is_some_and(|header| {
                 header != block && self.analysis.loops[&block].body.contains(&header)
             });
-        let mut frame = incoming[0].frame.clone();
+        let (first, others) = incoming.split_first_mut().expect("reachable block");
+        let mut frame = std::mem::take(&mut first.frame);
         let mut phis = Vec::new();
         let mut field_phis = Vec::new();
         for register in 0..self.register_count {
@@ -1615,7 +1611,7 @@ impl<'a> Builder<'a> {
                 frame[index] = self.undefined;
                 continue;
             }
-            let first = incoming[0].frame[index];
+            let value = frame[index];
             // An OSR entry inside a loop reaches its header along a back
             // edge only: there every live register is a merge, not just the
             // ones the body assigns. The OSR loop's own header merges the
@@ -1623,24 +1619,23 @@ impl<'a> Builder<'a> {
             // entry's values through its pre-header.
             let assigned = is_loop
                 && (encloses_osr || self.analysis.loops[&block].assigned.contains(register));
-            let differs = incoming.iter().any(|edge| edge.frame[index] != first);
+            let differs = others.iter().any(|edge| edge.frame[index] != value);
             if !assigned && !differs {
                 continue;
             }
-            let inputs: SmallVec<[NodeId; 4]> = incoming
-                .iter()
-                .map(|edge| self.tagged_for_phi(edge, index))
+            let values = std::iter::once((value, &first.known))
+                .chain(others.iter().map(|edge| (edge.frame[index], &edge.known)));
+            let inputs: SmallVec<[NodeId; 4]> = values
+                .clone()
+                .map(|(value, known)| self.tagged_for_phi(value, known))
                 .collect();
             let phi = self.graph.add_node(Kind::Phi, &inputs, Repr::Tagged);
             self.graph.node_mut(phi).block = Some(graph_block);
             self.graph.block_mut(graph_block).phis.push(phi);
             frame[index] = phi;
             if !is_loop
-                && let Some(bound) = field_type::merged_bound(
-                    &self.graph,
-                    &self.root.stable_shapes,
-                    incoming.iter().map(|edge| (edge.frame[index], &edge.known)),
-                )
+                && let Some(bound) =
+                    field_type::merged_bound(&self.graph, &self.root.stable_shapes, values)
             {
                 field_phis.push((phi, bound));
             }
@@ -1659,10 +1654,10 @@ impl<'a> Builder<'a> {
         let mut known = if encloses_osr {
             Known::default()
         } else {
-            std::mem::take(&mut incoming[0].known)
+            std::mem::take(&mut first.known)
         };
         if !encloses_osr {
-            for edge in &incoming[1..] {
+            for edge in others {
                 known.intersect(&edge.known);
             }
         }
@@ -1692,13 +1687,12 @@ impl<'a> Builder<'a> {
     /// The tagged form of an incoming edge's register value. A phi merges
     /// tagged values only; an unboxed value is boxed at the end of its
     /// predecessor, which is where the edge's state was captured.
-    fn tagged_for_phi(&mut self, edge: &Incoming, index: usize) -> NodeId {
-        let value = edge.frame[index];
+    fn tagged_for_phi(&mut self, value: NodeId, known: &Known) -> NodeId {
         if self.graph.node(value).repr == Repr::Tagged || self.graph.node(value).kind.is_constant()
         {
             return self.tagged(value);
         }
-        edge.known
+        known
             .get(value)
             .and_then(|info| info.tagged)
             .expect("an edge carries a tagged form of every unboxed live value")
@@ -5531,7 +5525,6 @@ impl<'a> Builder<'a> {
         let owner = self.current_slot;
         let shape = self.add(Kind::LoadReceiverShape, &[receiver], Repr::Word);
         let join = self.graph.new_block();
-        let entry_known = self.known.clone();
         let mut arms: Vec<(BlockId, NodeId, Known)> = Vec::new();
         for target @ (_, method, _) in targets {
             let expected = method.guard.recv_shape;
@@ -5544,7 +5537,7 @@ impl<'a> Builder<'a> {
                 exhaustive = remaining.is_empty();
             }
             let current = self.current.expect("live dispatch edge");
-            let next = if exhaustive {
+            let rejected = if exhaustive {
                 None
             } else {
                 let matched = self.graph.new_block();
@@ -5561,18 +5554,18 @@ impl<'a> Builder<'a> {
                 self.graph.block_mut(next).predecessors.push(current);
                 self.trailing[owner].push(matched);
                 self.current = Some(matched);
-                Some(next)
+                Some((next, self.known.clone()))
             };
             self.emit_method_target(instruction, receiver, arguments, target, true, splice);
             if let Some(end) = self.current {
                 let value = self.frame[usize::from(destination)];
-                arms.push((end, value, self.known.clone()));
+                arms.push((end, value, std::mem::take(&mut self.known)));
                 self.terminate(Kind::Jump(join), &[]);
             }
-            let Some(next) = next else { break };
+            let Some((next, known)) = rejected else { break };
             self.trailing[owner].push(next);
             self.current = Some(next);
-            self.known = entry_known.clone();
+            self.known = known;
             self.frame[usize::from(destination)] = before;
         }
         if self.current.is_some() {
@@ -5584,10 +5577,6 @@ impl<'a> Builder<'a> {
         }
         self.trailing[owner].push(join);
         self.graph.block_mut(join).predecessors = arms.iter().map(|&(block, _, _)| block).collect();
-        let mut known = arms[0].2.clone();
-        for (_, _, edge) in &arms[1..] {
-            known.intersect(edge);
-        }
         self.current = Some(join);
         let bound = field_type::merged_bound(
             &self.graph,
@@ -5595,13 +5584,16 @@ impl<'a> Builder<'a> {
             arms.iter().map(|(_, value, known)| (*value, known)),
         );
         let inputs: SmallVec<[NodeId; 4]> = arms
-            .iter_mut()
+            .iter()
             .map(|(block, value, edge)| self.tagged_at_end(*block, *value, edge))
             .collect();
         let phi = self.graph.add_node(Kind::Phi, &inputs, Repr::Tagged);
         self.graph.node_mut(phi).block = Some(join);
         self.graph.block_mut(join).phis.push(phi);
-        self.known = known;
+        self.known = std::mem::take(&mut arms[0].2);
+        for (_, _, edge) in &arms[1..] {
+            self.known.intersect(edge);
+        }
         if let Some(bound) = bound {
             self.known.field_values.insert(phi, bound);
         }

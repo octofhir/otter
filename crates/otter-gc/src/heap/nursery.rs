@@ -423,16 +423,18 @@ impl GcHeap {
                     initialize,
                 ));
             }
+        } else {
+            // Large admission can consume the same budget as the current
+            // buffer. Publish its actual cursor and refund its unused tail
+            // before testing the nursery and heap caps.
+            self.retire_lab();
         }
 
-        // Per-object placement. The buffer is retired here, so a direct
-        // nursery bump cannot overlap it. Cap check — runs before any slot
-        // is carved (architecture §2.1 caveat).
+        // Per-object placement. The buffer's cursor and charge are retired.
+        // Check the heap cap before carving a slot.
         if self.max_heap_bytes != 0 {
             self.account_or_collect_with_roots(aligned as u64, &mut allocation_roots)?;
         }
-
-        let is_marking = self.marking.is_marking();
 
         // `placed_in_old` records that this object was tenured straight
         // into old-space (large object, or the nursery-deadlock overflow
@@ -453,7 +455,10 @@ impl GcHeap {
             }
         } else {
             // Try young-gen first; if full, scavenge then retry.
-            match self.new_space.alloc(aligned) {
+            match self
+                .new_space
+                .alloc(aligned, self.young_large_space.allocated_bytes())
+            {
                 Some(off) => off,
                 None if self.always_allocate_depth != 0 || scavenged => {
                     placed_in_old = true;
@@ -468,7 +473,10 @@ impl GcHeap {
                         &mut allocation_roots,
                         GcPauseTrigger::NurseryCapacity,
                     )?;
-                    match self.new_space.alloc(aligned) {
+                    match self
+                        .new_space
+                        .alloc(aligned, self.young_large_space.allocated_bytes())
+                    {
                         Some(off) => off,
                         // Young-gen deadlock: the live survivor set fills
                         // the semispace, so a copying scavenge frees no
@@ -492,6 +500,7 @@ impl GcHeap {
         };
 
         // Initialise header.
+        let is_marking = self.marking.is_marking();
         // SAFETY: offset is a fresh in-cage allocation; pointer
         // arithmetic preserves provenance through the cage's
         // base pointer.

@@ -1418,7 +1418,7 @@ mod tests {
 
         let total = HEADER_SIZE + std::mem::size_of::<SelfRelativeSlot>();
         let aligned = align_up(total, CELL_SIZE);
-        let offset = new_space.alloc(aligned).expect("from-space allocation");
+        let offset = new_space.alloc(aligned, 0).expect("from-space allocation");
 
         let header = unsafe { cage_base().add(offset as usize) as *mut GcHeader };
         let payload = unsafe {

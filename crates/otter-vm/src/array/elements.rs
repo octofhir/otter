@@ -27,8 +27,8 @@
 //!   tracing visits a conservative dirty interval and retains any slots whose
 //!   targets remain young after relocation. Every write that can introduce or
 //!   move a GC edge updates the interval; generated primitive stores need not.
-//! - Slabs use the ordinary generational allocation policy and never resize.
-//!   Growth and relocation republish the owning array's cached base.
+//! - A private slab at the end of the active young buffer can grow in place.
+//!   Copying growth and relocation republish the owning array's cached base.
 //! - A shared slab is a literal site's immutable boilerplate in old space,
 //!   holding only old cells and immediates, and may back many arrays. Every
 //!   mutator asserts it is private; an array copies a shared slab out before

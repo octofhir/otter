@@ -175,7 +175,10 @@ impl GcHeap {
         if !self.machine_allocation_allowed() {
             return LabRefill::Declined;
         }
-        let Some((page, start, mut limit)) = self.new_space.take_tail(aligned) else {
+        let Some((page, start, mut limit)) = self
+            .new_space
+            .take_tail(aligned, self.young_large_space.allocated_bytes())
+        else {
             return LabRefill::NurseryFull;
         };
         if self.max_heap_bytes != 0 {

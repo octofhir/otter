@@ -27,8 +27,9 @@
 //! - Old allocation reuses swept holes, then available page tails. Promotion
 //!   preflight guarantees capacity before the first forwarding write; existing
 //!   contiguous tail space can satisfy that guarantee without standby pages.
-//! - A semispace never holds more pages than its capacity: allocation past
-//!   it is a scavenge, never a growth.
+//! - Copy-space allocation and young large bodies share the nursery budget.
+//!   A claimed mutator tail stops before bytes already used by large bodies.
+//!   Evacuation still has the full to-space capacity.
 //! - Unused standby slots stay reserved across scavenges and have no initialized
 //!   page header. Only promotion or old-space allocation touches a slot. A full
 //!   collection's page reap returns unused reservations to the cage.
@@ -70,7 +71,7 @@ pub struct NewSpace {
     /// half a page, so a page is left only once it is more than half full.
     to_active: usize,
     /// Pages each semispace holds before a scavenge is due: the nursery's
-    /// capacity, doubled by [`Self::grow_capacity`] once enough survives.
+    /// capacity, doubled by [`Self::note_survival_at_limit`] once enough survives.
     capacity: usize,
     /// Survival above the growth floor, accumulated only after the nursery
     /// filled. Entirely reclaimed cycles cancel earlier low-survival credit.
@@ -152,64 +153,54 @@ impl NewSpace {
         self.cleanup.contains(&offset)
     }
 
-    /// Bump-allocate `size_aligned` bytes in from-space. Returns
-    /// `None` only when every from-space page is full *and* we
-    /// have no quota for an extra page — that is the scavenge
-    /// trigger.
-    pub fn alloc(&mut self, size_aligned: usize) -> Option<u32> {
-        loop {
-            if self.active < self.from.len() {
-                let page = &self.from[self.active];
-                if let Some(offset) = page.bump_alloc(size_aligned) {
-                    return Some(offset);
-                }
-                self.active += 1;
-                continue;
-            }
-            // No bump slot in current pages; grow if quota allows.
-            if self.from.len() < self.capacity {
-                let extra_from = Page::new(SpaceKind::NewFrom)?;
-                let extra_to = Page::new(SpaceKind::NewTo)?;
-                self.from.push(extra_from);
-                self.to.push(extra_to);
-                continue;
-            }
-            return None;
-        }
+    /// Bump-allocate in the same window an allocation buffer would claim.
+    pub fn alloc(&mut self, size_aligned: usize, large_bytes: usize) -> Option<u32> {
+        self.take_tail(size_aligned, large_bytes)?;
+        self.from[self.active].bump_alloc(size_aligned)
     }
 
-    /// Hand the unused tail of the current from-space page to a linear
-    /// allocation buffer.
-    ///
-    /// Moves to the next page — growing the semispace while quota allows —
-    /// until one has at least `min_bytes` left. Returns the page base
-    /// address and the tail's `[start, end)` absolute addresses. The page's
-    /// own cursor stays at `start`: the buffer owner publishes its top into
-    /// the page, and no other allocation may bump the page meanwhile.
-    /// A failed search leaves the prior active cursor unchanged so a
-    /// smaller source allocation can still consume its existing tail.
-    pub(crate) fn take_tail(&mut self, min_bytes: usize) -> Option<(usize, usize, usize)> {
+    /// Return the bytes available for large cells after the current from-space
+    /// bump extent, including page headers and the tails it has passed.
+    /// The caller publishes any live allocation buffer before asking.
+    pub(crate) fn available_for_large(&self) -> usize {
+        let page = &self.from[self.active];
+        let extent = self.active * PAGE_SIZE + page.header().bump_cursor;
+        self.capacity_bytes().saturating_sub(extent)
+    }
+
+    /// Hand the available tail of a from-space page to the mutator. The
+    /// limit accounts for large bodies already charged to the nursery.
+    /// The page cursor stays at the returned start until the owner publishes
+    /// its top. A failed search leaves the active page unchanged.
+    pub(crate) fn take_tail(
+        &mut self,
+        min_bytes: usize,
+        large_bytes: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let copy_budget = self.capacity_bytes().saturating_sub(large_bytes);
         let mut active = self.active;
         loop {
-            if active < self.from.len() {
-                let page = &self.from[active];
-                let header = page.header();
-                if header.bump_remaining() >= min_bytes {
-                    self.active = active;
-                    let base = page.base_ptr() as usize;
-                    return Some((base, base + header.bump_cursor, base + header.span_bytes()));
-                }
-                active += 1;
-                continue;
+            let page_limit = copy_budget
+                .saturating_sub(active * PAGE_SIZE)
+                .min(PAGE_SIZE);
+            let last_start = page_limit.checked_sub(min_bytes)?;
+            if last_start < PAGE_HEADER_SIZE {
+                return None;
             }
-            if self.from.len() < self.capacity {
-                let extra_from = Page::new(SpaceKind::NewFrom)?;
-                let extra_to = Page::new(SpaceKind::NewTo)?;
-                self.from.push(extra_from);
-                self.to.push(extra_to);
-                continue;
+            if active == self.from.len() {
+                let from = Page::new(SpaceKind::NewFrom)?;
+                let to = Page::new(SpaceKind::NewTo)?;
+                self.from.push(from);
+                self.to.push(to);
             }
-            return None;
+            let page = &self.from[active];
+            let cursor = page.header().bump_cursor;
+            if cursor <= last_start {
+                self.active = active;
+                let base = page.base_ptr() as usize;
+                return Some((base, base + cursor, base + page_limit));
+            }
+            active += 1;
         }
     }
 
@@ -227,12 +218,6 @@ impl NewSpace {
         // old-gen. The scavenger handles that path; this fn
         // returns None here.
         None
-    }
-
-    /// True if we hold no allocation room in `from` without
-    /// growing past the cap.
-    pub fn from_full(&self) -> bool {
-        self.active >= self.from.len() && self.from.len() >= self.capacity
     }
 
     /// Iterate over the from-space pages.
@@ -301,14 +286,19 @@ impl NewSpace {
     /// caller has fixed up external roots.
     pub fn flip(&mut self) {
         std::mem::swap(&mut self.from, &mut self.to);
-        for page in &self.from {
+        self.active = 0;
+        for (index, page) in self.from.iter().enumerate() {
             page.set_space(SpaceKind::NewFrom);
+            // Parallel evacuation can leave earlier pages partly filled.
+            // Their extent is occupied up through the last survivor page.
+            if page.header().bump_cursor > PAGE_HEADER_SIZE {
+                self.active = index;
+            }
         }
         for page in &self.to {
             page.set_space(SpaceKind::NewTo);
             page.reset_bump();
         }
-        self.active = 0;
         self.to_active = 0;
     }
 }
@@ -800,6 +790,7 @@ impl Default for OldSpace {
 pub struct LargeObjectSpace {
     kind: SpaceKind,
     pages: Vec<Page>,
+    allocated_bytes: usize,
 }
 
 impl LargeObjectSpace {
@@ -818,6 +809,7 @@ impl LargeObjectSpace {
         Self {
             kind,
             pages: Vec::new(),
+            allocated_bytes: 0,
         }
     }
 
@@ -832,12 +824,15 @@ impl LargeObjectSpace {
         debug_assert_eq!(self.kind, SpaceKind::NewLarge);
         debug_assert_eq!(old.kind, SpaceKind::Large);
         let mut released = 0;
+        self.allocated_bytes = 0;
         for page in self.pages.drain(..) {
+            let bytes = page.header().allocated_bytes;
             if promoted(&page) {
                 page.set_space(SpaceKind::Large);
+                old.allocated_bytes += bytes;
                 old.pages.push(page);
             } else {
-                released += page.header().allocated_bytes;
+                released += bytes;
             }
         }
         released
@@ -866,6 +861,7 @@ impl LargeObjectSpace {
             .bump_alloc(size_aligned)
             .ok_or(OutOfMemory::CageExhausted)?;
         self.pages.push(page);
+        self.allocated_bytes += size_aligned;
         Ok(offset)
     }
 
@@ -879,18 +875,24 @@ impl LargeObjectSpace {
         &self.pages
     }
 
-    /// Bytes allocated across all LOS pages. One LOS page holds
-    /// exactly one object whose size is the page header's
-    /// `allocated_bytes`, so this is just a sum.
+    /// Bytes in large cells owned by this space.
     pub fn allocated_bytes(&self) -> usize {
-        self.pages.iter().map(|p| p.header().allocated_bytes).sum()
+        self.allocated_bytes
     }
 
     /// Drop LOS pages whose object is unreachable after the
     /// mark phase.
     pub fn reap_dead_pages(&mut self) -> usize {
         let before = self.pages.len();
-        self.pages.retain(|p| p.header().live_bytes > 0);
+        let allocated = &mut self.allocated_bytes;
+        self.pages.retain(|page| {
+            let header = page.header();
+            if header.live_bytes == 0 {
+                *allocated -= header.allocated_bytes;
+                return false;
+            }
+            true
+        });
         before - self.pages.len()
     }
 
@@ -1047,12 +1049,55 @@ mod tests {
             (nursery.from_pages().len(), nursery.to_pages().len()),
             (1, 1)
         );
-        nursery.alloc(PAGE_PAYLOAD_SIZE).expect("first page");
-        nursery.alloc(CELL_SIZE).expect("new pair");
+        nursery.alloc(PAGE_PAYLOAD_SIZE, 0).expect("first page");
+        nursery.alloc(CELL_SIZE, 0).expect("new pair");
         assert_eq!(
             (nursery.from_pages().len(), nursery.to_pages().len()),
             (2, 2)
         );
+    }
+
+    #[test]
+    fn nursery_limit_follows_the_last_survivor_page_and_large_bytes() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut nursery = NewSpace::new(3).expect("nursery");
+        nursery.alloc(PAGE_PAYLOAD_SIZE, 0).expect("first page");
+        nursery.alloc(CELL_SIZE, 0).expect("second page");
+        // Stand in for an evacuation worker that wrote a survivor to its
+        // own page without using the serial copy cursor.
+        nursery.to[0].bump_alloc(CELL_SIZE).unwrap();
+        nursery.to[1].bump_alloc(2 * CELL_SIZE).unwrap();
+        nursery.flip();
+        let available = 2 * PAGE_SIZE - PAGE_HEADER_SIZE - 2 * CELL_SIZE;
+        assert_eq!(nursery.available_for_large(), available);
+        let large = available - 3 * CELL_SIZE;
+        let (page, start, end) = nursery.take_tail(CELL_SIZE, large).unwrap();
+        assert_eq!(page, nursery.from[1].base_ptr() as usize);
+        assert_eq!(end - start, 3 * CELL_SIZE);
+        assert!(nursery.alloc(4 * CELL_SIZE, large).is_none());
+        assert!(nursery.alloc(3 * CELL_SIZE, large).is_some());
+        assert!(nursery.take_tail(CELL_SIZE, large).is_none());
+    }
+
+    #[test]
+    fn large_byte_totals_follow_promotion_and_sweeping() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut young = LargeObjectSpace::new_young();
+        let mut old = LargeObjectSpace::new();
+        let bytes = LARGE_OBJECT_THRESHOLD + CELL_SIZE;
+        let survivor = young.alloc(bytes).unwrap();
+        young.alloc(2 * bytes).unwrap();
+        assert_eq!(young.allocated_bytes(), 3 * bytes);
+        let released = young.promote_or_release(&mut old, |page| {
+            page.cage_offset() == survivor - PAGE_HEADER_SIZE as u32
+        });
+        assert_eq!(released, 2 * bytes);
+        assert_eq!(young.allocated_bytes(), 0);
+        assert_eq!(old.allocated_bytes(), bytes);
+        assert_eq!(old.reap_dead_pages(), 1);
+        assert_eq!(old.allocated_bytes(), 0);
     }
 
     #[test]

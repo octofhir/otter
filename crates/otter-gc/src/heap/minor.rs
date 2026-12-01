@@ -29,11 +29,9 @@ impl GcHeap {
     }
 
     /// A young large-object page for `aligned` bytes, when the nursery
-    /// admits it: the young large cells already allocated plus this one stay
-    /// within the nursery's capacity, a scavenge first making room when they
-    /// would not. `None` places the body in the old large object space: a
-    /// body larger than the nursery itself, or an allocation inside a
-    /// collection.
+    /// admits it. The copy-space bump extent and all young large cells share
+    /// capacity. A scavenge may free room; a body that still cannot fit goes
+    /// into the old large object space.
     pub(super) fn admit_young_large(
         &mut self,
         aligned: usize,
@@ -43,8 +41,13 @@ impl GcHeap {
         if self.always_allocate_depth != 0 || aligned > capacity {
             return Ok(None);
         }
-        if self.young_large_space.allocated_bytes() + aligned > capacity {
+        debug_assert_eq!(self.lab_page, 0);
+        if self.young_large_space.allocated_bytes() + aligned > self.new_space.available_for_large()
+        {
             self.collect_minor_observed(allocation_roots, GcPauseTrigger::NurseryCapacity)?;
+            if aligned > self.new_space.available_for_large() {
+                return Ok(None);
+            }
         }
         Ok(Some(self.young_large_space.alloc(aligned)?))
     }
@@ -230,5 +233,58 @@ impl GcHeap {
             };
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HandleScope;
+    use crate::page::{CELL_SIZE, PAGE_SIZE};
+    use crate::space::NewSpace;
+    use crate::test_support::OpaqueLeaf;
+
+    #[test]
+    fn a_large_young_body_shares_the_lab_budget_and_promotes_in_place() {
+        let mut heap = GcHeap::new().expect("heap");
+        heap.set_gc_stress(0, false);
+        heap.new_space = NewSpace::new(2).unwrap();
+        // SAFETY: the handle stack remains owned by this heap.
+        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let mut roots = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let small_tail = PAGE_SIZE / 4;
+        let first = scope.local(
+            heap.alloc_trailing_with_roots(OpaqueLeaf { payload: 17 }, small_tail, &mut roots)
+                .unwrap(),
+        );
+        for _ in 0..2 {
+            heap.alloc_trailing_with_roots(OpaqueLeaf { payload: 0 }, small_tail, &mut roots)
+                .unwrap();
+        }
+        let before = heap.gc_stats.minor_gc_cycles;
+        let large_tail = 3 * PAGE_SIZE / 2;
+        let large_bytes = GcHeap::cell_bytes::<OpaqueLeaf>(large_tail);
+        let large = scope.local(
+            heap.alloc_trailing_with_roots(OpaqueLeaf { payload: 79 }, large_tail, &mut roots)
+                .unwrap(),
+        );
+        assert_eq!(heap.gc_stats.minor_gc_cycles, before + 1);
+        assert_eq!(heap.young_large_space.allocated_bytes(), large_bytes);
+        assert!(
+            heap.ensure_machine_allocation_with_roots(CELL_SIZE, &mut roots)
+                .unwrap()
+        );
+        assert_eq!(
+            heap.lab.remaining(),
+            heap.new_space.available_for_large() - large_bytes
+        );
+        assert_eq!(heap.read_payload(first.get(), |v| v.payload), 17);
+
+        let offset = large.get();
+        heap.collect_minor_with_roots(&mut roots).unwrap();
+        assert_eq!(large.get(), offset);
+        assert_eq!(heap.read_payload(large.get(), |v| v.payload), 79);
+        assert_eq!(heap.young_large_space.allocated_bytes(), 0);
+        assert_eq!(heap.large_space.allocated_bytes(), large_bytes);
     }
 }

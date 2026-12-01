@@ -57,7 +57,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
     trace_table.register::<Cell>();
 
     let aligned = align_alloc_size(HEADER_SIZE + std::mem::size_of::<Cell>());
-    let young_offset = new_space.alloc(aligned).expect("young cell");
+    let young_offset = new_space.alloc(aligned, 0).expect("young cell");
     let old_size = otter_gc::page::PAGE_PAYLOAD_SIZE;
     let old_offset = old_space.alloc(old_size).expect("old parent");
     unsafe {

@@ -68,7 +68,9 @@ impl Interpreter {
             return Ok(string);
         }
         let mut text = [0u8; number::ecma::ECMA_BUF_LEN];
-        let len = number::ecma::f64_to_ecma_string_buf(f, &mut text);
+        let decimal = self.number_strings.decimal_text(f);
+        let len = decimal.len();
+        text[..len].copy_from_slice(decimal);
         let mut roots = crate::string::no_extra_roots;
         let string =
             JsString::from_latin1_at(&text[..len], &mut self.gc_heap, placement, &mut roots)

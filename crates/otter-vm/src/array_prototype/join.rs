@@ -5,14 +5,17 @@
 //! - Direct sequential allocation for dense string arrays, including ropes.
 //! - An encoding-aware output buffer fed by borrowed runs of own primitives
 //!   and ordered reads across reentrant conversions.
+//! - One separator view per borrowed run and shared decimal text for numbers.
 //!
 //! # Invariants
 //! - The direct path admits only present own strings and nullish data.
 //! - The collector updates the receiver and separator before copying any
 //!   ranges into the new body.
 //! - Every fallback read observes the live receiver after previous coercions.
+//! - Borrowed source views end before a getter, coercion, or VM allocation.
 //! - Receiver and separator are scoped before boxing or coercion.
 //! - Output keeps UTF-16 units, including unpaired surrogates, end to end.
+//!   Once its buffer widens, a non-Latin-1 unit remains in every later result.
 //! - Materialization retains the existing Array-driver length ceiling.
 //!
 //! # See also
@@ -21,7 +24,10 @@
 
 use crate::array::JsArray;
 use crate::native_abi::CommittedValueError;
-use crate::string::gc_body::{copy_string, fits_latin1, visit_chunks};
+use crate::string::gc_body::{
+    SubstringSource, alloc_flat_string_body_with_roots, copy_string, fits_latin1, visit_chunks,
+};
+use crate::string::number_strings::NumberStrings;
 use crate::string::{CodeUnits, JsString, JsStringBody, JsStringHandle};
 use crate::{ActivationStack, ExecutionContext, Interpreter, Value};
 use otter_gc::raw::RawGc;
@@ -92,18 +98,20 @@ impl Interpreter {
                     .as_string(&interp.gc_heap)
                     .expect("rooted join separator");
                 if let Some(array) = receiver.as_array() {
-                    index = interp.gc_heap.read_payload(array, |body| {
+                    let heap = &interp.gc_heap;
+                    let numbers = &mut interp.number_strings;
+                    index = heap.read_payload(array, |body| {
                         if !body.exotic.is_null() {
                             return index;
                         }
-                        output.append_dense_prefix(body, index, count, separator, &interp.gc_heap)
+                        output.append_dense_prefix(body, index, count, separator, heap, numbers)
                     });
                     if index == count {
                         break;
                     }
                 }
                 if index != 0 && !separator.is_empty() {
-                    output.append(separator, &interp.gc_heap);
+                    output.append_string(separator.handle(), &interp.gc_heap);
                 }
                 let own = receiver.as_array().and_then(|array| {
                     interp.gc_heap.read_payload(array, |body| {
@@ -122,12 +130,12 @@ impl Interpreter {
                         &index.to_string(),
                     )?,
                 };
-                if let Some(piece) = JoinPiece::of(value, &interp.gc_heap) {
-                    output.append_piece(piece, &interp.gc_heap);
+                if let Some(piece) = JoinPiece::of(value) {
+                    output.append_piece(piece, &interp.gc_heap, &mut interp.number_strings);
                 } else {
                     let string =
                         crate::coerce::to_js_string_or_throw(interp, stack, context, &value)?;
-                    output.append(string, &interp.gc_heap);
+                    output.append_string(string.handle(), &interp.gc_heap);
                 }
                 index += 1;
             }
@@ -235,21 +243,57 @@ enum JoinBuffer {
 
 enum JoinPiece {
     Empty,
-    String(JsString),
+    String(JsStringHandle),
     Number(f64),
     Boolean(bool),
 }
 
 impl JoinPiece {
-    fn of(value: Value, heap: &GcHeap) -> Option<Self> {
-        if value.is_null() || value.is_undefined() {
-            Some(Self::Empty)
-        } else if let Some(string) = value.as_string_gc() {
-            Some(Self::String(JsString::from_handle(string, heap)))
-        } else if let Some(number) = value.as_f64() {
+    fn of(value: Value) -> Option<Self> {
+        if let Some(number) = value.as_f64() {
             Some(Self::Number(number))
+        } else if let Some(string) = value.as_string_gc() {
+            Some(Self::String(string))
+        } else if value.is_nullish() {
+            Some(Self::Empty)
         } else {
             value.as_boolean().map(Self::Boolean)
+        }
+    }
+}
+
+/// The separator as seen during a run with no user code or moving allocation.
+enum RunSeparator<'a> {
+    Empty,
+    Byte(u8),
+    Contiguous(CodeUnits<'a>),
+    Indirect(JsString),
+}
+
+impl<'a> RunSeparator<'a> {
+    fn new(separator: JsString, heap: &'a GcHeap) -> Self {
+        if separator.is_empty() {
+            return Self::Empty;
+        }
+        match SubstringSource::with_units(heap, separator.handle()) {
+            Some((_, CodeUnits::Latin1([byte]))) => Self::Byte(*byte),
+            Some((_, units)) => Self::Contiguous(units),
+            None => Self::Indirect(separator),
+        }
+    }
+
+    #[inline]
+    fn append(&self, output: &mut JoinBuffer, heap: &GcHeap) {
+        match *self {
+            Self::Empty => {}
+            Self::Byte(byte) => match output {
+                JoinBuffer::Latin1(bytes) => bytes.push(byte),
+                JoinBuffer::Utf16(units) => units.push(u16::from(byte)),
+            },
+            Self::Contiguous(units) => output.append_units(units),
+            Self::Indirect(separator) => {
+                output.append_indirect(separator.handle(), separator.len(), heap);
+            }
         }
     }
 }
@@ -271,25 +315,30 @@ impl JoinBuffer {
         count: usize,
         separator: JsString,
         heap: &GcHeap,
+        numbers: &mut NumberStrings,
     ) -> usize {
         let end = body.dense_len().min(count);
+        if start >= end {
+            return start;
+        }
+        let separator = RunSeparator::new(separator, heap);
         let mut add = |index, value: Value| {
             if value.is_hole() {
                 return false;
             }
-            let Some(piece) = JoinPiece::of(value, heap) else {
+            let Some(piece) = JoinPiece::of(value) else {
                 return false;
             };
-            if index != 0 && !separator.is_empty() {
-                self.append(separator, heap);
+            if index != 0 {
+                separator.append(self, heap);
             }
-            self.append_piece(piece, heap);
+            self.append_piece(piece, heap, numbers);
             true
         };
         if let Some(values) = body.tagged_dense_values() {
-            for index in start..end {
-                if !add(index, values[index]) {
-                    return index;
+            for (offset, &value) in values[start..end].iter().enumerate() {
+                if !add(start + offset, value) {
+                    return start + offset;
                 }
             }
         } else {
@@ -302,19 +351,14 @@ impl JoinBuffer {
                 }
             }
         }
-        end.max(start)
+        end
     }
 
-    fn append_piece(&mut self, piece: JoinPiece, heap: &GcHeap) {
+    fn append_piece(&mut self, piece: JoinPiece, heap: &GcHeap, numbers: &mut NumberStrings) {
         match piece {
             JoinPiece::Empty => {}
-            JoinPiece::String(string) => self.append(string, heap),
-            JoinPiece::Number(number) => {
-                use crate::number::ecma::{ECMA_BUF_LEN, f64_to_ecma_string_buf};
-                let mut text = [0; ECMA_BUF_LEN];
-                let len = f64_to_ecma_string_buf(number, &mut text);
-                self.append_bytes(&text[..len]);
-            }
+            JoinPiece::String(string) => self.append_string(string, heap),
+            JoinPiece::Number(number) => self.append_bytes(numbers.decimal_text(number)),
             JoinPiece::Boolean(boolean) => {
                 self.append_bytes(if boolean { b"true" } else { b"false" })
             }
@@ -328,30 +372,35 @@ impl JoinBuffer {
         }
     }
 
-    fn append(&mut self, source: JsString, heap: &GcHeap) {
-        visit_chunks(
-            heap,
-            source.handle(),
-            0,
-            source.len() as u32,
-            |units| match (&mut *self, units) {
-                (Self::Latin1(output), CodeUnits::Latin1(bytes)) => output.extend_from_slice(bytes),
-                (Self::Utf16(output), CodeUnits::Latin1(bytes)) => {
-                    output.extend(bytes.iter().copied().map(u16::from));
+    fn append_string(&mut self, source: JsStringHandle, heap: &GcHeap) {
+        if let Some((_, units)) = SubstringSource::with_units(heap, source) {
+            self.append_units(units);
+        } else {
+            let len = heap.read_payload(source, JsStringBody::len);
+            self.append_indirect(source, len, heap);
+        }
+    }
+
+    fn append_indirect(&mut self, source: JsStringHandle, len: u32, heap: &GcHeap) {
+        visit_chunks(heap, source, 0, len, |units| self.append_units(units));
+    }
+
+    fn append_units(&mut self, units: CodeUnits<'_>) {
+        match (&mut *self, units) {
+            (output, CodeUnits::Latin1(bytes)) => output.append_bytes(bytes),
+            (Self::Utf16(output), CodeUnits::Utf16(units)) => output.extend_from_slice(units),
+            (Self::Latin1(output), CodeUnits::Utf16(units)) => {
+                if units.iter().all(|&unit| unit <= 0xff) {
+                    output.extend(units.iter().map(|&unit| unit as u8));
+                } else {
+                    let mut wide =
+                        Vec::with_capacity(output.capacity().max(output.len() + units.len()));
+                    wide.extend(output.iter().copied().map(u16::from));
+                    wide.extend_from_slice(units);
+                    *self = Self::Utf16(wide);
                 }
-                (Self::Utf16(output), CodeUnits::Utf16(units)) => output.extend_from_slice(units),
-                (Self::Latin1(output), CodeUnits::Utf16(units)) => {
-                    if units.iter().all(|&unit| unit <= 0xff) {
-                        output.extend(units.iter().map(|&unit| unit as u8));
-                    } else {
-                        let mut wide = Vec::with_capacity(output.len() + units.len());
-                        wide.extend(output.iter().copied().map(u16::from));
-                        wide.extend_from_slice(units);
-                        *self = Self::Utf16(wide);
-                    }
-                }
-            },
-        );
+            }
+        }
     }
 
     fn len(&self) -> usize {
@@ -363,11 +412,11 @@ impl JoinBuffer {
 
     fn finish(self, heap: &mut GcHeap) -> Result<Value, CommittedValueError> {
         let result = match self {
-            Self::Latin1(output) => JsString::from_latin1(&output, heap),
-            Self::Utf16(output) => JsString::from_utf16_units(&output, heap),
+            Self::Latin1(output) => JsString::from_latin1(&output, heap).map(Value::string),
+            Self::Utf16(output) => {
+                alloc_flat_string_body_with_roots(heap, &output, &mut |_| {}).map(Value::string_gc)
+            }
         };
-        result
-            .map(Value::string)
-            .map_err(|error| CommittedValueError::JavaScript(error.into()))
+        result.map_err(|error| CommittedValueError::JavaScript(error.into()))
     }
 }

@@ -14,6 +14,8 @@
 //! - [`exec_without_result`] — `RegExpBuiltinExec` reporting only success.
 //! - [`exec_direct`] — `RegExpBuiltinExec` of a directly called original
 //!   `exec` or `test`, without a frame, allocating nothing before a hit.
+//! - [`exec_leaf`] — the generated methods and a checked reduction of
+//!   nonescaping capture lengths without a result allocation.
 //! - [`split`] — `@@split` with the receiver's own matcher as the splitter.
 //! - [`replace()`] — `@@replace` as one splice of subject and template runs.
 //! - [`match_pristine`] / [`search`] — `@@match` and `@@search`, matched
@@ -342,9 +344,10 @@ impl Interpreter {
     }
 }
 
-/// `receiver.exec(input)` or `receiver.test(input)` of the realm's original
-/// method, complete, for generated code's leaf entry: no frame, no handle
-/// scope, no collection, no copy of the match: the slots are read in place
+/// The realm's original `exec` or `test` for generated code's leaf entry.
+/// A proved reduction can also consume `exec` as the sum of the match's
+/// participating capture lengths, with zero for a miss. No frame, handle
+/// scope, collection, or copy of the match: the slots are read in place
 /// from the isolate's matcher scratch. `None`, before any observable
 /// effect, when the operands need the general ladder ([`exec_direct`]'s
 /// terms), when `test` cannot
@@ -354,11 +357,12 @@ impl Interpreter {
 /// checkpoint can reject or rotate a slice before allocating the result.
 /// For an observing policy, the allocation probe precedes the work charge,
 /// the `lastIndex` write and the legacy statics.
-pub(crate) fn exec_leaf<const TEST: bool>(
+pub(crate) fn exec_leaf<const TEST: bool, const CAPTURE_LENGTHS: bool>(
     interp: &mut Interpreter,
     receiver: Value,
     input: Value,
 ) -> Option<Value> {
+    const { assert!(!(TEST && CAPTURE_LENGTHS)) };
     if interp.work_budget.enforces_on_exceedance() {
         return None;
     }
@@ -376,7 +380,7 @@ pub(crate) fn exec_leaf<const TEST: bool>(
         if state.jit_guard_flags != 0 || !interp.regexp_protocol_proved() {
             return None;
         }
-    } else if state.flags.has_indices {
+    } else if !CAPTURE_LENGTHS && state.flags.has_indices {
         return None;
     }
     let tracks_last_index = state.flags.global || state.flags.sticky;
@@ -385,7 +389,9 @@ pub(crate) fn exec_leaf<const TEST: bool>(
     } else {
         0
     };
-    let missed = if TEST {
+    let missed = if CAPTURE_LENGTHS {
+        Value::number_i32(0)
+    } else if TEST {
         Value::boolean(false)
     } else {
         Value::NULL
@@ -393,12 +399,12 @@ pub(crate) fn exec_leaf<const TEST: bool>(
     // SAFETY: the pattern record is shared, never moves, and the body keeps
     // it alive; nothing here collects.
     let regex = unsafe { &*regexp.regex_ptr(&interp.gc_heap) };
-    if !TEST && regex.has_named_groups() {
+    if !TEST && !CAPTURE_LENGTHS && regex.has_named_groups() {
         return None;
     }
     let (source, result, steps) = {
         let heap = &interp.gc_heap;
-        let (source, units) = if TEST {
+        let (source, units) = if TEST || CAPTURE_LENGTHS {
             (
                 None,
                 crate::string::gc_body::contiguous_code_units(heap, text)?,
@@ -427,6 +433,17 @@ pub(crate) fn exec_leaf<const TEST: bool>(
         missed
     } else if TEST {
         Value::boolean(true)
+    } else if CAPTURE_LENGTHS {
+        let slots = interp.regex_scratch.get_mut().last_match(regex);
+        let groups = slots.groups();
+        let mut sum = 0i32;
+        for index in 0..groups {
+            if let Some(range) = slots.group(index) {
+                sum = sum.checked_add(i32::try_from(range.len()).ok()?)?;
+            }
+        }
+        interp.charge_native_loop_work(groups as u64).ok()?;
+        Value::number_i32(sum)
     } else {
         let shape = interp.cached_regexp_match_shape()?;
         let slots = interp.regex_scratch.get_mut().last_match(regex);

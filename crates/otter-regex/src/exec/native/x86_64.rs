@@ -38,8 +38,8 @@
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, dynasm, x64::Assembler};
 
 use super::plan::{
-    High, Pred, byte_stops, char_pred, class_pred, fixed_width, repeat_pred, start_pred, targets,
-    undo_needed, word_table,
+    High, Pred, byte_stops, char_pred, class_pred, fixed_width, redundant_capture_clears,
+    repeat_pred, start_pred, targets, undo_needed, word_table,
 };
 use super::{
     HighPred, NativeCode, backref_ignore_case, grow_log, grow_stack, high_member, offsets,
@@ -284,6 +284,7 @@ impl Emitter<'_> {
     fn insns(&mut self) {
         let targets = targets(self.program);
         let undo = undo_needed(self.program);
+        let cleared = redundant_capture_clears(self.program);
         let count = self.program.insns.len();
         let mut pc = 0;
         while pc < count {
@@ -302,7 +303,9 @@ impl Emitter<'_> {
                 self.run(pc, end);
                 pc = end;
             } else {
-                self.insn(pc, undo[pc]);
+                if cleared.get(pc) != Some(&true) {
+                    self.insn(pc, undo[pc]);
+                }
                 pc += 1;
             }
         }

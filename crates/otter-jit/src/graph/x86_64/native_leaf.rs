@@ -3,7 +3,7 @@
 //! # Contents
 //! - The shared System V/Microsoft heap/value/value C call and relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
-//! - Isolate leaves keep the committed miss out of the instruction stream.
+//! - Isolate leaves keep committed calls and rooted probes out of the hit path.
 //! - Short radix-ten parsing over sequential Latin-1 storage.
 //!
 //! # Invariants
@@ -18,6 +18,7 @@
 //! - `crate::x86_64::call_abi` owns actual C argument and aggregate placement.
 
 use super::*;
+use crate::allocation::AllocationValue;
 
 impl Codegen<'_> {
     pub(super) fn emit_parse_decimal_int(&mut self, node: NodeId) {
@@ -155,18 +156,32 @@ impl Codegen<'_> {
 }
 
 impl Codegen<'_> {
-    /// Run the isolate leaf before its committed method, which may collect.
+    /// Run an isolate leaf returning the method's value or an Int32 projection.
     /// The transient untraced span owns each live register and operand once.
-    /// A hit falls through; only a miss enters the committed call's roots.
+    /// A miss enters the committed method or a rooted operand-preparation probe.
     pub(super) fn emit_isolate_leaf_method(
         &mut self,
         node: NodeId,
         leaf: otter_vm::runtime_stubs::IsolateLeafStub2,
-        committed: abi::RuntimeStubDescriptor,
+        fallback: abi::RuntimeStubDescriptor,
         inputs: [u8; 2],
         destination: u8,
     ) {
         debug_assert!(leaf.is_valid());
+        let probe = (fallback.signature == abi::RuntimeStubSignature::AllocValue3).then(|| {
+            crate::graph::frame::probe_operands(
+                self.graph,
+                self.allocation,
+                self.slots,
+                self.graph
+                    .node(node)
+                    .inputs
+                    .as_slice()
+                    .try_into()
+                    .expect("two operands"),
+                self.sp_delta,
+            )
+        });
         let live = self.slow_path_registers(node, &inputs);
         let saved = self.emit_save_registers(&live);
         super::super::moves::emit_pair(
@@ -194,11 +209,13 @@ impl Codegen<'_> {
         self.emit_restore_registers(&live, saved);
         let cold = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
-        dynasm!(self.ops ; .arch x64
-            ; test r11, r11
-            ; jnz =>cold
-            ; mov Rq(destination), r10
-            ; =>done);
+        dynasm!(self.ops ; .arch x64 ; test r11, r11 ; jnz =>cold);
+        if probe.is_some() {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(destination), r10d);
+        } else {
+            dynasm!(self.ops ; .arch x64 ; mov Rq(destination), r10);
+        }
+        dynasm!(self.ops ; .arch x64 ; =>done);
         self.defer(move |codegen| {
             let fatal = codegen.fatal;
             dynasm!(codegen.ops ; .arch x64
@@ -206,12 +223,26 @@ impl Codegen<'_> {
                 ; cmp r11, abi::NativeResultStatus::SideExit as i32
                 ; jne =>fatal
                 ; test r10, r10 ; jnz =>fatal);
-            codegen.emit_committed_call(
-                node,
-                committed,
-                &inputs.map(CommittedArgument::Value),
-                Some(destination),
-            )?;
+            if let Some([receiver, subject]) = probe {
+                codegen.emit_probe_allocation(
+                    node,
+                    fallback,
+                    [
+                        receiver,
+                        subject,
+                        AllocationValue::Constant(crate::entry::VALUE_UNDEFINED),
+                    ],
+                    Some(destination),
+                )?;
+                dynasm!(codegen.ops ; .arch x64 ; mov Rd(destination), Rd(destination));
+            } else {
+                codegen.emit_committed_call(
+                    node,
+                    fallback,
+                    &inputs.map(CommittedArgument::Value),
+                    Some(destination),
+                )?;
+            }
             dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
             Ok(())
         });

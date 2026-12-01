@@ -1119,6 +1119,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::StoreOwnField { .. }
         | K::StoreDoubleOwnField { .. }
         | K::LoadShapedProperty { .. }
+        | K::RegExpCaptureLengthSum
         | K::LoadNamedProperty { .. }
         | K::StoreNamedProperty { .. }
         | K::StoreBodySlot(_)

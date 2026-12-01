@@ -30,6 +30,7 @@
 //! - `dependency_checks` — stability and field-summary proofs become code
 //!   dependencies with one flag test per effect region.
 //! - `typed_compare_loop` — bounded byte comparison and accumulation packets.
+//! - `regexp_captures` — nonescaping exec results reduced to UTF-16 lengths.
 //! - `shifted_int` — select shifted operands without standalone values.
 //! - [`regalloc`] — live intervals, canonical homes and register assignment.
 //! - [`registers`] — backend-supplied physical ownership and fixed call words.
@@ -114,6 +115,7 @@ pub(crate) mod phi_repr;
 mod range;
 mod redundancy;
 pub(crate) mod regalloc;
+mod regexp_captures;
 pub(crate) mod registers;
 pub(crate) mod rest_lists;
 mod select;
@@ -339,6 +341,7 @@ pub(crate) fn compile(
     typed_copy_loop::batch(&mut built.graph, &built.loop_headers);
     typed_compare_loop::batch(&mut built.graph, &built.loop_headers);
     loop_element_ranges::hoist(&mut built.graph, &built.layout, &built.loop_headers);
+    regexp_captures::reduce(&mut built);
     closure_sinking::sink(&mut built.graph, &built.layout, view);
     string_dispatch::group(
         &mut built.graph,

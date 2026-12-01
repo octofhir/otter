@@ -1440,6 +1440,19 @@ runtime_stubs! {
         Alloc, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Committed;
 
+    /// Execute the original exec and return the Int32 sum of all participating
+    /// captures' UTF-16 lengths, with zero for no match. No result cell exists.
+    /// Unproved operands or an overflowing sum exit before JS-visible effects.
+    STUB_REGEXP_CAPTURE_LENGTH_SUM = 147 => "regexp_capture_length_sum",
+        LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
+        Never, NativePair, Probe;
+
+    /// The same projection on a primitive subject requiring flattening.
+    /// Both operands and the call state survive a collecting flatten.
+    STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC = 148 => "regexp_capture_length_sum_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
+        Status, NativePair, Probe;
+
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

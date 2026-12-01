@@ -43,6 +43,13 @@ impl Codegen<'_> {
         match self.graph.node(node).kind.clone() {
             Kind::PrivateArraySlice => self.emit_private_array_slice(node),
             Kind::CanReuseArraySlice(cell) => self.emit_slice_fit(node, cell),
+            Kind::RegExpCaptureLengthSum => self.emit_isolate_leaf_method(
+                node,
+                otter_vm::runtime_stubs::REGEXP_CAPTURE_LENGTH_SUM,
+                abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC,
+                [Self::gp(input(0)), Self::gp(input(1))],
+                output(),
+            ),
             Kind::BuiltinMethod(form) => {
                 if let crate::intrinsic_calls::IntrinsicMethodForm::ArraySpliceDiscard {
                     inline_delete: Some(delete),

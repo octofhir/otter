@@ -11,6 +11,7 @@
 //!   fuse.
 //! - [`undo_needed`] — where a pending backtrack may subsequently need to
 //!   restore the value a capture or loop-mark write replaces.
+//! - [`redundant_capture_clears`] — resets that reach only already-unset slots.
 //!
 //! # Invariants
 //! - Every table entry is the interpreter's own predicate evaluated on that
@@ -223,11 +224,69 @@ pub(super) fn undo_needed(program: &Program) -> Vec<bool> {
         }
     }
     while let Some(pc) = work.pop() {
-        match program.insns[pc] {
-            Insn::Jump(target) => push(target, &mut needed, &mut work),
-            Insn::Split(..) | Insn::Match | Insn::Fail => {}
-            _ => push(pc + 1, &mut needed, &mut work),
+        for successor in successors(&program.insns[pc], pc).into_iter().flatten() {
+            push(successor, &mut needed, &mut work);
         }
     }
     needed
+}
+
+fn successors(insn: &Insn, pc: usize) -> [Option<usize>; 2] {
+    match *insn {
+        Insn::Split(first, second) => [Some(first), Some(second)],
+        Insn::Jump(target) => [Some(target), None],
+        Insn::Match | Insn::Fail => [None, None],
+        _ => [Some(pc + 1), None],
+    }
+}
+
+/// A match attempt starts with no live captures. A split's alternate edge
+/// carries its current state because the frame undoes all later writes;
+/// fused repeat retries reach their successor with the same captures as
+/// the first traversal. A bit represents either word of a capture.
+pub(super) fn redundant_capture_clears(program: &Program) -> Vec<bool> {
+    if !(1..=64).contains(&program.group_count)
+        || !program
+            .insns
+            .iter()
+            .any(|insn| matches!(insn, Insn::ClearCapture(_)))
+    {
+        return Vec::new();
+    }
+    let mut incoming = vec![None; program.insns.len()];
+    let mut work = vec![0];
+    incoming[0] = Some(0u64);
+    let bit = |group: usize| 1u64 << (group - 1);
+    while let Some(pc) = work.pop() {
+        let mut current = incoming[pc].expect("reachable instruction");
+        let insn = &program.insns[pc];
+        match *insn {
+            Insn::Save(slot) if (2..program.capture_slot_count()).contains(&slot) => {
+                current |= bit(slot / 2);
+            }
+            Insn::ClearCapture(group) => current &= !bit(group as usize),
+            _ => {}
+        }
+        for successor in successors(insn, pc).into_iter().flatten() {
+            if let Some(previous) = incoming.get_mut(successor) {
+                let merged = Some(previous.unwrap_or_default() | current);
+                if *previous != merged {
+                    *previous = merged;
+                    work.push(successor);
+                }
+            }
+        }
+    }
+    program
+        .insns
+        .iter()
+        .zip(incoming)
+        .map(|(insn, state)| {
+            if let Insn::ClearCapture(group) = *insn {
+                state.is_some_and(|state| state & bit(group as usize) == 0)
+            } else {
+                false
+            }
+        })
+        .collect()
 }

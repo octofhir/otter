@@ -778,6 +778,10 @@ pub(crate) enum Kind {
     LoadShapedProperty {
         atom: u32,
     },
+    /// Execute a proved original RegExp exec and project the Int32 sum of
+    /// its captures' UTF-16 lengths, including group zero. The consumed array
+    /// and strings never exist. Eagerly resume the original call on a miss.
+    RegExpCaptureLengthSum,
     /// Read a named property of input0 through the selected feedback programs
     /// at `byte_pc`. Indices refer to the original source programs in their
     /// order. The live receiver proof can discharge receiver guards and
@@ -1528,6 +1532,13 @@ impl Kind {
                 effectful: true,
                 ..Properties::default()
             },
+            Self::RegExpCaptureLengthSum => Properties {
+                eager_deopt: true,
+                writes: true,
+                effectful: true,
+                may_collect: true,
+                ..Properties::default()
+            },
             // An allocation whose collecting miss can throw only the
             // out-of-memory RangeError.
             Self::NewObject
@@ -1702,6 +1713,10 @@ impl Kind {
                 abi::STUB_STRING_KEY_ATOM_LEAF,
                 abi::STUB_FIELD_TYPE_OBSERVE,
                 abi::STUB_WRITE_BARRIER,
+            ],
+            Self::RegExpCaptureLengthSum => &[
+                abi::STUB_REGEXP_CAPTURE_LENGTH_SUM,
+                abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC,
             ],
             Self::BuiltinMethod(form) => {
                 use crate::intrinsic_calls::IntrinsicMethodForm as Form;
@@ -2199,6 +2214,7 @@ impl Kind {
                     fixed_gp_clobbers: probe.clobbers.iter().copied().collect(),
                 }
             }
+            Self::RegExpCaptureLengthSum => simple(2, ResultPolicy::Register),
             Self::BuiltinMethod(form) => {
                 use crate::intrinsic_calls::IntrinsicMethodForm;
                 if let IntrinsicMethodForm::ArraySpliceDiscard {

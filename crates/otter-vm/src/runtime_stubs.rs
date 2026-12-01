@@ -305,6 +305,9 @@ pub const fn isolate_leaf_stub2_by_id(id: RuntimeStubId) -> Option<IsolateLeafSt
     if id == crate::native_abi::STUB_REGEXP_TEST_LEAF.id {
         return Some(REGEXP_TEST_LEAF);
     }
+    if id == crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM.id {
+        return Some(REGEXP_CAPTURE_LENGTH_SUM);
+    }
     if id == STUB_INSTANCEOF_LEAF.id {
         return Some(INSTANCEOF_LEAF);
     }
@@ -321,6 +324,12 @@ pub const REGEXP_EXEC_LEAF: IsolateLeafStub2 = IsolateLeafStub2 {
 pub const REGEXP_TEST_LEAF: IsolateLeafStub2 = IsolateLeafStub2 {
     descriptor: crate::native_abi::STUB_REGEXP_TEST_LEAF,
     entry: regexp_test_leaf,
+};
+
+/// An original exec whose only result use sums the capture lengths.
+pub const REGEXP_CAPTURE_LENGTH_SUM: IsolateLeafStub2 = IsolateLeafStub2 {
+    descriptor: crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM,
+    entry: regexp_capture_length_sum,
 };
 
 /// The interpreter the thread's runtime activation publishes, while one is.
@@ -359,7 +368,7 @@ pub extern "C" fn regexp_exec_leaf(
     let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
-    match crate::regexp_fast::exec_leaf::<false>(
+    match crate::regexp_fast::exec_leaf::<false, false>(
         vm,
         Value::from_abi_bits(receiver_bits),
         Value::from_abi_bits(subject_bits),
@@ -380,7 +389,29 @@ pub extern "C" fn regexp_test_leaf(
     let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
-    match crate::regexp_fast::exec_leaf::<true>(
+    match crate::regexp_fast::exec_leaf::<true, false>(
+        vm,
+        Value::from_abi_bits(receiver_bits),
+        Value::from_abi_bits(subject_bits),
+    ) {
+        Some(value) => NativeResultPair::success(value),
+        None => NativeResultPair::miss(),
+    }
+}
+
+/// The original RegExp exec, reduced to the checked UTF-16 lengths of all
+/// its participating groups, including the full match. A miss yields zero.
+/// A declined probe leaves the original source call to the interpreter.
+#[must_use]
+pub extern "C" fn regexp_capture_length_sum(
+    thread: *const crate::native_abi::VmThread,
+    receiver_bits: u64,
+    subject_bits: u64,
+) -> NativeResultPair {
+    let Some(vm) = thread_interpreter(thread) else {
+        return NativeResultPair::miss();
+    };
+    match crate::regexp_fast::exec_leaf::<false, true>(
         vm,
         Value::from_abi_bits(receiver_bits),
         Value::from_abi_bits(subject_bits),
@@ -1137,6 +1168,12 @@ pub const STRING_CODE_AT_ALLOC: AllocValueStub = AllocValueStub {
     entry: Some(string::string_code_at_alloc),
 };
 
+/// Collecting flatten of a primitive subject before the capture-length sum.
+pub const REGEXP_CAPTURE_LENGTH_SUM_ALLOC: AllocValueStub = AllocValueStub {
+    descriptor: crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC,
+    entry: Some(regexp::capture_length_sum_alloc),
+};
+
 /// Collecting miss of a packed Latin-1 string allocation.
 pub const STRING_LATIN1_PACKET_ALLOC: AllocValueStub = AllocValueStub {
     descriptor: crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC,
@@ -1161,6 +1198,7 @@ pub const REST_ARRAY_ALLOC: AllocValueStub = AllocValueStub {
     entry: Some(rest_array_alloc),
 };
 
+mod regexp;
 mod string;
 pub(crate) use string::primitive_string_order;
 pub use string::{
@@ -1436,6 +1474,9 @@ pub const fn alloc_value_stub_by_id(id: RuntimeStubId) -> Option<AllocValueStub>
             Some(STRING_SUBSTRING_ALLOC)
         }
         id if id == crate::native_abi::STUB_STRING_CODE_AT_ALLOC.id => Some(STRING_CODE_AT_ALLOC),
+        id if id == crate::native_abi::STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC.id => {
+            Some(REGEXP_CAPTURE_LENGTH_SUM_ALLOC)
+        }
         id if id == crate::native_abi::STUB_STRING_LATIN1_PACKET_ALLOC.id => {
             Some(STRING_LATIN1_PACKET_ALLOC)
         }

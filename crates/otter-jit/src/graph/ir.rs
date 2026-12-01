@@ -957,8 +957,9 @@ pub(crate) enum Kind {
     },
 
     /// On an already equal scalar pair, return a packed checked byte sum
-    /// and iteration count. Inputs are the fixed local base and length, the
-    /// two element indices, the induction and limit, poll fuel and first byte.
+    /// and iteration count for one byte, one vector or a four-vector run.
+    /// Inputs are the fixed local base and length, the two element indices,
+    /// the induction and limit, poll fuel and first byte.
     Uint8EqualSumStep,
 
     // ---- Calls ----
@@ -2002,7 +2003,7 @@ impl Kind {
             Self::StoreElement(_) | Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
             Self::CopyUint8Step { .. } => simple(8, ResultPolicy::Register),
             Self::Uint8EqualSumStep => Constraints {
-                fp_temps: 1,
+                fp_temps: 3,
                 ..simple(8, ResultPolicy::Register)
             },
             Self::CheckFunctionPrototypeCall(_) | Self::CheckGuardedMethod(_) => Constraints {

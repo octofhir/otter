@@ -22,8 +22,13 @@ for (let i = 0; i < 1200; i++) {
     throw new Error("sum or scalar tail changed");
   }
 }
+let partial = 0;
+for (let i = 0; i <= 144; i++) {
+  if (scan(left, right, i, 3) !== partial + 3) throw new Error("packet boundary " + i);
+  partial += data[left + i];
+}
 
-for (let lane = 0; lane < 36; lane++) {
+for (let lane = 0; lane < 144; lane++) {
   const i = right + lane, saved = data[i], replacement = (saved + 73) & 255;
   data[i] = replacement;
   if (scan(left, right, 257, 0) !== saved - replacement) {

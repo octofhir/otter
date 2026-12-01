@@ -8,7 +8,8 @@
 //! - The scalar comparison still owns the first mismatch and all original
 //!   eager exits. A packet advances only when all its pairs compare equal.
 //! - An unchanged, fixed local view makes the extra loads unobservable.
-//! - The machine checks both index spans, the loop limit and poll fuel.
+//! - The machine checks both index spans, the loop limit and poll fuel for
+//!   four vectors, then tries a single vector if that packet cannot run.
 //! - The checked sum's original frame state still holds the scalar byte.
 //!   If a packet overflows, deopt before committing any sum or index change.
 //!
@@ -20,8 +21,9 @@ use super::ir::{BlockId, BranchKind, Condition, Graph, Kind, NodeId, Repr};
 use super::typed_copy_loop::unit_increment;
 use otter_vm::jit::JitElementRepr;
 
-pub(super) const COUNT_BITS: i32 = 5;
-pub(super) const PACKET_BYTES: usize = 16;
+pub(super) const COUNT_BITS: i32 = 7;
+pub(super) const VECTOR_BYTES: usize = 16;
+pub(super) const PACKET_BYTES: usize = 4 * VECTOR_BYTES;
 
 struct Plan {
     latch: BlockId,

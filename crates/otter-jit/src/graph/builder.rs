@@ -2495,6 +2495,16 @@ impl<'a> Builder<'a> {
                 let result =
                     if kind == Kind::ToBoolean && self.graph.node(value).kind.produces_boolean() {
                         value
+                    } else if self.graph.node(value).kind.produces_array_or_null() {
+                        let null = self.constant_tagged(tag::VALUE_NULL);
+                        self.add(
+                            Kind::StrictEqual {
+                                negate: kind == Kind::ToBoolean,
+                                same_value: false,
+                            },
+                            &[value, null],
+                            Repr::Tagged,
+                        )
                     } else {
                         self.add(kind, &[value], Repr::Tagged)
                     };
@@ -3247,6 +3257,20 @@ impl<'a> Builder<'a> {
         let raw = self.read(instruction.reads[0]);
         let taken = self.analysis.block_of[target as usize];
         let fallthrough = self.analysis.block_of[self.pc as usize + 1];
+        if self.graph.node(raw).kind.produces_array_or_null() {
+            let (if_null, if_array) = if instruction.op == Op::JumpIfTrue {
+                (fallthrough, taken)
+            } else {
+                (taken, fallthrough)
+            };
+            self.branch(
+                BranchKind::WordEqual(tag::VALUE_NULL as u32),
+                &[raw],
+                if_null,
+                if_array,
+            );
+            return;
+        }
         // An ordinary object is truthy, and a Number already unboxed tests
         // its value.
         if let Some((if_truthy, if_falsy)) = match instruction.op {

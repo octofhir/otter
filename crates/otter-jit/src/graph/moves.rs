@@ -3,6 +3,7 @@
 //! # Contents
 //! - [`Emitter`] supplies only target value transfers and aligned cycle parking.
 //! - [`emit`] schedules one assignment, preserving cycles and source fanout.
+//! - One and two moves avoid graph bookkeeping, including native operand pairs.
 //! - Tests compare every result with simultaneous reads of the initial state.
 //!
 //! # Invariants
@@ -30,6 +31,12 @@ pub(crate) trait Emitter {
 
 /// Run the moves with simultaneous-assignment semantics.
 pub(crate) fn emit(emitter: &mut impl Emitter, moves: Vec<Move>) {
+    match moves.as_slice() {
+        [] => return,
+        &[single] => return move_if_needed(emitter, single),
+        &[first, second] => return emit_pair(emitter, [first, second]),
+        _ => {}
+    }
     // Recovery can name one SSA value several times. Its physical home still
     // has one assignment; retaining duplicates would corrupt cycle read counts.
     let mut destinations = FxHashMap::default();
@@ -114,6 +121,35 @@ pub(crate) fn emit(emitter: &mut impl Emitter, moves: Vec<Move>) {
         parked.is_none(),
         "parallel assignment must release its parked value"
     );
+}
+
+/// The simultaneous assignment of exactly two moves. Used by both the
+/// general scheduler and the native two-operand boundary.
+pub(crate) fn emit_pair(emitter: &mut impl Emitter, [first, second]: [Move; 2]) {
+    if first.to == second.to {
+        assert_eq!(first.from, second.from, "conflicting parallel moves");
+        move_if_needed(emitter, first);
+    } else if first.from == first.to || first.to != second.from {
+        move_if_needed(emitter, first);
+        move_if_needed(emitter, second);
+    } else if second.from == second.to || second.to != first.from {
+        move_if_needed(emitter, second);
+        move_if_needed(emitter, first);
+    } else {
+        emitter.park(first.from);
+        move_if_needed(emitter, second);
+        emitter.unpark(first.to);
+    }
+}
+
+fn move_if_needed(emitter: &mut impl Emitter, movement: Move) {
+    assert!(
+        !matches!(movement.to, Location::Constant(_)),
+        "a constant is not a move destination"
+    );
+    if movement.from != movement.to {
+        emitter.move_value(movement.from, movement.to);
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn paired_moves_preserve_aliased_operands_and_register_cycles() {
+        let locations = [Location::Gp(0), Location::Gp(1), Location::Gp(2)];
+        for &first in &locations {
+            for &second in &locations {
+                check(
+                    &locations,
+                    vec![
+                        Move {
+                            from: first,
+                            to: locations[0],
+                        },
+                        Move {
+                            from: second,
+                            to: locations[1],
+                        },
+                    ],
+                );
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_recovery_bindings_cycles_fp_homes_and_constant_fanout_are_exact() {
         let locations = [
             Location::Gp(0),
@@ -260,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "conflicting sources of a parallel move destination")]
+    #[should_panic(expected = "conflicting")]
     fn conflicting_destinations_do_not_silently_drop_a_writer() {
         check(
             &[Location::Gp(0), Location::Gp(1), Location::Gp(2)],

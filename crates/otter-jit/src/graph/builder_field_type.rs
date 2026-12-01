@@ -3,6 +3,7 @@
 //! # Contents
 //! - [`FieldValueBound`] describes an SSA value's nullish and ordinary arms.
 //! - Builder helpers guard owner summaries, prove numeric payloads and refine edges.
+//! - Excluding `null` from a builtin Array result proves its body on that edge.
 //! - Nullish comparisons reuse owner guards already demanded by other consumers.
 //! - Store selection forms each native store's one observation record.
 //!
@@ -619,6 +620,12 @@ impl Builder<'_> {
         match kind {
             BranchKind::Nullish => test = Some((inputs[0], NULLISH, truth)),
             BranchKind::TaggedEqual => test = self.nullish_equality(inputs, truth, false),
+            BranchKind::WordEqual(word)
+                if u64::from(word) == tag::VALUE_NULL
+                    && self.graph.node(inputs[0]).kind.produces_array_or_null() =>
+            {
+                test = Some((inputs[0], NULL, truth))
+            }
             BranchKind::Truthy => {
                 let value = inputs[0];
                 match self.graph.node(value).kind {
@@ -650,6 +657,9 @@ impl Builder<'_> {
         let Some((value, mask, equal)) = test else {
             return;
         };
+        if !equal && mask & NULL != 0 && self.graph.node(value).kind.produces_array_or_null() {
+            self.prove_array_body(value);
+        }
         let Some(bound) = self.known.field_values.get_mut(&value) else {
             return;
         };

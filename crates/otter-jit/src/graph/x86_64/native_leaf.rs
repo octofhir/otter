@@ -3,6 +3,7 @@
 //! # Contents
 //! - The shared System V/Microsoft heap/value/value C call and relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
+//! - Isolate leaves keep the committed miss out of the instruction stream.
 //! - Short radix-ten parsing over sequential Latin-1 storage.
 //!
 //! # Invariants
@@ -154,32 +155,34 @@ impl Codegen<'_> {
 }
 
 impl Codegen<'_> {
-    /// Try the isolate leaf of a proved builtin method over `inputs`
-    /// (receiver, argument) before its committed entry: a hit writes
-    /// `destination` and jumps to `done`; a miss falls through with every
-    /// live register and both inputs intact, for the committed call that
-    /// follows. The leaf publishes no safepoint and never collects.
+    /// Run the isolate leaf before its committed method, which may collect.
+    /// The transient untraced span owns each live register and operand once.
+    /// A hit falls through; only a miss enters the committed call's roots.
     pub(super) fn emit_isolate_leaf_method(
         &mut self,
         node: NodeId,
         leaf: otter_vm::runtime_stubs::IsolateLeafStub2,
+        committed: abi::RuntimeStubDescriptor,
         inputs: [u8; 2],
         destination: u8,
-        done: dynasmrt::DynamicLabel,
     ) {
         debug_assert!(leaf.is_valid());
-        let live = self.loc(node).live_registers.clone();
-        let [receiver, argument] = inputs;
-        // The inputs outlive the leaf for the committed retry.
-        dynasm!(self.ops ; .arch x64 ; push Rq(receiver) ; push Rq(argument));
+        let live = self.slow_path_registers(node, &inputs);
         let saved = self.emit_save_registers(&live);
-        dynasm!(self.ops ; .arch x64
-            ; mov r10, Rq(receiver)
-            ; mov r11, Rq(argument)
-            ; mov rsi, r10
-            ; mov rdx, r11
-            ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
+        super::super::moves::emit_pair(
+            self,
+            [
+                Move {
+                    from: Location::Gp(inputs[0]),
+                    to: Location::Gp(6),
+                },
+                Move {
+                    from: Location::Gp(inputs[1]),
+                    to: Location::Gp(2),
+                },
+            ],
         );
+        dynasm!(self.ops ; .arch x64 ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]);
         crate::x86_64::values::emit_load_runtime_stub(
             &mut self.ops,
             &mut self.relocations,
@@ -189,16 +192,28 @@ impl Codegen<'_> {
         crate::x86_64::call_abi::emit_runtime_call(&mut self.ops, leaf.descriptor);
         dynasm!(self.ops ; .arch x64 ; mov r10, rax ; mov r11, rdx);
         self.emit_restore_registers(&live, saved);
-        dynasm!(self.ops ; .arch x64 ; pop Rq(argument) ; pop Rq(receiver));
-        let fatal = self.fatal;
+        let cold = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch x64
             ; test r11, r11
-            ; jnz >miss
+            ; jnz =>cold
             ; mov Rq(destination), r10
-            ; jmp =>done
-            ; miss:
-            ; cmp r11, abi::NativeResultStatus::SideExit as i32
-            ; jne =>fatal
-        );
+            ; =>done);
+        self.defer(move |codegen| {
+            let fatal = codegen.fatal;
+            dynasm!(codegen.ops ; .arch x64
+                ; =>cold
+                ; cmp r11, abi::NativeResultStatus::SideExit as i32
+                ; jne =>fatal
+                ; test r10, r10 ; jnz =>fatal);
+            codegen.emit_committed_call(
+                node,
+                committed,
+                &inputs.map(CommittedArgument::Value),
+                Some(destination),
+            )?;
+            dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            Ok(())
+        });
     }
 }

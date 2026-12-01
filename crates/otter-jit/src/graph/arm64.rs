@@ -2600,10 +2600,20 @@ impl<'a> Codegen<'a> {
                     self.emit_committed_span_call(node, form.stub(), &values, destination)?;
                     return Ok(());
                 }
+                let stub = form.stub();
+                if let Some(leaf) = form.leaf() {
+                    self.emit_isolate_leaf_method(
+                        node,
+                        leaf,
+                        stub,
+                        [Self::gp(input(0)), Self::gp(input(1))],
+                        destination,
+                    );
+                    return Ok(());
+                }
                 let mut arguments: smallvec::SmallVec<[CommittedArgument; 4]> = (0..=form.arity())
                     .map(|index| CommittedArgument::Value(Self::gp(input(index))))
                     .collect();
-                let stub = form.stub();
                 if stub.id == abi::STUB_JIT_STRING_METHOD.id {
                     // The entry reads two arguments and the kind.
                     while arguments.len() < 3 {
@@ -2615,18 +2625,7 @@ impl<'a> Codegen<'a> {
                         form.kind().feedback_payload(),
                     )));
                 }
-                let done = self.ops.new_dynamic_label();
-                if let Some(leaf) = form.leaf() {
-                    self.emit_isolate_leaf_method(
-                        node,
-                        leaf,
-                        [Self::gp(input(0)), Self::gp(input(1))],
-                        destination,
-                        done,
-                    );
-                }
                 self.emit_committed_call(node, stub, &arguments, Some(destination))?;
-                dynasm!(self.ops ; .arch aarch64 ; =>done);
             }
             Kind::LoadOwnInt32Element => self.emit_load_own_int32_element(node),
             Kind::DenseInt32ReadMode => self.emit_dense_int32_read_mode(node),
@@ -5393,42 +5392,62 @@ impl<'a> Codegen<'a> {
     /// Only for slow paths that cannot collect garbage.
     fn emit_save_registers(&mut self, live: &[(Location, Repr)]) -> u32 {
         let bytes = (live.len() as u32 * 8).next_multiple_of(16);
-        if bytes == 0 {
-            return 0;
-        }
-        dynasm!(self.ops ; .arch aarch64 ; sub sp, sp, bytes);
-        for (index, (location, _)) in live.iter().enumerate() {
-            let offset = index as u32 * 8;
-            match *location {
-                Location::Gp(register) => {
-                    dynasm!(self.ops ; .arch aarch64 ; str X(register), [sp, offset])
-                }
-                Location::Fp(register) => {
-                    dynasm!(self.ops ; .arch aarch64 ; str D(register), [sp, offset])
-                }
-                _ => {}
-            }
+        if bytes != 0 {
+            dynasm!(self.ops ; .arch aarch64 ; sub sp, sp, bytes);
+            self.transfer_saved_registers::<false>(live);
         }
         bytes
     }
 
     fn emit_restore_registers(&mut self, live: &[(Location, Repr)], bytes: u32) {
-        if bytes == 0 {
-            return;
+        if bytes != 0 {
+            self.transfer_saved_registers::<true>(live);
+            dynasm!(self.ops ; .arch aarch64 ; add sp, sp, bytes);
         }
-        for (index, (location, _)) in live.iter().enumerate() {
-            let offset = index as u32 * 8;
-            match *location {
-                Location::Gp(register) => {
-                    dynasm!(self.ops ; .arch aarch64 ; ldr X(register), [sp, offset])
+    }
+
+    /// Consecutive registers of the same class share one instruction. Pair
+    /// transfers keep the existing slot offsets for all callers.
+    fn transfer_saved_registers<const RESTORE: bool>(&mut self, live: &[(Location, Repr)]) {
+        for (index, pair) in live.chunks(2).enumerate() {
+            let offset = (index * 16) as i32;
+            match pair {
+                [(Location::Gp(a), _), (Location::Gp(b), _)] => {
+                    if RESTORE {
+                        dynasm!(self.ops ; .arch aarch64 ; ldp X(*a), X(*b), [sp, offset]);
+                    } else {
+                        dynasm!(self.ops ; .arch aarch64 ; stp X(*a), X(*b), [sp, offset]);
+                    }
                 }
-                Location::Fp(register) => {
-                    dynasm!(self.ops ; .arch aarch64 ; ldr D(register), [sp, offset])
+                [(Location::Fp(a), _), (Location::Fp(b), _)] => {
+                    if RESTORE {
+                        dynasm!(self.ops ; .arch aarch64 ; ldp D(*a), D(*b), [sp, offset]);
+                    } else {
+                        dynasm!(self.ops ; .arch aarch64 ; stp D(*a), D(*b), [sp, offset]);
+                    }
                 }
-                _ => {}
+                _ => {
+                    for (index, &(location, _)) in pair.iter().enumerate() {
+                        let offset = offset as u32 + index as u32 * 8;
+                        match location {
+                            Location::Gp(register) if RESTORE => {
+                                dynasm!(self.ops ; .arch aarch64 ; ldr X(register), [sp, offset])
+                            }
+                            Location::Gp(register) => {
+                                dynasm!(self.ops ; .arch aarch64 ; str X(register), [sp, offset])
+                            }
+                            Location::Fp(register) if RESTORE => {
+                                dynasm!(self.ops ; .arch aarch64 ; ldr D(register), [sp, offset])
+                            }
+                            Location::Fp(register) => {
+                                dynasm!(self.ops ; .arch aarch64 ; str D(register), [sp, offset])
+                            }
+                            _ => unreachable!("only registers use a transient save span"),
+                        }
+                    }
+                }
             }
         }
-        dynasm!(self.ops ; .arch aarch64 ; add sp, sp, bytes);
     }
 
     // ------------------------------------------------------------------
@@ -6336,8 +6355,8 @@ impl<'a> Codegen<'a> {
                     BranchKind::WordEqual(constant) if next == Some(if_true) => {
                         let a = Self::gp(allocation.inputs[0]);
                         let false_target = self.cond_target(false_label);
-                        self.load_immediate(16, u64::from(constant));
-                        dynasm!(self.ops ; .arch aarch64 ; cmp X(a), x16 ; b.ne =>false_target);
+                        self.emit_word_compare(a, constant);
+                        dynasm!(self.ops ; .arch aarch64 ; b.ne =>false_target);
                         return Ok(());
                     }
                     BranchKind::Truthy
@@ -6382,8 +6401,8 @@ impl<'a> Codegen<'a> {
                     }
                     BranchKind::WordEqual(constant) => {
                         let a = Self::gp(allocation.inputs[0]);
-                        self.load_immediate(16, u64::from(constant));
-                        dynasm!(self.ops ; .arch aarch64 ; cmp X(a), x16 ; b.eq =>true_target);
+                        self.emit_word_compare(a, constant);
+                        dynasm!(self.ops ; .arch aarch64 ; b.eq =>true_target);
                     }
                     BranchKind::Nullish => {
                         let input = Self::gp(allocation.inputs[0]);
@@ -6560,6 +6579,16 @@ impl<'a> Codegen<'a> {
         let true_target = self.cond_target(if_true);
         let false_target = self.cond_target(if_false);
         self.emit_truthiness(value, true_target, false_target);
+    }
+
+    /// Compare a complete value word, encoding small constants directly.
+    fn emit_word_compare(&mut self, value: u8, constant: u32) {
+        if constant <= 0xfff {
+            dynasm!(self.ops ; .arch aarch64 ; cmp XSP(value), constant);
+        } else {
+            self.load_immediate(16, u64::from(constant));
+            dynasm!(self.ops ; .arch aarch64 ; cmp X(value), x16);
+        }
     }
 
     /// Jump to `truthy` or `falsy` by `ToBoolean(X(value))`; both may be

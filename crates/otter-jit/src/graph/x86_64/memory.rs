@@ -61,10 +61,20 @@ impl Codegen<'_> {
                     self.emit_committed_span_call(node, form.stub(), &values, output())?;
                     return Ok(true);
                 }
+                let stub = form.stub();
+                if let Some(leaf) = form.leaf() {
+                    self.emit_isolate_leaf_method(
+                        node,
+                        leaf,
+                        stub,
+                        [Self::gp(input(0)), Self::gp(input(1))],
+                        output(),
+                    );
+                    return Ok(true);
+                }
                 let mut arguments: smallvec::SmallVec<[CommittedArgument; 4]> = (0..=form.arity())
                     .map(|index| CommittedArgument::Value(Self::gp(input(index))))
                     .collect();
-                let stub = form.stub();
                 if stub.id == abi::STUB_JIT_STRING_METHOD.id {
                     // The entry reads two arguments and the kind.
                     while arguments.len() < 3 {
@@ -76,18 +86,7 @@ impl Codegen<'_> {
                         form.kind().feedback_payload(),
                     )));
                 }
-                let done = self.ops.new_dynamic_label();
-                if let Some(leaf) = form.leaf() {
-                    self.emit_isolate_leaf_method(
-                        node,
-                        leaf,
-                        [Self::gp(input(0)), Self::gp(input(1))],
-                        output(),
-                        done,
-                    );
-                }
                 self.emit_committed_call(node, stub, &arguments, Some(output()))?;
-                dynasm!(self.ops ; .arch x64 ; =>done);
             }
             Kind::LoadOwnField { field, .. } => {
                 crate::x86_64::fields::emit_own_field(

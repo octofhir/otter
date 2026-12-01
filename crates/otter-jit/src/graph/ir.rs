@@ -1273,6 +1273,17 @@ impl Kind {
                 | Self::LogicalNot
                 | Self::TestTypeOf { .. }
                 | Self::Instanceof
+                | Self::BuiltinMethod(crate::intrinsic_calls::IntrinsicMethodForm::RegExpTest)
+        )
+    }
+
+    /// The original `RegExp.prototype.exec` returns a fresh Array on a
+    /// successful match and `null` on failure. Its committed entry has
+    /// the same result contract after any observable coercion.
+    pub(crate) fn produces_array_or_null(&self) -> bool {
+        matches!(
+            self,
+            Self::BuiltinMethod(crate::intrinsic_calls::IntrinsicMethodForm::RegExpExec)
         )
     }
 

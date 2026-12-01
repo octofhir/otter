@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Source function/PC from the active safepoint recipe.
+//! - Suspended constructor source from its already-known immediate child.
 //! - Immutable source opcode and constant operand lookup.
 //!
 //! # Invariants
@@ -27,7 +28,17 @@ pub(crate) fn frame_semantic_source(
     context: &ExecutionContext,
     frame: &Frame,
 ) -> Result<(u32, u32), VmError> {
-    let anchor = vm.jit_frame_return_pc(frame);
+    frame_semantic_source_at(vm, context, frame, vm.jit_frame_return_pc(frame))
+}
+
+/// Resolve the source with a return association already obtained from the
+/// canonical frame/request owner.
+pub(crate) fn frame_semantic_source_at(
+    vm: &Interpreter,
+    context: &ExecutionContext,
+    frame: &Frame,
+    anchor: u64,
+) -> Result<(u32, u32), VmError> {
     let Some(record) = vm.jit_anchored_safepoint(frame, anchor)? else {
         return Ok((frame.header.function_id, frame.header.pc));
     };

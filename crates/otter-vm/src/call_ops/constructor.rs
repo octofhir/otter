@@ -180,7 +180,7 @@ impl Interpreter {
         if let Some(caller) = unsafe { frame.caller_frame().as_ref() }
             && caller.header.kind != crate::native_abi::NativeFrameKind::Optimizing
         {
-            self.record_prepared_construct_family(context, caller, frame.construct_layout)?;
+            self.record_prepared_construct_family(context, caller, frame)?;
         }
         Ok(())
     }

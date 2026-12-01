@@ -16,7 +16,8 @@
 //!   invalidation.
 //! - `resolve_jit_registry_safepoint` — the machine-visible resolver behind
 //!   the published view, plus exact return-PC lookup in one expected mapping.
-//!   Borrowed records also retain complete inline source recipes.
+//!   Frames prove their function identity and resolve their record from one
+//!   retained generation lookup. Records contain complete inline source recipes.
 //!
 //! # Invariants
 //! - The registry is heap-boxed once at interpreter construction; its view and
@@ -1186,7 +1187,6 @@ impl JitCodeRegistry {
         Some(state)
     }
 
-    /// Function identity retained for one exact generated-code generation.
     /// Notify the exact retained generation after validating its completion.
     pub(crate) fn note_completion(
         &self,
@@ -1196,12 +1196,6 @@ impl JitCodeRegistry {
         if let Some(registered) = self.codes.get(&code_object_id) {
             registered.code.note_completion(status);
         }
-    }
-
-    pub(crate) fn generation_function_id(&self, code_object_id: u64) -> Option<u32> {
-        self.codes
-            .get(&code_object_id)
-            .map(|registered| registered.code.metadata().code_block_id)
     }
 
     /// Address of the published view for [`crate::native_abi::VmThread`].
@@ -1370,6 +1364,28 @@ impl JitCodeRegistry {
     ) -> Option<&SafepointRecord> {
         let code = self.codes.get(&code_object_id)?.code.as_ref();
         crate::native_abi::return_pc_record(code, return_pc)
+    }
+
+    /// Resolve a published frame's active helper or suspended JS call in its
+    /// exact retained generation, including retired generations still on stack.
+    pub(crate) fn frame_safepoint_record(
+        &self,
+        frame: &crate::native_abi::Frame,
+        return_pc: u64,
+    ) -> Option<&SafepointRecord> {
+        let code = self
+            .codes
+            .get(&u64::from(frame.code_object_id))?
+            .code
+            .as_ref();
+        if code.metadata().code_block_id != frame.header.function_id {
+            return None;
+        }
+        if return_pc != 0 {
+            return crate::native_abi::return_pc_record(code, return_pc);
+        }
+        let record = code.safepoint_record(frame.call_site)?;
+        (record.id == frame.call_site).then_some(record)
     }
 
     fn resolve(&self, code_object_id: u64, safepoint_id: SafepointId) -> *const SafepointRecord {

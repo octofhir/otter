@@ -578,9 +578,9 @@ pub(crate) fn compile_optimized(
         &dependencies,
     )?;
     let required_cells = emission.relocations.take_required_cells();
-    let mut safepoints = plan.safepoint_records.clone();
-    safepoints.extend(emission.site_records.iter().cloned());
-    safepoints.sort_by_key(|record| record.id);
+    let mut safepoints = plan.safepoint_records;
+    safepoints.append(&mut emission.site_records);
+    safepoints.sort_unstable_by_key(|record| record.id);
     let metadata = OptimizedMetadata {
         code_object_id,
         function_id: view.code_block.id,

@@ -243,10 +243,7 @@ impl JitFunctionCode for TemplateCode {
     }
 
     fn safepoint_record(&self, safepoint_id: u32) -> Option<&SafepointRecord> {
-        self.safepoint_records
-            .binary_search_by_key(&safepoint_id, |record| record.id)
-            .ok()
-            .map(|index| &self.safepoint_records[index])
+        SafepointRecord::find_in_sorted(&self.safepoint_records, safepoint_id)
     }
 
     fn osr_entry_addr(&self, logical_pc: u32) -> Option<usize> {

@@ -10,6 +10,8 @@
 //!   the caller's code id resolves it in that exact retained generation.
 //! - Active C helpers publish `(code_object_id, safepoint_id)` before collection.
 //!   Neither boundary supplies a raw metadata-table pointer.
+//! - Tier-owned tables sort unique safepoint ids. Dense suffixes index
+//!   directly while sparse helper ids use the same checked table.
 //! - The collector traces every published frame's canonical register window
 //!   itself, so a record never names a window slot; it names exactly the live
 //!   tagged native spill slots.
@@ -213,6 +215,23 @@ pub struct SafepointRecord {
 pub const NO_CALL_PC: u32 = u32::MAX;
 
 impl SafepointRecord {
+    /// Read an exact id in a compiler-owned table sorted by id. Native sites
+    /// are assigned contiguous ids, so the dense suffix needs no search.
+    #[inline]
+    #[must_use]
+    pub fn find_in_sorted(records: &[Self], id: SafepointId) -> Option<&Self> {
+        let distance = records.last()?.id.checked_sub(id)? as usize;
+        if let Some(index) = (records.len() - 1).checked_sub(distance)
+            && records[index].id == id
+        {
+            return Some(&records[index]);
+        }
+        records
+            .binary_search_by_key(&id, |record| record.id)
+            .ok()
+            .map(|index| &records[index])
+    }
+
     /// A record rooting nothing beyond the canonical register window, which
     /// the collector traces for every published frame.
     #[must_use]
@@ -271,6 +290,30 @@ mod tests {
         let record = SafepointRecord::window(3, NO_FRAME_STATE);
         assert!(record.spill_roots.is_empty());
         assert!(!record.has_deopt_state());
+    }
+
+    #[test]
+    fn exact_lookup_covers_sparse_helpers_and_dense_native_sites() {
+        let ids = [
+            1,
+            4,
+            18,
+            19,
+            20,
+            super::super::NO_SAFEPOINT - 2,
+            super::super::NO_SAFEPOINT - 1,
+        ];
+        let records = ids.map(|id| SafepointRecord::window(id, NO_FRAME_STATE));
+        for id in ids {
+            assert_eq!(
+                SafepointRecord::find_in_sorted(&records, id).unwrap().id,
+                id
+            );
+        }
+        for id in [0, 2, 3, 5, 17, 21, super::super::NO_SAFEPOINT] {
+            assert!(SafepointRecord::find_in_sorted(&records, id).is_none());
+        }
+        assert!(SafepointRecord::find_in_sorted(&[], 1).is_none());
     }
 
     #[test]

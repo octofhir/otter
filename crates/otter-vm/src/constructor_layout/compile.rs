@@ -3,6 +3,7 @@
 //! # Contents
 //! - Read-only finalized-head selection on actual closure/class GC owners.
 //! - Borrowed caller ownership and lazy scalar observation at the exact source.
+//! - The already published child supplies the suspended caller's native return.
 //!
 //! # Invariants
 //! No function-id alias or process-address key selects a family. The weak
@@ -53,13 +54,13 @@ pub(crate) fn finalized_layout(
 
 impl Interpreter {
     /// Called after rooted receiver preparation selected/finalized its exact
-    /// family; `caller` is the suspended source frame, not the entered callee.
+    /// family; `caller` is the suspended source frame of the published `child`.
     /// The caller's safepoint recipe resolves inline and root source alike.
     pub(crate) fn record_prepared_construct_family(
         &self,
         context: Option<&ExecutionContext>,
         caller: &crate::native_abi::Frame,
-        layout: ConstructorLayout,
+        child: &crate::native_abi::Frame,
     ) -> Result<(), VmError> {
         if caller.header.kind == crate::native_abi::NativeFrameKind::Host {
             return Ok(());
@@ -76,8 +77,9 @@ impl Interpreter {
                 &owned
             }
         };
-        let (fid, pc) = crate::runtime_activation::semantic_source::frame_semantic_source(
-            self, context, caller,
+        let anchor = self.jit_child_return_pc(caller, child);
+        let (fid, pc) = crate::runtime_activation::semantic_source::frame_semantic_source_at(
+            self, context, caller, anchor,
         )?;
         let owner = self.owner_of(context, fid)?;
         let function = owner.exec_function(fid).ok_or(VmError::InvalidOperand)?;
@@ -95,6 +97,7 @@ impl Interpreter {
             // Its actual GC-owned new.target still owns the family normally.
             return Ok(());
         }
+        let layout = child.construct_layout;
         function.record_construct_family(pc as usize, || {
             if layout.is_null() {
                 0

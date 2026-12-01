@@ -380,33 +380,13 @@ impl Interpreter {
         frame: &crate::native_abi::Frame,
         anchor: u64,
     ) -> Result<Option<&crate::native_abi::SafepointRecord>, VmError> {
-        let code_id = u64::from(frame.code_object_id);
-        if anchor != 0 {
-            if self.jit_code_registry.generation_function_id(code_id)
-                != Some(frame.header.function_id)
-            {
-                return Err(VmError::InvalidOperand);
-            }
-            return self
-                .jit_code_registry
-                .return_pc_record(code_id, anchor)
-                .map(Some)
-                .ok_or(VmError::InvalidOperand);
-        }
-        if frame.call_site == native_abi::NO_SAFEPOINT {
+        if anchor == 0 && frame.call_site == native_abi::NO_SAFEPOINT {
             return Ok(None);
         }
-        let record = self
-            .jit_code_registry
-            .safepoint_record(code_id, frame.call_site)
-            .ok_or(VmError::InvalidOperand)?;
-        if record.id != frame.call_site
-            || self.jit_code_registry.generation_function_id(code_id)
-                != Some(frame.header.function_id)
-        {
-            return Err(VmError::InvalidOperand);
-        }
-        Ok(Some(record))
+        self.jit_code_registry
+            .frame_safepoint_record(frame, anchor)
+            .map(Some)
+            .ok_or(VmError::InvalidOperand)
     }
 
     /// Derive the one suspended edge from the current synchronous owners.

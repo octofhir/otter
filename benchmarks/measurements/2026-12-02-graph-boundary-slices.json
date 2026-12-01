@@ -1,0 +1,265 @@
+{
+  "platform": "macOS 26.5 (25F71), Apple arm64",
+  "beforeCodeRevision": "3aea95442debe2a39ab23cb01ad02fc26afff08b",
+  "beforeBinarySha256": "b86881e932b6566c18d28eccc26ab66a664c356cc21504efa625ca16e88d4f67",
+  "candidateBinarySha256": "f05796c20fa613fc109a30636cde2a1a08ee34da61f1f8dea87300a9db60cfbf",
+  "profile": {
+    "TypeScriptCompilerWorkers": {
+      "totalSamples": 935,
+      "memmoveLeafSamples": 54
+    },
+    "PdfJsCompilerWorkers": {
+      "totalSamples": 191,
+      "memmoveLeafSamples": 16
+    },
+    "sourceBody": "TypeScript scanner f1346, Graph c1240 had 995 placed IR nodes and 384 safepoint records."
+  },
+  "storage": {
+    "denseNodeAssignmentBytes": [
+      480,
+      248
+    ],
+    "note": "Fixed Rust record size, excluding the three packed variable-length boundary streams.",
+    "streams": [
+      "returning helper live registers",
+      "collecting canonical home pairs",
+      "tagged safepoint homes"
+    ],
+    "registerAnalysis": "Only returning runtime paths keep register snapshots, including loop polls. Native calls still spill according to the call contract.",
+    "rootAnalysis": "Reuses one exact plan scratch vector and a dense input/state read stamp. Both encoders borrow immutable allocation slices."
+  },
+  "verification": {
+    "focusedCheckedJitTests": 40,
+    "exactArm64RuntimeTests": 12,
+    "interpreterTemplateGraphComparisons": 54,
+    "stressStrides": [
+      0,
+      1,
+      4
+    ],
+    "x86_64": "Compiled otter-vm and otter-jit with tests for x86_64-apple-darwin.",
+    "machineAndRootMapParity": [
+      {
+        "old": "jit-0005-optimizing-f508-c7",
+        "new": "jit-0006-optimizing-f508-c7",
+        "osr": [
+          {
+            "logicalPc": 3,
+            "startOffset": 0,
+            "endOffset": 100
+          }
+        ],
+        "identical": {
+          "code-normalized.bin": true,
+          "deopt.json": true,
+          "safepoints.json": true
+        },
+        "hashes": {
+          "code-normalized.bin": "0bc97e3bd3b5c4c32d6263634585c02a955392acff5149ae3cc2028c195126f7",
+          "deopt.json": "70a69be740f2e77e03ecbc2f232e5e9bada3968d19fd40e496cae6b85af85759",
+          "safepoints.json": "41921ec7d6583c6269c872679d58d01a3c1c25b40d875af8a3ebfe2334e912d7"
+        }
+      },
+      {
+        "old": "jit-0007-optimizing-f508-c8",
+        "new": "jit-0007-optimizing-f508-c8",
+        "osr": [
+          {
+            "logicalPc": 3,
+            "startOffset": 0,
+            "endOffset": 100
+          }
+        ],
+        "identical": {
+          "code-normalized.bin": true,
+          "deopt.json": true,
+          "safepoints.json": true
+        },
+        "hashes": {
+          "code-normalized.bin": "5b61c1396c94d3a7191b69e9bfc1014c9f7ba34d24f8217f4bbe6c2ec6f4cca9",
+          "deopt.json": "1197a718343eb11a7a3acf11c5b83b1d1b174d1d8ad16c2ae27ad2df8eb35b0e",
+          "safepoints.json": "014f9b64127fea7d358e2e7a9e87ce53e2d3da0d32794a050210835db30d1153"
+        }
+      }
+    ]
+  },
+  "compilationObservation": {
+    "beforeGraphCompletions": 156,
+    "candidateGraphCompletions": 151,
+    "beforeTruncated": true,
+    "candidateTruncated": true,
+    "matchedExactFunctionTargetIrCountAndCodeSize": 134,
+    "matchedDurationMs": [
+      65.165001,
+      65.520585
+    ],
+    "pairedDurationRatio": 0.9228613600521716,
+    "note": "One instrumented workload replay per binary. These worker intervals can overlap and include schedule delays."
+  },
+  "series": {
+    "first": {
+      "driverSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietPairs": 9,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 136.66579220443964,
+          "instructions": 2004195784,
+          "rssBytes": 111788032,
+          "footprintBytes": 94144256,
+          "setupMs": 8.05879199999999,
+          "firstMs": 73.019709
+        },
+        "otter": {
+          "wallMs": 137.6818330027163,
+          "instructions": 2019641719,
+          "rssBytes": 108806144,
+          "footprintBytes": 91031232,
+          "setupMs": 7.9283339999999995,
+          "firstMs": 75.711417
+        }
+      },
+      "pairedWallWins": 6,
+      "pairedCandidateRatios": {
+        "wallMs": 0.9889679452070479,
+        "instructions": 0.9991691416343854,
+        "footprintBytes": 0.9601233022871491,
+        "firstMs": 1.0146068146602154
+      }
+    },
+    "short": {
+      "driverSha256": "5fae9c0ec01280e7d3fffc388fac63afe191cd8bccb983487bbbe9cb98fd7f8f",
+      "quietPairs": 7,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 785.5492918752134,
+          "instructions": 11763189907,
+          "rssBytes": 235290624,
+          "footprintBytes": 217729088,
+          "msPerRender": 10.136110687499999
+        },
+        "otter": {
+          "wallMs": 785.3032499551773,
+          "instructions": 11588703646,
+          "rssBytes": 230293504,
+          "footprintBytes": 212650112,
+          "msPerRender": 10.135127624999999
+        }
+      },
+      "pairedWallWins": 3,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0167105309283,
+        "instructions": 0.9888655554572023,
+        "footprintBytes": 0.9871619788247873,
+        "msPerRender": 1.0152219559713866
+      }
+    },
+    "typescript": {
+      "driverSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietPairs": 2,
+      "contendedPairs": 4,
+      "medians": {
+        "previous": {
+          "wallMs": 2031.8321040831506,
+          "instructions": 25659774469.5,
+          "rssBytes": 372768768.0,
+          "footprintBytes": 350824832.0
+        },
+        "otter": {
+          "wallMs": 1986.2808748148382,
+          "instructions": 25258338476.0,
+          "rssBytes": 362291200.0,
+          "footprintBytes": 341510528.0
+        }
+      },
+      "pairedWallWins": 1,
+      "pairedCandidateRatios": {
+        "wallMs": 0.9779545646864647,
+        "instructions": 0.9843506865806271,
+        "footprintBytes": 0.9735366738690086
+      }
+    },
+    "type-confirm": {
+      "driverSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietPairs": 7,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 2028.5868751816452,
+          "instructions": 25522327932,
+          "rssBytes": 386367488,
+          "footprintBytes": 364939648
+        },
+        "otter": {
+          "wallMs": 2032.9182501882315,
+          "instructions": 25317766648,
+          "rssBytes": 365936640,
+          "footprintBytes": 344623488
+        }
+      },
+      "pairedWallWins": 3,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0149315070214626,
+        "instructions": 0.9919850068322521,
+        "footprintBytes": 0.9404588326210628
+      }
+    },
+    "long": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 3,
+      "contendedPairs": 1,
+      "medians": {
+        "previous": {
+          "wallMs": 1868.6436251737177,
+          "instructions": 27340082359,
+          "rssBytes": 420511744,
+          "footprintBytes": 391432704,
+          "msPerRender": 9.83065928125
+        },
+        "otter": {
+          "wallMs": 1892.3925831913948,
+          "instructions": 27353036957,
+          "rssBytes": 417169408,
+          "footprintBytes": 391416384,
+          "msPerRender": 9.692016927083335
+        }
+      },
+      "pairedWallWins": 1,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0061956504312013,
+        "instructions": 0.9980813180958718,
+        "footprintBytes": 0.9843023573019484,
+        "msPerRender": 0.9858969423921449
+      }
+    },
+    "long-confirm": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 5,
+      "contendedPairs": 1,
+      "medians": {
+        "previous": {
+          "wallMs": 1894.7848337702453,
+          "instructions": 28556395805,
+          "rssBytes": 412991488,
+          "footprintBytes": 386714048,
+          "msPerRender": 9.829929250000001
+        },
+        "otter": {
+          "wallMs": 1921.8200407922268,
+          "instructions": 28377975106,
+          "rssBytes": 409894912,
+          "footprintBytes": 388024896,
+          "msPerRender": 9.889555989583334
+        }
+      },
+      "pairedWallWins": 2,
+      "pairedCandidateRatios": {
+        "wallMs": 1.0142682200850146,
+        "instructions": 0.9963798907476206,
+        "footprintBytes": 1.0226263813425545,
+        "msPerRender": 1.00609514805475
+      }
+    }
+  }
+}

@@ -190,7 +190,7 @@ impl Codegen<'_> {
         if !matches!(self.graph.node(node).kind, Kind::LoadKeyedCached { .. }) {
             return Ok(false);
         }
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let (receiver, key) = (Self::gp(assigned.inputs[0]), Self::gp(assigned.inputs[1]));
         let destination = Self::gp(assigned.result.expect("a keyed load result"));
         let (length, base, index) = (
@@ -390,7 +390,7 @@ impl Codegen<'_> {
                 ; =>declined
             );
         }
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         // The operands may sit in registers the routine's inputs name: park
         // them below the saved registers and load the inputs from there.
         dynasm!(self.ops ; .arch x64
@@ -398,7 +398,7 @@ impl Codegen<'_> {
             ; mov [rsp], Rq(receiver) ; mov [rsp + 8], Rq(key)
         );
         self.sp_delta += PARKED_BYTES;
-        let saved = self.emit_save_registers(&live) as i32;
+        let saved = self.emit_save_registers(live) as i32;
         dynasm!(self.ops ; .arch x64
             ; mov Rq(KEYED_LOAD_RECEIVER), [rsp + saved]
             ; mov Rq(KEYED_LOAD_KEY), [rsp + saved + 8]

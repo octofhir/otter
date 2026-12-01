@@ -763,8 +763,8 @@ impl<'a> Codegen<'a> {
     /// and allocates nothing; its only miss is a null heap, which generated
     /// code never passes.
     fn emit_test_typeof(&mut self, node: NodeId, value: u8, dst: u8, test: i32) {
-        let live = self.loc(node).live_registers.clone();
-        let saved = self.emit_save_registers(&live);
+        let live = self.allocation.live_registers(node);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops ; .arch x64
             ; mov rsi, Rq(value)
             ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
@@ -776,7 +776,7 @@ impl<'a> Codegen<'a> {
             otter_vm::runtime_stubs::TYPEOF_TEST_LEAF.entry_addr() as u64,
         );
         dynasm!(self.ops ; .arch x64 ; mov r10, rax);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         dynasm!(self.ops ; .arch x64 ; mov Rq(dst), r10);
     }
 
@@ -791,10 +791,10 @@ impl<'a> Codegen<'a> {
         stub: abi::RuntimeStubDescriptor,
         entry: u64,
     ) {
-        let live = self.loc(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         self.deferred.push(Box::new(move |codegen| {
             dynasm!(codegen.ops ; .arch x64 ; =>slow);
-            let saved = codegen.emit_save_registers(&live);
+            let saved = codegen.emit_save_registers(live);
             // Park both sources before preparing potentially aliased ABI words.
             dynasm!(codegen.ops ; .arch x64 ; mov r10, Rq(a));
             if let Some(b) = b {
@@ -809,7 +809,7 @@ impl<'a> Codegen<'a> {
             );
             codegen.emit_scalar_vm_leaf(stub, entry);
             dynasm!(codegen.ops ; .arch x64 ; mov r10, rax);
-            codegen.emit_restore_registers(&live, saved);
+            codegen.emit_restore_registers(live, saved);
             dynasm!(codegen.ops ; .arch x64
                 ; cmp r10, DWORD tag::VALUE_TRUE as i32 ; je =>if_true ; jmp =>if_false
             );

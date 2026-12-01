@@ -8,8 +8,8 @@
 //!   provisional home per spilled value in one walk, then colors the homes by
 //!   their live intervals and renames them, assigning spill slots after
 //!   register allocation.
-//! - [`Allocation`] — the per-node and per-edge result consumed by code
-//!   generation.
+//! - [`Allocation`] — per-node and per-edge assignments plus compact
+//!   streams for the few nodes whose runtime paths save registers or roots.
 //!
 //! # Invariants
 //! - A memory-spilled value is stored at its definition (a phi at block
@@ -34,7 +34,8 @@
 //!   An abandoned native body roots only the selected recipe's tagged homes
 //!   until writeback transfers recovery values to interpreter ownership.
 //! - A call spills every value live past it and leaves no value in a
-//!   register.
+//!   register. Only nodes with a returning runtime path need a register
+//!   snapshot. The stub descriptor list includes the deferred paths.
 //! - A value used by a node's eager deopt keeps a readable register or home
 //!   until after the node's result is assigned: a result never overwrites
 //!   the only location an exit still reads.
@@ -55,7 +56,7 @@
 //! - [`super::ir::Constraints`] — the per-node contract.
 //! - [`super::arm64`] — emits the moves and nodes with these locations.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::ir::{BlockId, Constraints, Graph, InputPolicy, Kind, NodeId, Repr, ResultPolicy};
@@ -82,6 +83,26 @@ pub(crate) struct Move {
     pub(crate) to: Location,
 }
 
+/// A node's immutable slice in a compiled body's boundary storage.
+#[derive(Debug, Clone, Copy, Default)]
+struct BoundarySlice {
+    start: u32,
+    end: u32,
+}
+
+impl BoundarySlice {
+    fn new(start: usize, end: usize) -> Self {
+        Self {
+            start: u32::try_from(start).expect("boundary storage fits u32"),
+            end: u32::try_from(end).expect("boundary storage fits u32"),
+        }
+    }
+
+    fn get<T>(self, entries: &[T]) -> &[T] {
+        &entries[self.start as usize..self.end as usize]
+    }
+}
+
 /// Locations of one node.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NodeAllocation {
@@ -104,16 +125,16 @@ pub(crate) struct NodeAllocation {
     pub(crate) skipped: bool,
     /// Registers holding live tagged and untagged values across the node,
     /// for nodes whose slow path saves them itself.
-    pub(crate) live_registers: SmallVec<[(Location, Repr); 8]>,
+    live_registers: BoundarySlice,
     /// Exact-live registers and their canonical homes around a collecting
     /// slow path. Values absent on an OSR or another incoming path never
     /// enter this list.
-    pub(crate) live_homes: SmallVec<[(Location, Location); 8]>,
+    live_homes: BoundarySlice,
     /// The exact collector roots among tagged homes at this collecting
     /// boundary (a call, a collecting slow path or a loop poll), ascending.
     /// `None` for nodes that never reach a collecting boundary: no safepoint
     /// record may name them.
-    pub(crate) rooted_tagged_homes: Option<Box<[u32]>>,
+    rooted_tagged_homes: Option<BoundarySlice>,
 }
 
 /// Moves on one control edge, resolved in parallel at the end of the
@@ -131,6 +152,9 @@ pub(crate) struct EdgeMoves {
 #[derive(Debug, Default)]
 pub(crate) struct Allocation {
     pub(crate) nodes: Vec<NodeAllocation>,
+    live_registers: Vec<(Location, Repr)>,
+    live_homes: Vec<(Location, Location)>,
+    rooted_tagged_homes: Vec<u32>,
     /// Spill slot of each value that has one.
     pub(crate) spill: Homes,
     /// Values whose homes must already be valid when a register is evicted.
@@ -215,6 +239,34 @@ impl Allocation {
         &self.nodes[id.0 as usize]
     }
 
+    pub(crate) fn live_registers(&self, id: NodeId) -> &[(Location, Repr)] {
+        self.node(id).live_registers.get(&self.live_registers)
+    }
+
+    pub(crate) fn live_homes(&self, id: NodeId) -> &[(Location, Location)] {
+        self.node(id).live_homes.get(&self.live_homes)
+    }
+
+    pub(crate) fn rooted_tagged_homes(&self, id: NodeId) -> Option<&[u32]> {
+        Some(
+            self.node(id)
+                .rooted_tagged_homes?
+                .get(&self.rooted_tagged_homes),
+        )
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(super) fn record_leaf_registers_for_test(
+        &mut self,
+        id: NodeId,
+        registers: impl IntoIterator<Item = (Location, Repr)>,
+    ) {
+        let start = self.live_registers.len();
+        self.live_registers.extend(registers);
+        self.nodes[id.0 as usize].live_registers =
+            BoundarySlice::new(start, self.live_registers.len());
+    }
+
     /// Every general register any node, move or edge names, as a bit mask.
     #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
     pub(crate) fn used_gp(&self) -> u32 {
@@ -246,13 +298,13 @@ impl Allocation {
                 mark(&mut mask, movement.from);
                 mark(&mut mask, movement.to);
             }
-            for &(location, _) in &node.live_registers {
-                mark(&mut mask, location);
-            }
-            for &(register, home) in &node.live_homes {
-                mark(&mut mask, register);
-                mark(&mut mask, home);
-            }
+        }
+        for &(location, _) in &self.live_registers {
+            mark(&mut mask, location);
+        }
+        for &(register, home) in &self.live_homes {
+            mark(&mut mask, register);
+            mark(&mut mask, home);
         }
         for edge in self.edges.values() {
             for movement in &edge.moves {
@@ -385,6 +437,8 @@ pub(crate) fn allocate(
     registers.validate();
     let states = graph.all_state_values();
     let liveness = Liveness::compute(graph, layout, &states);
+    let mut nodes = Vec::with_capacity(graph.nodes.len());
+    nodes.resize_with(graph.nodes.len(), NodeAllocation::default);
     let mut allocator = Allocator {
         states: &states,
         registers,
@@ -394,7 +448,7 @@ pub(crate) fn allocate(
         gp: RegisterFile::new(registers.general),
         fp: RegisterFile::new(registers.floating),
         out: Allocation {
-            nodes: vec![NodeAllocation::default(); graph.nodes.len()],
+            nodes,
             ..Allocation::default()
         },
         entry_states: vec![None; graph.blocks.len()],
@@ -417,6 +471,21 @@ impl<'g> Allocator<'g> {
     /// current value: a definition spill, or a register this boundary's own
     /// slow path saves. A call leaves every value live past it in its home.
     fn plan_rooted_tagged_homes(&mut self) {
+        // Only these homes are written by a definition in the tagged region.
+        // The same list is queried at every collecting boundary.
+        let definitions: Vec<_> = self
+            .out
+            .spill
+            .iter()
+            .filter_map(|(value, home)| match home {
+                Location::TaggedSlot(slot) if self.out.definition_spills.contains(&value) => {
+                    Some((value, slot))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut read_at = vec![u32::MAX; self.graph.nodes.len()];
+        let mut rooted = Vec::new();
         for &block in self.layout {
             let data = self.graph.block(block);
             let control = data
@@ -432,43 +501,77 @@ impl<'g> Allocator<'g> {
                 {
                     continue;
                 }
-                let reads: FxHashSet<NodeId> = data
-                    .inputs
-                    .iter()
-                    .copied()
-                    .chain(
-                        data.eager
-                            .iter()
-                            .chain(data.lazy.iter())
-                            .flat_map(|&state| self.states.of(state).iter().copied()),
-                    )
-                    .collect();
-                let mut rooted: Vec<u32> = self.out.nodes[node.0 as usize]
-                    .live_homes
-                    .iter()
-                    .filter_map(|&(_, home)| match home {
+                for read in data.inputs.iter().copied().chain(
+                    [data.eager, data.lazy]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|state| self.states.of(state).iter().copied()),
+                ) {
+                    read_at[read.0 as usize] = node.0;
+                }
+                rooted.clear();
+                rooted.extend(self.out.live_homes(node).iter().filter_map(
+                    |&(_, home)| match home {
                         Location::TaggedSlot(slot) => Some(slot),
                         _ => None,
-                    })
-                    .collect();
-                for (value, home) in self.out.spill.iter() {
-                    // The result's home may still contain an earlier colored
-                    // occupant. Its value does not exist before the call.
-                    if value == node || !self.out.definition_spills.contains(&value) {
-                        continue;
-                    }
-                    if let Location::TaggedSlot(slot) = home
-                        && (self.liveness.is_live_after(block, node, value)
-                            || reads.contains(&value))
+                    },
+                ));
+                for &(value, slot) in &definitions {
+                    // The result's home may still contain an earlier colored occupant.
+                    if value != node
+                        && (read_at[value.0 as usize] == node.0
+                            || self.liveness.is_live_after(block, node, value))
                     {
                         rooted.push(slot);
                     }
                 }
                 rooted.sort_unstable();
                 rooted.dedup();
-                self.out.nodes[node.0 as usize].rooted_tagged_homes = Some(rooted.into());
+                let start = self.out.rooted_tagged_homes.len();
+                self.out.rooted_tagged_homes.extend_from_slice(&rooted);
+                self.out.nodes[node.0 as usize].rooted_tagged_homes = Some(BoundarySlice::new(
+                    start,
+                    self.out.rooted_tagged_homes.len(),
+                ));
             }
         }
+    }
+
+    /// Snapshot registers for a helper that returns to the node. Reentrant
+    /// or allocating helpers also need the corresponding canonical homes;
+    /// noncollecting leaves save the registers in untraced temporary space.
+    fn record_live_boundary(
+        &mut self,
+        block: BlockId,
+        node: NodeId,
+        eager_values: &[NodeId],
+        slow_inputs: &[NodeId],
+        collecting: bool,
+    ) {
+        let registers_start = self.out.live_registers.len();
+        let homes_start = self.out.live_homes.len();
+        for float in [false, true] {
+            for register in self.file(float).held() {
+                if let Some(value) = self.file(float).holder(register)
+                    && (self.liveness.is_live_after(block, node, value)
+                        || eager_values.contains(&value)
+                        || slow_inputs.contains(&value))
+                {
+                    let location = Self::register_location(float, register);
+                    self.out
+                        .live_registers
+                        .push((location, self.graph.node(value).repr));
+                    if collecting {
+                        let home = self.canonical_location(value);
+                        self.out.live_homes.push((location, home));
+                    }
+                }
+            }
+        }
+        let assigned = &mut self.out.nodes[node.0 as usize];
+        assigned.live_registers =
+            BoundarySlice::new(registers_start, self.out.live_registers.len());
+        assigned.live_homes = BoundarySlice::new(homes_start, self.out.live_homes.len());
     }
 
     // ------------------------------------------------------------------
@@ -1058,8 +1161,7 @@ impl<'g> Allocator<'g> {
         }
         let constraints = data.kind.constraints(data.inputs.len(), &self.registers);
         let fixed_clobbers = self.prepare_constraints(&constraints, properties.may_collect);
-        let inputs = self.allocate_inputs(&data.inputs, &constraints);
-        self.out.nodes[node.0 as usize].inputs = inputs.clone();
+        self.out.nodes[node.0 as usize].inputs = self.allocate_inputs(&data.inputs, &constraints);
         if properties.call {
             self.spill_all_live(at);
         }
@@ -1110,33 +1212,14 @@ impl<'g> Allocator<'g> {
         // Releasing a dying input cannot reopen an implicit write for a
         // temporary or an ordinary result.
         self.gp.blocked |= fixed_clobbers;
-        if !properties.call {
-            // Live registers a slow path must preserve.
-            let mut live = SmallVec::new();
-            // A slow path that enters the runtime also keeps what this node's
-            // own exits read: an exit taken after the call, or a throw of a
-            // collecting one, rebuilds the frame from those locations once
-            // the runtime returns.
-            let calls_out = properties.may_collect || !data.kind.slow_path_stubs().is_empty();
-            for float in [false, true] {
-                for register in self.file(float).held() {
-                    if let Some(value) = self.file(float).holder(register)
-                        && (self.liveness.is_live_after(block, node, value)
-                            || (calls_out && eager_values.contains(&value))
-                            || slow_inputs.contains(&value))
-                    {
-                        let location = Self::register_location(float, register);
-                        live.push((location, graph.node(value).repr));
-                        if properties.may_collect {
-                            let home = self.canonical_location(value);
-                            self.out.nodes[node.0 as usize]
-                                .live_homes
-                                .push((location, home));
-                        }
-                    }
-                }
-            }
-            self.out.nodes[node.0 as usize].live_registers = live;
+        if !properties.call && (properties.may_collect || !data.kind.slow_path_stubs().is_empty()) {
+            self.record_live_boundary(
+                block,
+                node,
+                eager_values,
+                slow_inputs,
+                properties.may_collect,
+            );
         }
         // Result.
         if data.repr != Repr::None && constraints.result != ResultPolicy::None {
@@ -1250,40 +1333,16 @@ impl<'g> Allocator<'g> {
                 }
             }
         }
-        // A poll preserves its exit state as well as values read by the edge.
-        let eager_values: &[NodeId] = data.eager.map_or(&[], |state| self.states.of(state));
-        let mut occupied = SmallVec::new();
-        for (float, file) in [(false, &self.gp), (true, &self.fp)] {
-            for register in file.held() {
-                if let Some(value) = file.holder(register)
-                    && (self.liveness.is_live_after(block, control, value)
-                        || eager_values.contains(&value))
-                {
-                    occupied.push((
-                        Self::register_location(float, register),
-                        graph.node(value).repr,
-                    ));
-                }
-            }
-        }
-        self.out.nodes[control.0 as usize].live_registers = occupied;
-        if matches!(data.kind, Kind::JumpLoop(_)) {
-            // The poll may deopt or throw as well as resume its edge.
-            // Frame-state-only values already have canonical homes.
-            let values: Vec<(NodeId, Location)> = self
-                .snapshot()
-                .into_iter()
-                .filter(|(value, _)| {
-                    self.liveness.is_live_after(block, control, *value)
-                        || eager_values.contains(value)
-                })
-                .collect();
-            for (value, location) in values {
-                let home = self.canonical_location(value);
-                self.out.nodes[control.0 as usize]
-                    .live_homes
-                    .push((location, home));
-            }
+        if !data.kind.slow_path_stubs().is_empty() {
+            // Backedge polls also preserve frame-state-only values if they exit.
+            let eager_values: &[NodeId] = data.eager.map_or(&[], |state| self.states.of(state));
+            self.record_live_boundary(
+                block,
+                control,
+                eager_values,
+                &[],
+                matches!(data.kind, Kind::JumpLoop(_)),
+            );
         }
         // The edge reads every value live at its target, including values
         // whose last use is this jump (a back edge extends the loop's
@@ -1462,9 +1521,9 @@ impl<'g> Allocator<'g> {
             node.lazy.iter_mut().for_each(place);
             place_moves(&mut node.eager_spills);
             place_moves(&mut node.lazy_spills);
-            for (_, home) in &mut node.live_homes {
-                place(home);
-            }
+        }
+        for (_, home) in &mut self.out.live_homes {
+            place(home);
         }
         for edge in self.out.edges.values_mut() {
             place_moves(&mut edge.moves);

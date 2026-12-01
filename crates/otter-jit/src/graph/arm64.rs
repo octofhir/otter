@@ -1671,8 +1671,8 @@ impl<'a> Codegen<'a> {
                 let destination = Self::fp(result.expect("a result"));
                 // `fmod` through the VM's typed leaf, every live register
                 // saved around it: the leaf follows the platform ABI.
-                let live = self.allocation.node(node).live_registers.clone();
-                let saved = self.emit_save_registers(&live);
+                let live = self.allocation.live_registers(node);
+                let saved = self.emit_save_registers(live);
                 dynasm!(self.ops
                     ; .arch aarch64
                     ; fmov d31, D(b)
@@ -1687,7 +1687,7 @@ impl<'a> Codegen<'a> {
                     RelocationTarget::runtime_stub(abi::STUB_NUMBER_REM_F64_LEAF),
                 );
                 dynasm!(self.ops ; .arch aarch64 ; blr x16 ; fmov d31, d0);
-                self.emit_restore_registers(&live, saved);
+                self.emit_restore_registers(live, saved);
                 dynasm!(self.ops ; .arch aarch64 ; fmov D(destination), d31);
             }
             Kind::Float64Negate => {
@@ -1723,8 +1723,8 @@ impl<'a> Codegen<'a> {
                     _ => {
                         // The shared typed leaf, every live register saved
                         // around it: it follows the platform ABI.
-                        let live = self.allocation.node(node).live_registers.clone();
-                        let saved = self.emit_save_registers(&live);
+                        let live = self.allocation.live_registers(node);
+                        let saved = self.emit_save_registers(live);
                         if op.arity() == 2 {
                             let b = Self::fp(input(1));
                             dynasm!(self.ops
@@ -1746,7 +1746,7 @@ impl<'a> Codegen<'a> {
                             RelocationTarget::runtime_stub(abi::STUB_MATH_F64_LEAF),
                         );
                         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; fmov d31, d0);
-                        self.emit_restore_registers(&live, saved);
+                        self.emit_restore_registers(live, saved);
                         dynasm!(self.ops ; .arch aarch64 ; fmov D(destination), d31);
                     }
                 }
@@ -1807,8 +1807,8 @@ impl<'a> Codegen<'a> {
                 if crate::arm64::has_javascript_conversion() {
                     crate::arm64::emit_fjcvtzs(&mut self.ops, a, destination);
                 } else {
-                    let live = self.allocation.node(node).live_registers.clone();
-                    let saved = self.emit_save_registers(&live);
+                    let live = self.allocation.live_registers(node);
+                    let saved = self.emit_save_registers(live);
                     dynasm!(self.ops ; .arch aarch64 ; fmov d0,D(a));
                     emit_load_symbol_u64(
                         &mut self.ops,
@@ -1818,7 +1818,7 @@ impl<'a> Codegen<'a> {
                         RelocationTarget::runtime_stub(abi::STUB_NUMBER_TO_INT32_F64_LEAF),
                     );
                     dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov w16,w0);
-                    self.emit_restore_registers(&live, saved);
+                    self.emit_restore_registers(live, saved);
                     dynasm!(self.ops ; .arch aarch64 ; mov W(destination),w16);
                 }
             }
@@ -3182,11 +3182,11 @@ impl<'a> Codegen<'a> {
         };
         self.emit_cset_bool(destination, condition, false);
         dynasm!(self.ops ; .arch aarch64 ; =>done);
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         self.deferred
             .push(Box::new(move |codegen: &mut Codegen<'a>| {
                 dynasm!(codegen.ops ; .arch aarch64 ; =>slow);
-                let saved = codegen.emit_save_registers(&live);
+                let saved = codegen.emit_save_registers(live);
                 // The probe reads the cell and allocates nothing; its only
                 // miss is a null heap, which generated code never passes.
                 dynasm!(codegen.ops
@@ -3205,7 +3205,7 @@ impl<'a> Codegen<'a> {
                     RelocationTarget::runtime_stub(abi::STUB_TYPEOF_TEST_LEAF),
                 );
                 dynasm!(codegen.ops ; .arch aarch64 ; blr x16 ; mov x16, x0);
-                codegen.emit_restore_registers(&live, saved);
+                codegen.emit_restore_registers(live, saved);
                 dynasm!(codegen.ops
                     ; .arch aarch64
                     ; mov X(destination), x16
@@ -5426,7 +5426,9 @@ impl<'a> Codegen<'a> {
         node: NodeId,
         keep: &[u8],
     ) -> smallvec::SmallVec<[(Location, Repr); 8]> {
-        let mut live = self.allocation.node(node).live_registers.clone();
+        let mut live = smallvec::SmallVec::<[(Location, Repr); 8]>::from_slice(
+            self.allocation.live_registers(node),
+        );
         for &register in keep {
             if !live
                 .iter()
@@ -6730,7 +6732,7 @@ impl<'a> Codegen<'a> {
                 ; =>resume
             );
         }
-        let live = self.allocation.node(control).live_homes.clone();
+        let live = self.allocation.live_homes(control);
         let header_pc = self
             .graph
             .node(control)
@@ -6766,7 +6768,7 @@ impl<'a> Codegen<'a> {
                 let restore_exit = codegen.ops.new_dynamic_label();
                 let restore_threw = codegen.ops.new_dynamic_label();
                 dynasm!(codegen.ops ; .arch aarch64 ; =>slow);
-                for &(location, home) in &live {
+                for &(location, home) in live {
                     if !matches!(home, Location::Constant(_)) {
                         codegen.emit_move(location, home);
                     }
@@ -6804,7 +6806,7 @@ impl<'a> Codegen<'a> {
                     (restore_threw, threw),
                 ] {
                     dynasm!(codegen.ops ; .arch aarch64 ; =>label);
-                    for &(location, home) in &live {
+                    for &(location, home) in live {
                         codegen.emit_move(home, location);
                     }
                     if let Some(fuel) = register_fuel

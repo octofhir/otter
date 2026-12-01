@@ -222,8 +222,8 @@ impl Codegen<'_> {
             .iter()
             .any(|value| matches!(value, AllocationValue::Register(_)));
         let bytes = operands_start + if has_registers { 32 } else { 0 };
-        let live = self.allocation.node(node).live_homes.clone();
-        for &(location, home) in &live {
+        let live = self.allocation.live_homes(node);
+        for &(location, home) in live {
             if !matches!(home, Location::Constant(_)) {
                 self.emit_move(location, home);
             }
@@ -265,7 +265,7 @@ impl Codegen<'_> {
             descriptor,
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; stp x0, x1, [sp, ALLOC_CTX_STACK_SIZE as i32]);
-        for &(location, home) in &live {
+        for &(location, home) in live {
             self.emit_move(home, location);
         }
         dynasm!(self.ops ; .arch aarch64 ; ldp x16, x17, [sp, ALLOC_CTX_STACK_SIZE as i32] ; add sp, sp, bytes);

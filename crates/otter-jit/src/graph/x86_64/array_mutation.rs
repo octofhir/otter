@@ -50,7 +50,7 @@ impl Codegen<'_> {
         node: NodeId,
         delete: u8,
     ) -> Result<(), Unsupported> {
-        let assigned = self.loc(node).clone();
+        let assigned = self.loc(node);
         let receiver = Self::gp(assigned.inputs[0]);
         let index = Self::gp(assigned.inputs[1]);
         let destination = Self::gp(assigned.result.expect("splice result"));

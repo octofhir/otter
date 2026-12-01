@@ -96,22 +96,20 @@ fn fixture(kind: Kind) -> crate::CompiledCode {
     if matches!(kind, Kind::StrictEqual { .. }) {
         allocation.nodes[node.0 as usize].fp_temps.push(14);
     }
+    let mut live = Vec::new();
     for &register in X86_64.general {
         if result != Location::Gp(register) {
-            allocation.nodes[node.0 as usize]
-                .live_registers
-                .push((Location::Gp(register), Repr::Word));
+            live.push((Location::Gp(register), Repr::Word));
         }
     }
     for register in 0..15 {
         if result != Location::Fp(register)
             && !(register == 14 && matches!(kind, Kind::StrictEqual { .. }))
         {
-            allocation.nodes[node.0 as usize]
-                .live_registers
-                .push((Location::Fp(register), Repr::Float64));
+            live.push((Location::Fp(register), Repr::Float64));
         }
     }
+    allocation.record_leaf_registers_for_test(node, live);
     let slots = SlotLayout::of(&allocation).unwrap();
     let mut ops = Assembler::new().unwrap();
     let start = ops.offset();

@@ -605,7 +605,7 @@ impl Codegen<'_> {
             ; b.ne =>missed
             ; =>name
         );
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         // The operands may sit in registers the routine's inputs name: park
         // them below the saved registers and load the inputs from there.
         dynasm!(self.ops
@@ -615,7 +615,7 @@ impl Codegen<'_> {
             ; str X(key), [sp, #8]
             ; str X(value), [sp, #16]
         );
-        let saved = self.emit_save_registers(&live);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr X(KEYED_STORE_RECEIVER), [sp, saved]
@@ -629,7 +629,7 @@ impl Codegen<'_> {
             crate::routines::Routine::KeyedStore,
         );
         dynasm!(self.ops ; .arch aarch64 ; mov x17, x1);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr X(receiver), [sp]
@@ -653,7 +653,7 @@ impl Codegen<'_> {
         stored: DynamicLabel,
     ) {
         let leaf = otter_vm::runtime_stubs::ARRAY_PUSH_LEAF;
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         dynasm!(self.ops
             ; .arch aarch64
             ; sub sp, sp, PARKED_BYTES
@@ -661,7 +661,7 @@ impl Codegen<'_> {
             ; str X(key), [sp, #8]
             ; str X(value), [sp, #16]
         );
-        let saved = self.emit_save_registers(&live);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr x1, [sp, saved]
@@ -677,7 +677,7 @@ impl Codegen<'_> {
             RelocationTarget::runtime_stub(leaf.descriptor),
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov x17, x1);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr X(receiver), [sp]
@@ -708,8 +708,8 @@ impl Codegen<'_> {
             .entry_addr()
             .ok_or(Unsupported::OperandShape("keyed append growth entry"))?;
         let oom = self.typed_exit(node, ExitReason::AllocationMiss, ExitAction::Resume);
-        let live = self.allocation.node(node).live_homes.clone();
-        for &(location, home) in &live {
+        let live = self.allocation.live_homes(node);
+        for &(location, home) in live {
             if !matches!(home, Location::Constant(_)) {
                 self.emit_move(location, home);
             }
@@ -750,7 +750,7 @@ impl Codegen<'_> {
             stub.descriptor,
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; stp x0, x1, [sp, ALLOC_CTX_STACK_SIZE as i32]);
-        for &(location, home) in &live {
+        for &(location, home) in live {
             self.emit_move(home, location);
         }
         let refused = self.ops.new_dynamic_label();

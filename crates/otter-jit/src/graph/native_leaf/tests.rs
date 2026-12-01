@@ -430,7 +430,9 @@ fn native_leaf_calls_home_eager_only_gp_fp_and_cfg_live_values_on_both_targets()
             assigned.eager_spills.is_empty(),
             "no clobbered-register recovery after C entry"
         );
-        assert!(assigned.live_registers.is_empty() && assigned.live_homes.is_empty());
+        assert!(
+            allocation.live_registers(leaf).is_empty() && allocation.live_homes(leaf).is_empty()
+        );
         for value in [receiver, argument, eager_gp, eager_fp, live] {
             assert!(
                 allocation.definition_spills.contains(&value),

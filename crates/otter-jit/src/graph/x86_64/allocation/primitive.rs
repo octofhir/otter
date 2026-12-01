@@ -761,8 +761,8 @@ impl Codegen<'_> {
         let a = Self::gp(loc.inputs[0]);
         let b = Self::gp(loc.inputs[1]);
         let destination = Self::gp(loc.result.expect("primitive order result"));
-        let live = loc.live_registers.clone();
-        let saved = self.emit_save_registers(&live);
+        let live = self.allocation.live_registers(node);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops ; .arch x64 ; mov r10,Rq(a) ; mov r11,Rq(b) ; mov rsi,r10 ; mov rdx,r11
             ; mov rdi,[r15+crate::entry::THREAD_OFFSET as i32] ; mov rdi,[rdi+VM_THREAD_GC_HEAP_OFFSET as i32]);
         self.emit_scalar_vm_leaf(
@@ -770,7 +770,7 @@ impl Codegen<'_> {
             otter_vm::runtime_stubs::PRIMITIVE_STRING_ORDER.entry_addr() as u64,
         );
         dynasm!(self.ops ; .arch x64 ; mov r10,rax ; mov r11,rdx);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         let success = self.ops.new_dynamic_label();
         let miss = self.eager_exit(node, super::super::DeoptReason::WrongType);
         let fatal = self.fatal;

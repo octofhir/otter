@@ -55,8 +55,8 @@ impl Codegen<'_> {
                 let converted = self.ops.new_dynamic_label();
                 dynasm!(self.ops ; .arch x64 ; cvttsd2si r10d,Rx(a)
                     ; cmp r10d,i32::MIN ; jne =>converted);
-                let live = self.loc(node).live_registers.clone();
-                let saved = self.emit_save_registers(&live);
+                let live = self.allocation.live_registers(node);
+                let saved = self.emit_save_registers(live);
                 dynasm!(self.ops ; .arch x64 ; movsd xmm0, Rx(a));
                 self.emit_scalar_vm_leaf(
                     abi::STUB_NUMBER_TO_INT32_F64_LEAF,
@@ -64,7 +64,7 @@ impl Codegen<'_> {
                 );
                 // Park before restoring a live original RAX.
                 dynasm!(self.ops ; .arch x64 ; mov r10, rax);
-                self.emit_restore_registers(&live, saved);
+                self.emit_restore_registers(live, saved);
                 dynasm!(self.ops ; .arch x64 ; =>converted ; mov Rd(dst), r10d);
             }
             Kind::CheckedFloat64ToInt32 => {

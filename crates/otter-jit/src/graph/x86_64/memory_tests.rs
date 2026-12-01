@@ -47,18 +47,13 @@ fn node(
     result: Option<Location>,
 ) -> NodeId {
     let id = graph.add_node(kind, &[], Repr::Tagged);
-    allocation
-        .nodes
-        .push(super::super::super::regalloc::NodeAllocation {
-            inputs: inputs.iter().copied().collect(),
-            result,
-            fp_temps: if matches!(graph.node(id).kind, Kind::LoadOwnField { .. }) {
-                smallvec::smallvec![13]
-            } else {
-                smallvec::SmallVec::new()
-            },
-            ..Default::default()
-        });
+    let mut assigned = super::super::super::regalloc::NodeAllocation::default();
+    assigned.inputs = inputs.iter().copied().collect();
+    assigned.result = result;
+    if matches!(graph.node(id).kind, Kind::LoadOwnField { .. }) {
+        assigned.fp_temps.push(13);
+    }
+    allocation.nodes.push(assigned);
     id
 }
 

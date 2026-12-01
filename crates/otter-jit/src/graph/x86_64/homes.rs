@@ -103,14 +103,14 @@ impl Codegen<'_> {
         self.emit_move(Location::Gp(10), to);
     }
     pub(super) fn save_live_homes(&mut self, node: NodeId) {
-        for (location, home) in self.loc(node).live_homes.clone() {
+        for &(location, home) in self.allocation.live_homes(node) {
             if !matches!(home, Location::Constant(_)) {
                 self.emit_move(location, home);
             }
         }
     }
     pub(super) fn restore_live_homes(&mut self, node: NodeId) {
-        for (location, home) in self.loc(node).live_homes.clone() {
+        for &(location, home) in self.allocation.live_homes(node) {
             self.emit_move(home, location);
         }
     }

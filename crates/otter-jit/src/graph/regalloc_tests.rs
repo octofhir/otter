@@ -20,6 +20,7 @@
 use super::*;
 use crate::graph::ir::{BranchKind, FrameState};
 use crate::graph::registers::{AARCH64, X86_64};
+use rustc_hash::FxHashSet;
 
 fn append(graph: &mut Graph, block: BlockId, kind: Kind, inputs: &[NodeId], repr: Repr) -> NodeId {
     let node = graph.add_node(kind, inputs, repr);
@@ -393,9 +394,8 @@ fn bulk_literal_inputs_use_canonical_homes_without_exhausting_either_register_fi
                 "simultaneously live inputs have distinct homes"
             );
             assert!(
-                literal
-                    .rooted_tagged_homes
-                    .as_deref()
+                allocation
+                    .rooted_tagged_homes(object)
                     .is_some_and(|rooted| rooted.contains(&home)),
                 "a collecting miss must root every still-needed initializer"
             );
@@ -485,11 +485,8 @@ fn fixed_shift_counts_preserve_colliding_values_and_leave_immediates_unreserved(
                     if mode == 1 {
                         assert_eq!(assigned.inputs[1], Location::Constant(right));
                         assert_eq!(allocation.node(sentinel).result, Some(Location::Gp(fixed)));
-                        assert!(
-                            assigned
-                                .live_registers
-                                .contains(&(Location::Gp(fixed), Repr::Tagged))
-                        );
+                        assert_eq!(assigned.eager[0], Location::Gp(fixed));
+                        assert!(allocation.live_registers(shift).is_empty());
                         assert!(
                             assigned
                                 .moves
@@ -810,14 +807,13 @@ fn fixed_arithmetic_survives_pressure_call_reload_and_backedge_home_restoration(
                 >= 2,
             "the first arithmetic operation after a call reloads both original operands"
         );
-        assert_memory_backedge_restores(&allocation, &values, entry_control, poll, header);
+        let entry_registers =
+            assert_memory_backedge_restores(&allocation, &values, entry_control, poll, header);
         let mut contents = FxHashMap::default();
         symbolic_block(&graph, &allocation, target, entry, &mut contents);
-        let incoming: Vec<_> = allocation
-            .node(entry_control)
-            .live_registers
-            .iter()
-            .map(|&(location, _)| (location, symbolic_read(&contents, location)))
+        let incoming: Vec<_> = entry_registers
+            .into_keys()
+            .map(|location| (location, symbolic_read(&contents, location)))
             .collect();
         symbolic_block(&graph, &allocation, target, header, &mut contents);
         symbolic_parallel_moves(&mut contents, &allocation.edges[&(header, header)].moves);
@@ -1066,16 +1062,16 @@ fn a_two_address_result_can_reuse_a_dying_count_only_after_inputs_are_read() {
 }
 
 /// The pressure fixtures' entry values are successive definitions in one
-/// register class; their last result writes give the header's incoming map.
-/// Check that actual entry registers agree, then require every memory-only
-/// occupant at the poll to be restored from its own home on the backedge.
+/// register class. Read their assigned locations before the ordinary jump
+/// and require every memory-only occupant at the poll to be restored from
+/// its own home on the backedge.
 fn assert_memory_backedge_restores(
     allocation: &Allocation,
     values: &[NodeId],
     entry_control: NodeId,
     poll: NodeId,
     header: BlockId,
-) {
+) -> FxHashMap<Location, NodeId> {
     let float = matches!(allocation.node(values[0]).result, Some(Location::Fp(_)));
     let same_class = |location: Location| {
         matches!(location, Location::Fp(_)) == float
@@ -1092,24 +1088,16 @@ fn assert_memory_backedge_restores(
         );
         incoming.insert(register, value);
     }
-    assert_eq!(
-        incoming.keys().copied().collect::<FxHashSet<_>>(),
-        allocation
-            .node(entry_control)
-            .live_registers
-            .iter()
-            .map(|&(location, _)| location)
-            .filter(|&location| same_class(location))
-            .collect::<FxHashSet<_>>(),
-        "the entry's actual live registers must match its last definition writes",
+    assert!(
+        allocation.live_registers(entry_control).is_empty(),
+        "an ordinary entry jump does not save registers"
     );
     let backedge = &allocation.edges[&(header, header)];
     let mut restored = 0;
-    for (register, value) in incoming {
+    for (&register, &value) in &incoming {
         let home = allocation.spill[&value];
         if allocation
-            .node(poll)
-            .live_homes
+            .live_homes(poll)
             .iter()
             .any(|&(_, occupied_home)| occupied_home == home)
         {
@@ -1129,6 +1117,7 @@ fn assert_memory_backedge_restores(
         restored > 0,
         "the fixture must actually restore memory-only entry values on its backedge",
     );
+    incoming
 }
 
 #[test]
@@ -1172,8 +1161,7 @@ fn collecting_slow_path_and_later_call_share_one_home() {
     assert!(matches!(home, Location::TaggedSlot(_)));
     assert!(
         allocation
-            .node(point)
-            .live_homes
+            .live_homes(point)
             .iter()
             .any(|&(_, slow_home)| slow_home == home)
     );
@@ -1244,21 +1232,18 @@ fn boundary_roots_a_live_memory_value_and_not_a_dead_one() {
     assert!(allocation.definition_spills.contains(&dead));
     assert!(
         allocation
-            .node(point)
-            .live_homes
+            .live_homes(point)
             .iter()
             .all(|&(_, home)| home != allocation.spill[&alive]),
         "the live value must actually remain in memory, absent from the register-save list",
     );
     let rooted = allocation
-        .node(point)
-        .rooted_tagged_homes
-        .as_deref()
+        .rooted_tagged_homes(point)
         .expect("a collecting boundary has a root plan");
     assert!(rooted.contains(&alive_slot));
     assert!(!rooted.contains(&dead_slot));
     assert!(
-        allocation.node(check).rooted_tagged_homes.is_none(),
+        allocation.rooted_tagged_homes(check).is_none(),
         "a NoAlloc guard is no collecting boundary"
     );
 }
@@ -1307,7 +1292,7 @@ fn boundary_roots_the_live_occupant_of_a_reused_slot() {
         panic!("tagged eager-only home")
     };
     assert_eq!(
-        allocation.node(point).rooted_tagged_homes.as_deref(),
+        allocation.rooted_tagged_homes(point),
         Some(&[slot][..]),
         "a dead SSA alias cannot hide the live eager-only occupant"
     );
@@ -1375,13 +1360,11 @@ fn call_roots_current_inputs_and_lazy_only_state() {
 
     let allocation = allocate(&graph, &[block], AARCH64);
     assert!(
-        allocation.node(call).live_homes.is_empty(),
+        allocation.live_homes(call).is_empty(),
         "calls use already spilled homes"
     );
     let rooted = allocation
-        .node(call)
-        .rooted_tagged_homes
-        .as_deref()
+        .rooted_tagged_homes(call)
         .expect("a call has a root plan");
     for protected in [argument, lazy_only] {
         let Location::TaggedSlot(slot) = allocation.spill[&protected] else {
@@ -1427,9 +1410,7 @@ fn boundary_does_not_root_an_unproduced_collecting_result() {
     };
     assert!(
         !allocation
-            .node(point)
-            .rooted_tagged_homes
-            .as_deref()
+            .rooted_tagged_homes(point)
             .expect("a collecting boundary has a root plan")
             .contains(&slot),
         "the future result cannot root the old occupant before it is produced"
@@ -1571,7 +1552,7 @@ fn inner_loop_poll_does_not_save_a_value_read_only_on_another_path() {
     terminate(&mut graph, outer_exit, Kind::Return, &[value]);
     let allocation = allocate(&graph, &[entry, inner, outer_exit], AARCH64);
     assert!(matches!(allocation.spill[&value], Location::TaggedSlot(_)));
-    assert!(allocation.node(poll).live_homes.is_empty());
+    assert!(allocation.live_homes(poll).is_empty());
 }
 
 #[test]
@@ -1608,8 +1589,7 @@ fn collecting_slow_path_rematerializes_live_constants() {
     let allocation = allocate(&graph, &[block], AARCH64);
     assert!(
         allocation
-            .node(point)
-            .live_homes
+            .live_homes(point)
             .iter()
             .any(|&(_, home)| home == Location::Constant(constant))
     );
@@ -1641,7 +1621,7 @@ fn poll_saves_eager_state_values_that_die_on_the_backedge() {
     let allocation = allocate(&graph, &[header], AARCH64);
     let register = allocation.node(value).result.expect("value in a register");
     let home = allocation.spill[&value];
-    assert!(allocation.node(poll).live_homes.contains(&(register, home)));
+    assert!(allocation.live_homes(poll).contains(&(register, home)));
     assert_eq!(
         allocation.node(poll).eager_spills,
         vec![Move {
@@ -1685,8 +1665,7 @@ fn a_leaf_call_saves_the_operands_its_later_exit_reads() {
         terminate(&mut graph, entry, Kind::Return, &[compare]);
         let allocation = allocate(&graph, &[entry], target);
         let saved: Vec<Location> = allocation
-            .node(compare)
-            .live_registers
+            .live_registers(compare)
             .iter()
             .map(|&(location, _)| location)
             .collect();
@@ -1776,7 +1755,7 @@ fn register_pressure_preserves_distinct_live_homes_across_collection_and_backedg
                     .iter()
                     .all(|&value| liveness.is_live_after(header, node, value))
             );
-            let saved = &allocation.node(node).live_homes;
+            let saved = allocation.live_homes(node);
             assert!(
                 !saved.is_empty(),
                 "register values must be saved through their homes"
@@ -1896,16 +1875,13 @@ fn float_pressure_preserves_untagged_homes_through_collection_call_reload_and_ba
         let tagged_home = allocation.spill[&companion];
         assert!(matches!(tagged_home, Location::TaggedSlot(_)));
         assert!(
-        allocation
-            .node(point)
-            .live_homes
+        allocation.live_homes(point)
             .iter()
             .any(|&(register, home)| matches!(register, Location::Gp(_)) && home == tagged_home),
         "a collecting operation must preserve its live tagged companion",
     );
         let saved_floats: Vec<_> = allocation
-            .node(point)
-            .live_homes
+            .live_homes(point)
             .iter()
             .filter(|&&(register, _)| matches!(register, Location::Fp(_)))
             .copied()
@@ -1938,7 +1914,7 @@ fn float_pressure_preserves_untagged_homes_through_collection_call_reload_and_ba
             "the clobbering call needs initialized homes for all live values",
         );
         assert!(allocation.node(call).eager_spills.is_empty());
-        assert!(allocation.node(call).live_homes.is_empty());
+        assert!(allocation.live_homes(call).is_empty());
         assert!(
             allocation.node(boxed).moves.iter().any(|movement| {
                 movement.from == allocation.spill[&reloaded]
@@ -1947,13 +1923,9 @@ fn float_pressure_preserves_untagged_homes_through_collection_call_reload_and_ba
             "the floating input must reload from its authoritative untagged home",
         );
         assert!(
-            allocation
-                .node(poll)
-                .live_homes
-                .iter()
-                .any(|&(register, home)| {
-                    matches!(register, Location::Fp(_)) && home == allocation.spill[&reloaded]
-                }),
+            allocation.live_homes(poll).iter().any(|&(register, home)| {
+                matches!(register, Location::Fp(_)) && home == allocation.spill[&reloaded]
+            }),
             "the poll must save the reloaded floating register through that same home",
         );
         assert_memory_backedge_restores(&allocation, &floats, entry_control, poll, header);
@@ -2097,15 +2069,15 @@ fn empty_allocation_pressure_keeps_late_output_occupant_and_memory_homes() {
             .any(|&temp| output == Location::Gp(temp))
     );
     assert!(
-        point
-            .live_homes
+        allocation
+            .live_homes(object)
             .iter()
             .any(|&(register, _)| register == output),
         "actual pressure must evict an output-register occupant after live saves were planned"
     );
     assert!(
-        point
-            .live_homes
+        allocation
+            .live_homes(object)
             .iter()
             .filter(|&&(register, _)| matches!(register, Location::Fp(_)))
             .count()
@@ -2122,9 +2094,7 @@ fn empty_allocation_pressure_keeps_late_output_occupant_and_memory_homes() {
     };
     assert!(
         allocation
-            .node(array)
-            .rooted_tagged_homes
-            .as_deref()
+            .rooted_tagged_homes(array)
             .is_some_and(|rooted| rooted.contains(&object_home)),
         "array collection must root the previously allocated object even if memory-only"
     );

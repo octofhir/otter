@@ -824,7 +824,7 @@ fn instanceof_protocol_word_retains_inline_roots() {
         })
         .expect("exact inline source is retained");
     assert_eq!(record.call_pc, 0, "outer call still owns reconstruction");
-    for home in allocation.node(node).rooted_tagged_homes.as_ref().unwrap() {
+    for home in allocation.rooted_tagged_homes(node).unwrap() {
         assert!(
             record
                 .spill_roots

@@ -259,7 +259,7 @@ impl Codegen<'_> {
     }
 
     fn emit_array_push_many(&mut self, node: NodeId, byte_pc: u32) -> Result<(), Unsupported> {
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let receiver = Self::gp(assigned.inputs[0]);
         let destination = Self::gp(assigned.result.expect("array push result"));
         let [length, base, new_len] = assigned.gp_temps[..3].try_into().expect("push temporaries");
@@ -345,7 +345,7 @@ impl Codegen<'_> {
             Kind::ArrayPop(byte_pc) => (Some(byte_pc), false),
             _ => return Ok(false),
         };
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let receiver = Self::gp(assigned.inputs[0]);
         let destination = Self::gp(assigned.result.expect("an array method result"));
         let [length, base, temp] = [
@@ -544,10 +544,10 @@ impl Codegen<'_> {
     /// with every register as it was.
     fn emit_array_pop_leaf(&mut self, node: NodeId, receiver: u8, refused: DynamicLabel) {
         let leaf = otter_vm::runtime_stubs::ARRAY_POP_LEAF;
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         dynasm!(self.ops ; .arch x64 ; sub rsp, 16 ; mov [rsp], Rq(receiver));
         self.sp_delta += 16;
-        let saved = self.emit_save_registers(&live) as i32;
+        let saved = self.emit_save_registers(live) as i32;
         dynasm!(self.ops ; .arch x64
             ; mov rsi, [rsp + saved]
             ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]

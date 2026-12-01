@@ -674,11 +674,11 @@ impl Codegen<'_> {
             dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>outcomes.equal);
             self.load_immediate(destination, when_equal);
         }
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         self.deferred
             .push(Box::new(move |codegen: &mut Codegen<'_>| {
                 dynasm!(codegen.ops ; .arch aarch64 ; =>outcomes.leaf);
-                let saved = codegen.emit_save_registers(&live);
+                let saved = codegen.emit_save_registers(live);
                 // The probe reads two string or BigInt bodies and allocates
                 // nothing; its only miss is a null heap, which generated
                 // code never passes.
@@ -699,7 +699,7 @@ impl Codegen<'_> {
                     RelocationTarget::runtime_stub(abi::STUB_STRICT_EQ_LEAF),
                 );
                 dynasm!(codegen.ops ; .arch aarch64 ; blr x16 ; mov x16, x0);
-                codegen.emit_restore_registers(&live, saved);
+                codegen.emit_restore_registers(live, saved);
                 dynasm!(codegen.ops
                     ; .arch aarch64
                     ; cmp x16, VALUE_TRUE as u32

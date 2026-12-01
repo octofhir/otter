@@ -50,7 +50,7 @@ impl Codegen<'_> {
     }
 
     pub(super) fn emit_guard(&mut self, node: NodeId) -> Result<bool, Unsupported> {
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let input = |index| Self::gp(assigned.inputs[index]);
         match self.graph.node(node).kind.clone() {
             Kind::CheckNumber => {

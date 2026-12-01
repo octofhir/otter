@@ -221,7 +221,9 @@ impl Codegen<'_> {
         node: NodeId,
         keep: &[u8],
     ) -> smallvec::SmallVec<[(Location, Repr); 8]> {
-        let mut live = self.allocation.node(node).live_registers.clone();
+        let mut live = smallvec::SmallVec::<[(Location, Repr); 8]>::from_slice(
+            self.allocation.live_registers(node),
+        );
         for &register in keep {
             if !live
                 .iter()

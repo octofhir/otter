@@ -25,7 +25,7 @@ impl Codegen<'_> {
         node: NodeId,
         byte_pc: u32,
     ) -> Result<(), Unsupported> {
-        let allocation = self.loc(node).clone();
+        let allocation = self.loc(node);
         let source = self.view_of(node);
         let proof = source
             .binding_hit_proofs

@@ -82,11 +82,11 @@ impl<'a> Codegen<'a> {
             negate,
         }
         .encode();
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         self.deferred
             .push(Box::new(move |codegen: &mut Codegen<'a>| {
                 dynasm!(codegen.ops ; .arch aarch64 ; =>slow);
-                let saved = codegen.emit_save_registers(&live);
+                let saved = codegen.emit_save_registers(live);
                 dynasm!(codegen.ops ; .arch aarch64
                     ; mov x16, X(input)
                     ; ldr x0, [x20, THREAD_OFFSET]
@@ -102,7 +102,7 @@ impl<'a> Codegen<'a> {
                     RelocationTarget::runtime_stub(abi::STUB_TYPEOF_TEST_LEAF),
                 );
                 dynasm!(codegen.ops ; .arch aarch64 ; blr x16 ; mov x16, x0);
-                codegen.emit_restore_registers(&live, saved);
+                codegen.emit_restore_registers(live, saved);
                 dynasm!(codegen.ops ; .arch aarch64 ; mov X(destination), x16 ; b =>done);
             }));
         self.emit_sink_register(destination);

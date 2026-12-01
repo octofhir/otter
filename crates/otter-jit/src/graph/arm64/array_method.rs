@@ -264,7 +264,7 @@ impl Codegen<'_> {
         node: NodeId,
         byte_pc: u32,
     ) -> Result<(), Unsupported> {
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let receiver = Self::gp(assigned.inputs[0]);
         let destination = Self::gp(assigned.result.expect("array push result"));
         let [length, base, new_len] = assigned.gp_temps[..3].try_into().expect("push temporaries");
@@ -591,13 +591,13 @@ impl Codegen<'_> {
     /// `refused` with every register as it was.
     fn emit_array_pop_leaf(&mut self, node: NodeId, receiver: u8, refused: DynamicLabel) {
         let leaf = otter_vm::runtime_stubs::ARRAY_POP_LEAF;
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         dynasm!(self.ops
             ; .arch aarch64
             ; sub sp, sp, #16
             ; str X(receiver), [sp]
         );
-        let saved = self.emit_save_registers(&live);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr x1, [sp, saved]
@@ -612,7 +612,7 @@ impl Codegen<'_> {
             RelocationTarget::runtime_stub(leaf.descriptor),
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov x16, x0 ; mov x17, x1);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr X(receiver), [sp]

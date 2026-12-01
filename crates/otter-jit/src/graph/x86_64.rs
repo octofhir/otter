@@ -381,7 +381,7 @@ impl<'a> Codegen<'a> {
             ; mov DWORD [r14 + crate::entry::NATIVE_FRAME_PC_OFFSET as i32], pc as i32
         );
     }
-    fn loc(&self, node: NodeId) -> &super::regalloc::NodeAllocation {
+    fn loc(&self, node: NodeId) -> &'a super::regalloc::NodeAllocation {
         self.allocation.node(node)
     }
 

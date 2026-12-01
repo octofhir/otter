@@ -61,7 +61,7 @@ impl Codegen<'_> {
         if !matches!(self.graph.node(node).kind, Kind::StoreKeyedCached { .. }) {
             return Ok(false);
         }
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let input = |i| Self::gp(assigned.inputs[i]);
         let (receiver, key, value) = (input(0), input(1), input(2));
         let (length, base, index) = (
@@ -540,7 +540,7 @@ impl Codegen<'_> {
             ; cmp BYTE [Rq(key)], otter_vm::symbol::SYMBOL_BODY_TYPE_TAG as i8 ; jne =>missed
             ; =>name
         );
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         // The operands may sit in registers the routine's inputs name: park
         // them below the saved registers and load the inputs from there.
         dynasm!(self.ops ; .arch x64
@@ -548,7 +548,7 @@ impl Codegen<'_> {
             ; mov [rsp], Rq(receiver) ; mov [rsp + 8], Rq(key) ; mov [rsp + 16], Rq(value)
         );
         self.sp_delta += PARKED_BYTES;
-        let saved = self.emit_save_registers(&live) as i32;
+        let saved = self.emit_save_registers(live) as i32;
         dynasm!(self.ops ; .arch x64
             ; mov Rq(KEYED_STORE_RECEIVER), [rsp + saved]
             ; mov Rq(KEYED_STORE_KEY), [rsp + saved + 8]
@@ -582,13 +582,13 @@ impl Codegen<'_> {
         stored: DynamicLabel,
     ) {
         let leaf = otter_vm::runtime_stubs::ARRAY_PUSH_LEAF;
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         dynasm!(self.ops ; .arch x64
             ; sub rsp, PARKED_BYTES as i32
             ; mov [rsp], Rq(receiver) ; mov [rsp + 8], Rq(key) ; mov [rsp + 16], Rq(value)
         );
         self.sp_delta += PARKED_BYTES;
-        let saved = self.emit_save_registers(&live) as i32;
+        let saved = self.emit_save_registers(live) as i32;
         dynasm!(self.ops ; .arch x64
             ; mov rsi, [rsp + saved]
             ; mov rdx, [rsp + saved + 16]

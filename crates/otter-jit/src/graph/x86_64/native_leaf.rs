@@ -78,7 +78,9 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch x64 ; =>done);
         self.defer(move |codegen| {
             dynasm!(codegen.ops ; .arch x64 ; =>cold);
-            let mut live = codegen.loc(node).live_registers.clone();
+            let mut live = smallvec::SmallVec::<[(Location, Repr); 8]>::from_slice(
+                codegen.allocation.live_registers(node),
+            );
             if !live
                 .iter()
                 .any(|&(location, _)| location == Location::Gp(input))

@@ -34,7 +34,7 @@ use crate::{
 
 impl Codegen<'_> {
     pub(super) fn emit_elements(&mut self, node: NodeId) -> Result<bool, Unsupported> {
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let input = |i| assigned.inputs[i];
         match self.graph.node(node).kind.clone() {
             Kind::LoadElementsLength { byte, width } => self.emit_body_load(

@@ -433,7 +433,7 @@ impl Codegen<'_> {
                 ; =>declined
             );
         }
-        let live = self.allocation.node(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         // The operands may sit in registers the routine's inputs name: park
         // them below the saved registers and load the inputs from there.
         dynasm!(self.ops
@@ -441,7 +441,7 @@ impl Codegen<'_> {
             ; sub sp, sp, PARKED_BYTES
             ; stp X(receiver), X(key), [sp]
         );
-        let saved = self.emit_save_registers(&live);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr X(KEYED_LOAD_RECEIVER), [sp, saved]
@@ -458,7 +458,7 @@ impl Codegen<'_> {
             ; mov x16, x0
             ; mov x17, x1
         );
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldp X(receiver), X(key), [sp]

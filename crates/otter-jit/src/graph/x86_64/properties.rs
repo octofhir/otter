@@ -128,7 +128,7 @@ impl Codegen<'_> {
     }
 
     pub(super) fn emit_properties(&mut self, node: NodeId) -> Result<bool, Unsupported> {
-        let assigned = self.allocation.node(node).clone();
+        let assigned = self.allocation.node(node);
         let input = |i| Self::gp(assigned.inputs[i]);
         let result = || Self::gp(assigned.result.expect("property result"));
         match self.graph.node(node).kind.clone() {

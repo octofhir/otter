@@ -762,8 +762,8 @@ impl Codegen<'_> {
         let a = Self::gp(loc.inputs[0]);
         let b = Self::gp(loc.inputs[1]);
         let destination = Self::gp(loc.result.expect("primitive order result"));
-        let live = loc.live_registers.clone();
-        let saved = self.emit_save_registers(&live);
+        let live = self.allocation.live_registers(node);
+        let saved = self.emit_save_registers(live);
         dynasm!(self.ops ; .arch aarch64 ; mov x16,X(a) ; mov x17,X(b) ; mov x1,x16 ; mov x2,x17
             ; ldr x0,[x20,crate::entry::THREAD_OFFSET] ; ldr x0,[x0,VM_THREAD_GC_HEAP_OFFSET]);
         emit_load_symbol_u64(
@@ -776,7 +776,7 @@ impl Codegen<'_> {
             ),
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16 ; mov x16,x0 ; mov x17,x1);
-        self.emit_restore_registers(&live, saved);
+        self.emit_restore_registers(live, saved);
         let success = self.ops.new_dynamic_label();
         let miss = self.eager_exit(node, super::super::DeoptReason::WrongType);
         let miss = self.cond_target(miss);

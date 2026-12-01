@@ -66,8 +66,8 @@ impl Codegen<'_> {
         span_bytes: u32,
     ) -> Result<(), crate::Unsupported> {
         assert!(arguments.len() <= 4, "bounded committed ABI arguments");
-        let live = self.allocation.node(node).live_homes.clone();
-        for &(location, home) in &live {
+        let live = self.allocation.live_homes(node);
+        for &(location, home) in live {
             if !matches!(home, Location::Constant(_)) {
                 self.emit_move(location, home);
             }
@@ -144,7 +144,7 @@ impl Codegen<'_> {
         dynasm!(self.ops ; .arch aarch64 ; cbnz x1, =>error);
         dynasm!(self.ops ; .arch aarch64 ; str x0, [sp, #-16]!);
         self.sp_delta += 16;
-        for &(location, home) in &live {
+        for &(location, home) in live {
             self.emit_move(home, location);
         }
         match destination {

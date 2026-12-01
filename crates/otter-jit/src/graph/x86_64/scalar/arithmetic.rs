@@ -229,8 +229,8 @@ impl Codegen<'_> {
             }
             Kind::Float64Mod => {
                 let (a, b, dst) = self.scalar_fp_binary(node);
-                let live = self.loc(node).live_registers.clone();
-                let saved = self.emit_save_registers(&live);
+                let live = self.allocation.live_registers(node);
+                let saved = self.emit_save_registers(live);
                 dynasm!(self.ops ; .arch x64
                     ; movsd xmm15, Rx(b) ; movsd xmm0, Rx(a) ; movsd xmm1, xmm15
                 );
@@ -239,7 +239,7 @@ impl Codegen<'_> {
                     otter_vm::runtime_stubs::NUMBER_REM_F64_LEAF.entry_addr() as u64,
                 );
                 dynasm!(self.ops ; .arch x64 ; movsd xmm15, xmm0);
-                self.emit_restore_registers(&live, saved);
+                self.emit_restore_registers(live, saved);
                 dynasm!(self.ops ; .arch x64 ; movsd Rx(dst), xmm15);
             }
             Kind::Float64Math(op) => {
@@ -252,8 +252,8 @@ impl Codegen<'_> {
                 } else {
                     // The shared typed leaf, every live register saved
                     // around it: it follows the platform ABI.
-                    let live = self.loc(node).live_registers.clone();
-                    let saved = self.emit_save_registers(&live);
+                    let live = self.allocation.live_registers(node);
+                    let saved = self.emit_save_registers(live);
                     if op.arity() == 2 {
                         let b = Self::fp(self.loc(node).inputs[1]);
                         dynasm!(self.ops ; .arch x64
@@ -269,7 +269,7 @@ impl Codegen<'_> {
                         otter_vm::runtime_stubs::MATH_F64_LEAF.entry_addr() as u64,
                     );
                     dynasm!(self.ops ; .arch x64 ; movsd xmm15, xmm0);
-                    self.emit_restore_registers(&live, saved);
+                    self.emit_restore_registers(live, saved);
                     dynasm!(self.ops ; .arch x64 ; movsd Rx(dst), xmm15);
                 }
             }

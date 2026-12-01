@@ -10,7 +10,7 @@
 //!
 //! # Invariants
 //! - Every record roots exactly the tagged homes written for live values at
-//!   its boundary ([`super::regalloc::NodeAllocation::rooted_tagged_homes`]),
+//!   its boundary ([`super::regalloc::Allocation::rooted_tagged_homes`]),
 //!   plus the exception scratch the prologue zeroes. No home is ever cleared;
 //!   a record never names a home its boundary did not write.
 //! - The entry and throw-routing record roots only the exception scratch.
@@ -152,9 +152,11 @@ impl<'a> SitePlan<'a> {
     }
 
     fn rooted(allocation: &'a Allocation, node: NodeId) -> Result<&'a [u32], crate::Unsupported> {
-        allocation.node(node).rooted_tagged_homes.as_deref().ok_or(
-            crate::Unsupported::OperandShape("graph safepoint at a boundary without a root plan"),
-        )
+        allocation
+            .rooted_tagged_homes(node)
+            .ok_or(crate::Unsupported::OperandShape(
+                "graph safepoint at a boundary without a root plan",
+            ))
     }
 
     fn intern(

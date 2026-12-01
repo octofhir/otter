@@ -108,10 +108,10 @@ impl<'a> Codegen<'a> {
             negate,
         }
         .encode();
-        let live = self.loc(node).live_registers.clone();
+        let live = self.allocation.live_registers(node);
         self.deferred.push(Box::new(move |codegen| {
             dynasm!(codegen.ops ; .arch x64 ; =>slow);
-            let saved = codegen.emit_save_registers(&live);
+            let saved = codegen.emit_save_registers(live);
             dynasm!(codegen.ops ; .arch x64
                 ; mov r10, Rq(input)
                 ; mov rsi, r10
@@ -124,7 +124,7 @@ impl<'a> Codegen<'a> {
                 otter_vm::runtime_stubs::TYPEOF_TEST_LEAF.entry_addr() as u64,
             );
             dynasm!(codegen.ops ; .arch x64 ; mov r10, rax);
-            codegen.emit_restore_registers(&live, saved);
+            codegen.emit_restore_registers(live, saved);
             dynasm!(codegen.ops ; .arch x64 ; mov Rq(destination), r10 ; jmp =>done);
         }));
         self.emit_sink_register(destination);

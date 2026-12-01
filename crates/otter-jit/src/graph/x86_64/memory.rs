@@ -37,7 +37,7 @@ impl Codegen<'_> {
         {
             return Ok(true);
         }
-        let allocation = self.allocation.node(node).clone();
+        let allocation = self.allocation.node(node);
         let input = |index| allocation.inputs[index];
         let output = || Self::gp(allocation.result.expect("memory result"));
         match self.graph.node(node).kind.clone() {

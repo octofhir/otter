@@ -29,6 +29,7 @@
 //! - `select` — diamonds that only pick a value become selects.
 //! - `dependency_checks` — stability and field-summary proofs become code
 //!   dependencies with one flag test per effect region.
+//! - `shifted_int` — select shifted operands without standalone values.
 //! - [`regalloc`] — live intervals, canonical homes and register assignment.
 //! - [`registers`] — backend-supplied physical ownership and fixed call words.
 //! - [`frame`] / [`emission`] — shared canonical geometry and finalized output.
@@ -115,6 +116,7 @@ pub(crate) mod regalloc;
 pub(crate) mod registers;
 pub(crate) mod rest_lists;
 mod select;
+mod shifted_int;
 mod straighten;
 mod string_dispatch;
 mod string_values;
@@ -365,6 +367,11 @@ pub(crate) fn compile(
         dependency_checks::place_on_incoming_paths(&mut built.graph, &built.layout);
     }
     check_cancellation(cancellation)?;
+    // Loop preheaders and late edge splits can leave their old header values
+    // forwarding one incoming definition. Collapse them before physical edge
+    // copies or eager frame-state homes are assigned.
+    builder::remove_trivial_phis(&mut built.graph, &built.layout);
+    shifted_int::select(&mut built.graph, &built.layout);
     #[cfg(target_arch = "aarch64")]
     let registers = registers::AARCH64;
     #[cfg(target_arch = "x86_64")]

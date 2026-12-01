@@ -36,6 +36,19 @@ impl Codegen<'_> {
                     Some(overflow),
                 );
             }
+            Kind::Int32WithShift {
+                op: crate::graph::ir::ShiftedIntOp::Add,
+                shift: crate::graph::ir::ShiftedIntValue::Left,
+                amount,
+            } => {
+                let (a, b, dst) = self.scalar_gp_binary(node);
+                match amount {
+                    1 => dynasm!(self.ops ; .arch x64 ; lea Rd(dst), [Rq(a) + 2 * Rq(b)]),
+                    2 => dynasm!(self.ops ; .arch x64 ; lea Rd(dst), [Rq(a) + 4 * Rq(b)]),
+                    3 => dynasm!(self.ops ; .arch x64 ; lea Rd(dst), [Rq(a) + 8 * Rq(b)]),
+                    _ => unreachable!("unsupported scale"),
+                }
+            }
             Kind::Int32AddWrapping | Kind::Int32SubWrapping => {
                 let (a, b, dst) = (
                     Self::gp(self.loc(node).inputs[0]),

@@ -697,6 +697,11 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::Int32Sub,
         Kind::Int32AddWrapping,
         Kind::Int32SubWrapping,
+        Kind::Int32WithShift {
+            op: super::ir::ShiftedIntOp::Add,
+            shift: super::ir::ShiftedIntValue::Left,
+            amount: 2,
+        },
         Kind::Int32Mul,
         Kind::Int32MulWrapping,
         Kind::Int32MulIdentifyZeros,
@@ -1037,6 +1042,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::Int32Sub
         | K::Int32AddWrapping
         | K::Int32SubWrapping
+        | K::Int32WithShift { .. }
         | K::Int32Mul
         | K::Int32MulWrapping
         | K::Int32MulIdentifyZeros

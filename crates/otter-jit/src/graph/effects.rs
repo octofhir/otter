@@ -318,6 +318,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::Int32Sub
         | Kind::Int32AddWrapping
         | Kind::Int32SubWrapping
+        | Kind::Int32WithShift { .. }
         | Kind::Int32Mul
         | Kind::Int32MulWrapping
         | Kind::Int32MulIdentifyZeros

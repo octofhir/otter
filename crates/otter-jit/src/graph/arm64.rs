@@ -717,6 +717,54 @@ impl<'a> Codegen<'a> {
     }
 
     /// `cmp W(a), operand`, an immediate when it fits.
+    /// Consume the shifted operand without a separate word or lifetime.
+    /// The overflow edge must still see its original frame values.
+    fn emit_int32_with_shift(
+        &mut self,
+        node: NodeId,
+        op: super::ir::ShiftedIntOp,
+        shift: super::ir::ShiftedIntValue,
+        amount: u8,
+    ) {
+        use super::ir::{ShiftedIntOp as Op, ShiftedIntValue as Shift};
+        let allocation = self.allocation.node(node);
+        let a = Self::gp(allocation.inputs[0]);
+        let b = Self::gp(allocation.inputs[1]);
+        let result = Self::gp(allocation.result.expect("integer arithmetic result"));
+        let overflow = op
+            .checked()
+            .then(|| self.eager_exit(node, DeoptReason::Overflow));
+        let out = if overflow.is_some() && self.exit_reads_gp(node, result) {
+            16
+        } else {
+            result
+        };
+        let amount = u32::from(amount);
+        macro_rules! emit {
+            ($shift:ident) => {
+                match op {
+                    Op::Add => dynasm!(self.ops ; .arch aarch64 ; add W(out), W(a), W(b), $shift amount),
+                    Op::Sub => dynasm!(self.ops ; .arch aarch64 ; sub W(out), W(a), W(b), $shift amount),
+                    Op::AddChecked => dynasm!(self.ops ; .arch aarch64 ; adds W(out), W(a), W(b), $shift amount),
+                    Op::SubChecked => dynasm!(self.ops ; .arch aarch64 ; subs W(out), W(a), W(b), $shift amount),
+                    Op::And => dynasm!(self.ops ; .arch aarch64 ; and W(out), W(a), W(b), $shift amount),
+                    Op::Or => dynasm!(self.ops ; .arch aarch64 ; orr W(out), W(a), W(b), $shift amount),
+                    Op::Xor => dynasm!(self.ops ; .arch aarch64 ; eor W(out), W(a), W(b), $shift amount),
+                }
+            };
+        }
+        match shift {
+            Shift::Left => emit!(lsl),
+            Shift::SignedRight => emit!(asr),
+        }
+        if let Some(exit) = overflow {
+            dynasm!(self.ops ; .arch aarch64 ; b.vs =>exit);
+            if out != result {
+                dynasm!(self.ops ; .arch aarch64 ; mov W(result), W(out));
+            }
+        }
+    }
+
     fn emit_int32_compare(&mut self, a: u8, operand: Int32Operand) {
         match operand {
             Int32Operand::Constant(value) if (0..=4095).contains(&value) => {
@@ -1203,6 +1251,9 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.emit_to_boolean(value, destination, negate);
                 }
+            }
+            Kind::Int32WithShift { op, shift, amount } => {
+                self.emit_int32_with_shift(node, *op, *shift, *amount);
             }
             Kind::Int32AddWrapping | Kind::Int32SubWrapping => {
                 let a = Self::gp(input(0));
@@ -1729,6 +1780,7 @@ impl<'a> Codegen<'a> {
                         | Kind::Int32Sub
                         | Kind::Int32AddWrapping
                         | Kind::Int32SubWrapping
+                        | Kind::Int32WithShift { .. }
                         | Kind::StringCharCodeAt { .. }
                 ) {
                     a

@@ -92,6 +92,35 @@ impl Repr {
     }
 }
 
+/// One machine arithmetic or bitwise operation with a shifted right word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ShiftedIntOp {
+    Add,
+    Sub,
+    AddChecked,
+    SubChecked,
+    And,
+    Or,
+    Xor,
+}
+
+impl ShiftedIntOp {
+    pub(crate) fn checked(self) -> bool {
+        matches!(self, Self::AddChecked | Self::SubChecked)
+    }
+
+    pub(crate) fn commutative(self) -> bool {
+        !matches!(self, Self::Sub | Self::SubChecked)
+    }
+}
+
+/// Shift of the right input word consumed by the same machine instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ShiftedIntValue {
+    Left,
+    SignedRight,
+}
+
 /// The live receiver proof at a named load. A covered receiver is already
 /// known to have one of the selected leading shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -475,6 +504,13 @@ pub(crate) enum Kind {
     Int32AddWrapping,
     /// Unchecked two's-complement subtract under the same contract.
     Int32SubWrapping,
+    /// Two integer operands, the right one shifted by a nonzero constant.
+    /// Checked operations retain the original add or subtract failure.
+    Int32WithShift {
+        op: ShiftedIntOp,
+        shift: ShiftedIntValue,
+        amount: u8,
+    },
     /// Checked multiply; eager deopt on overflow and on a `-0` product.
     Int32Mul,
     /// Low 32 bits of a product. Exact signed arithmetic uses this form
@@ -1260,6 +1296,13 @@ impl Kind {
         };
         let pure = Properties::default();
         match self {
+            Self::Int32WithShift { op, .. } => {
+                if op.checked() {
+                    eager
+                } else {
+                    pure
+                }
+            }
             Self::ConstTagged(_)
             | Self::ConstInt32(_)
             | Self::ConstFloat64(_)
@@ -1888,6 +1931,7 @@ impl Kind {
             | Self::LoadCellValue(_)
             | Self::LoadGlobalThis
             | Self::LoadWindow(_) => simple(0, ResultPolicy::Register),
+            Self::Int32WithShift { .. } => simple(2, ResultPolicy::Register),
             // The right operand may be a constant, encoded in the
             // instruction when it fits.
             Self::Int32Add

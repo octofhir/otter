@@ -5185,9 +5185,18 @@ impl<'a> Builder<'a> {
                     let value = self.tagged(value);
                     return Some(self.add(Kind::ArrayPush(None), &[receiver, value], Repr::Tagged));
                 }
+                let string_range = declaration.leaf_stub_id
+                    == otter_vm::native_abi::STUB_STRING_SLICE_ALLOC.id
+                    || declaration.leaf_stub_id
+                        == otter_vm::native_abi::STUB_STRING_SUBSTRING_ALLOC.id;
                 let mut inputs: SmallVec<[NodeId; 3]> = smallvec::smallvec![self.tagged(this)];
                 for &argument in arguments {
-                    inputs.push(self.tagged(argument));
+                    let value = if string_range && self.holds_int32(argument) {
+                        self.int32(argument)
+                    } else {
+                        self.tagged(argument)
+                    };
+                    inputs.push(value);
                 }
                 inputs.resize(3, self.undefined);
                 Some(self.add(

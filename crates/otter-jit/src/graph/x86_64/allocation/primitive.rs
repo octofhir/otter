@@ -141,7 +141,18 @@ impl Codegen<'_> {
                 "graph allocating builtin entry",
             ))?
             .descriptor;
-        let values = self.primitive_operands::<3>(node)?;
+        let values = crate::graph::frame::probe_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            self.graph
+                .node(node)
+                .inputs
+                .as_slice()
+                .try_into()
+                .expect("three operands"),
+            self.sp_delta,
+        );
         let destination = Self::gp(
             self.allocation
                 .node(node)
@@ -164,6 +175,11 @@ impl Codegen<'_> {
         let p = self.view_of(node).string_layout;
         let slow = self.ops.new_dynamic_label();
         let unit = self.ops.new_dynamic_label();
+        let empty = self.ops.new_dynamic_label();
+        let whole = self.ops.new_dynamic_label();
+        let view = self.ops.new_dynamic_label();
+        let ordered = self.ops.new_dynamic_label();
+        let ready = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let [source, start, end] = values;
         let len = regs.scratch;
@@ -175,28 +191,34 @@ impl Codegen<'_> {
             otter_vm::value::tag::NOT_CELL_MASK,
         );
         dynasm!(self.ops ; .arch x64
-            ; test Rq(regs.buffer), r10 ; jnz =>slow
-            ; test Rq(regs.buffer), Rq(regs.buffer) ; jz =>slow
-            ; cmp BYTE [Rq(regs.buffer)], p.string_type_tag as i8 ; jne =>slow
-            ; mov Rd(len), [Rq(regs.buffer) + p.string_len_byte as i32]
-            ; movzx r11d, BYTE [Rq(regs.buffer) + p.string_repr_byte as i32]
-            ; cmp r11d, i32::from(p.seq_latin1_tag) ; je =>latin1
-            ; cmp r11d, i32::from(p.sliced_latin1_tag) ; jne =>slow
-            ; mov r10d, [Rq(regs.buffer) + p.sliced_parent_byte as i32]
-            ; mov r11d, [Rq(regs.buffer) + p.sliced_start_byte as i32]
-            ; add r10, r11);
-        crate::x86_64::values::emit_load_u64(&mut self.ops, 11, 0xffff_ffff_0000_0000);
-        dynasm!(self.ops ; .arch x64
-            ; and Rq(regs.buffer), r11
-            ; add Rq(regs.buffer), r10
-            ; =>latin1);
-        // Each bound: absent is its default, an Int32 itself, anything else
-        // takes the entry.
+                    ; test Rq(regs.buffer), r10 ; jnz =>slow
+                    ; test Rq(regs.buffer), Rq(regs.buffer) ; jz =>slow
+                    ; cmp BYTE [Rq(regs.buffer)], p.string_type_tag as i8 ; jne =>slow
+                    ; mov Rd(len), [Rq(regs.buffer) + p.string_len_byte as i32]
+        );
         for (register, value, default) in [(from, start, None), (count, end, Some(len))] {
+            if let AllocationValue::StackInt32(byte) = value {
+                dynasm!(self.ops ; .arch x64 ; movsxd Rq(register), DWORD [rsp + byte as i32]);
+                continue;
+            }
+            if let AllocationValue::Constant(bits) = value {
+                let value = otter_vm::Value::from_bits(bits);
+                if let Some(integer) = value.as_i32() {
+                    self.load_immediate(register, i64::from(integer) as u64);
+                    continue;
+                }
+                if value.is_undefined() {
+                    match default {
+                        Some(len) => dynasm!(self.ops ; .arch x64 ; mov Rd(register), Rd(len)),
+                        None => dynasm!(self.ops ; .arch x64 ; xor Rd(register), Rd(register)),
+                    }
+                    continue;
+                }
+            }
             let absent = self.ops.new_dynamic_label();
             let read = self.ops.new_dynamic_label();
             crate::x86_64::allocation::emit_value(&mut self.ops, register, value);
-            crate::x86_64::values::emit_load_u64(&mut self.ops, 10, crate::entry::VALUE_UNDEFINED);
+            self.load_immediate(10, crate::entry::VALUE_UNDEFINED);
             dynasm!(self.ops ; .arch x64
                 ; cmp Rq(register), r10 ; je =>absent
                 ; mov r10, Rq(register) ; sar r10, 49 ; cmp r10, -1 ; jne =>slow
@@ -207,6 +229,10 @@ impl Codegen<'_> {
             }
             dynasm!(self.ops ; .arch x64 ; =>read);
         }
+        // Unsigned comparisons reject negative offsets.
+        dynasm!(self.ops ; .arch x64
+            ; cmp Rq(count), Rq(len) ; ja >normalize
+            ; cmp Rq(from), Rq(count) ; jbe =>ordered ; normalize:);
         if slice {
             // A negative bound counts from the end; the range is never reversed.
             for register in [from, count] {
@@ -234,11 +260,19 @@ impl Codegen<'_> {
                 ; cmp Rq(from), Rq(count) ; cmovg Rq(from), Rq(count) ; cmovg Rq(count), r10
                 ; sub Rq(count), Rq(from));
         }
-        // `from` becomes a raw address after the slice-relative bounds
-        // have been normalized. Only a non-collecting LAB fit reads it.
         dynasm!(self.ops ; .arch x64
-            ; cmp Rd(count), 1 ; jb =>slow
-            ; cmp Rd(count), i32::from(p.short_concat_latin1) ; ja =>slow
+            ; jmp =>ready ; =>ordered ; sub Rq(count), Rq(from) ; =>ready
+            ; test Rd(count), Rd(count) ; jz =>empty
+            ; cmp Rd(count), Rd(len) ; je =>whole
+            ; movzx r11d, BYTE [Rq(regs.buffer) + p.string_repr_byte as i32]
+            ; cmp r11d, i32::from(p.seq_latin1_tag) ; je =>latin1
+            ; cmp r11d, i32::from(p.sliced_latin1_tag) ; jne =>slow
+            ; mov r10d, [Rq(regs.buffer) + p.sliced_parent_byte as i32]
+            ; add Rd(from), [Rq(regs.buffer) + p.sliced_start_byte as i32]);
+        self.load_immediate(11, 0xffff_ffff_0000_0000);
+        dynasm!(self.ops ; .arch x64
+            ; and Rq(regs.buffer), r11 ; add Rq(regs.buffer), r10 ; =>latin1
+            ; cmp Rd(count), i32::from(p.short_concat_latin1) ; ja =>view
             ; lea Rq(from), [Rq(regs.buffer) + Rq(from) + p.string_body_size as i32]
             ; cmp Rd(count), 1 ; je =>unit);
         crate::x86_64::allocation::emit_substring_latin1(
@@ -260,7 +294,30 @@ impl Codegen<'_> {
             destination,
             slow,
         );
-        dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>slow);
+        dynasm!(self.ops ; .arch x64
+            ; jmp =>done ; =>empty
+            ; mov r11d, otter_vm::string::EMPTY_STRING_INDEX as i32);
+        crate::x86_64::string_unit::emit_cached_unit(
+            &mut self.ops,
+            &mut self.relocations,
+            self.view,
+            11,
+            destination,
+            slow,
+        );
+        dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>whole);
+        crate::x86_64::allocation::emit_value(&mut self.ops, destination, source);
+        dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>view);
+        crate::x86_64::allocation::emit_latin1_view(
+            &mut self.ops,
+            15,
+            p,
+            [from, count],
+            regs,
+            slow,
+        );
+        dynasm!(self.ops ; .arch x64
+            ; mov Rq(destination), Rq(regs.candidate) ; jmp =>done ; =>slow);
         self.emit_probe_allocation(node, descriptor, values, Some(destination))?;
         dynasm!(self.ops ; .arch x64 ; =>done);
         Ok(())

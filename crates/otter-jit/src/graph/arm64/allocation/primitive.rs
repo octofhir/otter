@@ -142,7 +142,18 @@ impl Codegen<'_> {
                 "graph allocating builtin entry",
             ))?
             .descriptor;
-        let values = self.primitive_operands::<3>(node)?;
+        let values = crate::graph::frame::probe_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            self.graph
+                .node(node)
+                .inputs
+                .as_slice()
+                .try_into()
+                .expect("three operands"),
+            self.sp_delta,
+        );
         let destination = Self::gp(
             self.allocation
                 .node(node)
@@ -165,26 +176,47 @@ impl Codegen<'_> {
         let p = self.view_of(node).string_layout;
         let slow = self.ops.new_dynamic_label();
         let unit = self.ops.new_dynamic_label();
+        let empty = self.ops.new_dynamic_label();
+        let whole = self.ops.new_dynamic_label();
+        let view = self.ops.new_dynamic_label();
+        let ordered = self.ops.new_dynamic_label();
+        let ready = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let [source, start, end] = values;
         let len = regs.scratch;
         crate::arm64::allocation::emit_value(&mut self.ops, regs.buffer, source);
         dynasm!(self.ops ; .arch aarch64
-            ; tst X(regs.buffer), #0xfffe_0000_0000_0007 ; b.ne =>slow
-            ; cbz X(regs.buffer), =>slow
-            ; ldrb w17, [X(regs.buffer)] ; cmp w17, u32::from(p.string_type_tag) ; b.ne =>slow
-            ; ldr W(len), [X(regs.buffer), p.string_len_byte]
-            ; ldrb w17, [X(regs.buffer), p.string_repr_byte]
-            ; cmp w17, u32::from(p.seq_latin1_tag) ; b.eq >latin1
-            ; cmp w17, u32::from(p.sliced_latin1_tag) ; b.ne =>slow
-            ; ldp w16, w17, [X(regs.buffer), p.sliced_parent_byte as i32]
-            ; and XSP(regs.buffer), X(regs.buffer), #0xffff_ffff_0000_0000
-            ; add X(regs.buffer), X(regs.buffer), x16
-            ; add X(regs.buffer), X(regs.buffer), x17
-            ; latin1:);
-        // Each bound: absent is its default, an Int32 itself, anything else
-        // takes the entry.
+                    ; tst X(regs.buffer), #0xfffe_0000_0000_0007 ; b.ne =>slow
+                    ; cbz X(regs.buffer), =>slow
+                    ; ldrb w17, [X(regs.buffer)] ; cmp w17, u32::from(p.string_type_tag) ; b.ne =>slow
+                    ; ldr W(len), [X(regs.buffer), p.string_len_byte]
+        );
         for (register, value, default) in [(from, start, None), (count, end, Some(len))] {
+            if let AllocationValue::StackInt32(byte) = value {
+                if byte <= 16380 && byte.is_multiple_of(4) {
+                    dynasm!(self.ops ; .arch aarch64 ; ldrsw X(register), [sp, byte]);
+                } else {
+                    self.load_immediate(register, u64::from(byte));
+                    dynasm!(self.ops ; .arch aarch64
+                        ; add XSP(register), sp, X(register)
+                        ; ldrsw X(register), [X(register)]);
+                }
+                continue;
+            }
+            if let AllocationValue::Constant(bits) = value {
+                let value = otter_vm::Value::from_bits(bits);
+                if let Some(integer) = value.as_i32() {
+                    self.load_immediate(register, i64::from(integer) as u64);
+                    continue;
+                }
+                if value.is_undefined() {
+                    match default {
+                        Some(len) => dynasm!(self.ops ; .arch aarch64 ; mov W(register), W(len)),
+                        None => dynasm!(self.ops ; .arch aarch64 ; mov W(register), wzr),
+                    }
+                    continue;
+                }
+            }
             let absent = self.ops.new_dynamic_label();
             let read = self.ops.new_dynamic_label();
             crate::arm64::allocation::emit_value(&mut self.ops, register, value);
@@ -200,6 +232,12 @@ impl Codegen<'_> {
             }
             dynasm!(self.ops ; .arch aarch64 ; =>read);
         }
+        // Ordinary ordered, in-range bounds need only a subtraction. Unsigned
+        // comparisons reject negative offsets before converting them.
+        dynasm!(self.ops ; .arch aarch64
+            ; cmp X(count), X(len)
+            ; ccmp X(from), X(count), #2, ls
+            ; b.ls =>ordered);
         if slice {
             // A negative bound counts from the end; the range is never reversed.
             for register in [from, count] {
@@ -228,11 +266,21 @@ impl Codegen<'_> {
                 ; mov X(from), x16
                 ; sub X(count), X(count), X(from));
         }
-        // `from` becomes a raw address after the slice-relative bounds
-        // have been normalized. Only a non-collecting LAB fit reads it.
+        // Empty and whole ranges need no payload read. A partial range
+        // of a pre-existing view folds its start into the sequential parent.
         dynasm!(self.ops ; .arch aarch64
-            ; cmp WSP(count), 1 ; b.lo =>slow
-            ; cmp WSP(count), u32::from(p.short_concat_latin1) ; b.hi =>slow
+            ; b =>ready ; =>ordered ; sub X(count), X(count), X(from) ; =>ready
+            ; cbz W(count), =>empty
+            ; cmp W(count), W(len) ; b.eq =>whole
+            ; ldrb w17, [X(regs.buffer), p.string_repr_byte]
+            ; cmp w17, u32::from(p.seq_latin1_tag) ; b.eq >latin1
+            ; cmp w17, u32::from(p.sliced_latin1_tag) ; b.ne =>slow
+            ; ldp w16, w17, [X(regs.buffer), p.sliced_parent_byte as i32]
+            ; and XSP(regs.buffer), X(regs.buffer), #0xffff_ffff_0000_0000
+            ; add X(regs.buffer), X(regs.buffer), x16
+            ; add W(from), W(from), w17
+            ; latin1:
+            ; cmp WSP(count), u32::from(p.short_concat_latin1) ; b.hi =>view
             ; add XSP(from), XSP(regs.buffer), W(from), uxtw
             ; add XSP(from), XSP(from), p.string_body_size
             ; cmp WSP(count), 1 ; b.eq =>unit);
@@ -255,7 +303,23 @@ impl Codegen<'_> {
             destination,
             slow,
         );
-        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>slow);
+        dynasm!(self.ops ; .arch aarch64
+            ; b =>done ; =>empty
+            ; movz w17, otter_vm::string::EMPTY_STRING_INDEX as u32);
+        crate::arm64::string_unit::emit_cached_unit(
+            &mut self.ops,
+            &mut self.relocations,
+            self.view,
+            17,
+            destination,
+            slow,
+        );
+        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>whole);
+        crate::arm64::allocation::emit_value(&mut self.ops, destination, source);
+        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>view);
+        crate::arm64::allocation::emit_latin1_view(&mut self.ops, 20, p, [from, count], regs, slow);
+        dynasm!(self.ops ; .arch aarch64
+            ; mov X(destination), X(regs.candidate) ; b =>done ; =>slow);
         self.emit_probe_allocation(node, descriptor, values, Some(destination))?;
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         Ok(())

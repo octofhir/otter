@@ -111,7 +111,8 @@ fn no_extra_roots(_v: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {}
 /// Heap embedder root slot holding the shared unit strings.
 const UNIT_STRINGS_SLOT: usize = 1;
 /// Slab index of the empty string, after the 256 Latin-1 code units.
-const EMPTY_STRING_INDEX: usize = 256;
+/// Index of the shared empty string in the JIT's Latin-1 value table.
+pub const EMPTY_STRING_INDEX: usize = 256;
 
 fn latin1_bytes_from_utf16(units: &[u16]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(units.len());

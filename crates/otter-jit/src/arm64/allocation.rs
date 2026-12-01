@@ -48,7 +48,8 @@ pub(crate) use receiver_dynamic::{
 
 mod string;
 pub(crate) use string::{
-    emit_concat, emit_latin1_packet, emit_reuse_latin1_tail, emit_substring_latin1,
+    emit_concat, emit_latin1_packet, emit_latin1_view, emit_reuse_latin1_tail,
+    emit_substring_latin1,
 };
 
 mod bigint;

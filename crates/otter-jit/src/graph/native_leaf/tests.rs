@@ -184,9 +184,7 @@ fn char_code_at_reads_its_unit_inline_from_the_evaluated_operands() {
         .find(|node| matches!(node.kind, Kind::StringCharCodeAt { .. }))
         .expect("an inline code-unit read");
     assert_eq!(graph.node(unit.inputs[0]).kind, Kind::InitialRegister(1));
-    let tagged_index = graph.node(unit.inputs[1]);
-    assert_eq!(tagged_index.kind, Kind::Int32ToTagged);
-    let index = graph.node(tagged_index.inputs[0]);
+    let index = graph.node(unit.inputs[1]);
     assert_eq!(index.kind, Kind::CheckedNumberToInt32);
     assert_eq!(graph.node(index.inputs[0]).kind, Kind::InitialRegister(2));
 }

@@ -453,6 +453,34 @@ pub(crate) fn emit_substring_latin1(
     publish_probed(ops, r, YOUNG);
 }
 
+/// Fit an in-range, nonempty view of the sequential parent in `r.buffer`.
+/// Marking keeps the runtime's allocating and barrier path.
+pub(crate) fn emit_latin1_view(
+    ops: &mut Assembler,
+    context: u8,
+    p: JitStringLayout,
+    [start, count]: [u8; 2],
+    r: LabRegisters,
+    slow: DynamicLabel,
+) {
+    debug_assert_eq!(p.sliced_start_byte, p.sliced_parent_byte + 4);
+    let cell_bytes =
+        (p.sliced_start_byte + 4).next_multiple_of(otter_vm::jit::JIT_CELL_SIZE as u32);
+    dynasm!(ops ; .arch aarch64
+        ; ldr x16, [X(context), crate::entry::THREAD_OFFSET]
+        ; ldr x16, [x16, crate::entry::VM_THREAD_MARKING_FLAG_CELL_OFFSET]
+        ; cbz x16, =>slow
+        ; ldrb w16, [x16] ; cbnz w16, =>slow
+        ; mov w16, W(r.buffer) ; orr x16, x16, X(start), lsl #32
+        ; fmov d31, x16);
+    emit_load_u64(ops, r.size, u64::from(cell_bytes));
+    dynasm!(ops ; .arch aarch64 ; mov w16, W(count));
+    initialize_flat(ops, context, p, r, YOUNG, p.sliced_latin1_tag, slow);
+    dynasm!(ops ; .arch aarch64
+        ; fmov x16, d31 ; stur x16, [X(r.candidate), p.sliced_parent_byte as i32]);
+    publish_probed(ops, r, YOUNG);
+}
+
 fn classify(
     ops: &mut Assembler,
     p: JitStringLayout,

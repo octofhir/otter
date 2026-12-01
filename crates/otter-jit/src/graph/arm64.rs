@@ -81,7 +81,7 @@ use super::call::{CommittedArgument, IntrinsicMethod};
 use super::emission::{Emission, ExitSite};
 use super::frame::{SlotLayout, exit_reason};
 use super::ir::{
-    BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, MathOp, NamedLoadReceiver,
+    BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, MathOp, NamedPropertyReceiver,
     NamedStorePlan, NodeId, Repr,
 };
 use super::metadata::{self, FIRST_SITE_SAFEPOINT};
@@ -2399,7 +2399,7 @@ impl<'a> Codegen<'a> {
                 let p = self.view.string_layout;
                 self.emit_cell_receiver(receiver, exit);
                 dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(receiver), JIT_MAP_WORD_BYTE]);
-                self.emit_compare_w16(p.map_atom_word as u32);
+                crate::arm64::shape_compare::compare(&mut self.ops, p.map_atom_word as u32);
                 dynasm!(self.ops ; .arch aarch64
                     ; b.ne =>exit
                     ; ldr W(destination), [X(receiver), p.string_len_byte]
@@ -2513,7 +2513,7 @@ impl<'a> Codegen<'a> {
             Kind::StoreNamedProperty {
                 byte_pc,
                 owners,
-                receiver_shape,
+                receiver: receiver_proof,
                 fresh,
                 plan,
                 proved,
@@ -2525,17 +2525,17 @@ impl<'a> Codegen<'a> {
                     Self::gp(input(1))
                 };
                 let [holder, scratch] = [allocation.gp_temps[0], allocation.gp_temps[1]];
-                let (byte_pc, owners, receiver_shape, fresh, plan, proved) = (
+                let (byte_pc, owners, receiver_proof, fresh, plan, proved) = (
                     *byte_pc,
                     owners.clone(),
-                    *receiver_shape,
+                    *receiver_proof,
                     *fresh,
                     *plan,
                     *proved,
                 );
                 self.emit_store_named_property(
                     node,
-                    (byte_pc, receiver_shape, fresh, plan, proved),
+                    (byte_pc, receiver_proof, fresh, plan, proved),
                     &owners,
                     [receiver, value],
                     [holder, scratch],
@@ -3231,9 +3231,9 @@ impl<'a> Codegen<'a> {
         if !cell_proved {
             self.emit_cell_receiver(object, exit);
         }
-        let base = self.emit_dispatch_map(object, shapes);
+        let base = crate::arm64::shape_compare::load(&mut self.ops, object, shapes);
         for (index, &shape) in shapes.iter().enumerate() {
-            self.emit_compare_w16(shape - base);
+            crate::arm64::shape_compare::compare(&mut self.ops, shape - base);
             if index + 1 == shapes.len() {
                 dynasm!(self.ops ; .arch aarch64 ; b.ne =>exit);
             } else {
@@ -3244,43 +3244,6 @@ impl<'a> Codegen<'a> {
             dynasm!(self.ops ; .arch aarch64 ; b =>exit);
         }
         dynasm!(self.ops ; .arch aarch64 ; =>matched);
-    }
-
-    /// Read a map once and, for shapes in the same encodable page, subtract
-    /// their common base once. The wrapped subtraction preserves equality
-    /// even for maps outside that page.
-    fn emit_dispatch_map(&mut self, object: u8, shapes: &[u32]) -> u32 {
-        dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(object), JIT_MAP_WORD_BYTE]);
-        let Some(&first) = shapes.first() else {
-            return 0;
-        };
-        let high = first >> 12;
-        if shapes.len() > 1
-            && (1..4096).contains(&high)
-            && shapes.iter().all(|shape| shape >> 12 == high)
-        {
-            dynasm!(self.ops ; .arch aarch64 ; sub w16, w16, high, lsl 12);
-            high << 12
-        } else {
-            0
-        }
-    }
-
-    /// Set the flags of `w16 - constant` without a constant register when the
-    /// constant has at most 24 significant bits: its high twelve subtract
-    /// shifted, its low twelve compare. Clobbers `w17`; keeps `w16`.
-    fn emit_compare_w16(&mut self, constant: u32) {
-        let (high, low) = (constant >> 12, constant & 0xfff);
-        if constant < 1 << 24 {
-            if high == 0 {
-                dynasm!(self.ops ; .arch aarch64 ; cmp w16, low);
-            } else {
-                dynasm!(self.ops ; .arch aarch64 ; sub w17, w16, high, lsl 12 ; cmp w17, low);
-            }
-        } else {
-            self.load_immediate(17, u64::from(constant));
-            dynasm!(self.ops ; .arch aarch64 ; cmp w16, w17);
-        }
     }
 
     /// The generational barrier for storing `X(value)` into `X(object)`. The
@@ -3548,7 +3511,7 @@ impl<'a> Codegen<'a> {
             let exit = self.eager_exit(node, DeoptReason::WrongShape);
             self.emit_cell_receiver(receiver, exit);
             dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(receiver), JIT_MAP_WORD_BYTE]);
-            self.emit_compare_w16(guard.recv_shape);
+            crate::arm64::shape_compare::compare(&mut self.ops, guard.recv_shape);
             dynasm!(self.ops ; .arch aarch64 ; b.ne =>exit);
         }
         // The chain proof is a code dependency, tested before this load: it
@@ -3606,9 +3569,9 @@ impl<'a> Codegen<'a> {
     fn emit_store_named_property(
         &mut self,
         node: NodeId,
-        (byte_pc, receiver_shape, fresh, plan, proved): (
+        (byte_pc, receiver_proof, fresh, plan, proved): (
             u32,
-            Option<u32>,
+            NamedPropertyReceiver,
             bool,
             NamedStorePlan,
             bool,
@@ -3618,6 +3581,7 @@ impl<'a> Codegen<'a> {
         [holder, scratch]: [u8; 2],
     ) -> Result<(), Unsupported> {
         use otter_vm::JitCacheIrOp as Op;
+        let receiver_shape = receiver_proof.exact();
         let programs = super::feedback::store_node_programs(
             self.view_of(node),
             byte_pc,
@@ -3668,7 +3632,9 @@ impl<'a> Codegen<'a> {
         );
         if receiver_shape.is_none() {
             if shape_guarded {
-                self.emit_cell_receiver(receiver, exit);
+                if !receiver_proof.cell_proved() {
+                    self.emit_cell_receiver(receiver, exit);
+                }
             } else {
                 self.emit_object_receiver(receiver, exit);
             }
@@ -3710,7 +3676,7 @@ impl<'a> Codegen<'a> {
         );
         let map_base = dispatch
             .as_deref()
-            .map(|shapes| self.emit_dispatch_map(receiver, shapes));
+            .map(|shapes| crate::arm64::shape_compare::load(&mut self.ops, receiver, shapes));
         for (index, (program, authority)) in programs.iter().zip(owners).enumerate() {
             if !emitted(index, program) {
                 continue;
@@ -3734,8 +3700,13 @@ impl<'a> Codegen<'a> {
             };
             let mut ops = program.ops.as_ref();
             let next = if let Some(base) = map_base {
-                self.emit_compare_w16(receiver_guard.expect("leading receiver shape") - base);
-                dynasm!(self.ops ; .arch aarch64 ; b.ne =>next_program);
+                if !final_program || receiver_proof != NamedPropertyReceiver::Covered {
+                    crate::arm64::shape_compare::compare(
+                        &mut self.ops,
+                        receiver_guard.expect("leading receiver shape") - base,
+                    );
+                    dynasm!(self.ops ; .arch aarch64 ; b.ne =>next_program);
+                }
                 ops = &ops[1..];
                 exit
             } else {
@@ -3976,7 +3947,7 @@ impl<'a> Codegen<'a> {
             let map = self.view.string_layout.map_atom_word as u32;
             self.emit_cell_receiver(receiver, miss);
             dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(receiver), JIT_MAP_WORD_BYTE]);
-            self.emit_compare_w16(map);
+            crate::arm64::shape_compare::compare(&mut self.ops, map);
             dynasm!(self.ops ; .arch aarch64 ; b.ne =>miss);
         }
         crate::arm64::string_unit::emit_code_unit(
@@ -4542,7 +4513,7 @@ impl<'a> Codegen<'a> {
             if !receiver_proof.cell_proved() {
                 self.emit_cell_receiver(receiver, exit);
             }
-            self.emit_dispatch_map(receiver, shapes)
+            crate::arm64::shape_compare::load(&mut self.ops, receiver, shapes)
         });
         for index in selected {
             let program = programs
@@ -4560,8 +4531,8 @@ impl<'a> Codegen<'a> {
                 let Op::GuardShape { shape, .. } = ops[0] else {
                     unreachable!("leading receiver shape");
                 };
-                if !final_program || receiver_proof != NamedLoadReceiver::Covered {
-                    self.emit_compare_w16(shape - base);
+                if !final_program || receiver_proof != NamedPropertyReceiver::Covered {
+                    crate::arm64::shape_compare::compare(&mut self.ops, shape - base);
                     dynasm!(self.ops ; .arch aarch64 ; b.ne =>next_program);
                 }
                 ops = &ops[1..];
@@ -4725,7 +4696,7 @@ impl<'a> Codegen<'a> {
                             self.emit_cell_receiver(header, next);
                         }
                         dynasm!(self.ops ; .arch aarch64 ; ldr w16, [X(header), JIT_MAP_WORD_BYTE]);
-                        self.emit_compare_w16(shape);
+                        crate::arm64::shape_compare::compare(&mut self.ops, shape);
                         dynasm!(self.ops ; .arch aarch64 ; b.ne =>next);
                     }
                     Op::GuardDictionaryLayout { layout, .. } => {

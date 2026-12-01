@@ -55,7 +55,7 @@ pub(crate) fn refine(
             let Kind::StoreNamedProperty {
                 byte_pc,
                 plan: NamedStorePlan::TransitionTagged(index),
-                receiver_shape,
+                receiver,
                 proved,
                 ..
             } = graph.node(node).kind
@@ -64,7 +64,7 @@ pub(crate) fn refine(
             };
             let source = super::metadata::source_view(view, inline_views, graph, node);
             let Some(_program) =
-                super::feedback::store_node_programs(source, byte_pc, receiver_shape, proved)
+                super::feedback::store_node_programs(source, byte_pc, receiver.exact(), proved)
                     .and_then(|programs| programs.get(usize::from(index)))
                     .filter(|program| super::feedback::inline_store_transition(program))
             else {

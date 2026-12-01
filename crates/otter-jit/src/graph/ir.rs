@@ -121,17 +121,17 @@ pub(crate) enum ShiftedIntValue {
     SignedRight,
 }
 
-/// The live receiver proof at a named load. A covered receiver is already
+/// The live receiver proof at a named property access. A covered receiver is already
 /// known to have one of the selected leading shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum NamedLoadReceiver {
+pub(crate) enum NamedPropertyReceiver {
     Unknown,
     Cell,
     Covered,
     Exact(u32),
 }
 
-impl NamedLoadReceiver {
+impl NamedPropertyReceiver {
     pub(crate) const fn exact(self) -> Option<u32> {
         match self {
             Self::Exact(shape) => Some(shape),
@@ -789,7 +789,7 @@ pub(crate) enum Kind {
     LoadNamedProperty {
         byte_pc: u32,
         programs: SmallVec<[u32; 4]>,
-        receiver: NamedLoadReceiver,
+        receiver: NamedPropertyReceiver,
         dictionary: bool,
         string_prototype_atom: Option<u32>,
     },
@@ -797,7 +797,7 @@ pub(crate) enum Kind {
     /// feedback programs of the store site at `byte_pc`: an existing
     /// writable slot, or an appended slot with the child shape published and
     /// its edge barriered. `owners` holds one selected record per source
-    /// program, in program order. A live exact `receiver_shape` proves the
+    /// program, in program order. A live exact receiver proof proves the
     /// receiver an ordinary object of that shape: only the programs that
     /// guard it run, without that guard. Eager deopt when no program
     /// matches; the value's own barrier is a separate node. A `fresh`
@@ -811,10 +811,10 @@ pub(crate) enum Kind {
         plan: NamedStorePlan,
         byte_pc: u32,
         owners: SmallVec<[FieldStoreOwner; 4]>,
-        receiver_shape: Option<u32>,
+        receiver: NamedPropertyReceiver,
         fresh: bool,
         /// The one program is the source's proved program for
-        /// `receiver_shape`, not one of the site's own.
+        /// the exact receiver shape, not one of the site's own.
         proved: bool,
     },
     /// Store input1 into the own data property receiver input0 keeps in an

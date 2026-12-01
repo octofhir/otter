@@ -46,7 +46,7 @@ use crate::{
     artifact::relocation::{GuardedHeapComponent, RelocationTarget},
     graph::{
         call::CommittedArgument,
-        ir::{DeoptReason, Kind, NamedLoadReceiver, NamedStorePlan, NodeId},
+        ir::{DeoptReason, Kind, NamedPropertyReceiver, NamedStorePlan, NodeId},
     },
 };
 
@@ -566,10 +566,8 @@ impl Codegen<'_> {
     ) -> Result<(), Unsupported> {
         let (receiver_shape, proved) = match self.graph.node(node).kind {
             Kind::StoreNamedProperty {
-                receiver_shape,
-                proved,
-                ..
-            } => (receiver_shape, proved),
+                receiver, proved, ..
+            } => (receiver.exact(), proved),
             _ => (None, false),
         };
         let programs = crate::graph::feedback::store_node_programs(
@@ -593,7 +591,7 @@ impl Codegen<'_> {
                 ),
                 Kind::StoreNamedProperty {
                     owners,
-                    receiver_shape,
+                    receiver: receiver_proof,
                     fresh,
                     plan,
                     ..
@@ -612,7 +610,7 @@ impl Codegen<'_> {
                         })
                         .map(|index| index as u32)
                         .collect(),
-                    receiver_shape.map_or(NamedLoadReceiver::Unknown, NamedLoadReceiver::Exact),
+                    receiver_proof,
                     owners,
                     fresh,
                     plan,
@@ -661,7 +659,9 @@ impl Codegen<'_> {
             // canonical invalidation owner and cannot commit this direct hit.
             if receiver_proof.exact().is_none() {
                 if shape_guarded {
-                    self.emit_cell_guard(receiver, exit);
+                    if !receiver_proof.cell_proved() {
+                        self.emit_cell_guard(receiver, exit);
+                    }
                 } else {
                     self.emit_object_receiver(receiver, exit);
                 }
@@ -711,7 +711,7 @@ impl Codegen<'_> {
                 let Op::GuardShape { shape, .. } = ops[0] else {
                     unreachable!("leading receiver shape");
                 };
-                if !final_program || receiver_proof != NamedLoadReceiver::Covered {
+                if !final_program || receiver_proof != NamedPropertyReceiver::Covered {
                     dynasm!(self.ops ; .arch x64 ; cmp r10d, shape as i32 ; jne =>next_program);
                 }
                 ops = &ops[1..];

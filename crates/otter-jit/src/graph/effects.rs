@@ -649,7 +649,7 @@ mod tests {
             plan: crate::graph::ir::NamedStorePlan::Programs,
             byte_pc: 0,
             owners: Default::default(),
-            receiver_shape: None,
+            receiver: crate::graph::ir::NamedPropertyReceiver::Unknown,
             fresh: false,
             proved: false,
         });

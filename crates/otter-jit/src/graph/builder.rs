@@ -85,7 +85,7 @@ use std::sync::Arc;
 use super::bytecode::{Analysis, Flow, Instruction, RegisterSet};
 use super::ir::{
     BlockId, BranchKind, Condition, DeoptReason, FrameState, FrameStateId, Graph, InlineCaller,
-    InlinedBody, Kind, NamedLoadReceiver, NamedStorePlan, NodeId, Repr,
+    InlinedBody, Kind, NamedPropertyReceiver, NamedStorePlan, NodeId, Repr,
 };
 use crate::field_store::{FieldStoreOwner, StoreValueBound};
 
@@ -360,14 +360,10 @@ impl Known {
         self.stable_checked
             .retain(|shape| other.stable_checked.contains(shape));
         self.field_values.retain(|node, bound| {
-            let Some(union) = other
-                .field_values
-                .get(node)
-                .and_then(|other| bound.union(other))
-            else {
+            let Some(other) = other.field_values.get(node) else {
                 return false;
             };
-            *bound = union;
+            *bound = bound.union(other);
             true
         });
         self.checked_field_types
@@ -3248,6 +3244,9 @@ impl<'a> Builder<'a> {
                 self.goto(if_truthy);
                 return;
             }
+            if self.field_truthy_branch(raw, if_truthy, if_falsy) {
+                return;
+            }
             let info = self.known.get(raw).copied().unwrap_or_default();
             let int32 = (self.graph.node(raw).repr == Repr::Int32)
                 .then_some(raw)
@@ -3342,7 +3341,9 @@ impl<'a> Builder<'a> {
         }
         let bound = int32
             .is_none()
-            .then(|| self.field_load_bound(&access.shapes, access.field))
+            .then(|| {
+                self.field_load_bound(access.shapes.iter().map(|&shape| (shape, access.field)))
+            })
             .flatten();
         let value = match int32 {
             Some(field_type::FieldInt32::Constant(value)) => self.constant_int32(value),
@@ -3529,24 +3530,26 @@ impl<'a> Builder<'a> {
             && let Some(programs) =
                 super::feedback::named_load_programs(self.view, byte_pc, receivers.as_deref())
         {
+            let bound = super::feedback::named_own_fields(self.view, byte_pc, &programs.programs)
+                .and_then(|fields| self.field_load_bound(fields));
             let receiver = match (
                 programs.programs.as_slice(),
                 receivers.as_deref(),
                 programs.receiver_shapes.as_deref(),
             ) {
                 ([_], Some([known]), Some([selected])) if known == selected => {
-                    NamedLoadReceiver::Exact(*known)
+                    NamedPropertyReceiver::Exact(*known)
                 }
                 (_, Some(known), Some(selected))
                     if known.iter().all(|shape| selected.contains(shape)) =>
                 {
-                    NamedLoadReceiver::Covered
+                    NamedPropertyReceiver::Covered
                 }
-                (_, Some(_), _) => NamedLoadReceiver::Cell,
+                (_, Some(_), _) => NamedPropertyReceiver::Cell,
                 _ if self.known.get(object).is_some_and(|info| info.heap_object) => {
-                    NamedLoadReceiver::Cell
+                    NamedPropertyReceiver::Cell
                 }
-                _ => NamedLoadReceiver::Unknown,
+                _ => NamedPropertyReceiver::Unknown,
             };
             let value = self.add(
                 Kind::LoadNamedProperty {
@@ -3559,6 +3562,9 @@ impl<'a> Builder<'a> {
                 &[object],
                 Repr::Tagged,
             );
+            if let Some(bound) = bound {
+                self.known.field_values.insert(value, bound);
+            }
             // Every program proved an ordinary receiver of one of its shapes.
             if let Some(shapes) = programs.receiver_shapes {
                 let layout = self.known.layout_entry(object);
@@ -3733,7 +3739,8 @@ impl<'a> Builder<'a> {
             };
             // A receiver proved to have one shape runs only the programs
             // that guard it.
-            let receiver_shape = match self.known_shapes(object).as_deref() {
+            let receiver_shapes = self.known_shapes(object);
+            let receiver_shape = match receiver_shapes.as_deref() {
                 Some(&[shape])
                     if receiver_operand == 0
                         && programs
@@ -3801,13 +3808,28 @@ impl<'a> Builder<'a> {
             else {
                 return self.generic(instruction);
             };
+            let receiver = if let Some(shape) = receiver_shape {
+                NamedPropertyReceiver::Exact(shape)
+            } else if plan.program().is_none()
+                && let Some(known) = receiver_shapes
+                    .as_deref()
+                    .filter(|shapes| !shapes.is_empty())
+                && let Some(selected) = super::feedback::dispatch_receiver_shapes(programs)
+                && known.iter().all(|shape| selected.contains(shape))
+            {
+                NamedPropertyReceiver::Covered
+            } else if self.known.get(object).is_some_and(|info| info.heap_object) {
+                NamedPropertyReceiver::Cell
+            } else {
+                NamedPropertyReceiver::Unknown
+            };
             let fresh = self.known.fresh.contains(&object);
             self.add(
                 Kind::StoreNamedProperty {
                     plan,
                     byte_pc,
                     owners,
-                    receiver_shape,
+                    receiver,
                     fresh,
                     proved,
                 },

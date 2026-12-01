@@ -5,6 +5,7 @@
 //! - Guarded static-native leaves for extracted builtins.
 //! - [`allocation`] — nursery carves shared by both tiers.
 //! - [`property_actions`] — one live property-action probe shared by both tiers.
+//! - [`shape_compare`] — compressed map comparisons shared with field observation.
 //! - [`binding`] — source-owned global reads and guards shared by both tiers.
 //! - Shared generated-code policy constants used by multiple native tiers.
 //!
@@ -39,6 +40,7 @@ mod method_guard;
 pub(crate) mod property_actions;
 pub(crate) mod property_ic;
 mod receiver_allocation;
+pub(crate) mod shape_compare;
 pub(crate) mod shape_lookup;
 pub(crate) mod string_unit;
 

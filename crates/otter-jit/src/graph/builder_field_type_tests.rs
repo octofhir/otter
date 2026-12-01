@@ -59,6 +59,56 @@ fn field_load(destination: u16, receiver: u16) -> (Op, Vec<Operand>) {
 }
 
 #[test]
+fn polymorphic_fields_prove_truthiness_without_assuming_target_layouts() {
+    let mut view = field_type_view(
+        vec![
+            field_load(2, 0),
+            (
+                Op::JumpIfFalse,
+                vec![Operand::Imm32(2), Operand::Register(2)],
+            ),
+            field_load(3, 2),
+            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::ReturnUndefined, vec![]),
+        ],
+        field_type::NULL as u8,
+    );
+    let first = FieldLocation::inline(0);
+    let second = FieldLocation::inline(1);
+    let mut owner = view.field_types[&(128, first)].clone();
+    owner.shapes.clear();
+    view.field_types.insert((128, first), owner.clone());
+    owner.guard.owner_shape = 384;
+    view.field_types.insert((384, second), owner);
+    view.property_programs.insert(
+        0,
+        vec![
+            load_program(128, first, false),
+            load_program(384, second, false),
+        ],
+    );
+    view.property_programs
+        .insert(8, vec![load_program(256, first, false)]);
+
+    let built = load_graph(&view);
+    assert!(built.graph.nodes.iter().any(|node| matches!(
+        node.kind,
+        Kind::Branch {
+            kind: crate::graph::ir::BranchKind::TaggedEqual,
+            ..
+        }
+    )));
+    assert!(built.graph.nodes.iter().any(|node| matches!(
+        &node.kind,
+        Kind::CheckFieldTypes(owners) if node.block.is_some() && owners.len() == 2
+    )));
+    assert!(built.graph.nodes.iter().any(|node| matches!(
+        &node.kind,
+        Kind::CheckShapes { shapes, cell_proved: true, .. } if shapes.as_slice() == [256]
+    )));
+}
+
+#[test]
 fn exact_int32_fields_load_the_payload_under_their_owner_proof() {
     for expected in [
         field_type::INT32,

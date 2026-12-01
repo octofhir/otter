@@ -131,4 +131,36 @@ const unknown = {
   get value() { ++getters; return 13; }
 };
 result.push(trackedA(unknown), entries, getters);
+
+// Same keys in different slots. Target objects may change shape after the
+// field's summary observed them. A falsy overwrite must break the proof.
+const child = {key: 13, next: null};
+const parent = {child, mark: 11};
+const alternate = {mark: 29, child: null};
+child.next = {key: 17, next: null};
+function rotate(o, replacement) {
+  const mark = o.mark;
+  const old = o.child;
+  if (old) {
+    o.child = replacement;
+    return mark + old.key;
+  }
+  return -mark;
+}
+let rotations = 0;
+for (let i = 0; i < 3200; ++i) {
+  const o = i & 1 ? parent : alternate;
+  o.child = i % 3 ? child : null;
+  rotations += rotate(o, child.next);
+}
+child.newKey = 71;
+parent.child = child;
+if (rotate(parent, child.next) !== 24 || parent.child !== child.next) throw Error('changed child map');
+for (const falsy of [false, '', 0, NaN, undefined]) {
+  alternate.child = falsy;
+  if (rotate(alternate, child) !== -29 || !Object.is(alternate.child, falsy)) {
+    throw Error('widened child type');
+  }
+}
+result.push(rotations);
 console.log(JSON.stringify(result));

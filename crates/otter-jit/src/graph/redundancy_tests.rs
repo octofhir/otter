@@ -132,7 +132,7 @@ fn a_shape_changing_arm_keeps_the_reload() {
         plan: crate::graph::ir::NamedStorePlan::Programs,
         byte_pc: 0,
         owners: Default::default(),
-        receiver_shape: None,
+        receiver: crate::graph::ir::NamedPropertyReceiver::Unknown,
         fresh: false,
         proved: false,
     };

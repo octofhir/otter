@@ -384,7 +384,7 @@ fn walk(
                 }
                 Kind::StoreNamedProperty {
                     byte_pc,
-                    receiver_shape,
+                    receiver: receiver_proof,
                     fresh,
                     plan,
                     owners,
@@ -396,7 +396,7 @@ fn walk(
                         continue;
                     };
                     let index = plan.program().map(usize::from).or_else(|| {
-                        super::feedback::store_node_programs(source, *byte_pc, *receiver_shape, *proved)?
+                        super::feedback::store_node_programs(source, *byte_pc, receiver_proof.exact(), *proved)?
                             .iter()
                             .position(|program| {
                             matches!(program.ops.first(), Some(JitCacheIrOp::GuardShape { object: 0, shape }) if *shape == object.shape)
@@ -411,9 +411,11 @@ fn walk(
                         escaped.insert(receiver);
                         continue;
                     }
-                    match store_effect(source, *byte_pc, object.shape, *fresh)
-                        .filter(|_| receiver_shape.is_none_or(|shape| shape == object.shape))
-                    {
+                    match store_effect(source, *byte_pc, object.shape, *fresh).filter(|_| {
+                        receiver_proof
+                            .exact()
+                            .is_none_or(|shape| shape == object.shape)
+                    }) {
                         Some((slot, next)) => {
                             let object = state.get_mut(&receiver).expect("a live object");
                             if !write_slot(object, slot, node_data.inputs[1]) {

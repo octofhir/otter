@@ -414,7 +414,7 @@ fn an_allocation_keeps_the_layout_of_a_constructed_receiver() {
         matches!(
             store.kind,
             Kind::StoreNamedProperty {
-                receiver_shape: Some(864),
+                receiver: crate::graph::ir::NamedPropertyReceiver::Exact(864),
                 fresh: false,
                 ..
             }

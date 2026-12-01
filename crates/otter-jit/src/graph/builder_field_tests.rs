@@ -33,7 +33,7 @@ use otter_vm::{
 };
 
 use super::{Kind, Repr, build};
-use crate::graph::ir::{NamedLoadReceiver, NamedStorePlan};
+use crate::graph::ir::{NamedPropertyReceiver, NamedStorePlan};
 use crate::graph::{BaselineSupport, bytecode::Analysis};
 
 #[path = "builder_field_type_tests.rs"]
@@ -542,9 +542,9 @@ fn selected_named_programs_remove_only_exact_receiver_guards() {
                 byte_pc: pc,
                 programs: smallvec::smallvec![1],
                 receiver: if covered {
-                    NamedLoadReceiver::Exact(128)
+                    NamedPropertyReceiver::Exact(128)
                 } else {
-                    NamedLoadReceiver::Cell
+                    NamedPropertyReceiver::Cell
                 },
                 dictionary: false,
                 string_prototype_atom: None,
@@ -677,7 +677,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
         Kind::LoadNamedProperty {
             byte_pc: body_pc,
             programs: smallvec::smallvec![1],
-            receiver: NamedLoadReceiver::Exact(128),
+            receiver: NamedPropertyReceiver::Exact(128),
             dictionary: false,
             string_prototype_atom: None,
         }
@@ -1017,15 +1017,10 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
             .iter()
             .find(|node| matches!(node.kind, Kind::StoreNamedProperty { .. }))
             .unwrap();
-        let Kind::StoreNamedProperty {
-            plan,
-            receiver_shape,
-            ..
-        } = store.kind
-        else {
+        let Kind::StoreNamedProperty { plan, receiver, .. } = store.kind else {
             unreachable!()
         };
-        assert_eq!(receiver_shape, Some(128));
+        assert_eq!(receiver, NamedPropertyReceiver::Exact(128));
         assert_eq!(
             plan,
             if numeric {
@@ -1101,7 +1096,7 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
             plan: NamedStorePlan::TransitionTagged(0),
             byte_pc: 8,
             owners: smallvec::smallvec![owner],
-            receiver_shape: Some(128),
+            receiver: crate::graph::ir::NamedPropertyReceiver::Exact(128),
             fresh: false,
             proved: false,
         },
@@ -1232,7 +1227,7 @@ fn own_construct_receiver_proves_root_and_selects_its_store_program() {
         node.kind,
         Kind::StoreNamedProperty {
             proved: true,
-            receiver_shape: Some(128),
+            receiver: crate::graph::ir::NamedPropertyReceiver::Exact(128),
             ..
         }
     )));

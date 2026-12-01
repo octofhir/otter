@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Captured historical targets bypass observation for unchanged membership.
+//! - Targets on one map page share the bias for their inline comparison.
 //! - Inline Top, exact Int32 and category membership with scalar widening.
 //! - A cold noncollecting VM leaf that monotonically widens the owner word,
 //!   and every widening of a summary code subscribed to.
@@ -79,11 +80,11 @@ pub(crate) fn emit_observe_known(
     if !stored_shapes.is_empty() {
         dynasm!(ops ; .arch aarch64
             ; tst X(value), #0xfffe_0000_0000_0007 ; b.ne =>scalar
-            ; cbz X(value), =>fallback
-            ; ldr w16, [X(value), otter_vm::jit::JIT_MAP_WORD_BYTE]);
+            ; cbz X(value), =>fallback);
+        let base = super::shape_compare::load(ops, value, stored_shapes);
         for &shape in stored_shapes {
-            emit_load_u64(ops, 17, u64::from(shape));
-            dynasm!(ops ; .arch aarch64 ; cmp w16, w17 ; b.eq =>done);
+            super::shape_compare::compare(ops, shape - base);
+            dynasm!(ops ; .arch aarch64 ; b.eq =>done);
         }
         dynasm!(ops ; .arch aarch64 ; b =>fallback);
     }

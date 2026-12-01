@@ -126,7 +126,7 @@ pub(crate) fn finalize(
                 }
                 Kind::StoreNamedProperty {
                     byte_pc,
-                    receiver_shape,
+                    receiver,
                     proved,
                     ..
                 } => {
@@ -136,7 +136,7 @@ pub(crate) fn finalize(
                     let Some(programs) = super::feedback::store_node_programs(
                         source,
                         byte_pc,
-                        receiver_shape,
+                        receiver.exact(),
                         proved,
                     ) else {
                         continue;
@@ -273,7 +273,7 @@ mod tests {
                 plan: super::super::ir::NamedStorePlan::Programs,
                 byte_pc: 0,
                 owners: smallvec::smallvec![old],
-                receiver_shape: Some(128),
+                receiver: crate::graph::ir::NamedPropertyReceiver::Exact(128),
                 fresh: false,
                 proved: false,
             },

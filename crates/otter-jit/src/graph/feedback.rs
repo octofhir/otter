@@ -3,7 +3,8 @@
 //!
 //! # Contents
 //! - [`OwnDataLoad`] / [`own_data_load`] — a named load whose selected
-//!   selected storage shapes keep one own data slot at the same location.
+//!   storage shapes keep one own data slot at the same location.
+//! - [`named_own_fields`] — defining slots across a selected polymorphic load.
 //! - [`own_data_store`] — the same for a store into an existing writable
 //!   slot.
 //! - [`NamedLoadPrograms`] / [`named_load_programs`] — source-owned indices
@@ -202,6 +203,58 @@ fn own_storage_program(
     }
 }
 
+fn own_field_program(
+    program: &otter_vm::JitCacheIrProgram,
+) -> Option<(
+    PropertyStorageProjection,
+    u32,
+    otter_vm::object::FieldLocation,
+    u32,
+)> {
+    let (projection, operand, ops) = own_storage_program(program);
+    let [
+        JitCacheIrOp::GuardShape {
+            object: shape_operand,
+            shape,
+        },
+        JitCacheIrOp::GuardAtomSlot {
+            object: slot_operand,
+            atom,
+            field,
+            writable: false,
+        },
+        JitCacheIrOp::LoadField {
+            object: load_operand,
+            field: load_field,
+        },
+    ] = *ops
+    else {
+        return None;
+    };
+    (shape_operand == operand
+        && slot_operand == operand
+        && load_operand == operand
+        && field == load_field)
+        .then_some((projection, shape, field, atom))
+}
+
+/// Slot authority for every emitted arm of a named load that reads ordinary
+/// own fields. The arms may use different banks or offsets for the same key.
+pub(crate) fn named_own_fields(
+    view: &JitCompileSnapshot,
+    byte_pc: u32,
+    selected: &[u32],
+) -> Option<SmallVec<[(u32, otter_vm::object::FieldLocation); 4]>> {
+    let programs = view.property_programs.get(&byte_pc)?;
+    selected
+        .iter()
+        .map(|&index| {
+            let (projection, shape, field, _) = own_field_program(programs.get(index as usize)?)?;
+            (projection == PropertyStorageProjection::Receiver).then_some((shape, field))
+        })
+        .collect()
+}
+
 /// The own-data load the site at `byte_pc` observed, if every selected
 /// program reads one own slot and all agree on its complete location.
 pub(crate) fn own_data_load(
@@ -217,46 +270,19 @@ pub(crate) fn own_data_load(
     let mut projection = None;
     for index in selected {
         let program = &programs[index as usize];
-        let (storage, operand, ops) = own_storage_program(program);
+        let (storage, shape, field, slot_atom) = own_field_program(program)?;
         if projection.is_some_and(|known| known != storage) {
             return None;
         }
         projection = Some(storage);
-        let [
-            JitCacheIrOp::GuardShape {
-                object: shape_operand,
-                shape,
-            },
-            JitCacheIrOp::GuardAtomSlot {
-                object: slot_operand,
-                atom: slot_atom,
-                field,
-                writable: false,
-            },
-            JitCacheIrOp::LoadField {
-                object: load_operand,
-                field: load_byte,
-            },
-        ] = ops
-        else {
-            return None;
-        };
-        if *shape_operand != operand
-            || *slot_operand != operand
-            || *load_operand != operand
-            || field != load_byte
-        {
-            return None;
-        }
-        let (shape, field) = (*shape, *field);
         i32::try_from(field.byte_offset()).ok()?;
         if location.is_some_and(|known| known != field)
-            || atom.is_some_and(|known| known != *slot_atom)
+            || atom.is_some_and(|known| known != slot_atom)
         {
             return None;
         }
         location = Some(field);
-        atom = Some(*slot_atom);
+        atom = Some(slot_atom);
         if !shapes.contains(&shape) {
             shapes.push(shape);
         }

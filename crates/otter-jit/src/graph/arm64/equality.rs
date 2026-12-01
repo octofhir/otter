@@ -289,7 +289,7 @@ impl Codegen<'_> {
                         2 => dynasm!(self.ops ; .arch aarch64 ; ldrh w16, [X(value), offset]),
                         _ => dynasm!(self.ops ; .arch aarch64 ; ldrb w16, [X(value), offset]),
                     }
-                    self.emit_compare_w16(u32::from_le_bytes(word));
+                    crate::arm64::shape_compare::compare(&mut self.ops, u32::from_le_bytes(word));
                     dynasm!(self.ops ; .arch aarch64 ; b.ne =>outcomes.differ);
                     offset += width as u32;
                     remaining = rest;

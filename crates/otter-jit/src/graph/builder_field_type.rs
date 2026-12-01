@@ -2,13 +2,15 @@
 //!
 //! # Contents
 //! - [`FieldValueBound`] describes an SSA value's nullish and ordinary arms.
-//! - Builder helpers guard owner summaries, prove int32 payloads and refine edges.
+//! - Builder helpers guard owner summaries, prove numeric payloads and refine edges.
 //! - Nullish comparisons reuse owner guards already demanded by other consumers.
 //! - Store selection forms each native store's one observation record.
 //!
 //! # Invariants
 //! - Owner summaries authorize category unions or an exact Int32 constant.
 //! - Exact target shapes require a live stability check before layout use.
+//! - Truthiness needs only the object category and survives an object's shape
+//!   transitions, even when its current layout cannot be inferred.
 //! - Owner guards stay at their source loads and survive only when consumed.
 //! - Nullable bounds never enter ordinary layout facts before refinement.
 //! - Exact Int32 or Number summaries authorize untagged field loads.
@@ -43,23 +45,32 @@ pub(super) enum FieldInt32 {
 /// A value bound whose exact ordinary targets are contingent on stability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FieldValueBound {
-    pub(super) shapes: SmallVec<[u32; 2]>,
+    /// `None` admits ordinary objects with unknown layout. An empty set
+    /// admits only the nullish alternatives.
+    shapes: Option<SmallVec<[u32; 2]>>,
     pub(super) nullish: u8,
     pub(super) guards: SmallVec<[NodeId; 4]>,
 }
 
 impl FieldValueBound {
-    pub(super) fn union(&self, other: &Self) -> Option<Self> {
-        let mut shapes = self.shapes.clone();
-        for &shape in &other.shapes {
-            if !shapes.contains(&shape) {
-                if shapes.len() == 2 {
-                    return None;
+    pub(super) fn union(&self, other: &Self) -> Self {
+        let shapes = self
+            .shapes
+            .as_ref()
+            .zip(other.shapes.as_ref())
+            .and_then(|(a, b)| {
+                let mut shapes = a.clone();
+                for &shape in b {
+                    if !shapes.contains(&shape) {
+                        if shapes.len() == 2 {
+                            return None;
+                        }
+                        shapes.push(shape);
+                    }
                 }
-                shapes.push(shape);
-            }
-        }
-        shapes.sort_unstable();
+                shapes.sort_unstable();
+                Some(shapes)
+            });
         let mut guards = self.guards.clone();
         for &guard in &other.guards {
             if !guards.contains(&guard) {
@@ -67,11 +78,15 @@ impl FieldValueBound {
             }
         }
         guards.sort_unstable();
-        Some(Self {
+        Self {
             shapes,
             nullish: self.nullish | other.nullish,
             guards,
-        })
+        }
+    }
+
+    fn admits_objects(&self) -> bool {
+        self.shapes.as_ref().is_none_or(|shapes| !shapes.is_empty())
     }
 
     pub(super) fn of(
@@ -91,7 +106,7 @@ impl FieldValueBound {
             && shapes.iter().all(|shape| stable.contains(shape))
         {
             return Some(Self {
-                shapes: shapes.iter().copied().collect(),
+                shapes: Some(shapes.iter().copied().collect()),
                 nullish: 0,
                 guards: SmallVec::new(),
             });
@@ -102,7 +117,7 @@ impl FieldValueBound {
             _ => return None,
         };
         Some(Self {
-            shapes: SmallVec::new(),
+            shapes: Some(SmallVec::new()),
             nullish,
             guards: SmallVec::new(),
         })
@@ -118,7 +133,7 @@ pub(super) fn merged_bound<'a>(
     for (value, known) in inputs {
         let bound = FieldValueBound::of(graph, value, known, stable)?;
         result = Some(match result {
-            Some(ref old) => old.union(&bound)?,
+            Some(ref old) => old.union(&bound),
             None => bound,
         });
     }
@@ -128,23 +143,26 @@ pub(super) fn merged_bound<'a>(
 impl Builder<'_> {
     pub(super) fn field_load_bound(
         &mut self,
-        receivers: &[u32],
-        field: FieldLocation,
+        fields: impl IntoIterator<Item = (u32, FieldLocation)>,
     ) -> Option<FieldValueBound> {
         let mut bound: Option<FieldValueBound> = None;
         let mut guards = SmallVec::new();
-        for &receiver in receivers {
+        for (receiver, field) in fields {
             let record = self.view.field_types.get(&(receiver, field))?;
-            if record.shapes.is_empty() {
+            let expected = record.guard.expected;
+            if expected == 0 || expected & (TOP | field_type::INT32 | field_type::DOUBLE) != 0 {
                 return None;
             }
+            let shapes = (!record.shapes.is_empty()
+                || expected & field_type::SHAPE_COUNT_MASK == 0)
+                .then(|| record.shapes.clone());
             let next = FieldValueBound {
-                shapes: record.shapes.clone(),
+                shapes,
                 nullish: record.nullish_mask,
                 guards: SmallVec::new(),
             };
             bound = Some(match bound {
-                Some(ref old) => old.union(&next)?,
+                Some(ref old) => old.union(&next),
                 None => next,
             });
             if !guards.contains(&record.guard) {
@@ -155,6 +173,41 @@ impl Builder<'_> {
             bound.guards = self.guard_field_owners(guards);
         }
         bound
+    }
+
+    pub(super) fn field_truthy_branch(
+        &mut self,
+        value: NodeId,
+        if_truthy: usize,
+        if_falsy: usize,
+    ) -> bool {
+        let Some(bound) = self.known.field_values.get(&value) else {
+            return false;
+        };
+        let (objects, nullish) = (bound.admits_objects(), bound.nullish);
+        self.required_field_guards.extend(&bound.guards);
+        match (objects, nullish) {
+            (false, _) => self.goto(if_falsy),
+            (true, 0) => {
+                self.prove_ordinary_object(value);
+                self.goto(if_truthy);
+            }
+            (true, NULL | UNDEFINED) => {
+                let constant = self.constant_tagged(if nullish == NULL {
+                    tag::VALUE_NULL
+                } else {
+                    tag::VALUE_UNDEFINED
+                });
+                self.branch(
+                    BranchKind::TaggedEqual,
+                    &[value, constant],
+                    if_falsy,
+                    if_truthy,
+                );
+            }
+            (true, _) => self.branch(BranchKind::Nullish, &[value], if_falsy, if_truthy),
+        }
+        true
     }
 
     /// Every receiver's defining cell contains only int32-tagged values.
@@ -313,7 +366,8 @@ impl Builder<'_> {
 
     pub(super) fn field_result_shapes(&mut self, value: NodeId) -> Option<SmallVec<[u32; 4]>> {
         let bound = self.known.field_values.get(&value)?.clone();
-        if bound.shapes.is_empty() {
+        let targets = bound.shapes?;
+        if targets.is_empty() {
             return None;
         }
         self.required_field_guards.extend(&bound.guards);
@@ -327,9 +381,9 @@ impl Builder<'_> {
             );
             self.known.field_values.get_mut(&value)?.nullish = 0;
         }
-        self.check_field_targets(&bound.shapes);
+        self.check_field_targets(&targets);
         self.prove_ordinary_object(value);
-        let shapes: SmallVec<[u32; 4]> = bound.shapes.into_iter().collect();
+        let shapes: SmallVec<[u32; 4]> = targets.into_iter().collect();
         let layout = self.known.layout_entry(value);
         layout.shapes = Some(shapes.clone());
         layout.writable = false;
@@ -367,7 +421,7 @@ impl Builder<'_> {
         let rhs = current
             .filter(|shapes| !shapes.is_empty() && shapes.len() <= 2)
             .map(|shapes| FieldValueBound {
-                shapes: shapes.iter().copied().collect(),
+                shapes: Some(shapes.iter().copied().collect()),
                 nullish: 0,
                 guards: SmallVec::new(),
             })
@@ -375,8 +429,9 @@ impl Builder<'_> {
                 FieldValueBound::of(&self.graph, value, &self.known, &self.root.stable_shapes)
             });
         let bound = self.store_value_bound(value).or_else(|| {
-            rhs.as_ref().map(|rhs| StoreValueBound {
-                shapes: rhs.shapes.clone(),
+            let rhs = rhs.as_ref()?;
+            Some(StoreValueBound {
+                shapes: rhs.shapes.clone()?,
                 nullish: rhs.nullish,
                 int32: false,
                 double: false,
@@ -396,10 +451,13 @@ impl Builder<'_> {
             }
             owners.push((receiver_shape, owner));
         }
-        if uses_bound && let Some(rhs) = rhs {
+        if uses_bound
+            && let Some(rhs) = rhs
+            && let Some(shapes) = rhs.shapes
+        {
             self.required_field_guards.extend(rhs.guards);
             if !fresh {
-                self.check_field_targets(&rhs.shapes);
+                self.check_field_targets(&shapes);
             }
         }
         if owners.iter().all(|(_, owner)| !owner.observes()) {
@@ -529,16 +587,16 @@ impl Builder<'_> {
             _ => {}
         }
         let bound = self.known.field_values.get(&value)?;
+        let shapes = bound.shapes.as_ref()?;
         (bound
             .guards
             .iter()
             .all(|guard| self.required_field_guards.contains(guard))
-            && bound
-                .shapes
+            && shapes
                 .iter()
                 .all(|shape| self.known.stable_checked.contains(shape)))
         .then(|| StoreValueBound {
-            shapes: bound.shapes.clone(),
+            shapes: shapes.clone(),
             nullish: bound.nullish,
             int32: false,
             double: false,
@@ -597,9 +655,18 @@ impl Builder<'_> {
         };
         if equal {
             bound.nullish &= mask;
-            bound.shapes.clear();
+            bound.shapes = Some(SmallVec::new());
         } else {
             bound.nullish &= !mask;
+            if bound.nullish == 0
+                && bound.admits_objects()
+                && bound
+                    .guards
+                    .iter()
+                    .all(|guard| self.required_field_guards.contains(guard))
+            {
+                self.prove_ordinary_object(value);
+            }
         }
     }
 

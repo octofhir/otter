@@ -47,7 +47,7 @@ fn snapshot(
 }
 
 fn graph(view: &JitCompileSnapshot) -> super::Built {
-    let analysis = Rc::new(Analysis::build(view).expect("literal analysis"));
+    let analysis = Rc::new(Analysis::build(&view.code_block).expect("literal analysis"));
     let baseline = BaselineSupport {
         supported: vec![true; view.instructions.len()],
     };

@@ -47,7 +47,7 @@ fn property_graph(op: Op, attempted: bool) -> super::Built {
     if attempted {
         view.seed_property_attempted_for_test(0);
     }
-    let analysis = Rc::new(Analysis::build(&view).expect("property analysis"));
+    let analysis = Rc::new(Analysis::build(&view.code_block).expect("property analysis"));
     let baseline = BaselineSupport {
         supported: vec![true; view.instructions.len()],
     };
@@ -115,7 +115,7 @@ fn concat_number_conversion_requires_a_current_string_guard() {
             ],
         );
         view.seed_arith_feedback_for_test(1, ArithFeedback::from_bits(ARITH_INT32 | ARITH_STRING));
-        let analysis = Rc::new(Analysis::build(&view).expect("concat analysis"));
+        let analysis = Rc::new(Analysis::build(&view.code_block).expect("concat analysis"));
         let baseline = BaselineSupport {
             supported: vec![true; 3],
         };

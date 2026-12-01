@@ -199,7 +199,7 @@ pub(crate) fn compile(
 ) -> Result<Compiled, CompileFailure> {
     check_cancellation(cancellation)?;
     let analysis = std::rc::Rc::new(
-        bytecode::Analysis::build(view)
+        bytecode::Analysis::build(&view.code_block)
             .map_err(|_| Unsupported::OperandShape("graph bytecode analysis"))?,
     );
     check_cancellation(cancellation)?;

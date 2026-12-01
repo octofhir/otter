@@ -28,7 +28,7 @@ fn emit_region(tagged: u32, untagged: u32) -> Result<Emission, Unsupported> {
     );
     view.object_shape_byte = 8;
     let analysis = std::rc::Rc::new(
-        super::super::bytecode::Analysis::build(&view).expect("bytecode analysis"),
+        super::super::bytecode::Analysis::build(&view.code_block).expect("bytecode analysis"),
     );
     let plan = crate::template::TemplatePlan::build_unfused(&view).expect("baseline plan");
     let baseline = super::super::BaselineSupport::of(&plan, &view);

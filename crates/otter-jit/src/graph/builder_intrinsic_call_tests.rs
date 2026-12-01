@@ -83,7 +83,7 @@ fn prove(view: &mut JitCompileSnapshot, kind: IntrinsicCallKind) {
 }
 
 fn graph(view: &JitCompileSnapshot) -> Built {
-    let analysis = Rc::new(Analysis::build(view).expect("intrinsic call analysis"));
+    let analysis = Rc::new(Analysis::build(&view.code_block).expect("intrinsic call analysis"));
     build(
         view,
         &analysis,

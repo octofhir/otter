@@ -343,7 +343,7 @@ fn loop_bases_move_to_the_preheader_across_the_no_alloc_poll() {
                 ],
             );
             seed_elements(&mut view, element, &[0, 1, 2]);
-            let analysis = Rc::new(Analysis::build(&view).unwrap());
+            let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
             let mut built = build(
                 &view,
                 &analysis,

@@ -152,7 +152,7 @@ fn placed(graph: &super::super::ir::Graph) -> Vec<&Kind> {
 #[test]
 fn a_proven_method_reads_its_closure_constants_behind_slot_proofs() {
     let view = caller(body());
-    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     let built = build(
         &view,
         &analysis,
@@ -215,7 +215,7 @@ fn method_guards_preserve_canonical_indices_past_template_only_targets() {
         let template_only_body = methods[0].body.as_ref().unwrap().clone();
         let inline_plan = super::super::inline_plan::InlinePlan::choose(&view);
         assert!(!inline_plan.admits(&template_only_body));
-        let analysis = Rc::new(Analysis::build(&view).unwrap());
+        let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
         let built = build(
             &view,
             &analysis,
@@ -276,7 +276,7 @@ fn polymorphic_call_after_exact_guard_keeps_only_the_matching_target() {
     matched.target_count = 2;
     matched.target_index = 1;
     view.method_targets.insert(32, vec![other, matched]);
-    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     let built = build(
         &view,
         &analysis,
@@ -309,7 +309,7 @@ fn an_unproven_method_body_ignores_closure_constants() {
     view.method_targets.get_mut(&0).unwrap()[0]
         .guard
         .slot_proven = false;
-    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     let built = build(
         &view,
         &analysis,
@@ -406,7 +406,7 @@ fn only_object_cells_bypass_sloppy_receiver_conversion() {
             .inline_callees
             .insert(24, otter_vm::JitInlineCallee { body: receiver });
         let view = caller(method);
-        let analysis = Rc::new(Analysis::build(&view).unwrap());
+        let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
         let built = build(
             &view,
             &analysis,
@@ -433,7 +433,7 @@ fn only_object_cells_bypass_sloppy_receiver_conversion() {
 fn own_source_constants_use_a_dependency_without_a_context_identity_check() {
     let mut view = body();
     view.unique_closure_context = Some(0x6000);
-    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     let built = build(
         &view,
         &analysis,

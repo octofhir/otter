@@ -112,7 +112,7 @@ fn prepare(
         .insert(byte_pc, JitInlineCallee { body });
 }
 fn graph(view: &JitCompileSnapshot) -> super::Built {
-    let analysis = Rc::new(Analysis::build(view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     build(
         view,
         &analysis,

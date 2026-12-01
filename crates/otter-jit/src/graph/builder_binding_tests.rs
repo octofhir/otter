@@ -158,7 +158,7 @@ fn nested_global_reads_keep_their_source_proofs_and_before_load_exit_chain() {
         offer(&mut middle, base);
         let mut caller = snapshots.remove(0);
         offer(&mut caller, middle);
-        let analysis = Rc::new(Analysis::build(&caller).expect("binding analysis"));
+        let analysis = Rc::new(Analysis::build(&caller.code_block).expect("binding analysis"));
         let built = build(
             &caller,
             &analysis,

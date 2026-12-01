@@ -94,7 +94,7 @@ fn call(id: abi::RuntimeStubId, count: u8) -> JitCompileSnapshot {
     view
 }
 fn build(view: &JitCompileSnapshot) -> builder::Built {
-    let analysis = Rc::new(Analysis::build(view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     builder::build(
         view,
         &analysis,

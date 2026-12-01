@@ -7,6 +7,8 @@
 //!   a finished [`Graph`] whose blocks are in emission order.
 //! - The per-opcode lowering in [`Builder::visit`]: every instruction becomes
 //!   specialized nodes, a [`Kind::Generic`] node, or an unconditional deopt.
+//! - Decoding, control flow and liveness belong to each immutable CodeBlock.
+//!   Repeated inline sites and loop-policy rebuilds share that analysis.
 //! - [`Known`] — facts about values that hold along the current path
 //!   (alternative representations, proved shapes and Object receivers), merged
 //!   at joins.
@@ -650,8 +652,8 @@ struct Builder<'a> {
     /// The inlined call the body being visited runs for; `None` in the
     /// compiled function's own body.
     inline: Option<Box<InlineFrame>>,
-    /// The prepared bodies this compilation builds in place of their calls.
-    inline_plan: super::inline_plan::InlinePlan,
+    /// Immutable planning and bytecode analysis shared by all build attempts.
+    preparation: &'a BuildPreparation,
     /// The snapshot of each inlined body, by origin minus one.
     inline_views: Vec<Arc<JitCompileSnapshot>>,
     /// Owner guards required by a consumed value bound.
@@ -739,13 +741,18 @@ pub(crate) fn build(
     baseline: &'_ super::BaselineSupport,
     osr_pc: Option<u32>,
 ) -> Result<Built, BuildError> {
+    let preparation = BuildPreparation {
+        peel_plans: Rc::new(peel::plans(view, analysis)),
+        inline_plan: super::inline_plan::InlinePlan::choose(view),
+        bodies: Default::default(),
+    };
     let mut policies: FxHashMap<LoopKey, LoopPolicy> = FxHashMap::default();
     loop {
         let BuildPass {
             built,
             effectful,
             failed,
-        } = build_once(view, analysis, baseline, osr_pc, &policies)?;
+        } = build_once(view, analysis, baseline, osr_pc, &policies, &preparation)?;
         if failed.is_empty() {
             return Ok(built);
         }
@@ -764,6 +771,26 @@ pub(crate) fn build(
     }
 }
 
+/// Facts that depend on the compile input, before substituting an inline
+/// site's operands or choosing the loop facts of one build attempt.
+struct BuildPreparation {
+    peel_plans: Rc<FxHashMap<usize, peel::PeelPlan>>,
+    inline_plan: super::inline_plan::InlinePlan,
+    // Every caller snapshot retains the owning CodeBlock while this job
+    // runs. Distinct call-site feedback can share its immutable analysis.
+    bodies: std::cell::RefCell<FxHashMap<*const otter_vm::CodeBlock, Option<Rc<Analysis>>>>,
+}
+
+impl BuildPreparation {
+    fn inline_analysis(&self, view: &JitCompileSnapshot) -> Option<Rc<Analysis>> {
+        self.bodies
+            .borrow_mut()
+            .entry(Arc::as_ptr(&view.code_block))
+            .or_insert_with(|| Analysis::build(&view.code_block).ok().map(Rc::new))
+            .clone()
+    }
+}
+
 /// One construction of the graph under a set of loop policies.
 struct BuildPass {
     built: Built,
@@ -779,20 +806,20 @@ fn build_once(
     baseline: &'_ super::BaselineSupport,
     osr_pc: Option<u32>,
     policies: &FxHashMap<LoopKey, LoopPolicy>,
+    preparation: &BuildPreparation,
 ) -> Result<BuildPass, BuildError> {
     let code = view.code_block.as_ref();
     let register_count = code.register_count;
     let mut graph = Graph::default();
     let undefined = graph.constant(Kind::ConstTagged(UNDEFINED));
     let block_count = analysis.blocks.len();
-    let peel_plans = peel::plans(view, analysis);
     // Each block has its own slot; a peeled loop's blocks also have a
     // second one, offset by the block count, for their first iteration.
     let mut block_map = vec![BlockId(u32::MAX); 2 * block_count];
     for &block in &analysis.order {
         block_map[block] = graph.new_block();
     }
-    for plan in peel_plans.values() {
+    for plan in preparation.peel_plans.values() {
         for &block in plan.body.iter() {
             block_map[block + block_count] = graph.new_block();
         }
@@ -814,7 +841,7 @@ fn build_once(
         current_bytecode_block: 0,
         current_slot: usize::MAX,
         peel: None,
-        peel_plans: Rc::new(peel_plans),
+        peel_plans: Rc::clone(&preparation.peel_plans),
         frame: vec![undefined; usize::from(register_count)],
         known: Known::default(),
         osr_header: osr_pc.and_then(|pc| analysis.block_of.get(pc as usize).copied()),
@@ -828,7 +855,7 @@ fn build_once(
         pc: 0,
         undefined,
         inline: None,
-        inline_plan: super::inline_plan::InlinePlan::choose(view),
+        preparation,
         inline_views: Vec::new(),
         required_field_guards: FxHashSet::default(),
         field_nullish_candidates: FxHashMap::default(),
@@ -1084,7 +1111,7 @@ impl<'a> Builder<'a> {
         };
         within_depth
             && self.inline_recursion(code.id) < otter_vm::jit::JIT_INLINE_RECURSION
-            && self.inline_plan.admits(body)
+            && self.preparation.inline_plan.admits(body)
             && code.admits_graph_inlining()
             && self.graph.inlined.len() < usize::from(u16::MAX)
             && self.root.code_block.admits_graph_splice_at(outer_pc)
@@ -1218,7 +1245,7 @@ impl<'a> Builder<'a> {
         if !self.inlinable(body) {
             return false;
         }
-        let Ok(analysis) = Analysis::build(body) else {
+        let Some(analysis) = self.preparation.inline_analysis(body) else {
             return false;
         };
         let code = body.code_block.as_ref();
@@ -1295,7 +1322,7 @@ impl<'a> Builder<'a> {
         let enclosing = loop_nesting(&analysis, origin, &loops);
         let mut scope = Scope {
             view: body,
-            analysis: Rc::new(analysis),
+            analysis,
             function_id: code.id,
             register_count,
             block_map,

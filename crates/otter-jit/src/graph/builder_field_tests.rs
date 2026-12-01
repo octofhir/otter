@@ -141,7 +141,7 @@ fn own_fields_keep_the_bank_in_a_single_access_and_barrier_the_receiver() {
                 }],
             );
             seed_top_fields(&mut view);
-            let analysis = Rc::new(Analysis::build(&view).unwrap());
+            let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
             let built = build(
                 &view,
                 &analysis,
@@ -233,7 +233,7 @@ fn store_graph(op: Op, programs: Vec<JitCacheIrProgram>) -> super::Built {
     view.seed_property_attempted_for_test(0);
     view.property_programs.insert(0, programs);
     seed_top_fields(&mut view);
-    let analysis = Rc::new(Analysis::build(&view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     build(
         &view,
         &analysis,
@@ -420,7 +420,7 @@ fn load_instruction(pc: u32, destination: u16) -> JitTestInstruction {
 }
 
 fn load_graph(view: &JitCompileSnapshot) -> super::Built {
-    let analysis = Rc::new(Analysis::build(view).unwrap());
+    let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
     build(
         view,
         &analysis,
@@ -1207,7 +1207,7 @@ fn own_construct_receiver_proves_root_and_selects_its_store_program() {
         view.property_programs.insert(u32::MAX, programs);
         seed_top_fields(&mut view);
         view.property_programs.remove(&u32::MAX);
-        let analysis = Rc::new(Analysis::build(&view).unwrap());
+        let analysis = Rc::new(Analysis::build(&view.code_block).unwrap());
         build(
             &view,
             &analysis,

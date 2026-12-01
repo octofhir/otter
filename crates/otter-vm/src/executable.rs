@@ -777,7 +777,7 @@ impl CodeBlock {
 
     /// Fetch an instruction by its dense `code` index.
     #[must_use]
-    pub(crate) fn instr_at_index(&self, index: usize) -> Option<CodeBlockInstruction<'_>> {
+    pub fn instr_at_index(&self, index: usize) -> Option<CodeBlockInstruction<'_>> {
         self.code.get(index)
     }
 
@@ -913,7 +913,7 @@ impl CodeBlock {
 
     /// Cold serialized byte PC for one logical instruction index.
     #[must_use]
-    pub(crate) fn instruction_byte_pc(&self, index: usize) -> Option<u32> {
+    pub fn instruction_byte_pc(&self, index: usize) -> Option<u32> {
         self.byte_pcs.get(index).copied()
     }
 

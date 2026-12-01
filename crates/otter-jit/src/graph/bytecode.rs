@@ -5,7 +5,8 @@
 //! - [`Instruction`] — one decoded instruction: opcode, logical and byte PC,
 //!   the registers it reads and writes, and its normal successors.
 //! - [`RegisterSet`] — a dense bitset over interpreter registers.
-//! - [`Analysis`] — the whole-function result: blocks in reverse post-order,
+//! - [`Analysis`] — the whole-function result over the immutable CodeBlock:
+//!   blocks in reverse post-order,
 //!   predecessor counts, loop headers with their assigned registers, and the
 //!   live-in register set before every instruction.
 //!
@@ -20,9 +21,9 @@
 //! - A backward edge must target a block that dominates its source; any other
 //!   cycle makes the function irreducible, which the builder handles by
 //!   deoptimizing at the irreducible entry instead of modelling the cycle.
-//! - Every instruction inside an exception region keeps the registers its
-//!   handler reads live: a throw materializes the frame at the throwing PC and
-//!   the interpreter enters the handler from there.
+//! - The liveness worklist revisits a block only when a normal or exceptional
+//!   successor changes its inputs. An exceptional edge sees the pre-operation
+//!   frame and its exception register is defined by the interpreter.
 //!
 //! # See also
 //! - [`super::builder`] — the abstract interpreter consuming this analysis.
@@ -32,13 +33,13 @@ use otter_bytecode::opcode_schema::{
     OperandKind, RegisterAccess, RegisterSource, opcode_schema, operand_spec_at,
 };
 use otter_bytecode::{Op, Operand};
-use otter_vm::JitCompileSnapshot;
+use otter_vm::CodeBlock;
 use smallvec::SmallVec;
 
 /// Dense set of interpreter registers.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct RegisterSet {
-    words: Box<[u64]>,
+    words: SmallVec<[u64; 1]>,
 }
 
 impl std::fmt::Debug for RegisterSet {
@@ -50,7 +51,7 @@ impl std::fmt::Debug for RegisterSet {
 impl RegisterSet {
     pub(crate) fn new(width: usize) -> Self {
         Self {
-            words: vec![0; width.div_ceil(64)].into_boxed_slice(),
+            words: smallvec::smallvec![0; width.div_ceil(64)],
         }
     }
 
@@ -84,6 +85,19 @@ impl RegisterSet {
             *word = merged;
         }
         changed
+    }
+
+    fn union_except(&mut self, other: &Self, register: u16) {
+        let register = usize::from(register);
+        let (skip_word, skip_bit) = (register / 64, register % 64);
+        for (index, (live, &incoming)) in self.words.iter_mut().zip(&other.words).enumerate() {
+            let mask = if index == skip_word {
+                !(1 << skip_bit)
+            } else {
+                u64::MAX
+            };
+            *live |= incoming & mask;
+        }
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = u16> + '_ {
@@ -203,18 +217,20 @@ pub(crate) enum AnalysisError {
 }
 
 impl Analysis {
-    pub(crate) fn build(view: &JitCompileSnapshot) -> Result<Self, AnalysisError> {
-        let code = view.code_block.as_ref();
-        let count = view.instructions.len();
+    pub(crate) fn build(code: &CodeBlock) -> Result<Self, AnalysisError> {
+        let count = code.instruction_count() as usize;
         if count == 0 {
             return Err(AnalysisError::Empty);
         }
         let register_count = code.register_count;
         let mut instructions = Vec::with_capacity(count);
-        for (index, metadata) in view.instructions.iter().enumerate() {
+        for index in 0..count {
             let pc = index as u32;
-            let op = metadata.op(code);
-            let view_operands = metadata.operand_view(code);
+            let record = code
+                .instr_at_index(index)
+                .expect("instruction in CodeBlock");
+            let op = code.op(record);
+            let view_operands = code.operand_view(record);
             let operands: SmallVec<[Operand; 4]> = view_operands.iter().collect();
             let mut reads = SmallVec::new();
             let mut writes = SmallVec::new();
@@ -287,7 +303,9 @@ impl Analysis {
             instructions.push(Instruction {
                 op,
                 pc,
-                byte_pc: metadata.byte_pc,
+                byte_pc: code
+                    .instruction_byte_pc(index)
+                    .expect("byte PC in CodeBlock"),
                 operands,
                 reads,
                 writes,
@@ -486,7 +504,7 @@ impl Analysis {
             }
         }
 
-        let live_in = liveness(view, &instructions, &blocks, &block_of, register_count);
+        let live_in = liveness(code, &instructions, &blocks, &block_of);
         Ok(Self {
             instructions,
             blocks,
@@ -507,50 +525,122 @@ impl Analysis {
 /// a handler reachable only by a throw still decides what its protected
 /// instructions keep live.
 fn liveness(
-    view: &JitCompileSnapshot,
+    code: &CodeBlock,
     instructions: &[Instruction],
     blocks: &[Block],
     block_of: &[usize],
-    register_count: u16,
 ) -> Vec<RegisterSet> {
-    let width = usize::from(register_count);
-    let control_flow = view.code_block.control_flow();
-    // The handler a throw at each protected instruction lands in.
-    let handler_of = |pc: u32| -> Option<(u32, u16)> {
-        let handler = control_flow.handler_at(pc)?;
-        Some((handler.target, handler.exception))
-    };
+    let width = usize::from(code.register_count);
+    let control_flow = code.control_flow();
+    let mut dependents = vec![SmallVec::<[usize; 2]>::new(); blocks.len()];
+    for (block, data) in blocks.iter().enumerate() {
+        for &target in &data.successors {
+            dependents[target].push(block);
+        }
+    }
+    // Compute handlers over the same logical PCs as the normal control
+    // flow. Many PCs of one block can read the same handler's input.
+    let mut handlers = Vec::new();
+    if !control_flow.handlers().is_empty() {
+        handlers.reserve(instructions.len());
+        for (pc, &block) in block_of.iter().enumerate() {
+            let handler = control_flow.handler_at(pc as u32).map(|handler| {
+                let target = block_of[handler.target as usize];
+                if !dependents[target].contains(&block) {
+                    dependents[target].push(block);
+                }
+                (target, handler.exception)
+            });
+            handlers.push(handler);
+        }
+    }
+
     let mut block_live_in = vec![RegisterSet::new(width); blocks.len()];
     let mut live_in = vec![RegisterSet::new(width); instructions.len()];
-    loop {
-        let mut changed = false;
-        for block in (0..blocks.len()).rev() {
-            let mut live = RegisterSet::new(width);
-            for &successor in &blocks[block].successors {
-                live.union_with(&block_live_in[successor]);
+    let mut queued = vec![true; blocks.len()];
+    let mut work: Vec<usize> = (0..blocks.len()).collect();
+    let mut live = RegisterSet::new(width);
+    while let Some(block) = work.pop() {
+        queued[block] = false;
+        live.words.fill(0);
+        let data = &blocks[block];
+        for &successor in &data.successors {
+            live.union_with(&block_live_in[successor]);
+        }
+        for pc in (data.start as usize..data.end as usize).rev() {
+            let instruction = &instructions[pc];
+            for &register in &instruction.writes {
+                live.remove(register);
             }
-            for pc in (blocks[block].start..blocks[block].end).rev() {
-                let instruction = &instructions[pc as usize];
-                for &register in &instruction.writes {
-                    live.remove(register);
-                }
-                for &register in &instruction.reads {
-                    live.insert(register);
-                }
-                if let Some((handler, exception)) = handler_of(pc) {
-                    let mut handler_live = block_live_in[block_of[handler as usize]].clone();
-                    handler_live.remove(exception);
-                    live.union_with(&handler_live);
-                }
-                live_in[pc as usize] = live.clone();
+            for &register in &instruction.reads {
+                live.insert(register);
             }
-            if live != block_live_in[block] {
-                block_live_in[block] = live;
-                changed = true;
+            if let Some(&Some((target, exception))) = handlers.get(pc) {
+                live.union_except(&block_live_in[target], exception);
+            }
+            live_in[pc].words.copy_from_slice(&live.words);
+        }
+        if live != block_live_in[block] {
+            block_live_in[block].words.copy_from_slice(&live.words);
+            for &dependent in &dependents[block] {
+                if !queued[dependent] {
+                    queued[dependent] = true;
+                    work.push(dependent);
+                }
             }
         }
-        if !changed {
-            return live_in;
-        }
+    }
+    live_in
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otter_bytecode::ExceptionHandler;
+    use otter_vm::{JitCompileSnapshot, jit::JitTestInstruction};
+
+    #[test]
+    fn exceptional_edge_keeps_the_old_destination_but_defines_the_exception() {
+        use Operand::{ConstIndex, Imm32, Register};
+
+        let instructions = [
+            (Op::LoadInt32, vec![Register(70), Imm32(4)]),
+            (Op::Jump, vec![Imm32(1)]),
+            (Op::ReturnUndefined, vec![]),
+            (
+                Op::LoadProperty,
+                vec![Register(70), Register(1), ConstIndex(0)],
+            ),
+            (Op::ReturnUndefined, vec![]),
+            (Op::Add, vec![Register(2), Register(70), Register(65)]),
+            (Op::ReturnValue, vec![Register(2)]),
+        ];
+        let instructions = instructions
+            .into_iter()
+            .enumerate()
+            .map(|(pc, (op, operands))| {
+                let pc = pc as u32;
+                JitTestInstruction::new(op, pc, pc * 4, operands)
+            })
+            .collect();
+        let view = JitCompileSnapshot::without_feedback_with_handlers(
+            9,
+            2,
+            72,
+            instructions,
+            &[ExceptionHandler {
+                start: 3,
+                end: 4,
+                target: 5,
+                exception: 65,
+            }],
+        );
+        let graph = Analysis::build(&view.code_block).expect("valid bytecode");
+        let before = |pc| graph.live_at(pc).iter().collect::<Vec<_>>();
+        assert_eq!(before(0), [1]);
+        assert_eq!(before(1), [1, 70]);
+        assert_eq!(before(3), [1, 70]);
+        assert!(before(4).is_empty());
+        assert_eq!(before(5), [65, 70]);
     }
 }

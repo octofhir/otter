@@ -54,15 +54,13 @@ mod bigint;
 pub(crate) use bigint::{emit_bigint64, emit_unbox_bigint64};
 
 mod empty;
-pub(crate) use empty::emit_empty_literal;
+pub(crate) use empty::{emit_empty_literal, emit_length_array};
 mod regexp;
 pub(crate) use regexp::emit_regexp_literal;
 mod slab;
 pub(crate) use slab::emit_grow_tagged_slab;
 mod literal;
-pub(crate) use literal::{
-    emit_array_literal, emit_boilerplate_array, emit_holey_array, emit_object_literal,
-};
+pub(crate) use literal::{emit_array_literal, emit_boilerplate_array, emit_object_literal};
 
 /// Probe one bounded aligned cell in the nursery buffer; miss precedes
 /// every write.

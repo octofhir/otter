@@ -102,11 +102,10 @@ pub(super) fn assert_array_length_lab_publication(
     let lab_offset = std::mem::offset_of!(otter_vm::native_abi::JitCtx, alloc_window)
         + std::mem::offset_of!(otter_vm::jit::JitMachineAllocationWindow, lab);
     let top_offset = otter_vm::jit::JIT_LAB_TOP_OFFSET;
+    let length_byte = otter_vm::jit::JitEmptyArrayAllocationPlan::default().length_byte;
 
-    // The publication store is immediately preceded by reloading the LAB.
-    // Its successor returns the initialized candidate and skips the exact
-    // collecting helper. Combined with zero helper hits and no interpreter
-    // dispatch, this proves a native fit rather than just an allocation node.
+    // The fit loads the LAB, initializes the shell and its length, publishes
+    // its top, and skips the exact collecting helper.
     #[cfg(target_arch = "aarch64")]
     {
         assert_eq!((start % 4, end % 4), (0, 0));
@@ -117,12 +116,17 @@ pub(super) fn assert_array_length_lab_publication(
             .map(|bytes| u32::from_le_bytes(*bytes))
             .collect();
         let load_lab = 0xf940_0000 | ((lab_offset as u32 / 8) << 10) | (20 << 5);
+        let buffer = words
+            .iter()
+            .find(|word| **word & !31 == load_lab)
+            .expect("fit reads the LAB from its context")
+            & 31;
+        let store_length = 0xb900_0000 | ((length_byte / 4) << 10);
         let publication = words
             .windows(2)
             .position(|pair| {
-                pair[0] & !31 == load_lab
-                    && pair[1] & !31
-                        == 0xf900_0000 | ((top_offset / 8) << 10) | ((pair[0] & 31) << 5)
+                pair[0] & !0x3ff == store_length
+                    && pair[1] & !31 == 0xf900_0000 | ((top_offset / 8) << 10) | (buffer << 5)
             })
             .expect("the emitted fit publishes the LAB top");
         assert!(start + (publication + 1) * 4 < helper);
@@ -148,16 +152,26 @@ pub(super) fn assert_array_length_lab_publication(
         use yaxpeax_x86::amd64::{Opcode, Operand, RegSpec};
 
         let instructions = native_code::decode(code, start, end);
+        let buffer = instructions
+            .iter()
+            .find_map(|instruction| {
+                let Operand::Register { reg } = instruction.operand(0) else {
+                    return None;
+                };
+                (instruction.opcode() == Opcode::MOV
+                    && instruction.mem_size().and_then(|size| size.bytes_size()) == Some(8)
+                    && native_code::base_offset(instruction.operand(1))
+                        == Some((RegSpec::r15(), lab_offset as i32)))
+                .then_some(reg)
+            })
+            .expect("fit reads the LAB from its context");
         let publication = instructions
             .windows(2)
             .position(|pair| {
-                let Operand::Register { reg: buffer } = pair[0].operand(0) else {
-                    return false;
-                };
                 pair[0].opcode() == Opcode::MOV
-                    && pair[0].mem_size().and_then(|size| size.bytes_size()) == Some(8)
-                    && native_code::base_offset(pair[0].operand(1))
-                        == Some((RegSpec::r15(), lab_offset as i32))
+                    && pair[0].mem_size().and_then(|size| size.bytes_size()) == Some(4)
+                    && native_code::base_offset(pair[0].operand(0))
+                        .is_some_and(|(_, offset)| offset == length_byte as i32)
                     && pair[1].opcode() == Opcode::MOV
                     && pair[1].mem_size().and_then(|size| size.bytes_size()) == Some(8)
                     && matches!(pair[1].operand(1), Operand::Register { .. })

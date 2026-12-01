@@ -90,10 +90,7 @@ fn array_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Val
             }
             _ => None,
         };
-        let array = match length {
-            Some(len) => scope.array_create(len, &[], prototype)?,
-            None => scope.array_create(elements.len(), &elements, prototype)?,
-        };
+        let array = scope.array_create(length, &elements, prototype)?;
         Ok(scope.finish(array))
     })
 }

@@ -1,7 +1,7 @@
 //! Empty literal initialization on the shared linear allocation buffer.
 //!
 //! # Contents
-//! - VM-owned object/array layouts and one parameterized fit emitter.
+//! - VM-owned object/array layouts and a carve for an array of implicit holes.
 //!
 //! # Invariants
 //! Realm and fit misses precede all writes. The candidate is a declared
@@ -12,7 +12,7 @@
 //! `otter_vm::jit::JitLiteralAllocationPlans` and `graph::arm64::allocation`.
 
 use super::{emit_bump_probe, emit_publish};
-use crate::allocation::{EmptyLiteralLayout, LabRegisters};
+use crate::allocation::{AllocationValue, EmptyLiteralLayout, LabRegisters};
 use crate::entry::{THREAD_OFFSET, VALUE_UNDEFINED, VM_THREAD_ACTIVE_REALM_CELL_OFFSET};
 use crate::template::arm64::values::emit_load_u64;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
@@ -37,6 +37,35 @@ pub(crate) fn emit_empty_literal(
     emit_load_u64(ops, regs.size, u64::from(cell_bytes));
     emit_bump_probe(ops, context, regs, slow);
     emit_initialize_empty(ops, layout, regs);
+    emit_publish(ops, regs);
+}
+
+/// Carve a default-realm array with a nonnegative Int32 length and no slab.
+pub(crate) fn emit_length_array(
+    ops: &mut Assembler,
+    context: u8,
+    realm_id: u32,
+    plan: otter_vm::jit::JitEmptyArrayAllocationPlan,
+    length: AllocationValue,
+    regs: LabRegisters,
+    slow: DynamicLabel,
+) {
+    if realm_id != 0 {
+        dynasm!(ops ; .arch aarch64 ; b =>slow);
+        return;
+    }
+    emit_source_realm_guard(ops, context, realm_id, regs.scratch, slow);
+    super::emit_value(ops, regs.scratch, length);
+    emit_load_u64(ops, 16, otter_vm::value::tag::NUMBER_TAG);
+    dynasm!(ops ; .arch aarch64
+        ; and x17, X(regs.scratch), x16 ; cmp x17, x16 ; b.ne =>slow
+        ; tbnz W(regs.scratch), 31, =>slow);
+    emit_load_u64(ops, regs.size, u64::from(plan.cell_bytes));
+    emit_bump_probe(ops, context, regs, slow);
+    emit_initialize_empty(ops, EmptyLiteralLayout::Array(plan), regs);
+    super::emit_value(ops, regs.scratch, length);
+    dynasm!(ops ; .arch aarch64
+        ; str W(regs.scratch), [X(regs.candidate), plan.length_byte]);
     emit_publish(ops, regs);
 }
 

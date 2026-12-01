@@ -631,6 +631,28 @@ impl ElementSlabBody {
         self.set_len(values.len());
     }
 
+    /// Initialize the whole fresh slab with one present value.
+    pub(super) fn initialize_repeated(&mut self, value: Value) {
+        debug_assert_eq!(self.len(), 0);
+        let word = match self.kind {
+            DenseElementKind::PackedInt32 => u64::from(value.as_i32().unwrap() as u32),
+            DenseElementKind::PackedDouble => value.as_f64().unwrap().to_bits(),
+            DenseElementKind::Tagged => value.to_bits(),
+            _ => unreachable!("repeated fill requires a present value"),
+        };
+        let len = self.capacity();
+        let data = self.data_ptr().cast::<u64>();
+        for index in 0..len {
+            // SAFETY: this initializes the reserved element word in place.
+            unsafe { data.add(index).write(word) };
+        }
+        self.clear_bitmap_suffix(0);
+        if self.kind == DenseElementKind::Tagged {
+            self.mark_dirty_range(0, len);
+        }
+        self.set_len(len);
+    }
+
     /// Clear the reserved bitmap words after a copied or initialized prefix.
     pub(super) fn clear_bitmap_suffix(&mut self, first: usize) {
         if self.kind.reserves_bitmap() {

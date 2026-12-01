@@ -1,10 +1,10 @@
-//! Default species arrays remain current through length growth and callbacks.
+//! Default species arrays remain current through allocation and callbacks.
 //!
 //! # Contents
 //! - Direct default-species preparation under real minor GC preserves length,
 //!   rooted input aliases, and the original allocator error.
 //! - The actual native map driver retains its result and input identities
-//!   through species growth and collecting callbacks.
+//!   through species allocation and collecting callbacks.
 //!
 //! # Invariants
 //! - Collection is performed by the production allocation or actual callback.
@@ -21,7 +21,7 @@ use std::sync::{
 };
 
 #[test]
-fn default_species_length_growth_returns_current_body_and_preserves_actual_oom() {
+fn default_species_shell_returns_current_body_and_preserves_actual_oom() {
     let mut vm = Interpreter::new().expect("species bootstrap");
     vm.gc_heap.set_gc_stress(0, false);
     vm.force_gc().expect("settle nursery before fresh inputs");
@@ -82,17 +82,21 @@ fn default_species_length_growth_returns_current_body_and_preserves_actual_oom()
     let mut vm = Interpreter::with_string_heap_cap(cap).expect("capped species bootstrap");
     vm.gc_heap.set_gc_stress(0, false);
     vm.force_gc().expect("settle cap ledger");
+    let reserve = cap as u64 - vm.gc_heap.stats().allocated_bytes as u64;
+    vm.gc_heap
+        .reserve_bytes_with_roots(reserve, &mut |_| {})
+        .expect("full live admission");
     let before_anchors = vm.iteration_anchors_for_trace().len();
-    let error = vm
-        .array_create_with_length(Value::undefined(), 1 << 20, &mut [])
-        .expect_err("physical slab is larger than the cap");
+    let result = vm.array_create_with_length(Value::undefined(), 1 << 20, &mut []);
+    vm.gc_heap.release_bytes(reserve);
+    let error = result.expect_err("array shell cannot fit under a full live cap");
     match error {
         VmError::OutOfMemory {
             requested_bytes,
             heap_limit_bytes: actual,
             ..
         } => {
-            assert!(requested_bytes > cap);
+            assert!(requested_bytes > 0);
             assert_eq!(actual, cap);
         }
         other => panic!("actual allocator cause was replaced: {other:?}"),

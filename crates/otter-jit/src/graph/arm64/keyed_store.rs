@@ -18,14 +18,11 @@
 //! - A store into numeric storage fills its hole as the VM does: the bit is
 //!   cleared and counted, and the last one makes the storage packed. A
 //!   tagged cell value takes the element write barrier.
-//! - An append is an ordinary own addition under the same permit as a
-//!   hole store. It completes without allocating inline only into tagged or packed
-//!   numeric storage whose dense prefix is the whole length and below its
-//!   capacity, a tagged value taking the element write barrier and a numeric
-//!   one stored as its double over a clear hole bit, before the Array's dense
-//!   length, its slab's length and its `length` move together; the push leaf completes
-//!   any other append within the storage's capacity and its own dense-range
-//!   guards, and the allocating push grows a full storage at a safepoint.
+//! - A store at the end of the dense prefix is an ordinary own addition.
+//!   With spare tagged or packed numeric storage it extends the prefix,
+//!   preserving any longer logical length. A true append can fall back to
+//!   the VM's push entries; a write into an implicit hole falls back to the
+//!   original indexed store.
 //! - A typed view is stored into inline only through its cached element
 //!   base while the detach protector holds, at an int32 index below its
 //!   length, and with a value that is already a Number: the conversion to
@@ -110,9 +107,7 @@ impl Codegen<'_> {
             ; b.hi =>in_bounds
             ; b.ne =>runtime
         );
-        // A key at the length appends: inline into tagged storage whose
-        // dense prefix is its whole length while it has room, else through
-        // the push leaf.
+        // A key at the end of the dense prefix can publish one more slot.
         self.emit_hole_store_permit(storage, receiver, runtime);
         let leaf = self.ops.new_dynamic_label();
         let append_tagged = self.ops.new_dynamic_label();
@@ -120,9 +115,6 @@ impl Codegen<'_> {
         let appended = self.ops.new_dynamic_label();
         dynasm!(self.ops
             ; .arch aarch64
-            ; ldr w17, [X(receiver), storage.logical_length_byte]
-            ; cmp w17, W(length)
-            ; b.ne =>leaf
             ; ldr w17, [X(receiver), storage.capacity_byte]
             ; cmp W(length), w17
             ; b.hs =>leaf
@@ -162,9 +154,15 @@ impl Codegen<'_> {
             ; add w16, WSP(length), #1
             ; str w16, [X(receiver), storage.length_byte]
             ; stur w16, [X(base), storage.slab_length_from_base]
+            ; ldr w17, [X(receiver), storage.logical_length_byte]
+            ; cmp w16, w17
+            ; b.ls =>done
             ; str w16, [X(receiver), storage.logical_length_byte]
             ; b =>done
             ; =>leaf
+            ; ldr w17, [X(receiver), storage.logical_length_byte]
+            ; cmp w17, W(length)
+            ; b.ne =>runtime
         );
         let append_value = if raw_value {
             self.box_keyed_int32(value, length);

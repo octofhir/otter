@@ -4476,7 +4476,7 @@ mod tests {
     }
 
     #[test]
-    fn array_construct_alloc_entry_builds_empty_and_dense_hole_arrays() {
+    fn array_construct_alloc_entry_builds_shells_with_implicit_holes() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let safepoints = [SafepointRecord::window(25, NO_FRAME_STATE)];
         let mut slots = [
@@ -4514,6 +4514,11 @@ mod tests {
             .and_then(Value::as_array)
             .expect("length array");
         assert_eq!(crate::array::len(array, interp.gc_heap()), 8);
+        assert!(
+            interp
+                .gc_heap()
+                .read_payload(array, |body| body.slab.is_null())
+        );
         assert!(!crate::array::has_own_element(array, interp.gc_heap(), 0));
         assert!(!crate::array::has_own_element(array, interp.gc_heap(), 7));
     }
@@ -4598,7 +4603,7 @@ mod tests {
     }
 
     #[test]
-    fn array_construct_alloc_entry_reports_dense_backing_oom() {
+    fn array_construct_alloc_entry_keeps_long_holes_under_heap_cap() {
         let mut interp = Interpreter::with_string_heap_cap(2 * 1024 * 1024)
             .expect("fixture interpreter bootstrap");
         let safepoints = [SafepointRecord::window(27, NO_FRAME_STATE)];
@@ -4623,7 +4628,16 @@ mod tests {
         let pair = ARRAY_CONSTRUCT_ALLOC
             .invoke_raw(&mut ctx, 27, slots[0], slots[1], slots[2])
             .expect("entry");
-        assert_eq!(probe_status(pair), NativeResultStatus::OutOfMemory);
+        assert_eq!(probe_status(pair), NativeResultStatus::Success);
+        let array = probe_value(pair)
+            .and_then(Value::as_array)
+            .expect("length array");
+        assert_eq!(crate::array::len(array, interp.gc_heap()), 1_048_576);
+        assert!(
+            interp
+                .gc_heap()
+                .read_payload(array, |body| body.slab.is_null())
+        );
     }
 
     #[test]

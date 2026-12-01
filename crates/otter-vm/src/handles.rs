@@ -907,30 +907,20 @@ impl Interpreter {
 
     /// Allocate an array whose `length` is `len` (elements start as holes) and
     /// park it in the current scope. The scope's direct runtime-root provider
-    /// keeps prior handles live across allocation and length reservation.
+    /// keeps prior handles live across shell and prototype allocation.
     pub(crate) fn scoped_array<'s>(
         &mut self,
         scope: &'s HandleScope,
         len: usize,
     ) -> Result<Local<'s>, VmError> {
+        let len = u32::try_from(len).map_err(|_| self.err_range("Invalid array length".into()))?;
         let _runtime_roots_guard = self.scope_runtime_roots_guard();
         let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let array = crate::array::alloc_array_with_roots(&mut self.gc_heap, &mut external_visit)
-            .map_err(VmError::from)?;
+        let array =
+            crate::array::alloc_array_with_roots(&mut self.gc_heap, len, &mut external_visit)
+                .map_err(VmError::from)?;
         let array = self.register_array_prototype_override(array)?;
-        // Park before growing so the handle survives any allocation the length
-        // reservation drives; then resolve the (possibly relocated) handle from
-        // the arena to set the length.
-        let handle = self.scoped_value(scope, Value::array(array));
-        if len > 0 {
-            let array = self
-                .handle_arena
-                .get(handle.index())
-                .as_array()
-                .ok_or(VmError::TypeMismatch)?;
-            crate::array::set_length(array, &mut self.gc_heap, len).map_err(VmError::from)?;
-        }
-        Ok(handle)
+        Ok(self.scoped_value(scope, Value::array(array)))
     }
 
     /// Allocate an array holding `elements` at their indices — length, dense

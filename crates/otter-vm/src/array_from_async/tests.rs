@@ -359,7 +359,7 @@ fn actual_close_allocation_refusal_preserves_requested_bytes_and_cap() {
 }
 
 #[test]
-fn the_scoped_array_length_kernel_moves_its_already_born_receiver() {
+fn materializing_a_scoped_array_moves_its_receiver_and_repeated_value() {
     let cap = 4 * 1024 * 1024;
     let mut vm = Interpreter::with_string_heap_cap(cap).expect("born-array bootstrap");
     vm.gc_heap.set_gc_stress(0, false);
@@ -367,9 +367,10 @@ fn the_scoped_array_length_kernel_moves_its_already_born_receiver() {
         .expect("settle bootstrap before the young receiver is born");
     vm.with_handle_scope(|vm, scope| {
         let setup = vm.gc_heap.gc_cycle_counts();
-        // This is the same canonical arena owner and production length kernel
-        // used by scoped_array. Capture an existing young body before pressure;
-        // a collection before this body's birth cannot satisfy the proof.
+        // Capture both already-born cells before pressure. A collection before
+        // their birth cannot satisfy the proof.
+        let fill = vm.scoped_object_bare(scope).expect("young fill value");
+        let before_fill = vm.escape_scoped(fill).as_object().unwrap().offset();
         let array = vm.scoped_array(scope, 0).expect("born empty scoped array");
         let value = vm.escape_scoped(array);
         let alias = vm.scoped_value(scope, value);
@@ -384,15 +385,14 @@ fn the_scoped_array_length_kernel_moves_its_already_born_receiver() {
                 + std::mem::size_of::<crate::array::elements::ElementSlabBody>()
                 + crate::array::elements::ElementSlabBody::trailing_bytes(
                     16384,
-                    crate::array::elements::DenseElementKind::HoleyDouble,
+                    crate::array::elements::DenseElementKind::Tagged,
                 ),
             otter_gc::page::CELL_SIZE,
         ) as u64;
         assert_eq!(funding_cell_bytes, 131080);
-        assert_eq!(slab_bytes, 133152);
         assert!(
             funding_cell_bytes < slab_bytes,
-            "one dead body cannot fund the numeric bitmap/header"
+            "one dead body cannot fund the slab's header"
         );
         for _ in 0..2 {
             vm.gc_heap
@@ -416,13 +416,26 @@ fn the_scoped_array_length_kernel_moves_its_already_born_receiver() {
             cap,
             "canonical effective usage includes the reservation and refunds unused LAB tail"
         );
-        // Numeric holes require data plus a bitmap and both headers (133152B).
-        // Effective headroom is zero, so tail retirement alone cannot admit it;
-        // the observed operation must reclaim the two dead funding cells.
         let current = vm.escape_scoped(array).as_array().unwrap();
-        let growth = crate::array::set_length(current, vm.gc_heap_mut(), 16384);
+        crate::array::set_length(current, vm.gc_heap_mut(), 16384).unwrap();
+        assert_eq!(vm.gc_heap.gc_cycle_counts(), before);
+        assert_eq!(
+            vm.escape_scoped(array).as_array().unwrap().offset(),
+            before_array
+        );
+        // Only the fill reserves storage. It must reclaim both dead funding
+        // cells before publishing repeated references to the moved value.
+        let fill_value = vm.escape_scoped(fill);
+        let growth = crate::array::fill_dense_range_with_roots(
+            current,
+            vm.gc_heap_mut(),
+            0,
+            16384,
+            fill_value,
+            &mut |_| {},
+        );
         vm.gc_heap.release_bytes(reserve);
-        growth.expect("collecting production length kernel");
+        growth.expect("collecting dense fill");
         assert!(vm.gc_heap.gc_cycle_counts().1 > before.1);
         assert_eq!(
             vm.gc_heap.tracked_bytes(),
@@ -433,17 +446,21 @@ fn the_scoped_array_length_kernel_moves_its_already_born_receiver() {
         assert_ne!(
             current.offset(),
             before_array,
-            "exact already-born receiver relocation during length growth"
+            "exact already-born receiver relocation during fill"
         );
+        let fill_now = vm.escape_scoped(fill);
+        assert_ne!(fill_now.as_object().unwrap().offset(), before_fill);
         assert_eq!(vm.escape_scoped(array), vm.escape_scoped(alias));
         assert_eq!(crate::array::len(current, vm.gc_heap()), 16384);
-        assert!(crate::array::get(current, vm.gc_heap(), 16383).is_undefined());
-        assert!(!crate::array::has_own_element(current, vm.gc_heap(), 16383));
+        assert_eq!(crate::array::get(current, vm.gc_heap(), 16383), fill_now);
         vm.force_gc().expect("retain grown scoped array and alias");
         let current = vm.escape_scoped(array).as_array().unwrap();
         assert_eq!(vm.escape_scoped(array), vm.escape_scoped(alias));
         assert_eq!(crate::array::len(current, vm.gc_heap()), 16384);
-        assert!(!crate::array::has_own_element(current, vm.gc_heap(), 16383));
+        assert_eq!(
+            crate::array::get(current, vm.gc_heap(), 16383),
+            vm.escape_scoped(fill)
+        );
         assert_eq!(vm.gc_heap.stats().reserved_bytes, 0);
     });
 }

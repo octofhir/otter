@@ -153,13 +153,11 @@ impl Codegen<'_> {
                 (stub, values)
             }
             Kind::NewArrayWithLength => {
-                crate::x86_64::allocation::emit_holey_array(
+                crate::x86_64::allocation::emit_length_array(
                     &mut self.ops,
-                    &mut self.relocations,
                     15,
                     source.literal_allocations.realm_id,
-                    source.cage_base as u64,
-                    source.literal_allocations.holey_array,
+                    source.literal_allocations.array,
                     inputs[0],
                     regs,
                     slow,

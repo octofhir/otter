@@ -1982,19 +1982,16 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// no allocation strands a stale array.
     pub(crate) fn array_create(
         &mut self,
-        len: usize,
+        length: Option<usize>,
         elements: &[Local<'_>],
         prototype: Option<Local<'_>>,
     ) -> Result<Local<'scope>, NativeError> {
         let interp = &mut *self.ctx.cx.interp;
-        let array = interp
-            .scoped_array(self.token, len.max(elements.len()))
-            .map_err(|error| native_function::vm_to_native_error(interp, error, "Array"))?;
-        for (index, element) in elements.iter().enumerate() {
-            interp
-                .scoped_set_index(self.token, array, index, *element)
-                .map_err(|error| native_function::vm_to_native_error(interp, error, "Array"))?;
+        let array = match length {
+            Some(len) => interp.scoped_array(self.token, len),
+            None => interp.scoped_array_from(self.token, elements),
         }
+        .map_err(|error| native_function::vm_to_native_error(interp, error, "Array"))?;
         if let Some(prototype) = prototype {
             let prototype = interp.escape_scoped(prototype);
             let default = !interp.active_realm_is_extra

@@ -6,8 +6,8 @@
 //!
 //! # Invariants
 //! - Guarded length-array allocation belongs to the published source realm.
-//! - Length-array shell and hole growth always retain both caller roots and
-//!   the fresh array owner across every possible moving collection.
+//! - A length array is born with its logical length and implicit holes.
+//!   Shell and prototype allocation preserve the caller's moving roots.
 //! - `Array.from` roots its copied arguments for the complete observable
 //!   iterator/property/callback sequence and reloads them after GC safepoints.
 //!
@@ -27,8 +27,6 @@ use crate::{
     to_length,
 };
 
-const MAX_DENSE_ARRAY_CONSTRUCT_HOLES: u32 = 1_048_576;
-
 impl Interpreter {
     /// Allocate a guarded length array in the source function's realm.
     pub(crate) fn array_construct_length_runtime_rooted(
@@ -39,10 +37,8 @@ impl Interpreter {
         let allocate = |vm: &mut Self| {
             let _runtime_roots_guard = vm.scope_runtime_roots_guard();
             let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-            let arr = array::alloc_array_with_roots(&mut vm.gc_heap, &mut external_visit)?;
+            let arr = array::alloc_array_with_roots(&mut vm.gc_heap, len, &mut external_visit)?;
             let arr = vm.register_array_prototype_override(arr)?;
-            let arr =
-                initialize_array_length_with_roots(arr, &mut vm.gc_heap, len, &mut external_visit)?;
             Ok(Value::array(arr))
         };
         match self.foreign_function_realm(function_id) {
@@ -541,41 +537,6 @@ impl Interpreter {
     }
 }
 
-fn initialize_array_length_with_roots(
-    mut arr: array::JsArray,
-    heap: &mut otter_gc::GcHeap,
-    len: u32,
-    external_visit: &mut dyn FnMut(&mut dyn FnMut(*mut otter_gc::raw::RawGc)),
-) -> Result<array::JsArray, otter_gc::OutOfMemory> {
-    if len == 0 {
-        return Ok(arr);
-    }
-    let owner_slot = std::ptr::addr_of_mut!(arr);
-    let mut rooted_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        external_visit(visitor);
-        visitor(owner_slot.cast::<otter_gc::raw::RawGc>());
-    };
-    if len <= MAX_DENSE_ARRAY_CONSTRUCT_HOLES {
-        array::fill_dense_range_with_roots(
-            arr,
-            heap,
-            0,
-            len as usize,
-            Value::hole(),
-            &mut rooted_visit,
-        )?;
-    } else {
-        array::set_with_roots(
-            arr,
-            heap,
-            (len - 1) as usize,
-            Value::hole(),
-            &mut rooted_visit,
-        )?;
-    }
-    Ok(arr)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn array_construct_length_uses_stack_rooted_shell_and_growth() {
+    fn array_construct_length_uses_stack_rooted_shell() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let module = empty_module();
         let mut stack: crate::test_support::FrameChainFixture =
@@ -783,21 +744,15 @@ mod tests {
                 .unwrap(),
         );
         let before_alloc = interp.gc_heap().stats().new_allocated_bytes;
-        let before_reserved = interp.gc_heap().stats().allocated_bytes;
 
         let result = interp
             .array_construct_length_runtime_rooted(0, 8)
             .expect("Array constructor");
 
         let after_alloc = interp.gc_heap().stats().new_allocated_bytes;
-        let after_reserved = interp.gc_heap().stats().allocated_bytes;
         assert!(
             after_alloc > before_alloc,
             "Array(length) should allocate the array shell in young space"
-        );
-        assert!(
-            after_reserved > before_reserved,
-            "Array(length) should grow backing storage through root-aware growth"
         );
         let Some(array) = result.as_array() else {
             panic!("expected array");
@@ -808,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn array_construct_moderate_length_materializes_dense_holes() {
+    fn array_construct_moderate_length_keeps_implicit_holes() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let module = empty_module();
         let mut stack: crate::test_support::FrameChainFixture =
@@ -818,17 +773,11 @@ mod tests {
                 .test_frame_for_function(&module.functions[0])
                 .unwrap(),
         );
-        let before_reserved = interp.gc_heap().stats().allocated_bytes;
 
         let result = interp
             .array_construct_length_runtime_rooted(0, 20_000)
             .expect("Array constructor");
 
-        let after_reserved = interp.gc_heap().stats().allocated_bytes;
-        assert!(
-            after_reserved - before_reserved >= 20_000 * std::mem::size_of::<Value>(),
-            "moderate Array(length) should allocate dense hole storage"
-        );
         let Some(array) = result.as_array() else {
             panic!("expected array");
         };
@@ -837,7 +786,7 @@ mod tests {
             interp
                 .gc_heap()
                 .read_payload(array, |body| body.dense_kind()),
-            array::DenseElementKind::HoleyDouble,
+            array::DenseElementKind::Empty,
         );
         assert!(!crate::array::has_own_element(array, interp.gc_heap(), 0));
         assert!(!crate::array::has_own_element(

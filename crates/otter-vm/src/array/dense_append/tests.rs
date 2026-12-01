@@ -159,9 +159,7 @@ fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
     assert_eq!(bits(&heap, dst.get()), expected);
 
     let gap = scope.local(array::alloc_array_old_for_fixture(&mut heap).unwrap());
-    // Build the logical-only state directly: public small length growth
-    // materializes holes, which would skip the logical-prefix fallback.
-    heap.with_payload(gap.get(), |body| body.set_length(3));
+    array::set_length(gap.get(), &mut heap, 3).unwrap();
     heap.read_payload(gap.get(), |body| {
         assert_eq!(body.length(), 3);
         assert_eq!(body.dense_len(), 0);
@@ -173,7 +171,7 @@ fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
     assert_eq!(bits(&heap, gap.get()), expected);
     assert_eq!(array::get(gap.get(), &heap, 0), Value::undefined());
     heap.read_payload(gap.get(), |body| {
-        assert_eq!(body.dense_kind(), array::DenseElementKind::HoleyInt32);
+        assert_eq!(body.dense_kind(), array::DenseElementKind::HoleyDouble);
     });
 
     let same = scope.local(old_array(&mut heap, values(33, 1)));
@@ -302,7 +300,7 @@ fn dense_append_reservation_relocates_source_and_pending_child() {
     // destination. Now keep that source old and make the destination the last
     // fresh cell, so the same reserve owner must rewrite its own destination
     // handle as well as the helper's independently rooted copy.
-    let moving_dst = scope.local(array::alloc_array_with_roots(&mut heap, &mut |_| {}).unwrap());
+    let moving_dst = scope.local(array::alloc_array_with_roots(&mut heap, 0, &mut |_| {}).unwrap());
     let before_target = moving_dst.get().offset();
     // SAFETY: the just-created destination is rooted in this handle scope.
     assert!(unsafe { (*moving_dst.get().as_header_ptr()).is_young() });

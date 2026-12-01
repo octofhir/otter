@@ -117,8 +117,8 @@ pub use literal_allocations::{
     JIT_HEADER_SIZE_BYTE, JIT_SITE_CREATED_OFFSET, JIT_SITE_DECIDED_BIT, JIT_SITE_DECISION_OFFSET,
     JIT_SITE_ID_OFFSET, JIT_SITE_TENURE, JitAllocationSite, JitArrayLiteralAllocationPlan,
     JitBoilerplateArrayAllocationPlan, JitDenseArrayAllocationPlan, JitEmptyArrayAllocationPlan,
-    JitEmptyObjectAllocationPlan, JitHoleyArrayAllocationPlan, JitLiteralAllocationPlans,
-    JitObjectLiteralAllocationPlan, JitRegExpLiteralPlan, JitSiteMode, ordinary_object_header_word,
+    JitEmptyObjectAllocationPlan, JitLiteralAllocationPlans, JitObjectLiteralAllocationPlan,
+    JitRegExpLiteralPlan, JitSiteMode, ordinary_object_header_word,
 };
 
 mod string_layout;

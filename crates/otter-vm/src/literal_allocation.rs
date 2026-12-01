@@ -495,7 +495,7 @@ mod tests {
                 for _ in 0..64 {
                     vm.allocate_object_in_active_realm()?;
                 }
-                let array = crate::array::alloc_array_with_roots(&mut vm.gc_heap, &mut |_| {})?;
+                let array = crate::array::alloc_array_with_roots(&mut vm.gc_heap, 0, &mut |_| {})?;
                 // Retiring the LAB refunds its unused reservation without
                 // collecting the pending shell or dead recoverable cells.
                 vm.gc_heap.set_gc_stress(0, false);

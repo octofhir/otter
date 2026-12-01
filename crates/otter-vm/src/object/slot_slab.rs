@@ -137,9 +137,23 @@ impl otter_gc::SafeTraceable for SlotSlabBody {
     /// `trace_slots_safe` walks is storage that does not exist yet.
     fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
 
-    /// A slab's capacity never changes and every word holds a value, so its
-    /// visit reads the same words beside the mutator.
     const CONCURRENT_MARKING: bool = true;
+
+    unsafe fn trace_concurrent_snapshot(
+        this: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        // SAFETY: capacity is immutable. Every word was initialized before
+        // publication and is replaced only with a complete tagged word.
+        unsafe {
+            let words = this.add(1).cast::<Value>();
+            let capacity = (&raw const (*this).capacity).read() as usize;
+            for index in 0..capacity {
+                Value::trace_concurrent_slot(words.add(index), visit);
+            }
+        }
+        true
+    }
 }
 
 /// Allocate a slab that can hold `capacity` words.

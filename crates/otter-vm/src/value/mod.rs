@@ -2042,6 +2042,25 @@ impl Value {
         }
     }
 
+    /// Snapshot one complete property or element word for concurrent marking.
+    ///
+    /// # Safety
+    /// The aligned slot is live and published as a tagged word. Its mutator
+    /// updates publish a complete word before running the write barrier.
+    #[inline]
+    pub(crate) unsafe fn trace_concurrent_slot(
+        slot: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // SAFETY: the slot is a live, naturally aligned Value.
+        let bits = unsafe { AtomicU64::from_ptr(slot.cast_mut().cast()) }.load(Ordering::Relaxed);
+        if is_cell_bits(bits) {
+            debug_assert_eq!(bits >> 32, (otter_gc::cage_base() as u64) >> 32);
+            visit(otter_gc::raw::RawGc(bits as u32));
+        }
+    }
+
     /// Visit this value as an explicitly mutable root slot. Copied image words
     /// first rebase their authenticated capture-process cage prefix; ordinary
     /// tracing still rejects a foreign prefix under the existing assertion.
@@ -2122,6 +2141,53 @@ impl std::fmt::Debug for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_tagged_slot_never_visits_a_replacement_immediate() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut heap = otter_gc::GcHeap::new().expect("fixture heap");
+        let object =
+            crate::object::alloc_object_old_for_fixture(&mut heap).expect("fixture object");
+        let pointer = Value::object(object).to_bits();
+        let integer = Value::number_i32(-442).to_bits();
+        let slot = AtomicU64::new(pointer);
+        let start = Barrier::new(2);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                start.wait();
+                for _ in 0..50_000 {
+                    slot.store(integer, Ordering::Relaxed);
+                    slot.store(pointer, Ordering::Relaxed);
+                }
+            });
+            let raw = slot.as_ptr().cast::<Value>();
+            let mut check = |edge: otter_gc::raw::RawGc| {
+                assert_eq!(edge.0, object.offset());
+                // The callback can run after the slot changed. Its value
+                // still comes from the same observation as the tag.
+                slot.store(integer, Ordering::Relaxed);
+                assert_eq!(edge.0, object.offset());
+            };
+            start.wait();
+            for _ in 0..50_000 {
+                // SAFETY: the AtomicU64 stays live and every store
+                // publishes one complete valid Value word.
+                unsafe { Value::trace_concurrent_slot(raw, &mut check) };
+            }
+        });
+        slot.store(pointer, Ordering::Relaxed);
+        let mut visited = 0;
+        // SAFETY: the same aligned, initialized slot after the writer joined.
+        unsafe {
+            Value::trace_concurrent_slot(slot.as_ptr().cast(), &mut |edge| {
+                assert_eq!(edge.0, object.offset());
+                visited += 1;
+            });
+        };
+        assert_eq!(visited, 1);
+    }
 
     #[test]
     fn layout_is_eight_bytes() {

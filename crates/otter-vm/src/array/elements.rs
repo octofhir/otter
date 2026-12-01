@@ -789,8 +789,14 @@ impl ElementSlabBody {
         // Publication is last, released: a tracer, the concurrent marker
         // included, must never see Tagged while any live word it reads still
         // holds raw double bits.
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-        self.kind = DenseElementKind::Tagged;
+        // SAFETY: the one-byte kind has always been naturally aligned and
+        // Tagged is the last representation this slab can publish.
+        unsafe {
+            std::sync::atomic::AtomicU8::from_ptr((&raw mut self.kind).cast()).store(
+                DenseElementKind::Tagged as u8,
+                std::sync::atomic::Ordering::Release,
+            );
+        }
     }
 
     #[must_use]
@@ -859,23 +865,28 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
 
     const CONCURRENT_MARKING: bool = true;
 
-    /// The tagged live prefix, read beside the mutator. The kind is read
-    /// before the words and acquired against the conversion's release, so a
-    /// tagged kind always comes with tagged words; the length stays inside
-    /// the fixed capacity, and every word past a live prefix still holds a
-    /// value or zero.
-    fn trace_concurrent_safe(&mut self, visitor: &mut SlotVisitor<'_>) -> bool {
-        // SAFETY: the kind field is a plain byte of this live body.
-        let kind = unsafe { std::ptr::read_volatile(&raw const self.kind) };
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        if kind != DenseElementKind::Tagged {
-            return true;
-        }
-        // SAFETY: as above.
-        let len = unsafe { std::ptr::read_volatile(&raw const self.len) } as usize;
-        for index in 0..len.min(self.capacity()) {
-            // SAFETY: the index lies inside the slab's reserved words.
-            unsafe { (&mut *self.values_ptr().add(index)).trace_value_slot_mut(visitor) };
+    /// Read the published kind before its payload. The conversion's
+    /// release publishes a tagged slab only after its words were boxed.
+    unsafe fn trace_concurrent_snapshot(
+        this: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+        // SAFETY: the kind and length are live fields read at their
+        // natural widths. Capacity is fixed and bounds the trailing words.
+        unsafe {
+            let kind = AtomicU8::from_ptr((&raw const (*this).kind).cast_mut().cast())
+                .load(Ordering::Acquire);
+            if kind != DenseElementKind::Tagged as u8 {
+                return true;
+            }
+            let len = AtomicU32::from_ptr((&raw const (*this).len).cast_mut())
+                .load(Ordering::Relaxed) as usize;
+            let slots = this.add(1).cast::<Value>();
+            let capacity = (&raw const (*this).capacity).read() as usize;
+            for index in 0..len.min(capacity) {
+                Value::trace_concurrent_slot(slots.add(index), visit);
+            }
         }
         true
     }

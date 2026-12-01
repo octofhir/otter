@@ -12,7 +12,7 @@
 //! - [`SlotVisitor`] — visitor type alias the marker / scavenger
 //!   pass to a `TraceFn`. Each call hands the visitor a `*mut
 //!   RawGc` so the GC can update the slot in place when an object
-//!   moves.
+//!   moves. A concurrent visitor receives an already read offset by value.
 //! - [`TraceTable`] — the 256-entry dispatch array; `register::<T>`
 //!   is the public entry point. It also keeps the concurrent-marking visit
 //!   of each type that opted in.
@@ -45,6 +45,21 @@ use crate::header::GcHeader;
 /// in place when the scavenger relocates an object.
 pub type SlotVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
 
+/// Read-only concurrent marking consumes one already classified offset.
+pub type ConcurrentSlotVisitor<'a> = dyn FnMut(RawGc) + 'a;
+
+/// Load a live compressed handle once for concurrent marking.
+///
+/// # Safety
+/// The slot is live, aligned and can only contain a handle or zero while
+/// the marker runs. A tagged value needs a snapshot of its full word.
+#[inline]
+pub unsafe fn load_concurrent_slot(slot: *const RawGc) -> RawGc {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // SAFETY: the caller owns the slot lifetime and storage layout.
+    RawGc(unsafe { AtomicU32::from_ptr(slot.cast_mut().cast()) }.load(Ordering::Relaxed))
+}
+
 /// Visits value slots associated with one ephemeron key.
 pub type EphemeronValueVisitor<'a> = dyn FnMut(&mut SlotVisitor<'_>) + 'a;
 
@@ -71,7 +86,7 @@ pub type TraceFn = unsafe fn(header: *mut GcHeader, visitor: &mut SlotVisitor<'_
 /// body's current layout cannot be read beside the mutator, and the final
 /// pause must visit it instead.
 pub type ConcurrentTraceFn =
-    unsafe fn(header: *mut GcHeader, visitor: &mut SlotVisitor<'_>) -> bool;
+    unsafe fn(header: *mut GcHeader, visitor: &mut ConcurrentSlotVisitor<'_>) -> bool;
 
 /// Function-pointer signature for type-specific ephemeron tracing.
 pub type EphemeronTraceFn = unsafe fn(header: *mut GcHeader, visitor: &mut EphemeronVisitor<'_>);
@@ -173,21 +188,21 @@ pub trait Traceable: 'static {
     /// takes while marking runs.
     const LAYOUT_LOCKED: bool = false;
 
-    /// Visit the strong slots of an old body while the mutator may change
-    /// it. Reads only words of the body and of cells it owns, never writes,
-    /// and never reads a slot the mutator might be filling with a non-pointer
-    /// word: a pointer stored after the visit is shaded by the write barrier.
-    /// Returns `false`, having visited whatever it liked, when the body's
-    /// current layout cannot be read this way; the final pause visits it.
+    /// Snapshot the strong edges of an old body while the mutator runs.
+    /// The offset and its type must come from the same read of a tagged
+    /// word. Concurrent marking neither relocates nor rewrites a slot.
+    /// A pointer installed after a visit is covered by the write barrier.
+    /// Return false to have the final pause visit the body instead.
     ///
     /// # Safety
-    ///
     /// Same payload-validity contract as [`Self::trace_slots`]; the body is
-    /// old and marking is active.
-    unsafe fn trace_concurrent(this: *mut Self, visitor: &mut SlotVisitor<'_>) -> bool {
-        // SAFETY: an opted-in body's ordinary trace satisfies the contract.
-        unsafe { Self::trace_slots(this, visitor) };
-        true
+    /// old and marking is active. The callback may not create a reference
+    /// to storage the mutator can change or use the moving visitor.
+    unsafe fn trace_concurrent(
+        _this: *const Self,
+        _visitor: &mut ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        false
     }
 }
 
@@ -299,10 +314,16 @@ pub trait SafeTraceable: 'static {
     /// Safe counterpart to [`Traceable::LAYOUT_LOCKED`].
     const LAYOUT_LOCKED: bool = false;
 
-    /// Safe counterpart to [`Traceable::trace_concurrent`].
-    fn trace_concurrent_safe(&mut self, visitor: &mut SlotVisitor<'_>) -> bool {
-        self.trace_slots_safe(visitor);
-        true
+    /// Explicit snapshot for types that opt in to concurrent marking.
+    ///
+    /// # Safety
+    /// The live payload and concurrent-read contract of
+    /// [`Traceable::trace_concurrent`] apply here.
+    unsafe fn trace_concurrent_snapshot(
+        _this: *const Self,
+        _visitor: &mut ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        false
     }
 }
 
@@ -348,9 +369,9 @@ impl<T: SafeTraceable> Traceable for T {
     const CONCURRENT_MARKING: bool = <Self as SafeTraceable>::CONCURRENT_MARKING;
     const LAYOUT_LOCKED: bool = <Self as SafeTraceable>::LAYOUT_LOCKED;
 
-    unsafe fn trace_concurrent(this: *mut Self, visitor: &mut SlotVisitor<'_>) -> bool {
-        // SAFETY: same payload-validity contract as `trace_slots`.
-        unsafe { (*this).trace_concurrent_safe(visitor) }
+    unsafe fn trace_concurrent(this: *const Self, visitor: &mut ConcurrentSlotVisitor<'_>) -> bool {
+        // SAFETY: inherits the concurrent snapshot contract.
+        unsafe { Self::trace_concurrent_snapshot(this, visitor) }
     }
 }
 
@@ -463,7 +484,7 @@ impl TraceTable {
         }
         unsafe fn concurrent_wrapper<T: Traceable>(
             header: *mut GcHeader,
-            visitor: &mut SlotVisitor<'_>,
+            visitor: &mut ConcurrentSlotVisitor<'_>,
         ) -> bool {
             // SAFETY: the registered header precedes a valid T payload.
             unsafe {

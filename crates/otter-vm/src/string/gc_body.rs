@@ -552,6 +552,29 @@ impl otter_gc::SafeTraceable for JsStringBody {
     /// [`GcHeap::with_payload_relayout`], which holds the same lock.
     const CONCURRENT_MARKING: bool = true;
     const LAYOUT_LOCKED: bool = true;
+
+    unsafe fn trace_concurrent_snapshot(
+        this: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        use otter_gc::raw::load_concurrent_slot;
+        // SAFETY: the layout lock keeps the representation and all pointer
+        // words fixed while the marker takes its snapshot.
+        unsafe {
+            let slots = this.add(1).cast::<RawGc>();
+            match (&raw const (*this).kind).read() {
+                STRING_REPR_CONS | STRING_REPR_BUFFERED => {
+                    visit(load_concurrent_slot(slots));
+                    visit(load_concurrent_slot(slots.add(1)));
+                }
+                STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
+                    visit(load_concurrent_slot(slots));
+                }
+                _ => {}
+            }
+        }
+        true
+    }
 }
 
 /// Allocate a flat WTF-16 string body.

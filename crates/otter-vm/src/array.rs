@@ -184,12 +184,18 @@ impl otter_gc::SafeTraceable for ArrayBody {
 
     const CONCURRENT_MARKING: bool = true;
 
-    /// The three handles, without republishing the element cache: marking
-    /// moves nothing, and the mutator owns the cache.
-    fn trace_concurrent_safe(&mut self, visitor: &mut SlotVisitor<'_>) -> bool {
-        visitor(std::ptr::from_mut(&mut self.slab).cast());
-        visitor(std::ptr::from_mut(&mut self.exotic).cast());
-        visitor(std::ptr::from_mut(&mut self.expando).cast());
+    /// Marking reads only the handles. The mutator owns the element cache.
+    unsafe fn trace_concurrent_snapshot(
+        this: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        use otter_gc::raw::load_concurrent_slot;
+        // SAFETY: each field is a live compressed reference or zero.
+        unsafe {
+            visit(load_concurrent_slot((&raw const (*this).slab).cast()));
+            visit(load_concurrent_slot((&raw const (*this).exotic).cast()));
+            visit(load_concurrent_slot((&raw const (*this).expando).cast()));
+        }
         true
     }
 }

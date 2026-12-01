@@ -2972,23 +2972,47 @@ impl otter_gc::SafeTraceable for ObjectBody {
 
     const CONCURRENT_MARKING: bool = true;
 
-    /// The handles and the live in-object words, read beside the mutator.
-    /// Every shape of one object keeps its cell's in-object capacity, so the
-    /// live count of whichever shape is read stays inside the cell; overflow
-    /// words are the slab's own visit. A word read before a store lands is
-    /// covered by the store's barrier.
-    fn trace_concurrent_safe(&mut self, v: &mut SlotVisitor<'_>) -> bool {
-        self.trace_fixed_slots(v);
-        // SAFETY: a heap-resident body follows its header.
-        let cell_bytes = unsafe { (*self.cell_header()).size_bytes() } as usize;
-        let physical = cell_bytes
-            .saturating_sub(FieldLayout::current().inline_values_byte as usize)
-            / std::mem::size_of::<Value>();
-        let count = self.slot_count().min(self.inline_capacity()).min(physical);
-        let values = self.inline_values_ptr();
-        for index in 0..count {
-            // SAFETY: `index` is below the cell's reserved in-object capacity.
-            unsafe { (*values.add(index)).trace_value_slot_mut(v) };
+    /// Snapshot the handles and the shaped object's live in-object words.
+    /// The suffix slab visits its own words. An edge installed after its
+    /// snapshot is covered by the write barrier.
+    unsafe fn trace_concurrent_snapshot(
+        this: *const Self,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        use otter_gc::raw::load_concurrent_slot;
+        // SAFETY: this is a live cell. The three fixed fields always hold
+        // compressed handles and the shape is pinned until the final pause.
+        unsafe {
+            let shape = load_concurrent_slot((&raw const (*this).shape).cast());
+            visit(shape);
+            visit(load_concurrent_slot((&raw const (*this).slab).cast()));
+            let exotic = load_concurrent_slot((&raw const (*this).exotic).cast());
+            visit(exotic);
+            if shape.0 == 0 {
+                return false;
+            }
+            let shape = ShapeHandle::from_offset(shape.0);
+            let live = if shape_body::state_of(shape).is_dictionary() {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                let Some(exotic) = exotic_body_of(ExoticHandle::from_offset(exotic.0)) else {
+                    return false;
+                };
+                AtomicU32::from_ptr(&raw mut (*exotic).dictionary_slot_count)
+                    .load(Ordering::Relaxed) as usize
+            } else {
+                shape_body::property_count_of(shape) as usize
+            };
+            let header = this.cast::<u8>().sub(otter_gc::header::HEADER_SIZE);
+            let total = (*header.cast::<otter_gc::GcHeader>()).size_bytes() as usize;
+            let first = FieldLayout::current().inline_values_byte as usize;
+            let physical = total.saturating_sub(first) / std::mem::size_of::<Value>();
+            let count = live
+                .min(shape_body::inline_capacity_of(shape))
+                .min(physical);
+            let slots = header.add(first).cast::<Value>();
+            for index in 0..count {
+                Value::trace_concurrent_slot(slots.add(index), visit);
+            }
         }
         true
     }

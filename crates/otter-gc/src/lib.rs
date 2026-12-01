@@ -155,7 +155,9 @@ pub mod raw {
     pub use crate::compressed::RawGc;
     pub use crate::heap::RootSlotVisitor;
     pub use crate::image_cage::rebase_image_address;
-    pub use crate::trace::{SlotVisitor, TraceFn, TraceTable};
+    pub use crate::trace::{
+        ConcurrentSlotVisitor, SlotVisitor, TraceFn, TraceTable, load_concurrent_slot,
+    };
 }
 
 // ---------------------------------------------------------------------------

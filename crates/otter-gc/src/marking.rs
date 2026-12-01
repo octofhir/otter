@@ -35,8 +35,9 @@
 //! - A worklist holds only gray old or large headers. Shading is a
 //!   compare-and-swap from white to gray, so exactly one thread enqueues and
 //!   traces each object.
-//! - Concurrent visits read slots with relaxed atomic loads and never write
-//!   a body. A layout-locked type is visited under its cell's layout lock.
+//! - Concurrent visits receive compressed offsets from snapshots and never
+//!   write a body or read a tagged slot twice. A layout-locked type takes its
+//!   cell's layout lock.
 //! - Helpers run the concurrent drain only between
 //!   [`MarkingState::start_concurrent`] and [`MarkingState::stop_concurrent`];
 //!   no other job uses the helpers in between, and the mutator stops them
@@ -49,7 +50,7 @@
 //! - [`crate::barrier`] — the insertion half of the write barrier.
 //! - [`crate::heap::GcHeap`] — when cycles start and how they finish.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -552,8 +553,7 @@ unsafe fn visit_concurrent(
         // the header black and re-grays it.
         std::sync::atomic::fence(Ordering::SeqCst);
         let base = cage_base();
-        let mut visitor = |slot: *mut RawGc| {
-            let raw = AtomicU32::from_ptr(slot.cast::<u32>()).load(Ordering::Relaxed);
+        let mut visitor = |RawGc(raw)| {
             if raw == 0 {
                 return;
             }

@@ -2069,19 +2069,10 @@ pub extern "C" fn string_key_atom_leaf(
 /// saw.
 pub const UNINTERNED_KEY: u64 = u32::MAX as u64;
 
-/// The generic property load's dictionary case for a keyed load whose name
-/// key missed the shared property table: the data property of the
-/// dictionary-mode object `receiver_bits` or its prototype chain for the
-/// string `key_bits`, by the key's atom. The table never holds a
-/// dictionary-mode receiver, so the runtime's miss could record nothing
-/// either; a shaped receiver misses here and completes through that
-/// runtime, which fills the table.
-///
-/// A key without a recorded atom is looked up in the interner from its
-/// units in place. One the interner never saw names no own string key, so
-/// any receiver's chain is walked and its end yields `undefined`. An
-/// index-like spelling, a non-ASCII key, an accessor, an opaque object or a
-/// non-object prototype misses; nothing allocates.
+/// Complete a keyed load on a dictionary receiver by its String's already
+/// recorded atom. Generated code owns the uninterned-name case, avoiding
+/// a second content hash. Opaque receivers, accessors, indexed-looking
+/// names and non-ordinary prototypes leave to the normal property owner.
 #[must_use]
 pub extern "C" fn keyed_named_load_leaf(
     heap: *const otter_gc::GcHeap,
@@ -2098,40 +2089,31 @@ pub extern "C" fn keyed_named_load_leaf(
     ) else {
         return NativeResultPair::miss();
     };
-    let atom = match heap.read_payload(key.handle(), crate::string::JsStringBody::cached_atom) {
-        Some(atom) if crate::object::is_dictionary(object, heap) => atom,
-        Some(_) => return NativeResultPair::miss(),
-        // A spelling the interner never saw names no own string key.
-        None => {
-            let Some(atom) = crate::isolate_names::IsolateNames::get(heap).and_then(|isolate| {
-                crate::string::gc_body::lookup_atom_in_place(heap, key.handle(), isolate.names())
-            }) else {
-                return NativeResultPair::miss();
-            };
-            atom
-        }
+    if !crate::object::is_dictionary(object, heap) {
+        return NativeResultPair::miss();
+    }
+    let Some(atom) = heap.read_payload(key.handle(), crate::string::JsStringBody::cached_atom)
+    else {
+        return NativeResultPair::miss();
     };
-    crate::string::gc_body::with_latin1(heap, key.handle(), |bytes| {
-        if !bytes.is_ascii() {
-            return None;
-        }
-        // An index-like key names an element, which no spelling lookup sees.
-        if bytes
-            .first()
-            .is_none_or(|byte| byte.is_ascii_digit() || *byte == b'-')
-        {
-            return None;
-        }
-        // SAFETY: ASCII bytes are valid UTF-8.
-        let name = unsafe { std::str::from_utf8_unchecked(bytes) };
-        let key = crate::property_atom::AtomizedPropertyKey::new(
-            crate::property_atom::PropertyAtom::new(atom),
-            name,
-        );
-        crate::object::get_data_atom(object, heap, key)
-    })
-    .flatten()
-    .map_or_else(NativeResultPair::miss, NativeResultPair::success)
+    let Some(name) = crate::isolate_names::IsolateNames::get(heap)
+        .and_then(|isolate| isolate.names().spelling(atom))
+    else {
+        return NativeResultPair::miss();
+    };
+    if name
+        .as_bytes()
+        .first()
+        .is_none_or(|byte| byte.is_ascii_digit() || *byte == b'-')
+    {
+        return NativeResultPair::miss();
+    }
+    let key = crate::property_atom::AtomizedPropertyKey::new(
+        crate::property_atom::PropertyAtom::new(atom),
+        name,
+    );
+    crate::object::get_data_atom(object, heap, key)
+        .map_or_else(NativeResultPair::miss, NativeResultPair::success)
 }
 
 /// `typeof value === kind` (or its negation) for an `Op::TestTypeOf`

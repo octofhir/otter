@@ -20,7 +20,8 @@
 //!   index is its shared one-unit string.
 //! - Keyed load and store, name case: a string key probes the shared action
 //!   table under its atom, recorded in the string or found by the interning
-//!   leaf and then recorded. A load the table misses on a dictionary-mode
+//!   leaf and then recorded. A spelling with no atom is absent through a
+//!   wholly ordinary prototype chain. A load the table misses on a dictionary-mode
 //!   receiver, which the table never holds, runs the generic own-data walk
 //!   leaf; any other key, a shaped receiver's or a store's table miss, or a
 //!   walk the leaf cannot finish returns to the element site, which
@@ -363,7 +364,7 @@ fn emit_write_barrier_preserving(
 
 /// Leave the atom of the string or symbol `key` in `Rd(atom)`, or branch to
 /// `miss` for any other key, to `uninterned` for a string no property key has
-/// interned or a symbol that never keyed a slot. A string whose atom is not
+/// interned. An unminted symbol also misses. A string whose atom is not
 /// yet recorded asks the interning leaf and records the answer in its atom
 /// word. The routine inputs, `rsi`, `rcx` and `rdx`,
 /// survive the leaf call; `aligned` says whether `rsp` is 16-byte aligned
@@ -431,7 +432,7 @@ fn emit_key_atom(
         ; =>symbol
         ; cmp r11d, i32::from(otter_vm::symbol::SYMBOL_BODY_TYPE_TAG) ; jne =>miss
         ; mov Rd(atom), [Rq(key) + otter_vm::symbol::SYMBOL_ATOM_BYTE as i32]
-        ; cmp Rd(atom), -1 ; je =>uninterned
+        ; cmp Rd(atom), -1 ; je =>miss
         ; =>ready
     );
 }
@@ -449,6 +450,7 @@ fn emit_keyed_load(
     let loaded = ops.new_dynamic_label();
     let miss = ops.new_dynamic_label();
     let generic = ops.new_dynamic_label();
+    let uninterned = ops.new_dynamic_label();
     let object = ops.new_dynamic_label();
     let shaped = ops.new_dynamic_label();
     let dictionary = ops.new_dynamic_label();
@@ -477,7 +479,7 @@ fn emit_keyed_load(
         KEYED_LOAD_KEY,
         9,
         false,
-        generic,
+        uninterned,
         miss,
     );
     // The table never holds a dictionary-mode object's keys: such a
@@ -567,12 +569,40 @@ fn emit_keyed_load(
         abi::STUB_KEYED_NAMED_LOAD_LEAF,
     );
     emit_runtime_call(ops, abi::STUB_KEYED_NAMED_LOAD_LEAF);
+    dynasm!(ops ; .arch x64 ; add rsp, 8 ; ret ; =>uninterned);
+    emit_uninterned_string_absence(ops, view, miss);
+    dynasm!(ops ; .arch x64 ; =>miss ; mov edx, 1 ; ret);
+}
+
+/// The interner has no atom for this String's content. Every live string
+/// key of an ordinary object has an atom, so only an opaque lookup could
+/// return a property. A checked null terminator proves `undefined`.
+fn emit_uninterned_string_absence(
+    ops: &mut Assembler,
+    view: &JitCompileSnapshot,
+    miss: DynamicLabel,
+) {
+    use otter_vm::object::{PROTO_CHAIN_HARD_CAP, ShapeState};
+    emit_load_u64(ops, 10, otter_vm::value::tag::NOT_CELL_MASK);
     dynasm!(ops ; .arch x64
-        ; add rsp, 8
-        ; ret
-        ; =>miss
-        ; mov edx, 1
-        ; ret);
+        ; test Rq(KEYED_LOAD_RECEIVER), r10 ; jnz =>miss
+        ; mov rdi, Rq(KEYED_LOAD_RECEIVER) ; test rdi, rdi ; jz =>miss);
+    emit_load_u64(ops, 10, CAGE_MASK);
+    dynasm!(ops ; .arch x64
+        ; and r10, rdi
+        ; mov r8d, PROTO_CHAIN_HARD_CAP as i32
+        ; parent:
+        ; cmp BYTE [rdi], crate::entry::OBJECT_BODY_TYPE_TAG as i8 ; jne =>miss
+        ; mov r11d, [rdi + view.object_shape_byte as i32] ; test r11d, r11d ; jz =>miss
+        ; add r11, r10
+        ; test BYTE [r11 + view.shape_state_byte as i32], ShapeState::OPAQUE_LOOKUP_MASK as i8
+        ; jnz =>miss
+        ; mov r11d, [r11 + view.shape_prototype_byte as i32] ; test r11d, r11d ; jz >absent
+        ; lea rdi, [r10 + r11]
+        ; dec r8d ; jnz <parent ; jmp =>miss
+        ; absent:
+        ; mov eax, crate::entry::VALUE_UNDEFINED as i32 ; xor edx, edx ; ret
+    );
 }
 
 /// `slot` = the address of the own data property `atom` names on the

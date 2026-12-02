@@ -1,7 +1,7 @@
 //! Shape-owned summaries of values stored in ordinary data fields.
 //!
 //! # Contents
-//! - Int32 constants, numeric/category unions and two exact shapes describe a field.
+//! - Boolean and Int32 constants, numeric/category unions and two exact shapes describe a field.
 //! - `owner` finds the shape which introduced a logical slot.
 //! - `snapshot` and `observe_owner` read and widen its scalar summary.
 //! - `seed` accounts for initialized fields at birth and shape adoption.
@@ -13,8 +13,8 @@
 //! - Other primitives, opaque objects and wider unions produce `TOP`, which
 //!   never narrows. Int32 denotes the stored representation, not integer-valued
 //!   doubles. Shape identities are range-checked before packing.
-//! - An exact Int32 word retains the first value until a different observation
-//!   permanently replaces it with a category union. Its payload is not a shape.
+//! - Exact Boolean and Int32 words retain the first value. A different value
+//!   widens a Boolean to Top and an Int32 to its category union or Top.
 //! - Union counts match their canonical sorted identities. Every widening changes
 //!   the low byte, which cannot return to a former value in one owner's history.
 //!   Comparing that byte with a captured byte proves the whole word unchanged.
@@ -38,8 +38,9 @@ pub const UNDEFINED: u64 = 1;
 pub const NULL: u64 = 1 << 1;
 /// An int32-tagged number belongs to this field's stored-value union.
 pub const INT32: u64 = 1 << 4;
-/// The word contains one exact Int32 payload instead of shape identities.
-pub const CONST_INT32: u64 = 1 << 5;
+/// The word contains an exact primitive payload instead of shape identities.
+/// INT32 distinguishes a numeric payload from a boxed Boolean.
+pub const CONST_PAYLOAD: u64 = 1 << 5;
 /// An offset-encoded double belongs to this field's stored-value union.
 pub const DOUBLE: u64 = 1 << 6;
 /// Bit position of the count of packed exact identities.
@@ -47,7 +48,8 @@ pub const SHAPE_COUNT_SHIFT: u32 = 2;
 /// Two count bits encode zero, one or two exact identities.
 pub const SHAPE_COUNT_MASK: u64 = 3 << SHAPE_COUNT_SHIFT;
 /// Low bits present in a constrained canonical summary.
-pub const VALID_LOW_BITS: u64 = UNDEFINED | NULL | INT32 | CONST_INT32 | DOUBLE | SHAPE_COUNT_MASK;
+pub const VALID_LOW_BITS: u64 =
+    UNDEFINED | NULL | INT32 | CONST_PAYLOAD | DOUBLE | SHAPE_COUNT_MASK;
 /// Any value can belong to this field's stored-value union.
 pub const TOP: u64 = 1 << 7;
 /// Largest exact identity which fits a packed shape slot.
@@ -63,13 +65,31 @@ const LOW_MASK: u64 = (1 << FIRST_SHAPE_SHIFT) - 1;
 /// First observation of one Int32-tagged value.
 #[must_use]
 pub const fn int32_sample(value: i32) -> u64 {
-    INT32 | CONST_INT32 | ((value as u32 as u64) << FIRST_SHAPE_SHIFT)
+    INT32 | CONST_PAYLOAD | ((value as u32 as u64) << FIRST_SHAPE_SHIFT)
+}
+
+/// A Boolean constant holds its boxed word. The first differing store
+/// widens directly to Top, changing the low byte watched by native code.
+const fn boolean_sample(value: bool) -> u64 {
+    CONST_PAYLOAD | (crate::Value::boolean(value).to_bits() << FIRST_SHAPE_SHIFT)
+}
+
+/// The exact Boolean of a canonical constant field.
+#[must_use]
+pub const fn boolean_constant(word: u64) -> Option<bool> {
+    if word == boolean_sample(false) {
+        Some(false)
+    } else if word == boolean_sample(true) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// The exact Int32 value of a canonical constant word.
 #[must_use]
 pub const fn int32_constant(word: u64) -> Option<i32> {
-    if word & LOW_MASK == INT32 | CONST_INT32 && word >> (FIRST_SHAPE_SHIFT + 32) == 0 {
+    if word & LOW_MASK == INT32 | CONST_PAYLOAD && word >> (FIRST_SHAPE_SHIFT + 32) == 0 {
         Some((word >> FIRST_SHAPE_SHIFT) as u32 as i32)
     } else {
         None
@@ -104,8 +124,8 @@ pub(crate) const fn is_canonical(word: u64) -> bool {
     if word == TOP {
         return true;
     }
-    if word & CONST_INT32 != 0 {
-        return int32_constant(word).is_some();
+    if word & CONST_PAYLOAD != 0 {
+        return int32_constant(word).is_some() || boolean_constant(word).is_some();
     }
     if word & LOW_MASK & !VALID_LOW_BITS != 0 {
         return false;
@@ -132,10 +152,17 @@ pub fn merge(left: u64, right: u64) -> u64 {
     if right == 0 || left == right {
         return left;
     }
+    if boolean_constant(left).is_some() || boolean_constant(right).is_some() {
+        return TOP;
+    }
     // Only the first observation or an identical write retains constness.
     // Category unions never become constants again, even after equal stores.
-    let left = if left & CONST_INT32 != 0 { INT32 } else { left };
-    let right = if right & CONST_INT32 != 0 {
+    let left = if left & CONST_PAYLOAD != 0 {
+        INT32
+    } else {
+        left
+    };
+    let right = if right & CONST_PAYLOAD != 0 {
         INT32
     } else {
         right
@@ -207,9 +234,10 @@ pub(crate) fn observe_owner(owner: ShapeHandle, value: Value) {
     let sample = classify(value);
     // Most stores repeat a category the summary already holds.
     let covered = match sample {
-        UNDEFINED | NULL | DOUBLE => old & CONST_INT32 == 0 && old & sample != 0,
-        _ if sample & CONST_INT32 != 0 => {
-            old == sample || (old & CONST_INT32 == 0 && old & INT32 != 0)
+        UNDEFINED | NULL | DOUBLE => old & CONST_PAYLOAD == 0 && old & sample != 0,
+        _ if boolean_constant(sample).is_some() => old == sample,
+        _ if sample & CONST_PAYLOAD != 0 => {
+            old == sample || (old & CONST_PAYLOAD == 0 && old & INT32 != 0)
         }
         _ => false,
     };
@@ -296,6 +324,9 @@ fn classify(value: Value) -> u64 {
     }
     if value.is_null() {
         return NULL;
+    }
+    if let Some(boolean) = value.as_boolean() {
+        return boolean_sample(boolean);
     }
     let Some(object) = value.as_object() else {
         return TOP;

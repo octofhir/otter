@@ -135,9 +135,7 @@ impl Baker<'_> {
         }
         let mut shapes = smallvec::SmallVec::new();
         let mut stored_shapes = smallvec::SmallVec::new();
-        if expected != 0
-            && expected != field_type::TOP
-            && field_type::int32_constant(expected).is_none()
+        if expected != 0 && expected != field_type::TOP && expected & field_type::CONST_PAYLOAD == 0
         {
             let mut complete_stable_bound =
                 expected & (field_type::INT32 | field_type::DOUBLE) == 0;

@@ -3404,6 +3404,12 @@ impl<'a> Builder<'a> {
             self.write(instruction.writes[0], value);
             return;
         }
+        if let Some(value) = self.field_load_boolean(&access.shapes, access.field) {
+            let value = self.constant_tagged(otter_vm::Value::boolean(value).to_bits());
+            self.known.fields.insert(key, value);
+            self.write(instruction.writes[0], value);
+            return;
+        }
         let int32 = self.field_load_int32(&access.shapes, access.field);
         if int32.is_none()
             && let Some(double_only) = self.field_load_number(&access.shapes, access.field)

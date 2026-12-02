@@ -127,7 +127,7 @@ fn covered_classes(owner: object::ShapeHandle) -> u32 {
     }
     // An exact Int32 constant covers only its own value, and its presence
     // makes every other category a widening.
-    if word & summary::CONST_INT32 == 0 {
+    if word & summary::CONST_PAYLOAD == 0 {
         for (bit, class) in [
             (summary::INT32, slot_word::INT32),
             (summary::DOUBLE, slot_word::DOUBLE),

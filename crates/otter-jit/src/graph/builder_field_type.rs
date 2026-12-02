@@ -8,7 +8,7 @@
 //! - Store selection forms each native store's one observation record.
 //!
 //! # Invariants
-//! - Owner summaries authorize category unions or an exact Int32 constant.
+//! - Owner summaries authorize category unions or an exact Boolean or Int32.
 //! - Exact target shapes require a live stability check before layout use.
 //! - Truthiness needs only the object category and survives an object's shape
 //!   transitions, even when its current layout cannot be inferred.
@@ -151,7 +151,11 @@ impl Builder<'_> {
         for (receiver, field) in fields {
             let record = self.view.field_types.get(&(receiver, field))?;
             let expected = record.guard.expected;
-            if expected == 0 || expected & (TOP | field_type::INT32 | field_type::DOUBLE) != 0 {
+            if expected == 0
+                || expected
+                    & (TOP | field_type::CONST_PAYLOAD | field_type::INT32 | field_type::DOUBLE)
+                    != 0
+            {
                 return None;
             }
             let shapes = (!record.shapes.is_empty()
@@ -209,6 +213,32 @@ impl Builder<'_> {
             (true, _) => self.branch(BranchKind::Nullish, &[value], if_falsy, if_truthy),
         }
         true
+    }
+
+    /// All receivers have observed the same Boolean in this slot. Register
+    /// every owner's dependency before replacing the guarded read.
+    pub(super) fn field_load_boolean(
+        &mut self,
+        receivers: &[u32],
+        field: FieldLocation,
+    ) -> Option<bool> {
+        let mut guards = SmallVec::new();
+        let mut constant = None;
+        for &receiver in receivers {
+            let guard = self.view.field_types.get(&(receiver, field))?.guard;
+            let value = field_type::boolean_constant(guard.expected)?;
+            if constant.is_some_and(|first| first != value) {
+                return None;
+            }
+            constant = Some(value);
+            if !guards.contains(&guard) {
+                guards.push(guard);
+            }
+        }
+        let value = constant?;
+        let proofs = self.guard_field_owners(guards);
+        self.required_field_guards.extend(proofs);
+        Some(value)
     }
 
     /// Every receiver's defining cell contains only int32-tagged values.
@@ -444,9 +474,17 @@ impl Builder<'_> {
             })
         });
         let mut owners: SmallVec<[(u32, FieldStoreOwner); 4]> = SmallVec::new();
+        let boolean = match self.graph.node(value).kind {
+            Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_boolean(),
+            _ => None,
+        };
         let mut uses_bound = false;
         for (receiver_shape, record) in records {
-            let owner = FieldStoreOwner::select(&record, bound.as_ref());
+            let mut owner = FieldStoreOwner::select(&record, bound.as_ref());
+            if boolean.is_some() && boolean == field_type::boolean_constant(record.guard.expected) {
+                // This value stays covered if another writer widens the field.
+                owner.owner_shape = 0;
+            }
             if owner.observes() {
                 self.known
                     .checked_field_types

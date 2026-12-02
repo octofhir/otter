@@ -32,7 +32,7 @@
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
 use otter_vm::object::field_type::{
-    CONST_INT32, DOUBLE, FIRST_SHAPE_SHIFT, INT32, NULL, SECOND_SHAPE_SHIFT, SHAPE_MASK, TOP,
+    CONST_PAYLOAD, DOUBLE, FIRST_SHAPE_SHIFT, INT32, NULL, SECOND_SHAPE_SHIFT, SHAPE_MASK, TOP,
     UNDEFINED,
 };
 use otter_vm::value::tag;
@@ -231,6 +231,7 @@ fn emit_classify(
     const WATCHED: u32 = otter_vm::code_dependencies::ShapeFact::FieldType.bit();
     debug_assert!(owner != value && !matches!(owner, 16 | 17 | 19 | 20 | 21 | 29 | 30 | 31));
     debug_assert!(!matches!(value, 16 | 17));
+    let exact_boolean = ops.new_dynamic_label();
     let scalar = ops.new_dynamic_label();
     let top = ops.new_dynamic_label();
     let null = ops.new_dynamic_label();
@@ -245,8 +246,9 @@ fn emit_classify(
     let undefined_union = ops.new_dynamic_label();
     let slow = ops.new_dynamic_label();
     dynasm!(ops ; .arch aarch64
+        ; and w16, w17, #255 ; cmp w16, CONST_PAYLOAD as u32 ; b.eq =>exact_boolean
         ; tst X(value), #0xfffe_0000_0000_0007 ; b.ne =>scalar ; cbz X(value), =>top
-        ; tbnz x17, CONST_INT32.trailing_zeros(), =>slow
+        ; tbnz x17, CONST_PAYLOAD.trailing_zeros(), =>slow
         ; ldrb w16, [X(value)] ; cmp w16, OBJECT_BODY_TYPE_TAG ; b.ne =>top
         ; ldr w16, [X(value), view.object_shape_byte] ; cbz w16, =>top
         ; and x17, X(value), #0xffff_ffff_0000_0000 ; add x16, x17, x16
@@ -270,22 +272,25 @@ fn emit_classify(
     dynasm!(ops ; .arch aarch64 ; cmp X(value), x16 ; b.eq =>null);
     emit_load_u64(ops, 16, VALUE_UNDEFINED);
     dynasm!(ops ; .arch aarch64
-        ; cmp X(value), x16 ; b.eq =>undefined ; b =>top
+        ; cmp X(value), x16 ; b.eq =>undefined
+        ; orr x16, X(value), #1 ; cmp x16, tag::VALUE_TRUE as u32 ; b.eq =>slow ; b =>top
+        ; =>exact_boolean ; lsr x16, x17, FIRST_SHAPE_SHIFT
+        ; cmp X(value), x16 ; b.eq =>done ; b =>top
         ; =>null ; tbnz x17, NULL.trailing_zeros(), =>done
         ; ldrb w16, [X(owner), view.shape_watched_byte] ; tbnz w16, WATCHED, =>slow
-        ; tbz x17, CONST_INT32.trailing_zeros(), =>null_union
+        ; tbz x17, CONST_PAYLOAD.trailing_zeros(), =>null_union
         ; mov x17, INT32
         ; =>null_union
         ; orr x17, x17, NULL
         ; str x17, [X(owner), view.shape_field_type_byte] ; b =>done
         ; =>undefined ; tbnz x17, UNDEFINED.trailing_zeros(), =>done
         ; ldrb w16, [X(owner), view.shape_watched_byte] ; tbnz w16, WATCHED, =>slow
-        ; tbz x17, CONST_INT32.trailing_zeros(), =>undefined_union
+        ; tbz x17, CONST_PAYLOAD.trailing_zeros(), =>undefined_union
         ; mov x17, INT32
         ; =>undefined_union
         ; orr x17, x17, UNDEFINED
         ; str x17, [X(owner), view.shape_field_type_byte] ; b =>done
-        ; =>int32 ; tbz x17, CONST_INT32.trailing_zeros(), =>int32_category
+        ; =>int32 ; tbz x17, CONST_PAYLOAD.trailing_zeros(), =>int32_category
         ; ubfx x16, x17, FIRST_SHAPE_SHIFT, 32
         ; cmp W(value), w16 ; b.eq =>done
         ; ldrb w16, [X(owner), view.shape_watched_byte] ; tbnz w16, WATCHED, =>slow
@@ -295,7 +300,7 @@ fn emit_classify(
         ; cbnz x17, =>int32_union
         ; ubfx x17, X(value), 0, 32
         ; lsl x17, x17, FIRST_SHAPE_SHIFT
-        ; orr x17, x17, INT32 | CONST_INT32 ; b =>int32_store
+        ; orr x17, x17, INT32 | CONST_PAYLOAD ; b =>int32_store
         ; =>int32_union
         ; orr x17, x17, INT32
         ; =>int32_store
@@ -303,7 +308,7 @@ fn emit_classify(
         ; =>double
         ; tbnz x17, DOUBLE.trailing_zeros(), =>done
         ; ldrb w16, [X(owner), view.shape_watched_byte] ; tbnz w16, WATCHED, =>slow
-        ; tbz x17, CONST_INT32.trailing_zeros(), =>double_union
+        ; tbz x17, CONST_PAYLOAD.trailing_zeros(), =>double_union
         ; mov x17, INT32
         ; =>double_union
         ; orr x17, x17, DOUBLE

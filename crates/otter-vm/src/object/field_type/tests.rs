@@ -102,7 +102,7 @@ fn malformed_counts_and_identity_order_saturate() {
         two | (3 << FIRST_SHAPE_SHIFT) | (3 << SECOND_SHAPE_SHIFT),
         TOP | NULL,
         1 << 5,
-        CONST_INT32 | NULL,
+        CONST_PAYLOAD | NULL,
         int32_sample(3) | NULL,
         int32_sample(3) | (1 << 40),
     ] {
@@ -135,6 +135,8 @@ fn low_byte_equality_identifies_the_full_word_within_one_history() {
         UNDEFINED,
         INT32,
         int32_sample(0),
+        boolean_sample(false),
+        boolean_sample(true),
         int32_sample(-7),
         int32_sample(i32::MIN),
         int32_sample(i32::MAX),
@@ -156,7 +158,7 @@ fn low_byte_equality_identifies_the_full_word_within_one_history() {
             }
         }
     }
-    assert_eq!(states.len(), 61);
+    assert_eq!(states.len(), 63);
     for captured in states {
         let mut history = vec![captured];
         let mut cursor = 0;

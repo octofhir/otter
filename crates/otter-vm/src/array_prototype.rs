@@ -3389,6 +3389,19 @@ impl Interpreter {
         length: usize,
         roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
+        // Arrays of the default realm have no prototype override. An empty
+        // sidecar and expando rule out an own constructor. The existing
+        // species proof covers both inherited reads, including invalidation.
+        if self.active_realm_id == 0
+            && original
+                .as_array()
+                .is_some_and(|array| crate::array::is_ordinary_dense(array, &self.gc_heap))
+            && self.array_species_is_default()
+        {
+            return self
+                .array_create_with_length(original, length, roots)
+                .map_err(CommittedValueError::JavaScript);
+        }
         self.with_handle_scope(|interp, scope| {
             let original_root = interp.scoped_value(scope, original);
             for values in roots.iter_mut() {
@@ -3405,7 +3418,10 @@ impl Interpreter {
                     .array_create_with_length(interp.escape_scoped(original_root), length, &mut [])
                     .map_err(CommittedValueError::JavaScript);
             }
-            let default_ctor = crate::object::get(interp.global_this, &interp.gc_heap, "Array")
+            let default_ctor = interp
+                .realm_intrinsics
+                .callable(crate::IntrinsicCallKind::Array)
+                .map(Value::native_function)
                 .ok_or_else(|| interp.err_type(("%Array% intrinsic is missing".to_string()).into()))
                 .map_err(CommittedValueError::JavaScript)?;
             let default_ctor_root = interp.scoped_value(scope, default_ctor);

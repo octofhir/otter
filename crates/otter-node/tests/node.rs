@@ -885,6 +885,19 @@ fn node_net_classifies_addresses_and_exposes_its_shapes() {
 }
 
 #[test]
+fn socket_write_vectors_preserve_bytes_and_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.mjs");
+    std::fs::write(&main, include_str!("node/socket_write_vectors.mjs")).unwrap();
+    let runtime = otter_runtime::Otter::builder()
+        .capabilities(CapabilitySet::allow_all())
+        .with_node_apis()
+        .build()
+        .unwrap();
+    runtime.blocking_run_module(&main).unwrap();
+}
+
+#[test]
 fn node_tcp_and_udp_payloads_round_trip_and_release_queue_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.mjs");

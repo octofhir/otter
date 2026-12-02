@@ -227,63 +227,62 @@ class StreamHandle {
   // therefore reaches the stream as a write error, exactly where Node's
   // `onWriteComplete` expects it.
 
-  _writeBytes(req, buffer) {
+  _writeBytes(req, payload) {
     if (this._id === -1 || this._closed) return uvCode('EBADF');
-    // In-line non-blocking write first, the way libuv's uv_try_write path
-    // completes small writes synchronously: an empty writer queue lets the
-    // kernel take the bytes now, and only the remainder rides the async
-    // queue with a completion token.
-    let queued = buffer;
-    if (this._pendingWriteCount === 0) {
-      let written = 0;
-      try {
-        written = native.tryWrite(this._id, buffer);
-      } catch {
-        return uvCode('EPIPE');
-      }
-      if (written >= buffer.length) {
-        this.bytesWritten += buffer.length;
-        streamBaseState[kBytesWritten] = buffer.length;
-        streamBaseState[kLastWriteWasAsync] = 0;
-        return 0;
-      }
-      if (written > 0) queued = buffer.subarray(written);
-    }
-    const token = nextWriteToken++;
-    let accepted = false;
+    const token = nextWriteToken;
+    let result;
     try {
-      accepted = native.write(this._id, queued, token);
+      result = native.write(this._id, payload, token, this._pendingWriteCount === 0);
     } catch (error) {
       return uvCode(error?.code ?? 'EPIPE');
     }
-    if (!accepted) return uvCode('EBADF');
-    this.bytesWritten += buffer.length;
-    this._pendingWriteCount++;
-    this._updateHold();
-    pendingWrites.set(token, { handle: this, req });
-    streamBaseState[kBytesWritten] = buffer.length;
-    streamBaseState[kLastWriteWasAsync] = 1;
+    if (result === undefined) return uvCode('EBADF');
+    const queued = result < 0;
+    const bytes = queued ? -result - 1 : result;
+    if (queued) {
+      nextWriteToken++;
+      this._pendingWriteCount++;
+      this._updateHold();
+      pendingWrites.set(token, { handle: this, req });
+    }
+    this.bytesWritten += bytes;
+    streamBaseState[kBytesWritten] = bytes;
+    streamBaseState[kLastWriteWasAsync] = queued ? 1 : 0;
     return 0;
   }
 
   writeBuffer(req, buffer) { return this._writeBytes(req, buffer); }
-  writeUtf8String(req, data) { return this._writeBytes(req, Buffer.from(data, 'utf8')); }
+  writeUtf8String(req, data) { return this._writeBytes(req, data); }
   writeLatin1String(req, data) { return this._writeBytes(req, Buffer.from(data, 'latin1')); }
   writeAsciiString(req, data) { return this._writeBytes(req, Buffer.from(data, 'ascii')); }
   writeUcs2String(req, data) { return this._writeBytes(req, Buffer.from(data, 'ucs2')); }
 
   writev(req, chunks, allBuffers) {
-    const parts = [];
-    if (allBuffers) {
-      for (const chunk of chunks) parts.push(chunk);
-    } else {
-      for (let i = 0; i < chunks.length; i += 2) {
-        const data = chunks[i];
-        const encoding = chunks[i + 1];
-        parts.push(typeof data === 'string' ? Buffer.from(data, encoding) : data);
+    // Empty entries carry callbacks at the Writable layer but no wire bytes.
+    // A vector with one payload uses the same write and completion as a scalar.
+    const stride = allBuffers ? 1 : 2;
+    let first = -1;
+    for (let i = 0; i < chunks.length; i += stride) {
+      if (chunks[i].length === 0) continue;
+      if (first !== -1) {
+        if (allBuffers) return this._writeBytes(req, Buffer.concat(chunks));
+        const parts = [];
+        for (let j = first; j < chunks.length; j += 2) {
+          const chunk = chunks[j];
+          if (chunk.length !== 0) {
+            parts.push(typeof chunk === 'string' ? Buffer.from(chunk, chunks[j + 1]) : chunk);
+          }
+        }
+        return this._writeBytes(req, Buffer.concat(parts));
       }
+      first = i;
     }
-    return this._writeBytes(req, Buffer.concat(parts));
+    if (first === -1) return this._writeBytes(req, '');
+    const chunk = chunks[first];
+    if (typeof chunk !== 'string' || chunks[first + 1] === 'utf8' || chunks[first + 1] === 'utf-8') {
+      return this._writeBytes(req, chunk);
+    }
+    return this._writeBytes(req, Buffer.from(chunk, chunks[first + 1]));
   }
 
   shutdown(req) {

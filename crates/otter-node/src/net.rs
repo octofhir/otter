@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use otter_runtime::{
     CapabilitySet, OtterError, Runtime, RuntimeExecutionContext, RuntimeKeepAlive, RuntimeLiveness,
     RuntimeLocal, RuntimeNativeCtx, RuntimeNativeError, RuntimeNativeScope, RuntimeTask,
-    RuntimeTaskSpawner, RuntimeValue, runtime_arg_to_string, runtime_type_error,
+    RuntimeTaskSpawner, RuntimeValue, runtime_type_error,
 };
 
 use crate::transport_payload::{QueuedPayload, TransportPayloadBudget, TransportPayloadError};
@@ -65,7 +65,7 @@ enum EntryKind {
         /// immediately instead of at the peer's next transition.
         abort: Arc<tokio::sync::Notify>,
         /// Messages handed to the writer task and not yet completed. A
-        /// direct `tryWrite` is only allowed while this is zero, or bytes
+        /// direct socket write is only allowed while this is zero, or bytes
         /// would overtake the queue.
         queued: Arc<std::sync::atomic::AtomicUsize>,
         /// Gate the read loop obeys, driven by the handle's
@@ -428,55 +428,49 @@ fn build_native<'scope>(
     let write_table = table.clone();
     let write = scope.native_closure(
         "write",
-        2,
+        4,
         &[],
         move |ctx: &mut RuntimeNativeCtx<'_>, args: ValueWindow<'_>, _c: ValueWindow<'_>| {
             let id = handle_arg(args, 0);
-            let token = args.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
-            // A typed-array payload crosses as raw bytes; only string
-            // payloads take the latin1 detour.
-            if let Some(view) = args.get(1).and_then(|v| v.as_typed_array(ctx.heap())) {
+            let token = handle_arg(args, 2);
+            let try_sync = args.get(3).and_then(|value| value.as_boolean()) == Some(true);
+            let payload = args.get(1).copied().unwrap_or_else(RuntimeValue::undefined);
+            let submit = |bytes: &[u8]| {
+                let written = if try_sync {
+                    try_write_bytes(&write_table, id, bytes)
+                } else {
+                    0
+                };
+                let count = bytes.len() as f64;
+                let result = if try_sync && written == bytes.len() {
+                    count
+                } else if write_bytes(&write_table, id, &bytes[written..], token)
+                    .map_err(write_payload_error)?
+                {
+                    // Negative lengths identify queued writes, including empty ones.
+                    -1.0 - count
+                } else {
+                    return Ok(RuntimeValue::undefined());
+                };
+                Ok(RuntimeValue::number(
+                    otter_vm::number::NumberValue::from_f64(result),
+                ))
+            };
+            if let Some(view) = payload.as_typed_array(ctx.heap()) {
                 let heap = ctx.heap();
                 let offset = view.byte_offset(heap);
                 let len = view.byte_length(heap);
-                let sent = view.buffer(heap).with_bytes(heap, |bytes| {
-                    write_bytes(&write_table, id, &bytes[offset..offset + len], token)
-                });
-                return Ok(RuntimeValue::boolean(sent.map_err(write_payload_error)?));
+                return view
+                    .buffer(heap)
+                    .with_bytes(heap, |bytes| submit(&bytes[offset..offset + len]));
             }
-            let payload = runtime_arg_to_string(args, 1, ctx.heap());
-            let sent = write_bytes(&write_table, id, &latin1_to_bytes(&payload), token)
-                .map_err(write_payload_error)?;
-            Ok(RuntimeValue::boolean(sent))
+            ctx.scope(|mut scope| {
+                let text = scope.value(payload);
+                scope.with_string_str(text, |text| submit(text.as_bytes()))?
+            })
         },
     )?;
     scope.set(object, "write", write)?;
-
-    let try_write_table = table.clone();
-    let try_write = scope.native_closure(
-        "tryWrite",
-        2,
-        &[],
-        move |ctx: &mut RuntimeNativeCtx<'_>, args: ValueWindow<'_>, _c: ValueWindow<'_>| {
-            let id = handle_arg(args, 0);
-            let written = if let Some(view) = args.get(1).and_then(|v| v.as_typed_array(ctx.heap()))
-            {
-                let heap = ctx.heap();
-                let offset = view.byte_offset(heap);
-                let len = view.byte_length(heap);
-                view.buffer(heap).with_bytes(heap, |bytes| {
-                    try_write_bytes(&try_write_table, id, &bytes[offset..offset + len])
-                })
-            } else {
-                let payload = runtime_arg_to_string(args, 1, ctx.heap());
-                try_write_bytes(&try_write_table, id, &latin1_to_bytes(&payload))
-            };
-            Ok(RuntimeValue::number(
-                otter_vm::number::NumberValue::from_f64(written as f64),
-            ))
-        },
-    )?;
-    scope.set(object, "tryWrite", try_write)?;
 
     let close_table = table.clone();
     let close = scope.native_closure(
@@ -2123,12 +2117,6 @@ fn write_payload_error(error: TransportPayloadError) -> RuntimeNativeError {
         dest: None,
         errno: libc::ENOBUFS,
     }
-}
-
-fn latin1_to_bytes(text: &str) -> Vec<u8> {
-    text.chars()
-        .map(|character| character as u32 as u8)
-        .collect()
 }
 
 /// Releasing the entry releases its hold on the runtime, which is what lets a

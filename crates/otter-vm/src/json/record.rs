@@ -25,11 +25,14 @@ use crate::Value;
 use crate::object::{self, PropertyFlags, ShapeState, shape_interner::ShapeInterner};
 
 pub(super) const NEW_TRANSITIONS_PER_PARSE: u8 = 32;
-pub(super) const MAX_RECORD_FIELDS: usize = 8;
+// A newly seen layout must fit one parse's transition budget. Small records
+// retain inline key/value scratch, while wider records can reuse the same shape.
+pub(super) const MAX_RECORD_FIELDS: usize = NEW_TRANSITIONS_PER_PARSE as usize;
+const INLINE_FIELDS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct LastLayout<'input> {
-    pub(super) keys: SmallVec<[&'input str; MAX_RECORD_FIELDS]>,
+    pub(super) keys: SmallVec<[&'input str; INLINE_FIELDS]>,
     pub(super) shape: Option<object::ShapeId>,
 }
 
@@ -66,7 +69,7 @@ pub(super) fn materialize<'input>(
         shape
     };
 
-    let mut values: SmallVec<[Value; MAX_RECORD_FIELDS]> =
+    let mut values: SmallVec<[Value; INLINE_FIELDS]> =
         entries.iter().map(|(_, value)| *value).collect();
     let object = object::alloc_object_with_shape_and_values_roots(
         heap,

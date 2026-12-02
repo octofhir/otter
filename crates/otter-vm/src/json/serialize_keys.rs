@@ -16,30 +16,80 @@
 use crate::object::ShapeId;
 use std::rc::Rc;
 
-pub(super) type MemberList = Rc<[(Box<str>, u16)]>;
+pub(super) struct Member {
+    pub name: Box<str>,
+    pub prefix: Box<str>,
+    pub slot: u16,
+}
+
+pub(super) type MemberList = Rc<[Member]>;
+
+struct Entry {
+    id: ShapeId,
+    members: MemberList,
+    // The parent layout when this record and its root prototype last proved
+    // the absence of toJSON. UNASSIGNED denotes a null prototype.
+    hook_free_parent: Option<ShapeId>,
+}
 
 #[derive(Default)]
 pub(crate) struct MemberCache {
-    entries: [Option<(ShapeId, MemberList)>; 16],
+    entries: [Option<Entry>; 16],
 }
 
 impl MemberCache {
+    fn entry(&self, id: ShapeId) -> Option<&Entry> {
+        self.entries[id.raw() as usize % self.entries.len()]
+            .as_ref()
+            .filter(|e| e.id == id)
+    }
+
     pub(super) fn get(&self, id: ShapeId) -> Option<MemberList> {
-        let (seen, list) = self.entries[id.raw() as usize % self.entries.len()].as_ref()?;
-        (*seen == id).then(|| list.clone())
+        Some(self.entry(id)?.members.clone())
+    }
+
+    pub(super) fn hook_free(&self, id: ShapeId, parent: ShapeId) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| entry.hook_free_parent == Some(parent))
+    }
+
+    pub(super) fn note_hook_free(&mut self, id: ShapeId, parent: ShapeId) {
+        let slot = id.raw() as usize % self.entries.len();
+        if let Some(entry) = &mut self.entries[slot]
+            && entry.id == id
+        {
+            entry.hook_free_parent = Some(parent);
+        }
     }
 
     pub(super) fn remember(&mut self, id: ShapeId, offsets: Vec<(String, u16)>) -> MemberList {
-        let cacheable =
-            offsets.len() <= 64 && offsets.iter().map(|(k, _)| k.len()).sum::<usize>() <= 4096;
-        let list: MemberList = offsets
+        let members: MemberList = offsets
             .into_iter()
-            .map(|(key, slot)| (key.into_boxed_str(), slot))
+            .map(|(name, slot)| {
+                let mut prefix = String::with_capacity(name.len() + 3);
+                super::serialize::quote_json_string_str_into(&name, &mut prefix);
+                prefix.push(':');
+                Member {
+                    name: name.into_boxed_str(),
+                    prefix: prefix.into_boxed_str(),
+                    slot,
+                }
+            })
             .collect();
-        if cacheable {
+        if members.len() <= 64
+            && members
+                .iter()
+                .map(|m| m.name.len() + m.prefix.len())
+                .sum::<usize>()
+                <= 8192
+        {
             let index = id.raw() as usize % self.entries.len();
-            self.entries[index] = Some((id, list.clone()));
+            self.entries[index] = Some(Entry {
+                id,
+                members: members.clone(),
+                hook_free_parent: None,
+            });
         }
-        list
+        members
     }
 }

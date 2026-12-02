@@ -128,6 +128,7 @@ use dictionary::{
 mod field_location;
 pub mod field_type;
 mod ordinary_set;
+pub(crate) mod plain_record;
 pub(crate) use ordinary_set::DictionaryStringStore;
 mod own_slot_cache;
 pub(crate) use own_slot_cache::OwnSlotCache;

@@ -101,7 +101,7 @@ impl KeySource {
     #[inline]
     fn entry(&self, i: usize) -> (&str, Option<u16>) {
         match self {
-            Self::Fast(list, _) => (&list[i].0, Some(list[i].1)),
+            Self::Fast(list, _) => (&list[i].name, Some(list[i].slot)),
             Self::Slow(keys) => (keys[i].as_str(), None),
         }
     }
@@ -508,6 +508,14 @@ impl Interpreter {
     ) -> Result<bool, CommittedValueError> {
         // step 2 — invoke `toJSON` when present and callable.
         let value = self.json_root_get(value_root);
+        if state.replacer_root.is_none()
+            && state.property_list.is_none()
+            && state.gap.is_empty()
+            && let Some(obj) = value.as_object()
+            && self.serialize_plain_record(obj, state, out)
+        {
+            return Ok(true);
+        }
         if value.is_object_type() || value.is_big_int() {
             let to_json = self.get_property_value_for_call(stack, context, value, "toJSON")?;
             if to_json.is_callable() {
@@ -612,6 +620,72 @@ impl Interpreter {
         Ok(false)
     }
 
+    /// Write an ordinary, hook-free record of scalar values under one layout
+    /// guard. No JS or GC can intervene while its data slots are borrowed.
+    /// An object-valued member leaves the full property algorithm at entry.
+    fn serialize_plain_record(
+        &mut self,
+        obj: object::JsObject,
+        state: &JsonState,
+        out: &mut String,
+    ) -> bool {
+        let heap = &self.gc_heap;
+        let intrinsic = self.realm_intrinsics.object_prototype();
+        let Some((layout, parent)) = object::plain_record::layout(obj, heap, intrinsic) else {
+            return false;
+        };
+        let Some(members) = self.json_member_cache.get(layout) else {
+            return false;
+        };
+        let parent_id = parent.map_or(object::ShapeId::UNASSIGNED, |p| object::shape_id(p, heap));
+        if !self.json_member_cache.hook_free(layout, parent_id) {
+            if object::get_own_descriptor(obj, heap, "toJSON").is_some()
+                || parent.is_some_and(|proto| {
+                    object::prototype_value(proto, heap).is_some()
+                        || object::get_own_descriptor(proto, heap, "toJSON").is_some()
+                })
+            {
+                return false;
+            }
+            self.json_member_cache.note_hook_free(layout, parent_id);
+        }
+        if state.stack.len() >= MAX_NESTING_DEPTH
+            || state
+                .stack
+                .iter()
+                .any(|&root| self.json_root_get(root) == Value::object(obj))
+        {
+            return false;
+        }
+        let mark = out.len();
+        out.push('{');
+        let complete = object::plain_record::with_slots(obj, heap, |read| {
+            let mut emitted = false;
+            for member in members.iter() {
+                let Some(value) = read(member.slot) else {
+                    return false;
+                };
+                let start = out.len();
+                if emitted {
+                    out.push(',');
+                }
+                out.push_str(&member.prefix);
+                match render_json_primitive(value, heap, out) {
+                    Some(true) => emitted = true,
+                    Some(false) => out.truncate(start),
+                    None => return false,
+                }
+            }
+            true
+        });
+        if complete {
+            out.push('}');
+        } else {
+            out.truncate(mark);
+        }
+        complete
+    }
+
     /// §25.5.2.4 SerializeJSONObject(value), appending into `out`.
     fn serialize_json_object_into(
         &mut self,
@@ -693,8 +767,12 @@ impl Interpreter {
                     out.push('\n');
                     out.push_str(&state.indent);
                 }
-                quote_json_string_str_into(key, out);
-                out.push(':');
+                if let KeySource::Fast(list, _) = &keys {
+                    out.push_str(&list[entry_idx].prefix);
+                } else {
+                    quote_json_string_str_into(key, out);
+                    out.push(':');
+                }
                 if !state.gap.is_empty() {
                     out.push(' ');
                 }
@@ -1071,7 +1149,7 @@ fn quote_json_string_into(s: JsString, heap: &otter_gc::GcHeap, out: &mut String
 /// and control bytes need escaping, and every multi-byte UTF-8 sequence —
 /// being `>= 0x80` and never JSON-special — is copied verbatim, producing
 /// the same output as the UTF-16 path with no Vec.
-fn quote_json_string_str_into(s: &str, out: &mut String) {
+pub(super) fn quote_json_string_str_into(s: &str, out: &mut String) {
     use std::fmt::Write as _;
     if crate::wtf16_escape::is_escaped(s) {
         let units: Vec<u16> = crate::wtf16_escape::units(s).collect();
@@ -1232,6 +1310,10 @@ fn render_json_primitive(value: Value, heap: &otter_gc::GcHeap, out: &mut String
 /// written straight into `out` so a number member never allocates an
 /// intermediate `String` (number rendering is a per-element hot path).
 fn render_number_into(n: NumberValue, out: &mut String) {
+    if let NumberValue::Smi(integer) = n {
+        out.push_str(itoa::Buffer::new().format(integer));
+        return;
+    }
     let f = n.as_f64();
     if !f.is_finite() {
         out.push_str("null");

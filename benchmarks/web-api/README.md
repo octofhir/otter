@@ -149,3 +149,10 @@ directory and choose a fresh directory for the Instruments trace:
 python benchmarks/web-api/profile_server.py --otter "$baseline_otter" --work "$work" \
   --input "$bench_cache/flights-10k.json" --framework hono --route batch --out "$fresh_trace"
 ```
+
+For HTTP/2 multiplexing, pass `--multiplex-h2` to `cycle.py`. The Node 26
+client opens one h2c connection for eight concurrent streams. Each route
+warms up for 600 requests and measures 2,400 more, with a fresh connection
+for each phase. The Python driver checks the status and JSON body of every
+distinct reply against the same oracle used for HTTP/1.1. Startup uses a
+separate request and includes its response validation.

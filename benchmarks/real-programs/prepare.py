@@ -278,27 +278,34 @@ if __name__ == "__main__":
     selected.add_argument("--acorn-input", type=Path, help="Parse a JavaScript source file with Acorn")
     selected.add_argument("--pako-input", type=Path, help="Compress a UTF-8 file with the runtime Web codecs")
     selected.add_argument("--semver-lock", type=Path, help="Resolve npm ranges using semver from the cache")
+    selected.add_argument("--pako-js-input", type=Path, help="Compress UTF-8 with Pako’s internal codecs on every engine")
+    selected.add_argument("--json-response", type=Path, help="Serialize pages of records from a JSON array")
     parser.add_argument("--iterations", type=int, help="Measured iterations of a fixed-input throughput run")
     args = parser.parse_args()
-    if args.iterations is not None and (args.iterations < 1 or not (args.acorn_input or args.pako_input or args.semver_lock)):
+    fixed = next(((name, path) for name, path in (
+        ("acorn-jquery", args.acorn_input), ("pako-web", args.pako_input),
+        ("pako-portable", args.pako_js_input), ("semver-lock", args.semver_lock),
+        ("json-response", args.json_response),
+    ) if path is not None), None)
+    if args.iterations is not None and (args.iterations < 1 or fixed is None):
         parser.error("--iterations requires a fixed input and a positive count")
-    if args.acorn_input or args.pako_input or args.semver_lock:
-        name, path = next((name, path) for name, path in (
-            ("acorn-jquery", args.acorn_input), ("pako-web", args.pako_input),
-            ("semver-lock", args.semver_lock)
-        ) if path is not None)
+    if fixed:
+        name, path = fixed
         case = next(c for c in SUITE["main"] + SUITE["focused"] if c["id"] == name)
         if args.iterations is not None:
             case = dict(case, throughputCount=args.iterations)
         source = path.read_bytes()
-        library = browser_bundle(args.cache.resolve(), case["package"])
+        package = case.get("package")
+        library = browser_bundle(args.cache.resolve(), package) if package else "var benchLib;"
+        if name == "pako-portable":
+            library = "var TextEncoder = undefined, TextDecoder = undefined;\n" + library
         if name == "pako-web":
             library += "\nif (typeof TextEncoder !== 'function' || typeof TextDecoder !== 'function') throw Error('Web text codecs unavailable');"
         scripts = {
             f"{name}.{mode}.cjs": fixed_input_source(case, library, source.decode("utf-8"), cold).encode()
             for mode, cold in (("throughput", False), ("cold", True))
         }
-        lock = dict(source=sha(source), **{case["package"] + "Bundle": sha(library.encode())},
+        lock = dict(source=sha(source), **({package + "Bundle": sha(library.encode())} if package else {}),
                     scripts={name: sha(data) for name, data in scripts.items()})
         if args.lock.exists() and json.loads(args.lock.read_text()) != lock:
             parser.error(f"input hashes differ from {args.lock}")

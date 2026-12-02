@@ -237,7 +237,7 @@ def network_error(error):
 
 
 def http_trial(command, cwd, requests, spec, measurement, *, connect=http.client.HTTPConnection,
-               receive=received, cpu_time=None):
+               receive=received, cpu_time=None, run_wave=wave):
     with tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdout:
         started = time.perf_counter()
         child = subprocess.Popen(["/usr/bin/time", "-l", *command], cwd=cwd, env=ENV,
@@ -280,9 +280,9 @@ def http_trial(command, cwd, requests, spec, measurement, *, connect=http.client
                 if spec is not None:
                     try:
                         warmup = spec["warmup"] if measurement else len(spec.get("requests", [None]))
-                        warm = wave(port, job_list(spec, requests, warmup), spec["clients"] if measurement else 1, connect, receive)
+                        warm = run_wave(port, job_list(spec, requests, warmup), spec["clients"] if measurement else 1, connect, receive)
                         before = cpu_time(server_pid) if cpu_time else None
-                        result = (wave(port, job_list(spec, requests, spec["count"], warmup), spec["clients"], connect, receive)
+                        result = (run_wave(port, job_list(spec, requests, spec["count"], warmup), spec["clients"], connect, receive)
                                   if measurement and warm["status"] == "ok" else warm)
                         if before is not None and result["status"] == "ok":
                             result["warmCpuUs"] = (cpu_time(server_pid) - before) * 1e6 / spec["count"]

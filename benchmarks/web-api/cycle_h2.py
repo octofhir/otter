@@ -1,5 +1,10 @@
-"""Synchronous single-stream h2c client for the flight API (h2 4.3)."""
+"""Flight API load over individual or multiplexed HTTP/2 streams."""
+import base64
+import json
 import socket
+import statistics
+import subprocess
+from pathlib import Path
 import time
 
 from h2.connection import H2Connection
@@ -50,3 +55,37 @@ class Client:
                 elif isinstance(event, (StreamReset, ConnectionTerminated)):
                     raise ConnectionError(str(event))
             self.flush()
+
+
+def multiplex_wave(node, port, jobs, clients, timeout):
+    """Run concurrent streams on one session and check every distinct reply."""
+    from run import validate
+
+    fixtures = list(dict.fromkeys(jobs))
+    indices = {request: index for index, request in enumerate(fixtures)}
+    payload = dict(port=port, clients=clients, timeoutMs=timeout * 1000,
+                   jobs=[indices[request] for request in jobs],
+                   fixtures=[dict(method=r.method, path=r.path,
+                                  body=r.body.decode() if r.body is not None else None)
+                             for r in fixtures])
+    try:
+        result = subprocess.run([node, Path(__file__).with_name("multiplex-h2.cjs")],
+                                input=json.dumps(payload), capture_output=True, text=True,
+                                timeout=timeout + 3)
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "error": "multiplexed client did not finish"}
+    if result.returncode:
+        return {"status": "error", "error": result.stderr[:2000]}
+    data = json.loads(result.stdout)
+    seen = set()
+    for reply in data["responses"]:
+        seen.add(reply["index"])
+        error = validate(fixtures[reply["index"]], (0, reply["status"], base64.b64decode(reply["body"])))
+        if error:
+            return {"status": "wrong-result", "error": error}
+    samples = sorted(data["latencies"])
+    if len(samples) != len(jobs) or len(seen) != len(fixtures):
+        return {"status": "error", "error": "incomplete stream sample"}
+    return dict(status="ok", elapsedMs=data["elapsedMs"], requests=len(samples),
+                rps=len(samples) * 1000 / data["elapsedMs"], p50Ms=statistics.median(samples),
+                p95Ms=samples[(len(samples) * 95 + 99) // 100 - 1], latenciesMs=samples)

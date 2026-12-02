@@ -22,6 +22,8 @@
     {"id":"json-live","group":"gc","work":"Rebuild per-origin flight indexes and retain six changing snapshots of public flight records","warmup":12,"count":120}
   ],
   "focused": [
+    {"id":"json-response","work":"Serialize paginated responses from public JSON records","warmup":5,"throughputCount":32},
+    {"id":"pako-portable","workload":"pako-movies","package":"pako","work":"Gzip and decode UTF-8 with Pako’s own codecs on every engine","warmup":3,"throughputCount":8},
     {"id":"pako-web","workload":"pako-movies","package":"pako","work":"Gzip and decode a catalog using each runtime's TextEncoder and TextDecoder","warmup":3,"throughputCount":8},
     {"id":"semver-lock","package":"semver","work":"Resolve the declared dependency ranges in a real npm lockfile","warmup":12,"throughputCount":120}
   ],

@@ -124,6 +124,17 @@ const workloads = {
     };
   },
 
+  "json-response"(_library, input) {
+    const rows = JSON.parse(input);
+    const pages = [];
+    for (let start = 0; start < rows.length; start += 64) {
+      pages.push({offset: start, total: rows.length, records: rows.slice(start, start + 64)});
+    }
+    return function serializePages() {
+      return pages.map(page => JSON.stringify(page));
+    };
+  },
+
   "pako-movies"(pako, input) {
     return function zipCatalog() {
       const compressed = pako.gzip(input);

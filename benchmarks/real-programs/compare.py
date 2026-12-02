@@ -51,7 +51,10 @@ def main():
         if args.reverse != (index >= len(names)):
             order.reverse()
         for engine in order:
-            command = [engines[engine], str(args.script.resolve())]
+            command = [engines[engine]]
+            if engine in {"before", "after"}:
+                command.extend(["--timeout", "0", "run"])
+            command.append(str(args.script.resolve()))
             result = execute(command, PROTOCOL["warmTimeoutSeconds"], timed=True)
             data = result["payload"] or {}
             if (result["exit"] or result["timeout"] or data.get("hashes") != expected

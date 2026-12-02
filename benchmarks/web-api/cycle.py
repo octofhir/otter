@@ -12,7 +12,7 @@ import psutil
 from h2.exceptions import H2Error
 
 import run as web
-from cycle_h2 import Client
+from cycle_h2 import Client, multiplex_wave
 
 HERE = Path(__file__).resolve().parent
 REAL = HERE.parent / "real-programs"
@@ -63,7 +63,7 @@ def cpu_time(pid):
 
 def run(args):
     flights, scripts = prepare(args)
-    if args.steady_http:
+    if args.steady_http or args.multiplex_h2:
         scripts = {}
     node = web.capture("fnm", "exec", "--using=26.14.0", "node", "-p", "process.execPath")
     engines = {"before": [str(args.before)], "bun": [shutil.which("bun")], "node": [node], "jsc": [str(web.JSC)]}
@@ -86,6 +86,9 @@ def run(args):
                 "dependencies": json.loads((args.work / "package.json").read_text()),
                 "inputLock": web.sha(args.work / "package-lock.json")}
     load_size = dict(clients=2, warmup=400, count=1200) if args.steady_http else dict(clients=1, warmup=36, count=120)
+    if args.multiplex_h2:
+        load_size = dict(clients=8, warmup=600, count=2400)
+        metadata["multiplexClient"] = {"sha256": web.sha(HERE / "multiplex-h2.cjs"), "executable": node}
     metadata["load"] = load_size
     metadata["httpFixtures"] = "held-out" if args.held_out else "original"
     metadata["versions"] = {key: web.capture(cmd[0], "--version") for key, cmd in engines.items() if key != "jsc"}
@@ -104,6 +107,9 @@ def run(args):
         name: [dict(method=req.method, path=req.path, expected=req.expected) for req in group]
         for name, group in requests.items()
     }, indent=2))
+    def run_multiplex_wave(port, jobs, clients, connect, receive):
+        return multiplex_wave(node, port, jobs, clients, 30)
+
     upstream = web.upstream_server(flights)
     try:
         with (args.out / "raw.jsonl").open("x", buffering=1) as log:
@@ -122,6 +128,8 @@ def run(args):
                 servers = product(("hono", "fastify"), ("h1", "h2"), ("mjs", "cjs"))
                 if args.steady_http:
                     servers = product(("hono", "fastify"), ("h1",), ("cjs",))
+                if args.multiplex_h2:
+                    servers = product(("hono", "fastify"), ("h2",), ("cjs",))
                 pool = tuple(e for e in engines if e != "jsc")
                 for framework, proto, ext in servers:
                     entry = str(args.work / f"cycle-server.{ext}")
@@ -134,6 +142,8 @@ def run(args):
                                 cmd += ["--timeout", "0", "--allow-net=127.0.0.1", "run"]
                             cmd += [entry, framework, proto, str(upstream.server_port)]
                             options = dict(connect=Client, receive=Client.receive) if proto == "h2" else {}
+                            if args.multiplex_h2:
+                                options["run_wave"] = run_multiplex_wave
                             try:
                                 row = web.http_trial(cmd, args.work, requests, load, True,
                                                      cpu_time=cpu_time, **options)
@@ -154,7 +164,10 @@ if __name__ == "__main__":
     parser.add_argument("--intermediate", nargs=2, metavar=("LABEL", "BINARY"), action="append", default=[],
                         help="include a separately built Otter to isolate part of a change (repeatable)")
     parser.add_argument("--rounds", type=int, default=7)
-    parser.add_argument("--steady-http", action="store_true",
+    protocol = parser.add_mutually_exclusive_group()
+    protocol.add_argument("--multiplex-h2", action="store_true",
+                          help="run the three routes on eight concurrent streams of one HTTP/2 session")
+    protocol.add_argument("--steady-http", action="store_true",
                         help="compare Hono and Fastify HTTP/1.1 GET and POST using two persistent clients")
     parser.add_argument("--held-out", action="store_true",
                         help="use a second set of 20 flight IDs and validate 32 flights per POST")

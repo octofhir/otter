@@ -1057,7 +1057,10 @@ if (!Buffer) {
     poolSize: 8192,
   };
   for (const key of Object.keys(statics)) {
-    Object.defineProperty(Buffer, key, { value: statics[key], writable: true, configurable: true, enumerable: false });
+    // Packages such as safer-buffer copy Node's enumerable own statics.
+    // Keep the extra Otter predicates out of that copy.
+    const enumerable = key !== 'isView' && key !== 'isAscii' && key !== 'isUtf8';
+    Object.defineProperty(Buffer, key, { value: statics[key], writable: true, configurable: true, enumerable });
   }
   Object.defineProperty(Buffer, 'INSPECT_MAX_BYTES', {
     get() { return inspectMaxBytes; },

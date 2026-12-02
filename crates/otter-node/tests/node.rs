@@ -36,6 +36,30 @@ fn hosted_node_module_specs_are_static_and_ordered() {
     }
 }
 
+#[test]
+fn buffer_node_statics_survive_an_enumerable_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.cjs");
+    std::fs::write(
+        &main,
+        r#"
+        const assert = require("node:assert/strict");
+        const { Buffer } = require("node:buffer");
+        const copy = {};
+        for (const key in Buffer) {
+          if (Object.hasOwn(Buffer, key)) copy[key] = Buffer[key];
+        }
+        for (const name of ["from", "alloc", "isBuffer", "isEncoding", "byteLength", "concat"]) {
+          assert.strictEqual(typeof copy[name], "function", name);
+        }
+        assert.strictEqual(copy.isBuffer(copy.from("utf8")), true);
+        assert.strictEqual(Object.prototype.propertyIsEnumerable.call(globalThis, "Buffer"), false);
+        "#,
+    )
+    .unwrap();
+    run_node(&main, Entry::File, false).unwrap();
+}
+
 /// The builtins' internal modules are theirs alone: user code reaches none of
 /// them — through `require`, `createRequire`, `require.resolve`, the `node:`
 /// scheme, `import()` or a static `import` — and fails exactly as Node's does,

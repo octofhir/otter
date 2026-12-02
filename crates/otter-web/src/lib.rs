@@ -8,6 +8,7 @@
 //! native globals (see [`globals`]).
 //!
 //! # Contents
+//! - `text_encoder` - UTF-8 encoding into new and existing byte views.
 //! - [`url`] - URL parsing and mutation.
 //! - [`blob`] - owned byte blobs.
 //! - [`crypto`] - native CSPRNG + digest backing for the `crypto` global.
@@ -31,6 +32,7 @@ pub mod blob;
 pub mod crypto;
 pub mod fetch_ext;
 pub mod globals;
+mod text_encoder;
 pub mod url;
 pub mod wasm;
 

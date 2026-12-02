@@ -305,6 +305,26 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
         self.typed_array_from_bytes(TypedArrayKind::Uint8, bytes)
     }
 
+    /// Borrow the live byte range of a Uint8Array for a synchronous write.
+    /// Detached or out-of-bounds views expose an empty slice. The callback
+    /// cannot reenter the VM or keep the backing store after it returns.
+    pub fn with_uint8_array_mut<R>(
+        &mut self,
+        value: Local<'_>,
+        write: impl FnOnce(&mut [u8]) -> R,
+    ) -> Option<R> {
+        let view = self.escape(value).as_typed_array(self.heap())?;
+        if view.kind() != TypedArrayKind::Uint8 {
+            return None;
+        }
+        let buffer = view.buffer(self.heap());
+        let offset = view.byte_offset(self.heap());
+        let len = view.byte_length(self.heap());
+        Some(buffer.with_bytes_mut(self.heap_mut(), |bytes| {
+            write(bytes.get_mut(offset..offset + len).unwrap_or(&mut []))
+        }))
+    }
+
     /// Materialize one binding failure through the VM's intrinsic error owner.
     /// No global constructor is read or invoked. User throws keep their exact
     /// rooted value; structural/control or materialization OOM returns Err.

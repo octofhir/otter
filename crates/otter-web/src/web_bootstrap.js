@@ -389,39 +389,19 @@
     }
   }
 
+  const encodeUtf8 = global.__otterEncodeUtf8;
+  const encodeIntoUtf8 = global.__otterEncodeIntoUtf8;
+  delete global.__otterEncodeUtf8;
+  delete global.__otterEncodeIntoUtf8;
+
   class TextEncoder {
-    constructor() {}
     get encoding() { return 'utf-8'; }
     encode(input = '') {
-      const str = String(input);
-      const out = [];
-      for (let i = 0; i < str.length; i++) {
-        let c = str.charCodeAt(i);
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) {
-          const c2 = str.charCodeAt(i + 1);
-          if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
-            c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
-            i++;
-          }
-        }
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) { out.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F)); }
-        else if (c < 0x10000) {
-          if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
-          out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
-        } else {
-          out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 0x3F),
-                   0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
-        }
-      }
-      return Uint8Array.from(out);
+      return encodeUtf8(typeof input === 'string' ? input : `${input}`);
     }
     encodeInto(source, dest) {
-      const encoded = this.encode(source);
-      const n = Math.min(encoded.length, dest.length);
-      dest.set(encoded.subarray(0, n));
-      // `read` is an approximation (assumes 1:1 below the truncation point).
-      return { read: n === encoded.length ? String(source).length : n, written: n };
+      if (arguments.length < 2) throw new TypeError('Two arguments required');
+      return encodeIntoUtf8(typeof source === 'string' ? source : `${source}`, dest);
     }
   }
   tagged(TextEncoder.prototype, 'TextEncoder');

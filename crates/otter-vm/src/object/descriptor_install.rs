@@ -315,7 +315,7 @@ pub(super) fn define_symbol(
             record_symbol_entry_write(heap, *object, &key, &stored);
             return Ok(true);
         }
-    } else if !is_extensible(*object, heap) {
+    } else if !key.is_private_name() && !is_extensible(*object, heap) {
         return Ok(false);
     }
     let mut key = Value::symbol(key);

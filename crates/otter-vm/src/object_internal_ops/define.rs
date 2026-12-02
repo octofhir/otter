@@ -65,30 +65,14 @@ impl Interpreter {
         key: &VmPropertyKey,
         descriptor: object::PartialPropertyDescriptor,
     ) -> Result<bool, CommittedValueError> {
-        // §6.2.12 / §7.3.28 — private names: a Proxy receiver keeps
-        // them in its own [[PrivateElements]] bag (no traps), and an
-        // ordinary add to a non-extensible object is a TypeError.
+        // Proxy private elements belong to the proxy itself, including after
+        // revocation. Defining a private name never invokes a property trap.
         if let VmPropertyKey::Symbol(sym) = key
             && sym.is_private_name()
+            && let Some(proxy) = target.as_proxy()
         {
-            if let Some(p) = target.as_proxy() {
-                let value = descriptor.value.unwrap_or(Value::undefined());
-                self.proxy_private_upsert(&p, *sym, value);
-                return Ok(true);
-            }
-            let own_bag = target.as_object().or_else(|| {
-                target
-                    .as_class_constructor()
-                    .map(|c| c.statics(&self.gc_heap))
-            });
-            if let Some(obj) = own_bag
-                && !crate::object::is_extensible(obj, &self.gc_heap)
-                && crate::object::get_symbol(obj, &self.gc_heap, *sym).is_none()
-            {
-                return Err(CommittedValueError::JavaScript(self.err_type(
-                    ("Cannot define private field on a non-extensible object".to_string()).into(),
-                )));
-            }
+            self.proxy_private_upsert(&proxy, *sym, descriptor.value.unwrap_or(Value::undefined()));
+            return Ok(true);
         }
         // Array index protector, tripped by any indexed property, data or
         // accessor, landing on %Array.prototype% or %Object.prototype% of a

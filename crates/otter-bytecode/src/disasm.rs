@@ -178,6 +178,7 @@ fn write_immediate(line: &mut String, domain: ImmediateDomain, value: i32) -> bo
                     MemberKind::Value => "method",
                     MemberKind::Getter => "get",
                     MemberKind::Setter => "set",
+                    MemberKind::PrivateField => "private-field",
                 },
                 if definition.enumerable {
                     ":enumerable"

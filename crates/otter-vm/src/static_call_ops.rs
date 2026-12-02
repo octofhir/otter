@@ -422,6 +422,12 @@ impl Interpreter {
         if !target.is_object_type() {
             return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
         }
+        if definition.kind == otter_bytecode::MemberKind::PrivateField {
+            self.initialize_private_field(context, stack, target, key_value, value)?;
+            return stack[frame_index]
+                .advance_pc()
+                .map_err(CommittedValueError::Fatal);
+        }
         self.with_handle_scope(|interp, scope| {
             let target = interp.scoped_value(scope, target);
             let value = interp.scoped_value(scope, value);
@@ -439,6 +445,7 @@ impl Interpreter {
                 }
                 otter_bytecode::MemberKind::Getter => descriptor.get = Some(value),
                 otter_bytecode::MemberKind::Setter => descriptor.set = Some(value),
+                otter_bytecode::MemberKind::PrivateField => unreachable!("handled at entry"),
             }
             let target = interp.escape_scoped(target);
             if !interp.define_own_property_value(stack, context, &target, &key, descriptor)? {

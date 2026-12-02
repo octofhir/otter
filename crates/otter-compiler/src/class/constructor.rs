@@ -18,6 +18,11 @@
 use super::{SUPER_CTOR_NAME, load_synthetic_capture};
 use crate::*;
 
+const PRIVATE_FIELD: otter_bytecode::MemberDefinition = otter_bytecode::MemberDefinition {
+    kind: otter_bytecode::MemberKind::PrivateField,
+    ..super::FIELD
+};
+
 fn emit_public_field_define(
     cx: &mut Compiler,
     receiver_reg: u16,
@@ -220,19 +225,6 @@ fn emit_instance_field_inits_inner(
             .expect("brand slot resolved above");
         let this_reg = cx.alloc_scratch();
         cx.emit_load_this(this_reg, span);
-        let present = cx.alloc_scratch();
-        cx.emit(
-            Op::HasProperty,
-            [
-                Operand::Register(present),
-                Operand::Register(key_reg),
-                Operand::Register(this_reg),
-            ],
-            span,
-        );
-        let fresh = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), span);
-        emit_field_add_type_error(cx, span);
-        cx.patch_branch_to_here(fresh);
         // Brand value = the class prototype object (see
         // `PRIVATE_PROTO_BINDING`) so branded receivers off the
         // prototype chain still resolve private methods.
@@ -244,7 +236,7 @@ fn emit_instance_field_inits_inner(
                 true_reg
             }
         };
-        cx.emit_store_element(this_reg, key_reg, brand_value, span);
+        super::emit_define_member(cx, this_reg, key_reg, brand_value, PRIVATE_FIELD, span);
     }
     for (idx, p) in fields.iter().enumerate() {
         // Register recycling: nothing emitted for one field-init
@@ -356,25 +348,7 @@ fn emit_instance_field_inits_inner(
             }
             oxc_ast::ast::PropertyKey::PrivateIdentifier(pid) => {
                 let key_reg = crate::class::load_private_key(cx, pid.name.as_str(), pspan)?;
-                // §7.3.28 PrivateFieldAdd — re-initializing the same
-                // private field on one object (constructor-return
-                // override + second `new`) is a TypeError. Fields
-                // never live on the prototype side, so a chain walk
-                // is equivalent to an own-presence check here.
-                let present = cx.alloc_scratch();
-                cx.emit(
-                    Op::HasProperty,
-                    [
-                        Operand::Register(present),
-                        Operand::Register(key_reg),
-                        Operand::Register(this_reg),
-                    ],
-                    pspan,
-                );
-                let fresh = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), pspan);
-                emit_field_add_type_error(cx, pspan);
-                cx.patch_branch_to_here(fresh);
-                emit_public_field_define(cx, this_reg, key_reg, value_reg, pspan);
+                super::emit_define_member(cx, this_reg, key_reg, value_reg, PRIVATE_FIELD, pspan);
                 cx.reset_scratch(scratch_mark);
                 continue;
             }
@@ -396,31 +370,4 @@ fn emit_instance_field_inits_inner(
         cx.reset_scratch(scratch_mark);
     }
     Ok(())
-}
-
-/// Throw TypeError for a duplicate PrivateFieldAdd (§7.3.28).
-fn emit_field_add_type_error(cx: &mut Compiler, span: (u32, u32)) {
-    let message_reg = cx.alloc_scratch();
-    let message_idx =
-        cx.intern_string_constant("Cannot initialize private field twice on the same object");
-    cx.emit(
-        Op::LoadString,
-        [
-            Operand::Register(message_reg),
-            Operand::ConstIndex(message_idx),
-        ],
-        span,
-    );
-    let error_reg = cx.alloc_scratch();
-    let kind_idx = cx.intern_string_constant("TypeError");
-    cx.emit(
-        Op::NewError,
-        [
-            Operand::Register(error_reg),
-            Operand::ConstIndex(kind_idx),
-            Operand::Register(message_reg),
-        ],
-        span,
-    );
-    cx.emit(Op::Throw, [Operand::Register(error_reg)], span);
 }

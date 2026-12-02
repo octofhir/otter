@@ -5,6 +5,7 @@
 //!   `PrivateBrandCheck`, shared by the interpreter dispatch and the compiled
 //!   transition.
 //! - The reentrant private transition dispatching those three opcodes.
+//! - Private data-field initialization for the class member-definition opcode.
 //!
 //! # Invariants
 //! - No private-element semantics are duplicated in JIT code; each opcode calls
@@ -25,6 +26,97 @@ use crate::{
 };
 
 impl Interpreter {
+    /// §7.3.28 PrivateFieldAdd uses an own-brand check. The ordinary shaped
+    /// receiver needs neither key coercion nor a walk up its prototype chain.
+    pub(crate) fn initialize_private_field(
+        &mut self,
+        context: &ExecutionContext,
+        stack: &mut ActivationStack,
+        receiver: Value,
+        key: Value,
+        value: Value,
+    ) -> Result<(), CommittedValueError> {
+        let sym = key
+            .as_symbol(&self.gc_heap)
+            .filter(|sym| sym.is_private_name())
+            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+        let duplicate = |vm: &mut Interpreter| {
+            CommittedValueError::JavaScript(
+                vm.err_type(
+                    "Cannot initialize private field twice on the same object"
+                        .to_owned()
+                        .into(),
+                ),
+            )
+        };
+        let descriptor = |data| object::PartialPropertyDescriptor {
+            value: Some(data),
+            writable: Some(true),
+            enumerable: Some(true),
+            configurable: Some(true),
+            ..Default::default()
+        };
+        if let Some(mut obj) = receiver.as_object() {
+            if object::has_own_symbol(obj, &self.gc_heap, sym) {
+                return Err(duplicate(self));
+            }
+            let added = object::define_own_symbol_property_partial(
+                &mut obj,
+                &mut self.gc_heap,
+                sym,
+                descriptor(value),
+            )
+            .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
+            if added {
+                return Ok(());
+            }
+            return Err(CommittedValueError::JavaScript(
+                self.err_type("Cannot define private field".to_owned().into()),
+            ));
+        }
+        if let Some(proxy) = receiver.as_proxy() {
+            if self.proxy_private_find(&proxy, sym).is_some() {
+                return Err(duplicate(self));
+            }
+            self.proxy_private_upsert(&proxy, sym, value);
+            return Ok(());
+        }
+        self.with_handle_scope(|vm, scope| {
+            let receiver = vm.scoped_value(scope, receiver);
+            let key = vm.scoped_value(scope, key);
+            let value = vm.scoped_value(scope, value);
+            if vm
+                .ordinary_get_own_property_descriptor_value(
+                    stack,
+                    Some(context),
+                    vm.escape_scoped(receiver),
+                    &VmPropertyKey::Symbol(sym),
+                    0,
+                )?
+                .is_some()
+            {
+                return Err(duplicate(vm));
+            }
+            let key = vm
+                .escape_scoped(key)
+                .as_symbol(&vm.gc_heap)
+                .expect("rooted private name");
+            if vm.define_own_property_value(
+                stack,
+                context,
+                &vm.escape_scoped(receiver),
+                &VmPropertyKey::Symbol(key),
+                descriptor(vm.escape_scoped(value)),
+            )? {
+                Ok(())
+            } else {
+                Err(CommittedValueError::JavaScript(
+                    vm.err_type("Cannot define private field".to_owned().into()),
+                ))
+            }
+        })
+    }
+
     /// §7.3.31 PrivateGet — brand check, then read the field or run the getter.
     pub(crate) fn run_private_get_reg(
         &mut self,

@@ -138,8 +138,9 @@ impl Interpreter {
             array::classify_property_key(key),
             array::ArrayPropertyKey::Expando
         ));
-        if self.array_own_property_descriptor(target, key).is_none()
-            && !array::is_extensible(target, &self.gc_heap)
+        if !array::is_extensible(target, &self.gc_heap)
+            && !matches!(key, VmPropertyKey::Symbol(sym) if sym.is_private_name())
+            && self.array_own_property_descriptor(target, key).is_none()
         {
             return Ok(false);
         }

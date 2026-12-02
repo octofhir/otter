@@ -630,6 +630,8 @@ pub enum MemberKind {
     Getter = 1,
     /// The `[[Set]]` half of an accessor property.
     Setter = 2,
+    /// Initialize a private data field, rejecting a second initialization.
+    PrivateField = 3,
 }
 
 /// Packed immediate of [`crate::Op::DefineMember`].
@@ -668,8 +670,8 @@ impl MemberDefinition {
         (self.kind as u32 | enumerable | read_only) as i32
     }
 
-    /// Decode, rejecting reserved bits, an unknown kind and a read-only
-    /// accessor.
+    /// Decode the valid attribute combinations. Private fields carry the
+    /// standard field attributes and accessors cannot be read-only.
     #[must_use]
     pub const fn from_imm32(value: i32) -> Option<Self> {
         let bits = value as u32;
@@ -680,6 +682,9 @@ impl MemberDefinition {
             0 => MemberKind::Value,
             1 => MemberKind::Getter,
             2 => MemberKind::Setter,
+            3 if bits == (MemberKind::PrivateField as u32 | Self::ENUMERABLE_BIT) => {
+                MemberKind::PrivateField
+            }
             _ => return None,
         };
         let read_only = bits & Self::READ_ONLY_BIT != 0;

@@ -7,29 +7,15 @@
 //! - `String.raw` fast path
 //!
 //! # Invariants
-//! - Template cooked and raw strings are interned through the module constant table.
+//! - Cooked and raw strings are interned through the module constant table.
+//! - Untagged substitutions convert with the string hint before the next expression runs.
 //!
 //! # See also
 //! - `calls` and `expr`
 
 use crate::*;
 
-/// Lower a template literal `\`hello ${x} world\`` per §13.2.8 — a
-/// sequence of `String` concats over cooked quasis and
-/// interpolations.
-///
-/// # Algorithm
-/// Per ECMA-262 §13.2.8.6:
-/// 1. Evaluate `quasi[0].cooked` → result.
-/// 2. For each expression `expr[i]`: `result = result + ToString(expr[i])`.
-///    The runtime handles `ToString` via `Op::Add`'s string-or-numeric
-///    ladder once `Op::ToPrimitive(default)` ran on each operand —
-///    template-literal interpolations always produce strings, so the
-///    `+` lowering works out of the box.
-/// 3. After each interpolation, append `quasi[i+1].cooked`.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-template-literals>
+/// Intern the cooked UTF-16 text of a template element.
 pub(crate) fn intern_template_quasi(
     cx: &mut Compiler,
     quasi: &oxc_ast::ast::TemplateElement<'_>,
@@ -37,76 +23,52 @@ pub(crate) fn intern_template_quasi(
     intern_js_string(cx, quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
 }
 
+/// Evaluate substitutions left to right, using the string hint before
+/// evaluating the next expression. The accumulator always contains a string.
 pub(crate) fn compile_template_literal(
     cx: &mut Compiler,
     t: &oxc_ast::ast::TemplateLiteral<'_>,
 ) -> Result<u16, CompileError> {
     let span = (t.span.start, t.span.end);
-    if t.expressions.is_empty() && t.quasis.len() == 1 {
-        let dst = cx.alloc_scratch();
-        let const_idx = intern_template_quasi(cx, &t.quasis[0]);
-        cx.emit(
-            Op::LoadString,
-            [Operand::Register(dst), Operand::ConstIndex(const_idx)],
-            span,
-        );
-        return Ok(dst);
-    }
-    // Seed with first cooked quasi.
-    let mut acc = {
-        let dst = cx.alloc_scratch();
-        let const_idx = intern_template_quasi(cx, &t.quasis[0]);
-        cx.emit(
-            Op::LoadString,
-            [Operand::Register(dst), Operand::ConstIndex(const_idx)],
-            span,
-        );
-        dst
-    };
-    for (i, expr) in t.expressions.iter().enumerate() {
-        let expr_reg = compile_expr(cx, expr, span)?;
-        // §13.2.8.6 template interpolation applies ToString to each
-        // substitution. `Op::Add` still performs the final string
-        // concatenation, but object operands must enter the
-        // ToPrimitive ladder with the string hint so ordinary
-        // `toString` wins over `valueOf`.
-        let lhs_in = emit_to_primitive(cx, acc, "default", span);
-        let rhs_in = emit_to_primitive(cx, expr_reg, "string", span);
-        let dst = cx.alloc_scratch();
+    let acc = cx.alloc_scratch();
+    let first = intern_template_quasi(cx, &t.quasis[0]);
+    cx.emit(
+        Op::LoadString,
+        [Operand::Register(acc), Operand::ConstIndex(first)],
+        span,
+    );
+    let mark = cx.scratch;
+    for (expr, quasi) in t.expressions.iter().zip(&t.quasis[1..]) {
+        let value = compile_expr(cx, expr, span)?;
+        let primitive = emit_to_primitive(cx, value, "string", span);
         cx.emit(
             Op::Add,
             [
-                Operand::Register(dst),
-                Operand::Register(lhs_in),
-                Operand::Register(rhs_in),
+                Operand::Register(acc),
+                Operand::Register(acc),
+                Operand::Register(primitive),
             ],
             span,
         );
-        acc = dst;
-        // Append the next cooked quasi.
-        let next_quasi = &t.quasis[i + 1];
-        let cooked = next_quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty());
-        if !cooked.is_empty() {
-            let quasi_reg = cx.alloc_scratch();
-            let const_idx = intern_template_quasi(cx, next_quasi);
+        cx.reset_scratch(mark);
+        if quasi.value.cooked.is_some_and(|text| !text.is_empty()) {
+            let text = intern_template_quasi(cx, quasi);
+            let piece = cx.alloc_scratch();
             cx.emit(
                 Op::LoadString,
-                [Operand::Register(quasi_reg), Operand::ConstIndex(const_idx)],
+                [Operand::Register(piece), Operand::ConstIndex(text)],
                 span,
             );
-            let lhs_in = emit_to_primitive(cx, acc, "default", span);
-            let rhs_in = emit_to_primitive(cx, quasi_reg, "default", span);
-            let dst = cx.alloc_scratch();
             cx.emit(
                 Op::Add,
                 [
-                    Operand::Register(dst),
-                    Operand::Register(lhs_in),
-                    Operand::Register(rhs_in),
+                    Operand::Register(acc),
+                    Operand::Register(acc),
+                    Operand::Register(piece),
                 ],
                 span,
             );
-            acc = dst;
+            cx.reset_scratch(mark);
         }
     }
     Ok(acc)

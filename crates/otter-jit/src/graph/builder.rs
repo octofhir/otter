@@ -2499,6 +2499,14 @@ impl<'a> Builder<'a> {
                 self.visit_increment(instruction, delta);
             }
             Op::Neg | Op::BitwiseNot => self.visit_unary(instruction),
+            Op::ToPrimitive => {
+                let value = self.read(instruction.reads[0]);
+                if self.is_number(value) || self.is_boolean(value) || self.produces_string(value) {
+                    self.write(instruction.writes[0], value);
+                } else {
+                    self.generic(instruction);
+                }
+            }
             Op::ToNumeric | Op::ToNumber => self.visit_to_numeric(instruction),
             Op::LessThan
             | Op::LessEq

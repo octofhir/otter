@@ -88,10 +88,29 @@ impl<'a> Codegen<'a> {
                 negate,
                 object_or_nullish,
             } => self.emit_nullish_equal(node, negate, object_or_nullish),
-            Kind::TestTypeOf { test } => {
+            Kind::TypeOfCode | Kind::TestTypeOf { .. } => {
+                let test = match self.graph.node(node).kind {
+                    Kind::TestTypeOf { test } => Some(test),
+                    _ => None,
+                };
                 let value = Self::gp(self.loc(node).inputs[0]);
                 let dst = Self::gp(self.loc(node).result.unwrap());
-                self.emit_test_typeof(node, value, dst, test);
+                self.emit_typeof(node, value, dst, test);
+            }
+            Kind::TypeOfName => {
+                let index = Self::gp(self.loc(node).inputs[0]);
+                let dst = Self::gp(self.loc(node).result.unwrap());
+                let table = self.view_of(node).typeof_string_table;
+                let miss = self.eager_exit(node, DeoptReason::WrongValue);
+                crate::x86_64::values::emit_load_symbol_u64(
+                    &mut self.ops,
+                    &mut self.relocations,
+                    10,
+                    table as u64,
+                    crate::artifact::relocation::RelocationTarget::TypeofStringTable,
+                );
+                dynasm!(self.ops ; .arch x64 ; mov r10, [r10 + Rq(index) * 8]
+                    ; cmp r10, tag::VALUE_UNDEFINED as i32 ; je =>miss ; mov Rq(dst), r10);
             }
             _ => return Ok(false),
         }
@@ -762,7 +781,7 @@ impl<'a> Codegen<'a> {
     /// `TypeOfTest`, as the leaf probe decides it. The probe reads the cell
     /// and allocates nothing; its only miss is a null heap, which generated
     /// code never passes.
-    fn emit_test_typeof(&mut self, node: NodeId, value: u8, dst: u8, test: i32) {
+    fn emit_typeof(&mut self, node: NodeId, value: u8, dst: u8, test: Option<i32>) {
         let live = self.allocation.live_registers(node);
         let saved = self.emit_save_registers(live);
         dynasm!(self.ops ; .arch x64
@@ -770,14 +789,20 @@ impl<'a> Codegen<'a> {
             ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
             ; mov rdi, [rdi + crate::entry::VM_THREAD_GC_HEAP_OFFSET as i32]
         );
-        self.load_immediate(2, u64::from(test as u32));
-        self.emit_scalar_vm_leaf(
-            abi::STUB_TYPEOF_TEST_LEAF,
-            otter_vm::runtime_stubs::TYPEOF_TEST_LEAF.entry_addr() as u64,
-        );
+        self.load_immediate(2, u64::from(test.unwrap_or(0) as u32));
+        let stub = if test.is_some() {
+            otter_vm::runtime_stubs::TYPEOF_TEST_LEAF
+        } else {
+            otter_vm::runtime_stubs::TYPEOF_KIND_LEAF
+        };
+        self.emit_scalar_vm_leaf(stub.descriptor, stub.entry_addr() as u64);
         dynasm!(self.ops ; .arch x64 ; mov r10, rax);
         self.emit_restore_registers(live, saved);
-        dynasm!(self.ops ; .arch x64 ; mov Rq(dst), r10);
+        if test.is_some() {
+            dynasm!(self.ops ; .arch x64 ; mov Rq(dst), r10);
+        } else {
+            dynasm!(self.ops ; .arch x64 ; mov Rd(dst), r10d);
+        }
     }
 
     fn defer_predicate_leaf(

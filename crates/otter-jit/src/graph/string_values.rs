@@ -32,6 +32,7 @@ pub(super) fn produces_string(kind: &Kind) -> bool {
         }
         | Kind::StringFromCharCode
         | Kind::StringFromLatin1Packet(_)
+        | Kind::TypeOfName
         | Kind::NumberToString
         | Kind::AppendArrayCharCodes => true,
         Kind::PrimitiveAdd { input_strings } => input_strings[0] || input_strings[1],
@@ -168,7 +169,7 @@ pub(super) fn lower_short_equality(
     let mut candidates = rustc_hash::FxHashMap::default();
     let mut counts = rustc_hash::FxHashMap::<NodeId, u32>::default();
     for &block in layout {
-        for &node in &graph.block(block).body {
+        for node in graph.block(block).body.clone() {
             let data = graph.node(node);
             let Kind::StrictEqual { negate, .. } = data.kind else {
                 continue;
@@ -181,6 +182,26 @@ pub(super) fn lower_short_equality(
                 Some((literal, data.inputs[1 - index]))
             });
             if let Some((literal, value)) = literal {
+                if graph.node(value).kind == Kind::TypeOfName {
+                    let source = super::metadata::source_view(view, inlined, graph, literal);
+                    let text =
+                        short_literal(&graph.node(literal).kind, source).expect("matched literal");
+                    let kind = std::str::from_utf8(text.as_bytes())
+                        .ok()
+                        .and_then(otter_bytecode::TypeOfKind::from_name);
+                    let code = graph.node(value).inputs[0];
+                    if let Some(kind) = kind {
+                        let constant = graph.constant(Kind::ConstInt32(kind as i32));
+                        let compared = graph.node_mut(node);
+                        compared.kind = Kind::Int32Compare(if negate {
+                            Condition::NotEqual
+                        } else {
+                            Condition::Equal
+                        });
+                        compared.inputs = [code, constant].into_iter().collect();
+                    }
+                    continue;
+                }
                 candidates.insert(node, (literal, value, negate));
                 *counts.entry(value).or_default() += 1;
             }

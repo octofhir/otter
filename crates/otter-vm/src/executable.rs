@@ -456,6 +456,7 @@ impl CodeBlock {
             cage_base: 0,
             backedge_fuel_cell: 0,
             unit_string_table: 0,
+            typeof_string_table: 0,
             // Baked alongside `cage_base` by `compile_jit_function`; the
             // all-zero default is never read because the emitter gates inline
             // element access on `cage_base != 0`.

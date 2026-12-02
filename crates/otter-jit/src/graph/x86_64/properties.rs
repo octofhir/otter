@@ -419,7 +419,7 @@ impl Codegen<'_> {
         }
     }
 
-    fn emit_validity_guard(
+    pub(super) fn emit_validity_guard(
         &mut self,
         validity: otter_vm::jit::JitPrototypeValidity,
         miss: DynamicLabel,

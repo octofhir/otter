@@ -644,6 +644,11 @@ pub(crate) enum Kind {
         test: i32,
     },
 
+    /// Total ECMAScript typeof classification of input0, in TypeOfKind order.
+    TypeOfCode,
+    /// The traced string for the type code. An uninitialized cell exits before the read is exposed.
+    TypeOfName,
+
     // ---- Checks ----
     /// Eager deopt unless input0 is a Number.
     CheckNumber,
@@ -692,6 +697,8 @@ pub(crate) enum Kind {
     CheckArrayBufferProtector,
     /// No inherited indexed property can intercept an ordinary Array addition.
     CheckArrayIndexProtector,
+    /// Prove the source realm and both cached array iteration method identities.
+    CheckArrayIteration(u32),
     /// Eager deopt unless input0 is a heap cell of this body type whose
     /// instance guards hold, whose storage kind is one of the two numeric
     /// kinds for numeric storage that may have holes. A typed view also
@@ -1403,6 +1410,7 @@ impl Kind {
             | Self::LoadNumberOwnField { .. }
             | Self::LoadTaggedField(_)
             | Self::LoadContextSlot(_)
+            | Self::TypeOfCode
             | Self::StringUnitOrSentinel
             | Self::LoadContextParent
             | Self::LoadClosureContext
@@ -1412,7 +1420,7 @@ impl Kind {
             | Self::LoadReceiverShape
             | Self::BooleanToInt32
             | Self::LoadElementUint32ToFloat64 => pure,
-            Self::LoadTypedElementsBase { .. } => eager,
+            Self::TypeOfName | Self::LoadTypedElementsBase { .. } => eager,
             Self::LoadElement(element) => {
                 if matches!(element, JitElementRepr::Boxed | JitElementRepr::Uint32) {
                     eager
@@ -1444,6 +1452,7 @@ impl Kind {
             | Self::CheckLoopIndexRange { .. }
             | Self::LoadOwnInt32Element
             | Self::CheckArrayBufferProtector
+            | Self::CheckArrayIteration(_)
             | Self::CheckArrayIndexProtector
             | Self::CheckPackedAppendEntry
             | Self::CheckFunctionPrototypeCall(_)
@@ -1679,6 +1688,7 @@ impl Kind {
         use otter_vm::native_abi as abi;
         match self {
             Self::NoteContextWrite(_) => &[abi::STUB_CONTEXT_SLOT_WRITTEN],
+            Self::TypeOfCode => &[abi::STUB_TYPEOF_KIND_LEAF],
             Self::TestTypeOf { .. } | Self::NullishEqual { .. } => &[abi::STUB_TYPEOF_TEST_LEAF],
             Self::ToBoolean | Self::LogicalNot => &[abi::STUB_TO_BOOLEAN_LEAF],
             Self::Branch {
@@ -1910,12 +1920,17 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
-            Self::NativeAllocLeaf(_) => Constraints {
+            Self::NativeAllocLeaf(stub) => Constraints {
                 inputs: (0..input_count).map(|_| InputPolicy::Home).collect(),
                 result: ResultPolicy::Register,
-                // The inline substring carve: four buffer registers, the
-                // range's start and count.
-                gp_temps: 6,
+                // Only the inline substring carve needs temporary registers.
+                gp_temps: if *stub == otter_vm::native_abi::STUB_STRING_SLICE_ALLOC.id
+                    || *stub == otter_vm::native_abi::STUB_STRING_SUBSTRING_ALLOC.id
+                {
+                    6
+                } else {
+                    0
+                },
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
@@ -2311,7 +2326,9 @@ impl Kind {
                 fp_temps: 1,
                 fixed_gp_clobbers: SmallVec::new(),
             },
-            Self::TestTypeOf { .. } => Constraints {
+            Self::CheckArrayIteration(_) => simple(1, ResultPolicy::None),
+            Self::TypeOfName => simple(1, ResultPolicy::Register),
+            Self::TypeOfCode | Self::TestTypeOf { .. } => Constraints {
                 inputs: registers(1),
                 result: ResultPolicy::Register,
                 gp_temps: 1,

@@ -21,6 +21,19 @@
 use super::ir::{BlockId, Graph, Kind};
 use otter_vm::{JitCompileSnapshot, JitStaticNativeCall, native_abi as abi};
 
+/// The full, collecting Map/Set operations admitted by the guarded method
+/// lowering. Their successful mutation changes the same abstract heap read by
+/// Map.get, Map.has and Set.has. A miss precedes any observable write.
+pub(super) fn is_collection_mutation(id: abi::RuntimeStubId) -> bool {
+    [
+        abi::STUB_COLLECTION_MAP_SET_ALLOC.id,
+        abi::STUB_COLLECTION_MAP_DELETE_ALLOC.id,
+        abi::STUB_COLLECTION_SET_ADD_ALLOC.id,
+        abi::STUB_COLLECTION_SET_DELETE_ALLOC.id,
+    ]
+    .contains(&id)
+}
+
 /// The existing native identity proof stays in place. Only a fixed radix of
 /// ten selects the decimal classifier and bounded numeric path, which own
 /// the same cold leaf.

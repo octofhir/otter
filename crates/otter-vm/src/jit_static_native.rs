@@ -342,7 +342,7 @@ const JIT_LEAF_BUILTINS: &[JitLeafBuiltin] = {
             crate::bootstrap_collections::map_proto_get,
             abi::STUB_COLLECTION_MAP_GET_LEAF.id,
         ),
-        // Overwrites an existing key in place; an insertion misses.
+        // Overwrite or append while the current table has room.
         receiver_leaf2(
             crate::bootstrap_collections::map_proto_set,
             abi::STUB_COLLECTION_MAP_SET_MUTATING.id,

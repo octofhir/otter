@@ -62,6 +62,8 @@ pub(crate) enum AbstractHeap {
     ContextSlot(i32),
     /// Exotic body slots of non-ordinary receivers (a RegExp's `lastIndex`).
     BodySlots,
+    /// Map and Set insertion order, keys and values.
+    Collections,
     /// The named-property bag of every Array.
     ArrayExpandos,
     /// The own-property bag of every function and the lookup facts that
@@ -109,6 +111,7 @@ impl AbstractHeap {
             | Self::Elements
             | Self::ContextSlots
             | Self::BodySlots
+            | Self::Collections
             | Self::ArrayExpandos
             | Self::FunctionBags => Self::Heap,
         })
@@ -243,6 +246,7 @@ fn proves_inputs(kind: &Kind) -> bool {
     match kind {
         Kind::CheckShapes { .. }
         | Kind::CheckArrayBufferProtector
+        | Kind::CheckArrayIteration(_)
         | Kind::CheckArrayIndexProtector
         | Kind::CheckPackedAppendEntry
         | Kind::CheckElements { .. }
@@ -298,6 +302,12 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::CheckReceiverPlan(_) => Effects::reads(&[H::Heap]),
         // The countdown cell is the polls' own word; no program reads it.
         Kind::LoadBackedgeFuel | Kind::StoreBackedgeFuel => Effects::default(),
+        Kind::NativeLeaf(id) if [otter_vm::native_abi::STUB_COLLECTION_MAP_GET_LEAF.id,
+            otter_vm::native_abi::STUB_COLLECTION_MAP_HAS_LEAF.id,
+            otter_vm::native_abi::STUB_COLLECTION_SET_HAS_LEAF.id].contains(id) => Effects::reads(&[H::Collections]),
+        Kind::NativeAllocLeaf(id) if super::native_leaf::is_collection_mutation(*id) => {
+            Effects::writes(&[H::Collections], &[H::Collections, H::Movement])
+        }
         // Values, conversions and checks of values alone.
         Kind::DecrementBackedgeFuel
         | Kind::ConstTagged(_)
@@ -361,6 +371,8 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::NullishEqual { .. }
         | Kind::ToBoolean
         | Kind::LogicalNot
+        | Kind::TypeOfCode
+        | Kind::TypeOfName
         | Kind::TestTypeOf { .. }
         | Kind::CheckNumber
         | Kind::CheckString
@@ -415,6 +427,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         }
         Kind::CheckArrayBufferProtector => Effects::reads(&[H::ArrayBufferProtector]),
         Kind::CheckArrayIndexProtector => Effects::reads(&[H::ChainFacts]),
+        Kind::CheckArrayIteration(_) => Effects::reads(&[H::Frame, H::ArrayExpandos, H::ElementStorage, H::MapWords, H::ChainFacts]),
         Kind::CheckPackedAppendEntry => {
             Effects::reads(&[H::ChainFacts, H::MapWords, H::ElementStorage, H::ArrayLengths])
         }

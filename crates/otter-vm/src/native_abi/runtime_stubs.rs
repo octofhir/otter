@@ -923,12 +923,8 @@ runtime_stubs! {
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
-    /// Leaf in-place `Map.prototype.set` over a key the map already holds.
-    ///
-    /// Overwriting an existing entry rewrites one slot and runs its write
-    /// barrier; nothing allocates, so the site owes no safepoint and no rooting
-    /// packet. A key the map does not hold appends and may grow the table, so the
-    /// entry misses and the allocating sibling completes the call.
+    /// Overwrite or append in the existing Map table with the usual barriers.
+    /// A full table misses before insertion, and the allocating entry grows it.
     STUB_COLLECTION_MAP_SET_MUTATING = 67 => "collection_map_set_mutating",
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
@@ -1476,6 +1472,11 @@ runtime_stubs! {
     /// recorded key atom. A refused prototype or capacity proof is pre-effect.
     STUB_DICTIONARY_STRING_STORE_LEAF = 152 => "dictionary_string_store_leaf",
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
+        Never, NativePair, Probe;
+
+    /// Classify an operand by its ECMAScript typeof kind, including host cells.
+    STUB_TYPEOF_KIND_LEAF = 153 => "typeof_kind_leaf",
+        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 }
 

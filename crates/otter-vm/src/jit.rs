@@ -732,6 +732,9 @@ pub struct JitCompileSnapshot {
     /// First entry of the isolate's immovable, traced Latin-1 unit string
     /// table. Zero in snapshots without a live isolate.
     pub unit_string_table: usize,
+    /// Address-stable traced values indexed by TypeOfKind. An uninitialized
+    /// name is undefined until the interpreter materializes it.
+    pub typeof_string_table: usize,
     /// Static heap-layout offsets for inline typed-array element access. Baked
     /// once at compile time from `otter-vm`'s `#[repr(C)]` body layouts so the
     /// emitter stays layout-agnostic.
@@ -2686,6 +2689,7 @@ impl JitCompileSnapshot {
             cage_base: 0,
             backedge_fuel_cell: 0,
             unit_string_table: 0,
+            typeof_string_table: 0,
             array_layout: JitArrayLayout::default(),
             typed_array_length: JitTypedArrayLengthLayout::default(),
             element_accesses: rustc_hash::FxHashMap::default(),

@@ -349,12 +349,22 @@ impl crate::pelt::PeltField for MapEntry {
     }
 }
 
+/// CanonicalizeKeyedCollectionKey (§24.5.1) on insertion. Values returned by
+/// keys(), entries() and forEach must expose +0 even when the first key was -0.
+fn insertion_key(key: Value) -> Value {
+    if key.to_bits() == Value::number_f64(-0.0).to_bits() {
+        Value::number_i32(0)
+    } else {
+        key
+    }
+}
+
 impl MapEntry {
     fn live(key_hash: MapKey, key: Value, value: Value) -> Self {
         let hash = map_key_hash(&key_hash);
         let identity = matches!(key_hash, MapKey::ObjectValue(_));
         Self {
-            key,
+            key: insertion_key(key),
             value,
             hash: hash.unwrap_or(0),
             next: table::EMPTY,
@@ -627,64 +637,44 @@ pub fn map_has(map: JsMap, heap: &otter_gc::GcHeap, key: &Value) -> bool {
 pub fn map_set(
     mut map: JsMap,
     heap: &mut otter_gc::GcHeap,
-    mut key: Value,
-    mut value: Value,
+    key: Value,
+    value: Value,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let lookup_key = MapKey::from_value(&key, heap);
-    let needs_insert = heap.read_payload(map, |body| {
-        map_find_entry(body, &lookup_key, heap).is_none()
-    });
-    if needs_insert {
-        let target_len = heap.read_payload(map, |body| body.entries().len().saturating_add(1));
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            key.trace_value_slot_mut(visitor);
-            value.trace_value_slot_mut(visitor);
-        };
-        reserve_map_for_target_len_with_roots(&mut map, heap, target_len, &mut reserve_roots)?;
-    }
-
-    // Reserving external collection storage can run a moving collection. Both
-    // values above are real mutable root slots, so rebuild every derived key
-    // and barrier operand only after the reserve returns.
-    let k = MapKey::from_value(&key, heap);
-    let existing_idx = heap.read_payload(map, |body| map_find_entry(body, &k, heap));
-    let exists = existing_idx.is_some();
-    heap.with_payload(map, |body| match existing_idx {
-        Some(idx) => body.entries_mut()[idx].value = value,
-        None => {
-            if let Some(table) = body.table_mut() {
-                table.push(MapEntry::live(k, key, value));
-            }
-        }
-    });
-    if !exists {
-        record_map_write(heap, map, &key);
-    }
-    record_map_write(heap, map, &value);
-    Ok(())
+    map_set_with_roots(&mut map, heap, key, value, &mut |_| {})
 }
 
-/// `Map.prototype.set` restricted to a key the map already holds.
-///
-/// Overwriting an existing entry rewrites one slot and runs its write barrier;
-/// insertion order is unchanged and nothing allocates, which is what lets a
-/// leaf entry perform it with no safepoint and no rooting packet. Returns
-/// `false` when the key is absent, leaving the map untouched so the allocating
-/// path can append.
+/// Complete a Map write in its current storage. An overwrite keeps its
+/// insertion position; an append takes the next position. A miss changes
+/// nothing and needs a table reservation. No collection or JS can intervene.
 #[must_use]
-pub fn map_set_existing(
+pub(crate) fn map_set_if_room(
     map: JsMap,
     heap: &mut otter_gc::GcHeap,
-    key: &Value,
+    key: Value,
     value: Value,
 ) -> bool {
-    let k = MapKey::from_value(key, heap);
-    let Some(idx) = heap.read_payload(map, |body| map_find_entry(body, &k, heap)) else {
-        return false;
-    };
-    heap.with_payload(map, |body| body.entries_mut()[idx].value = value);
-    record_map_write(heap, map, &value);
-    true
+    let projected = MapKey::from_value(&key, heap);
+    if let Some(index) = heap.read_payload(map, |body| map_find_entry(body, &projected, heap)) {
+        heap.with_payload(map, |body| body.entries_mut()[index].value = value);
+        record_map_write(heap, map, &value);
+        return true;
+    }
+    let inserted = heap.with_payload(map, |body| {
+        let Some(table) = body.table_mut() else {
+            return false;
+        };
+        if table.len() == table.capacity() {
+            return false;
+        }
+        // The lookup has already refreshed the bucket chains.
+        table.push(MapEntry::live(projected, key, value));
+        true
+    });
+    if inserted {
+        record_map_write(heap, map, &key);
+        record_map_write(heap, map, &value);
+    }
+    inserted
 }
 
 /// `Map.prototype.set` for stack-visible VM construction paths.
@@ -695,34 +685,26 @@ pub(crate) fn map_set_with_roots(
     mut value: Value,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let lookup_key = MapKey::from_value(&key, heap);
-    let needs_insert = heap.read_payload(*map, |body| {
-        map_find_entry(body, &lookup_key, heap).is_none()
-    });
-    if needs_insert {
-        let target_len = heap.read_payload(*map, |body| body.entries().len().saturating_add(1));
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            key.trace_value_slot_mut(visitor);
-            value.trace_value_slot_mut(visitor);
-        };
-        reserve_map_for_target_len_with_roots(map, heap, target_len, &mut reserve_roots)?;
+    if map_set_if_room(*map, heap, key, value) {
+        return Ok(());
     }
+    let target_len = heap.read_payload(*map, |body| body.entries().len().saturating_add(1));
+    let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        external_visit(visitor);
+        key.trace_value_slot_mut(visitor);
+        value.trace_value_slot_mut(visitor);
+    };
+    reserve_map_for_target_len_with_roots(map, heap, target_len, &mut reserve_roots)?;
 
+    // Reservation can move the owner and key, but cannot add a key to
+    // this strong collection. Rebuild only the entry's key projection.
     let k = MapKey::from_value(&key, heap);
-    let existing_idx = heap.read_payload(*map, |body| map_find_entry(body, &k, heap));
-    let exists = existing_idx.is_some();
-    heap.with_payload(*map, |body| match existing_idx {
-        Some(idx) => body.entries_mut()[idx].value = value,
-        None => {
-            if let Some(table) = body.table_mut() {
-                table.push(MapEntry::live(k, key, value));
-            }
-        }
+    heap.with_payload(*map, |body| {
+        let table = body.table_mut().expect("reserved Map table");
+        table.refresh_chains();
+        table.push(MapEntry::live(k, key, value));
     });
-    if !exists {
-        record_map_write(heap, *map, &key);
-    }
+    record_map_write(heap, *map, &key);
     record_map_write(heap, *map, &value);
     Ok(())
 }
@@ -919,7 +901,7 @@ impl SetEntry {
     fn live(key_hash: MapKey, value: Value) -> Self {
         Self {
             key_hash: Some(key_hash),
-            value: Some(value),
+            value: Some(insertion_key(value)),
             next: table::EMPTY,
         }
     }

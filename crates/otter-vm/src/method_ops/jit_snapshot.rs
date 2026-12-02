@@ -292,7 +292,10 @@ impl Baker<'_> {
             entry_stub_id: stub_id,
             safepoint_id,
             argument_count: ic.op.argument_count(),
-            grow: None,
+            grow: ic
+                .mutating_stub_id
+                .and(ic.alloc_stub_id)
+                .map(|id| (id, alloc_safepoint_id)),
             holder_validity: None,
         })
     }

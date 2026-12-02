@@ -756,6 +756,8 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::ToBoolean,
         Kind::LogicalNot,
+        Kind::TypeOfCode,
+        Kind::TypeOfName,
         Kind::TestTypeOf { test: 0 },
         Kind::CheckNumber,
         Kind::CheckString,
@@ -774,6 +776,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::CheckArrayBufferProtector,
         Kind::CheckArrayIndexProtector,
+        Kind::CheckArrayIteration(0),
         Kind::CheckElements {
             receiver: otter_vm::jit::JitElementReceiver::Unsupported,
             guards: [None, None],

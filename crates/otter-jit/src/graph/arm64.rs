@@ -1239,10 +1239,32 @@ impl<'a> Codegen<'a> {
             Kind::LoadLiteral { byte_pc, .. } => {
                 self.emit_literal_cell(node, *byte_pc, Self::gp(result.expect("literal result")))?;
             }
-            Kind::TestTypeOf { test } => {
+            Kind::TypeOfCode | Kind::TestTypeOf { .. } => {
+                let test = if let Kind::TestTypeOf { test } = data.kind {
+                    Some(test)
+                } else {
+                    None
+                };
                 let value = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
-                self.emit_test_typeof(node, value, destination, allocation.gp_temps[0], *test)?;
+                self.emit_typeof(node, value, destination, allocation.gp_temps[0], test)?;
+            }
+            Kind::TypeOfName => {
+                let index = Self::gp(input(0));
+                let destination = Self::gp(result.expect("a result"));
+                let table = self.view_of(node).typeof_string_table;
+                let miss = self.eager_exit(node, DeoptReason::WrongValue);
+                let miss = self.cond_target(miss);
+                emit_load_symbol_u64(
+                    &mut self.ops,
+                    &mut self.relocations,
+                    16,
+                    table as u64,
+                    RelocationTarget::TypeofStringTable,
+                );
+                dynasm!(self.ops ; .arch aarch64 ; ldr x16, [x16, W(index), uxtw #3]
+                    ; cmp x16, tag::VALUE_UNDEFINED as u32 ; b.eq =>miss
+                    ; mov X(destination), x16);
             }
             Kind::ToBoolean | Kind::LogicalNot => {
                 let value = Self::gp(input(0));
@@ -2024,6 +2046,38 @@ impl<'a> Codegen<'a> {
                 }
                 dynasm!(self.ops ; .arch aarch64
                     ; cmp x16, X(length) ; b.hs =>exit ; =>done);
+            }
+            Kind::CheckArrayIteration(realm) => {
+                let iteration = self
+                    .view_of(node)
+                    .array_iteration
+                    .ok_or(Unsupported::OperandShape("array iteration proof"))?;
+                let miss = self.eager_exit(node, DeoptReason::WrongValue);
+                let miss = self.cond_target(miss);
+                let receiver = Self::gp(input(0));
+                crate::template::arm64::values::emit_cell_test(
+                    &mut self.ops,
+                    receiver,
+                    crate::template::arm64::values::CellTest::IsNotCell,
+                    miss,
+                );
+                dynasm!(self.ops ; .arch aarch64 ; cbz X(receiver), =>miss
+                    ; ldrb w16, [X(receiver)] ; cmp w16, u32::from(iteration.array_type_tag) ; b.ne =>miss);
+                self.emit_body_guard(receiver, iteration.receiver_guard, miss);
+                dynasm!(self.ops ; .arch aarch64 ; ldr x16, [x20, THREAD_OFFSET]
+                    ; ldr x16, [x16, crate::entry::VM_THREAD_ACTIVE_REALM_CELL_OFFSET]
+                    ; cbz x16, =>miss ; ldr w16, [x16]);
+                self.load_immediate(17, u64::from(*realm));
+                dynasm!(self.ops ; .arch aarch64 ; cmp w16, w17 ; b.ne =>miss);
+                for validity in [iteration.iterable, iteration.iterator] {
+                    crate::template::arm64::values::emit_prototype_validity_guard(
+                        &mut self.ops,
+                        &mut self.relocations,
+                        validity,
+                        16,
+                        miss,
+                    );
+                }
             }
             Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
@@ -3122,21 +3176,17 @@ impl<'a> Codegen<'a> {
         Ok(())
     }
 
-    /// `X(destination)` = `typeof X(value)` compared with the encoded
-    /// [`otter_bytecode::TypeOfTest`]: classified inline from the value bits
-    /// and the cell's type tag; the cells only the heap decides ask the leaf
-    /// probe out of line. The kind code is built in `destination`, which the
-    /// classification writes only after its last read of `value`.
-    fn emit_test_typeof(
+    /// Classify once into TypeOfKind, optionally testing the result immediately.
+    /// Common values need only immediates and the cell header. Opaque cases
+    /// share the VM classifier and never collect.
+    fn emit_typeof(
         &mut self,
         node: NodeId,
         value: u8,
         destination: u8,
         scratch: u8,
-        test: i32,
+        test: Option<i32>,
     ) -> Result<(), Unsupported> {
-        let decoded = otter_bytecode::TypeOfTest::decode(test)
-            .ok_or(Unsupported::OperandShape("graph TestTypeOf"))?;
         let slow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let view = self.view_of(node);
@@ -3148,13 +3198,17 @@ impl<'a> Codegen<'a> {
             scratch,
             slow,
         );
-        dynasm!(self.ops ; .arch aarch64 ; cmp WSP(destination), decoded.kind as u32);
-        let condition = if decoded.negate {
-            Condition::NotEqual
-        } else {
-            Condition::Equal
-        };
-        self.emit_cset_bool(destination, condition, false);
+        if let Some(word) = test {
+            let decoded = otter_bytecode::TypeOfTest::decode(word)
+                .ok_or(Unsupported::OperandShape("graph TestTypeOf"))?;
+            dynasm!(self.ops ; .arch aarch64 ; cmp WSP(destination), decoded.kind as u32);
+            let condition = if decoded.negate {
+                Condition::NotEqual
+            } else {
+                Condition::Equal
+            };
+            self.emit_cset_bool(destination, condition, false);
+        }
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         let live = self.allocation.live_registers(node);
         self.deferred
@@ -3170,21 +3224,27 @@ impl<'a> Codegen<'a> {
                     ; ldr x0, [x0, VM_THREAD_GC_HEAP_OFFSET]
                     ; mov x1, x16
                 );
-                codegen.load_immediate(2, u64::from(test as u32));
+                codegen.load_immediate(2, u64::from(test.unwrap_or(0) as u32));
+                let stub = if test.is_some() {
+                    otter_vm::runtime_stubs::TYPEOF_TEST_LEAF
+                } else {
+                    otter_vm::runtime_stubs::TYPEOF_KIND_LEAF
+                };
                 emit_load_symbol_u64(
                     &mut codegen.ops,
                     &mut codegen.relocations,
                     16,
-                    otter_vm::runtime_stubs::TYPEOF_TEST_LEAF.entry_addr() as u64,
-                    RelocationTarget::runtime_stub(abi::STUB_TYPEOF_TEST_LEAF),
+                    stub.entry_addr() as u64,
+                    RelocationTarget::runtime_stub(stub.descriptor),
                 );
                 dynasm!(codegen.ops ; .arch aarch64 ; blr x16 ; mov x16, x0);
                 codegen.emit_restore_registers(live, saved);
-                dynasm!(codegen.ops
-                    ; .arch aarch64
-                    ; mov X(destination), x16
-                    ; b =>done
-                );
+                if test.is_some() {
+                    dynasm!(codegen.ops ; .arch aarch64 ; mov X(destination), x16);
+                } else {
+                    dynasm!(codegen.ops ; .arch aarch64 ; mov W(destination), w16);
+                }
+                dynasm!(codegen.ops ; .arch aarch64 ; b =>done);
             }));
         Ok(())
     }

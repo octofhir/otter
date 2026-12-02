@@ -1028,6 +1028,7 @@ impl Baker<'_> {
         view.property_action_cache = Some(self.env.property_action_cache);
         view.backedge_fuel_cell = self.env.fuel_cell;
         view.unit_string_table = self.env.unit_string_table;
+        view.typeof_string_table = self.env.typeof_string_table;
         for instruction in &view.instructions {
             use crate::property_ic::PropertyIcKind::{Load, Store};
             let op = instruction.op(&view.code_block);

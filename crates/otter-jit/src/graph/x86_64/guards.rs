@@ -129,6 +129,24 @@ impl Codegen<'_> {
                 }
                 dynasm!(self.ops ; .arch x64 ; cmp r10, Rq(input(2)) ; jae =>exit ; =>done);
             }
+            Kind::CheckArrayIteration(realm) => {
+                let iteration = self
+                    .view_of(node)
+                    .array_iteration
+                    .ok_or(Unsupported::OperandShape("array iteration proof"))?;
+                let miss = self.eager_exit(node, DeoptReason::WrongValue);
+                let receiver = input(0);
+                self.emit_cell_guard(receiver, miss);
+                dynasm!(self.ops ; .arch x64 ; cmp BYTE [Rq(receiver)], iteration.array_type_tag as i8 ; jne =>miss);
+                self.emit_body_guard(receiver, iteration.receiver_guard, miss);
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10, [r15 + crate::entry::THREAD_OFFSET as i32]
+                    ; mov r10, [r10 + crate::entry::VM_THREAD_ACTIVE_REALM_CELL_OFFSET as i32]
+                    ; test r10, r10 ; jz =>miss ; cmp DWORD [r10], realm as i32 ; jne =>miss);
+                for validity in [iteration.iterable, iteration.iterator] {
+                    self.emit_validity_guard(validity, miss);
+                }
+            }
             Kind::CheckArrayBufferProtector | Kind::CheckArrayIndexProtector => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);
                 let offset = if self.graph.node(node).kind == Kind::CheckArrayIndexProtector {

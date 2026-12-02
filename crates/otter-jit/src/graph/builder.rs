@@ -124,6 +124,9 @@ use field_type::FieldValueBound;
 #[path = "builder_intrinsic_calls.rs"]
 mod intrinsic_calls;
 
+#[path = "builder_iterators.rs"]
+mod iterators;
+
 #[path = "builder_array_methods.rs"]
 mod array_methods;
 
@@ -2578,6 +2581,13 @@ impl<'a> Builder<'a> {
                 );
                 self.write(instruction.writes[0], value);
             }
+            Op::TypeOf if self.view.typeof_string_table != 0 => {
+                let input = self.read(instruction.reads[0]);
+                let input = self.tagged(input);
+                let code = self.add(Kind::TypeOfCode, &[input], Repr::Int32);
+                let name = self.add(Kind::TypeOfName, &[code], Repr::Tagged);
+                self.write(instruction.writes[0], name);
+            }
             Op::TestTypeOf => {
                 let Some(test) = instruction.imm32(2) else {
                     self.generic(instruction);
@@ -2596,6 +2606,8 @@ impl<'a> Builder<'a> {
                 let result = self.add(Kind::Instanceof, &[value, target], Repr::Tagged);
                 self.write(instruction.writes[0], result);
             }
+            Op::GetIterator => self.visit_get_iterator(instruction),
+            Op::IteratorNext => self.visit_iterator_next(instruction),
             Op::LoadElement => self.visit_load_element(instruction),
             Op::LoadArgumentsLength => self.visit_arguments_length(instruction),
             Op::LoadArgumentsElement => self.visit_arguments_element(instruction),
@@ -5922,6 +5934,17 @@ impl<'a> Builder<'a> {
             return self.load_element_or_undefined(instruction, receiver, access);
         }
         let (fact, index) = self.element_address(receiver, instruction.reads[1], access);
+        let value = self.present_element(fact, index, access);
+        self.write(instruction.writes[0], value);
+    }
+
+    /// Read one own element after checking its layout and physical bounds.
+    fn present_element(
+        &mut self,
+        fact: ElementStorage,
+        index: NodeId,
+        access: JitElementAccess,
+    ) -> NodeId {
         // A boxed read proves an own slot as it reads: the descriptor admits
         // a prototype-only sidecar, so a hole must use committed prototype
         // lookup.
@@ -5939,9 +5962,7 @@ impl<'a> Builder<'a> {
         if let Some((read, value)) = self.known.elements_read.get(&(fact.base, index))
             && *read == kind
         {
-            let value = *value;
-            self.write(instruction.writes[0], value);
-            return;
+            return *value;
         }
         let value = match access.element {
             element if let Some(holes) = access.holes => self.add(
@@ -5971,7 +5992,7 @@ impl<'a> Builder<'a> {
         self.known
             .elements_read
             .insert((fact.base, index), (kind, value));
-        self.write(instruction.writes[0], value);
+        value
     }
 
     /// A read of a plain Array whose site met holes or indices past the

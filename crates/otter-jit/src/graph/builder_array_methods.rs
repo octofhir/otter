@@ -7,7 +7,8 @@
 //!   `pop` of an Array receiver to [`Kind::ArrayPush`] / [`Kind::ArrayPop`].
 //! - `Builder::emit_registry_method` lowers a guarded registry method of a
 //!   primitive string, an Array or a `Map` / `Set` to its reduction, or to
-//!   the row's read-only [`Kind::NativeLeaf`].
+//!   the row's read-only [`Kind::NativeLeaf`]. Keyed collection writes use
+//!   the guarded call's complete allocating entry, including its root map.
 //!
 //! # Invariants
 //! - Only a site whose guarded receiver is an Array body pinned to a
@@ -97,10 +98,6 @@ impl Builder<'_> {
         let JitGuardedReceiver::Exotic(target) = call.receiver else {
             return false;
         };
-        let Some(declaration) = otter_vm::jit_static_native::jit_leaf_builtin(call.entry_stub_id)
-        else {
-            return false;
-        };
         let receiver_kind = target.type_tag == otter_vm::string::JS_STRING_BODY_TYPE_TAG
             || target.type_tag == otter_vm::collections::MAP_BODY_TYPE_TAG
             || target.type_tag == otter_vm::collections::SET_BODY_TYPE_TAG
@@ -109,12 +106,23 @@ impl Builder<'_> {
                 && target.active_realm.is_none());
         if !receiver_kind
             || crate::graph::call::IntrinsicHolder::of(call.holder).is_none()
-            || !declaration.this_operand
-            || arguments.len() != usize::from(declaration.argument_count)
-            || super::super::native_leaf::entry(call.entry_stub_id).is_err()
+            || arguments.len() != usize::from(call.argument_count)
             || self.exited_for(ExitReason::IdentityGuard)
             || self.exited_for(ExitReason::TypeMismatch)
             || self.exited_for(ExitReason::BoundsGuard)
+        {
+            return false;
+        }
+        // A full collection mutation may reserve entry storage or materialize
+        // a string key. Its existing three-word probe publishes these operands
+        // and the caller's live homes before either allocation.
+        let mutation = call.grow.map_or(call.entry_stub_id, |(id, _)| id);
+        let is_mutation = super::super::native_leaf::is_collection_mutation(mutation);
+        let declaration = otter_vm::jit_static_native::jit_leaf_builtin(call.entry_stub_id);
+        if !is_mutation
+            && (!declaration.is_some_and(|row| {
+                row.this_operand && usize::from(row.argument_count) == arguments.len()
+            }) || super::super::native_leaf::entry(call.entry_stub_id).is_err())
         {
             return false;
         }
@@ -128,15 +136,20 @@ impl Builder<'_> {
             })
             .collect();
         self.add(Kind::CheckGuardedMethod(byte_pc), &[receiver], Repr::None);
-        let result = match self.reduce_builtin(declaration, receiver, &arguments) {
-            Some(result) => result,
-            None => {
-                let mut inputs: SmallVec<[NodeId; 2]> = SmallVec::new();
-                inputs.push(receiver);
-                inputs.extend(arguments.iter().copied());
-                inputs.resize(2, self.undefined);
-                self.add(Kind::NativeLeaf(call.entry_stub_id), &inputs, Repr::Tagged)
-            }
+        let result = if is_mutation {
+            let mut inputs: SmallVec<[NodeId; 3]> = smallvec::smallvec![receiver];
+            inputs.extend_from_slice(&arguments);
+            inputs.resize(3, self.undefined);
+            self.add(Kind::NativeAllocLeaf(mutation), &inputs, Repr::Tagged)
+        } else if let Some(result) =
+            self.reduce_builtin(declaration.expect("admitted builtin"), receiver, &arguments)
+        {
+            result
+        } else {
+            let mut inputs: SmallVec<[NodeId; 2]> = smallvec::smallvec![receiver];
+            inputs.extend_from_slice(&arguments);
+            inputs.resize(2, self.undefined);
+            self.add(Kind::NativeLeaf(call.entry_stub_id), &inputs, Repr::Tagged)
         };
         self.write(instruction.writes[0], result);
         true

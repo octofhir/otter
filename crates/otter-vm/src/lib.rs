@@ -1398,7 +1398,7 @@ pub struct Interpreter {
     /// The eight `typeof` result strings, created on first use and shared
     /// by every `typeof` so the operator never allocates. Traced as GC roots
     /// once created.
-    typeof_strings: [Option<crate::JsString>; 8],
+    typeof_strings: Box<[Value; 8]>,
     /// Embedder-overridable sink behind the `console` namespace.
     /// Defaults to the process's standard output and standard error
     /// via [`console::StdConsoleSink`].
@@ -1629,17 +1629,17 @@ impl Interpreter {
         kind: otter_bytecode::TypeOfKind,
     ) -> Result<Value, otter_gc::OutOfMemory> {
         let slot = kind as usize;
-        if let Some(string) = self.typeof_strings[slot] {
-            return Ok(Value::string(string));
+        if !self.typeof_strings[slot].is_undefined() {
+            return Ok(self.typeof_strings[slot]);
         }
         let string = crate::JsString::from_str(kind.name(), &mut self.gc_heap)?;
-        self.typeof_strings[slot] = Some(string);
+        self.typeof_strings[slot] = Value::string(string);
         Ok(Value::string(string))
     }
 
     /// Trace accessor for the shared `typeof` result strings.
-    pub(crate) fn typeof_strings_for_trace(&self) -> impl Iterator<Item = &crate::JsString> {
-        self.typeof_strings.iter().flatten()
+    pub(crate) fn typeof_strings_for_trace(&self) -> &[Value; 8] {
+        &self.typeof_strings
     }
 
     /// Trace accessor for the lazily-created legacy Intl fallback symbol.

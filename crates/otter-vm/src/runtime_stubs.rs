@@ -1080,6 +1080,25 @@ pub const TO_BOOLEAN_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: to_boolean_leaf,
 };
 
+/// Total classification of a JS value, including callable proxies and HTMLDDA.
+pub const TYPEOF_KIND_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+    descriptor: crate::native_abi::STUB_TYPEOF_KIND_LEAF,
+    entry: typeof_kind_leaf,
+};
+
+extern "C" fn typeof_kind_leaf(
+    heap: *const otter_gc::GcHeap,
+    value: u64,
+    _: u64,
+) -> NativeResultPair {
+    let _guard = LeafNoAllocGuard::new(heap);
+    let Some(heap) = heap_ref(heap) else {
+        return NativeResultPair::miss();
+    };
+    let kind = Value::from_abi_bits(value).typeof_kind_with_heap(heap);
+    NativeResultPair::success(Value::number_i32(kind as i32))
+}
+
 /// Callable ABI entry for the fused `typeof` test.
 pub const TYPEOF_TEST_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     descriptor: STUB_TYPEOF_TEST_LEAF,
@@ -1451,6 +1470,7 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         id if id == STUB_KEYED_NAMED_LOAD_LEAF.id => Some(KEYED_NAMED_LOAD_LEAF),
         id if id == STUB_TO_BOOLEAN_LEAF.id => Some(TO_BOOLEAN_LEAF),
         id if id == STUB_TYPEOF_TEST_LEAF.id => Some(TYPEOF_TEST_LEAF),
+        id if id == TYPEOF_KIND_LEAF.descriptor.id => Some(TYPEOF_KIND_LEAF),
         id if id == STUB_NUMBER_REM_LEAF.id => Some(NUMBER_REM_LEAF),
         id if id == STUB_STRING_CHAR_CODE_AT_LEAF.id => Some(STRING_CHAR_CODE_AT_LEAF),
         id if id == STUB_STRING_CODE_POINT_AT_LEAF.id => Some(STRING_CODE_POINT_AT_LEAF),
@@ -2969,13 +2989,6 @@ fn collection_map_get_leaf_inner(
     )
 }
 
-/// Leaf in-place `Map.prototype.set`.
-///
-/// Runs only the case that cannot allocate: a key the map already holds, whose
-/// value slot is rewritten in place with its write barrier. An absent key, an
-/// unmaterialized key, or a non-Map receiver misses, and the allocating
-/// sibling completes the call.
-#[must_use]
 /// Record one pointer store's write barrier from the parent's header address.
 ///
 /// Generated code has already proven that the store needs the runtime: either
@@ -3054,7 +3067,7 @@ fn collection_map_set_mutating_inner(
     let Some(map) = recv.as_map() else {
         return NativeResultPair::miss();
     };
-    if collections::map_set_existing(map, heap, &key, Value::from_abi_bits(value_bits)) {
+    if collections::map_set_if_room(map, heap, key, Value::from_abi_bits(value_bits)) {
         NativeResultPair::success(recv)
     } else {
         NativeResultPair::miss()

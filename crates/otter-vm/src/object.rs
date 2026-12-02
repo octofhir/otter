@@ -5881,36 +5881,43 @@ fn object_prototype_of_shape(prototype: shape_body::ShapePrototype) -> ObjectPro
     }
 }
 
-/// Out-of-object properties past which a keyed store adds no further
-/// property to a fast object.
+/// After this many out-of-object properties a new computed name starts a
+/// dictionary. A key already used in a hidden class is evidence of a record
+/// copy (for example, enumerating an options object). Keep those fields
+/// shaped up to the same hard limit as a named store.
 const KEYED_FAST_PROPERTIES: usize = 12;
 
-/// Leave `obj` in dictionary mode before a keyed store adds a property to it
-/// once its out-of-object properties reach [`KEYED_FAST_PROPERTIES`]:
-/// computed keys make hash tables, and every key appended to a transition
-/// chain makes each later lookup walk it. A prototype, a non-extensible or
-/// exotic object keeps its layout.
+/// Normalize only for an addition that would stop extending the shape.
 pub(crate) fn normalize_before_keyed_addition(
     obj: &mut JsObject,
     heap: &mut GcHeap,
+    atom: crate::property_atom::AtomId,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    if !keyed_addition_normalizes(*obj, heap) {
+    if !keyed_addition_normalizes(*obj, heap, atom) {
         return Ok(());
     }
     normalize_to_dictionary(obj, heap)
 }
 
-/// Whether a keyed store adding a property to `obj` first leaves it in
-/// dictionary mode ([`normalize_before_keyed_addition`]).
-pub(crate) fn keyed_addition_normalizes(obj: JsObject, heap: &GcHeap) -> bool {
+/// A canonical shape-key string is created when a field is first used by a
+/// hidden class. Looking it up neither interns a new name nor retains a shape.
+pub(crate) fn keyed_addition_normalizes(
+    obj: JsObject,
+    heap: &GcHeap,
+    atom: crate::property_atom::AtomId,
+) -> bool {
     let shape = shape(obj, heap);
     let state = shape_body::state_of(shape);
     if state.is_dictionary() || !state.is_extensible() || state.is_prototype() || state.is_opaque()
     {
         return false;
     }
-    let count = shape_body::property_count_of(shape) as usize;
-    count >= shape_body::inline_capacity_of(shape) + KEYED_FAST_PROPERTIES
+    let count = shape_body::property_count_of(shape);
+    count >= MAX_FAST_PROPERTIES
+        || (count as usize >= shape_body::inline_capacity_of(shape) + KEYED_FAST_PROPERTIES
+            && crate::isolate_names::IsolateNames::of(heap)
+                .key_string(atom)
+                .is_none())
 }
 
 /// Move a keyed object's string-keyed properties into dictionary storage,
@@ -7279,6 +7286,12 @@ mod tests {
     #[test]
     fn keyed_additions_past_the_soft_limit_normalize_only_ordinary_objects() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
+        let mut other = interp
+            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
+            .expect("source record");
+        interp
+            .create_data_property(&mut other, "sharedField", Value::boolean(true))
+            .expect("source field");
         let mut o = interp
             .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
             .expect("object");
@@ -7289,14 +7302,29 @@ mod tests {
                 .create_data_property(&mut o, &format!("k{i}"), Value::number_i32(i as i32))
                 .expect("fast property");
             if i + 1 < limit {
-                normalize_before_keyed_addition(&mut o, interp.gc_heap_mut()).expect("check");
+                normalize_before_keyed_addition(
+                    &mut o,
+                    interp.gc_heap_mut(),
+                    crate::property_atom::AtomId::NONE,
+                )
+                .expect("check");
                 assert!(
                     !is_dictionary(o, interp.gc_heap()),
                     "below the limit at {i}"
                 );
             }
         }
-        normalize_before_keyed_addition(&mut o, interp.gc_heap_mut()).expect("normalize");
+        // Another record declaring this field makes it a candidate for
+        // shaped copies even after the keyed soft limit.
+        assert_eq!(get_own(o, interp.gc_heap(), "sharedField"), None);
+        let known = crate::isolate_names::names(interp.gc_heap()).lookup("sharedField");
+        assert!(!keyed_addition_normalizes(o, interp.gc_heap(), known));
+        normalize_before_keyed_addition(
+            &mut o,
+            interp.gc_heap_mut(),
+            crate::property_atom::AtomId::NONE,
+        )
+        .expect("normalize");
         assert!(is_dictionary(o, interp.gc_heap()));
         assert_eq!(
             get_own(o, interp.gc_heap(), "k0"),
@@ -7316,7 +7344,12 @@ mod tests {
             .object_prototype()
             .expect("realm Object.prototype");
         let was_dictionary = is_dictionary(prototype, interp.gc_heap());
-        normalize_before_keyed_addition(&mut prototype, interp.gc_heap_mut()).expect("check");
+        normalize_before_keyed_addition(
+            &mut prototype,
+            interp.gc_heap_mut(),
+            crate::property_atom::AtomId::NONE,
+        )
+        .expect("check");
         assert_eq!(is_dictionary(prototype, interp.gc_heap()), was_dictionary);
     }
 

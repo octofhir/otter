@@ -363,7 +363,7 @@ impl Interpreter {
             slot.install(handler);
             return Ok(true);
         }
-        if object::keyed_addition_normalizes(obj, &self.gc_heap) {
+        if object::keyed_addition_normalizes(obj, &self.gc_heap, key.atom().id()) {
             return Ok(false);
         }
         let from_shape = object::keyed_shape(obj, &self.gc_heap);
@@ -947,7 +947,7 @@ impl Interpreter {
                     // add by the receiver class's transition, shared with every site
                     // as a named add is, unless the keyed soft limit first leaves the
                     // receiver a dictionary.
-                    if !object::keyed_addition_normalizes(obj, &self.gc_heap) {
+                    if !object::keyed_addition_normalizes(obj, &self.gc_heap, key.atom().id()) {
                         // Interning the child shape may collect; a refused add leaves
                         // the full path below with current receiver and key words.
                         let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
@@ -1059,14 +1059,23 @@ impl Interpreter {
         // A keyed store that adds a string-keyed property may first leave its
         // receiver in dictionary mode.
         if let Some(mut obj) = receiver.as_object()
-            && !matches!(key, VmPropertyKey::Symbol(_))
-            && object::keyed_addition_normalizes(obj, &self.gc_heap)
+            && let Some(atom) = (match &key {
+                VmPropertyKey::Atom(key) => Some(key.atom().id()),
+                VmPropertyKey::OwnedString(name) => {
+                    Some(crate::isolate_names::names(&self.gc_heap).lookup(name))
+                }
+                VmPropertyKey::Symbol(_) => None,
+                VmPropertyKey::String(name) => {
+                    Some(crate::isolate_names::names(&self.gc_heap).lookup(name))
+                }
+            })
+            && object::keyed_addition_normalizes(obj, &self.gc_heap, atom)
             && matches!(
                 self.lookup_own_vm_property_key(obj, &key),
                 crate::object::PropertyLookup::Absent
             )
         {
-            crate::object::normalize_before_keyed_addition(&mut obj, &mut self.gc_heap)
+            crate::object::normalize_before_keyed_addition(&mut obj, &mut self.gc_heap, atom)
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
         }
         let wrapper_name = if receiver.is_boolean() {

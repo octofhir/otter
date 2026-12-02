@@ -27,6 +27,8 @@
 //! - Outer bindings resolve only through the chain: capture analysis of the
 //!   enclosing unit already moved every binding the body reaches into a
 //!   context slot.
+//! - Nested lazy records retain their source module's import bindings and
+//!   resolved targets through each first-call compile.
 //!
 //! # See also
 //! - `functions` for the lazy record (`push_lazy_function`).
@@ -166,6 +168,21 @@ pub fn compile_lazy_function(
     }
     if let Some(environment) = request.environment {
         module.lazy_environments = vec![environment.clone()];
+    }
+    // A nested lazy record is compiled from this chunk on its first call.
+    // Carry its source module's resolved targets along with the import aliases.
+    if module
+        .functions
+        .iter()
+        .any(|function| function.lazy.is_some())
+    {
+        module.module_resolutions.extend(
+            request
+                .resolutions
+                .iter()
+                .filter(|resolution| resolution.referrer == request.module_url)
+                .cloned(),
+        );
     }
     Ok(module)
 }

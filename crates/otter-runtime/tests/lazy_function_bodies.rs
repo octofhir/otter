@@ -1,4 +1,4 @@
-//! Functions a script does not run as soon as it creates them compile on
+//! Functions a script or module does not run as soon as it creates them compile on
 //! their first call, once, and behave exactly as if compiled with the
 //! script.
 //!
@@ -9,8 +9,9 @@
 //! - Name, length, `toString`, stack positions, construction, `this`,
 //!   `super`, private names, closures over the creating frame, generators
 //!   and async functions observe nothing of the deferral.
+//! - A nested module body reads the original live import after deferral.
 
-use otter_runtime::{Runtime, SourceInput};
+use otter_runtime::{Otter, Runtime, SourceInput};
 
 fn run(runtime: &mut Runtime, source: &str) -> String {
     runtime
@@ -147,4 +148,49 @@ fn a_body_called_from_another_chunk_runs_compiled_after_its_first_call() {
         ),
         "3,4"
     );
+}
+
+#[test]
+fn nested_lazy_module_bodies_observe_live_imports() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("state.mjs"),
+        r#"
+        export let value = "initial";
+        export function update() { value = "changed"; }
+        export class ImportedError extends Error {}
+        "#,
+    )
+    .expect("write imported module");
+    let entry = dir.path().join("entry.mjs");
+    std::fs::write(
+        &entry,
+        r#"
+        import { value, update, ImportedError } from "./state.mjs";
+        import * as state from "./state.mjs";
+        class Reader {
+            callback() { return () => [value, state.value]; }
+            wrapper() { return { get error() { return new ImportedError(value); } }; }
+            shadowed(value) { return () => value; }
+        }
+        const reader = new Reader();
+        const read = reader.callback();
+        const result = reader.wrapper();
+        function check(expected) {
+            if (read().join(",") !== expected + "," + expected) {
+                throw new Error("wrong imported value: " + read());
+            }
+            const error = result.error;
+            if (!(error instanceof ImportedError) || error.message !== expected) {
+                throw new Error("wrong imported constructor");
+            }
+        }
+        check("initial");
+        update();
+        check("changed");
+        if (reader.shadowed("local")() !== "local") throw new Error("shadowed import");
+        "#,
+    )
+    .expect("write entry module");
+    Otter::new().blocking_run_file(&entry).expect("run entry");
 }

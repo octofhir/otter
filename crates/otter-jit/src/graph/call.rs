@@ -22,6 +22,38 @@ use crate::artifact::relocation::RelocationTarget;
 use otter_vm::jit::JitIntrinsicPrototype;
 use otter_vm::object::FieldLocation;
 
+/// Whether the callable operand already proves everything the direct
+/// entry identity check would test. The loaded closure is an SSA value:
+/// a later mutation of its prototype cannot change the object we call.
+pub(super) fn proves_direct_target(
+    callee: &super::ir::Node,
+    source: &otter_vm::JitCompileSnapshot,
+    function_id: u32,
+) -> bool {
+    match callee.kind {
+        super::ir::Kind::ConstTagged(bits) => {
+            bits == otter_vm::value::tag::box_function_id(function_id)
+        }
+        super::ir::Kind::LoadGuardedMethod {
+            byte_pc,
+            target,
+            cell_read: true,
+            ..
+        } => source
+            .method_targets
+            .get(&byte_pc)
+            .and_then(|methods| methods.get(usize::from(target)))
+            .is_some_and(|method| {
+                let guard = &method.guard;
+                guard.slot_proven
+                    && guard.method_cell != 0
+                    && guard.accessor_byte.is_none()
+                    && guard.method_fid == function_id
+            }),
+        _ => false,
+    }
+}
+
 pub(crate) enum CommittedArgument {
     Value(u8),
     Scalar(u64),

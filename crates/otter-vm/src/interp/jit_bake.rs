@@ -2635,7 +2635,7 @@ impl Baker<'_> {
 
     /// The method `target`'s prototype proof fixes in its holder slot: the
     /// proof still holds, and the slot it names holds a closure of the
-    /// target's function now. Every write to a watched prototype retires the
+    /// target's function that admits direct entry. Every write to a watched prototype retires the
     /// proof, so the slot cannot change while generated code finds it valid.
     fn proven_method(&mut self, target: &PolyMethodTarget) -> Option<Value> {
         let cell = target.prototype.validity.as_ref()?;
@@ -2650,9 +2650,12 @@ impl Baker<'_> {
         };
         crate::object::load_slot_at_field(holder, &self.env.heap, target.method_field).filter(
             |value| {
-                value
-                    .as_closure_in(&self.env.heap)
-                    .is_some_and(|closure| closure.function_id() == target.method_fid)
+                value.as_closure_in(&self.env.heap).is_some_and(|closure| {
+                    closure.function_id() == target.method_fid
+                        && self.env.heap.read_payload(closure.handle(), |body| {
+                            !body.call_header.requires_runtime_setup()
+                        })
+                })
             },
         )
     }

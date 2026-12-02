@@ -163,7 +163,15 @@ impl Codegen<'_> {
         let generic = self.ops.new_dynamic_label();
         let returned = self.ops.new_dynamic_label();
         if let crate::call_linkage::CallPlan::Bytecode(plan) = plan {
-            self.emit_function_identity(plan.function_id, plan.callee_cell, pc, 6, generic);
+            let callee = self.graph.node(node).inputs[0];
+            let proven = crate::graph::call::proves_direct_target(
+                self.graph.node(callee),
+                self.view_of(callee),
+                plan.function_id,
+            );
+            if !proven {
+                self.emit_function_identity(plan.function_id, plan.callee_cell, pc, 6, generic);
+            }
             // Actuals are already rooted in the staged span and every value
             // live after this call has a canonical home. A fit is published
             // immediately before the callee publishes it as Frame.this.
@@ -202,6 +210,10 @@ impl Codegen<'_> {
                 },
             );
             self.record_js_return(node, return_pc)?;
+            if proven {
+                self.emit_pop_actuals(bytes);
+                return self.emit_call_completion(node);
+            }
             dynasm!(self.ops ; .arch x64 ; jmp =>returned);
         }
         if matches!(plan, crate::call_linkage::CallPlan::Native) {

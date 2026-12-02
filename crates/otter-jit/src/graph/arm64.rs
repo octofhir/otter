@@ -5572,7 +5572,15 @@ impl<'a> Codegen<'a> {
         let generic = self.ops.new_dynamic_label();
         let returned = self.ops.new_dynamic_label();
         if let crate::call_linkage::CallPlan::Bytecode(plan) = plan {
-            self.emit_function_identity(plan.function_id, plan.callee_cell, pc, 1, generic);
+            let callee = self.graph.node(node).inputs[0];
+            let proven = crate::graph::call::proves_direct_target(
+                self.graph.node(callee),
+                self.view_of(callee),
+                plan.function_id,
+            );
+            if !proven {
+                self.emit_function_identity(plan.function_id, plan.callee_cell, pc, 1, generic);
+            }
             // The proven constructor's receiver, allocated before it is
             // entered; a probe miss leaves it to the constructor. The callee
             // stays in `x9`, which the probe does not touch, and nothing
@@ -5619,6 +5627,10 @@ impl<'a> Codegen<'a> {
                 },
             );
             self.record_js_return(node, return_pc)?;
+            if proven {
+                self.emit_pop_actuals(bytes);
+                return self.emit_call_completion(node);
+            }
             dynasm!(self.ops ; .arch aarch64 ; b =>returned);
         }
         if matches!(plan, crate::call_linkage::CallPlan::Native) {

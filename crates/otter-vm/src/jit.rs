@@ -1449,7 +1449,7 @@ pub struct JitMethodGuard {
     /// The prototype proof also fixes the holder slot's value: every write
     /// to a watched prototype retires the proof, and the slot held a closure
     /// of `method_fid` when this guard was baked, so while the proof holds
-    /// the method read here is a closure of that function.
+    /// the method read here is a closure of that function with no runtime setup.
     pub slot_proven: bool,
     /// Address of a code-retained cell holding the closure the proof fixes
     /// in the holder slot ([`Self::slot_proven`]): generated code reads the

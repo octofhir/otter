@@ -3,6 +3,7 @@
 //! # Contents
 //! - Recognize keyed loads with exact Int32 or Number-to-Int32 users.
 //! - Preserve the load's source state and the original Number in later states.
+//! - Read unsigned 32-bit words directly when every observer truncates them.
 //! - Attach loop-entry dense layout facts to a guarded own-element read.
 //!
 //! # Invariants
@@ -10,6 +11,8 @@
 //! and yields the exact Int32 Number. Every other case exits before Get, so
 //! prototype and proxy effects execute only through the original operation.
 //! The tagged form in a frame state is reconstructed from the raw Int32.
+//! A Uint32 bit-pattern read retains the original address and memory ordering.
+//! An exact Number consumer or reconstruction reference keeps unsigned widening.
 //! Loop classification requires invariant array layout and the complete
 //! unit-stride index range. An unsupported layout uses the full read.
 
@@ -59,7 +62,8 @@ pub(super) fn fuse(
             for &input in &graph.node(node).inputs {
                 if matches!(
                     graph.node(input).kind,
-                    Kind::LoadKeyedCached { .. }
+                    Kind::LoadElementUint32ToFloat64
+                        | Kind::LoadKeyedCached { .. }
                         | Kind::LoadPresentElement { exact_int32: false }
                         | Kind::CheckedTaggedToFloat64
                 ) {
@@ -70,12 +74,32 @@ pub(super) fn fuse(
     }
 
     let mut replacements = FxHashMap::default();
+    let mut counts = None;
     for &block in layout {
         let loads = graph.block(block).body.clone();
         for load in loads {
             let Some(users) = uses.get(&load) else {
                 continue;
             };
+            if graph.node(load).kind == Kind::LoadElementUint32ToFloat64 {
+                // Signed and unsigned element reads produce the same 32 bits.
+                // Frame states also count as observers of the exact JS Number.
+                if users
+                    .iter()
+                    .all(|&id| graph.node(id).kind == Kind::TruncateFloat64ToInt32)
+                    && users.len() < usize::from(u8::MAX)
+                    && usize::from(
+                        counts.get_or_insert_with(|| super::dead_values::use_counts(graph))
+                            [load.0 as usize],
+                    ) == users.len()
+                {
+                    let data = graph.node_mut(load);
+                    data.kind = Kind::LoadElement(otter_vm::jit::JitElementRepr::Int32);
+                    data.repr = Repr::Int32;
+                    replacements.extend(users.iter().map(|&id| (id, load)));
+                }
+                continue;
+            }
             let mut conversions = smallvec::SmallVec::<[NodeId; 4]>::new();
             if !users.iter().all(|&node| {
                 let data = graph.node(node);

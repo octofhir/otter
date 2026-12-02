@@ -34,6 +34,9 @@
 //!   passing its header: that entry reaches the header again along a back
 //!   edge, past no pre-header, so no value the pre-header defines would
 //!   reach the blocks after the header on its path.
+//! - For a bitwise-AND index, a nonnegative invariant operand below the
+//!   invariant length bounds every result. A failed entry check resumes
+//!   the original loop with its unchanged per-access JavaScript semantics.
 //! - A moved check leaves to the loop header with the values entering the
 //!   loop, so the interpreter runs the iteration the check guarded. A
 //!   header that already left optimized code for a reason a check raises
@@ -360,6 +363,7 @@ fn hoist_loop(
     let mut moved: Vec<NodeId> = Vec::new();
     let mut moved_set = NodeSet::default();
     let mut checks: Vec<NodeId> = Vec::new();
+    let mut masked_bounds = FxHashMap::default();
     // Values a guard that stays in the loop proves: what reads through them
     // stays behind that guard.
     let mut guarded_in_loop = NodeSet::default();
@@ -417,13 +421,26 @@ fn hoist_loop(
                             });
                             entry_proves_field(graph, node, checks, view, inline_views)
                         })));
-            let invariant = movable
-                && data.inputs.iter().all(|&input| {
-                    let input_data = graph.node(input);
-                    input_data.block.is_none_or(|block| !body.contains(&block))
-                        || moved_set.contains(&input)
-                        || unchanged_phi(graph, input)
-                });
+            let invariant_input = |&input: &NodeId| {
+                graph
+                    .node(input)
+                    .block
+                    .is_none_or(|block| !body.contains(&block))
+                    || moved_set.contains(&input)
+                    || unchanged_phi(graph, input)
+            };
+            let mut invariant = movable && data.inputs.iter().all(invariant_input);
+            let mut mask = None;
+            if !invariant && movable && data.kind == Kind::CheckBounds {
+                let index = graph.node(data.inputs[0]);
+                if index.kind == Kind::Int32BitAnd && invariant_input(&data.inputs[1]) {
+                    mask = index.inputs.iter().copied().find(|id| {
+                        invariant_input(id)
+                            && !matches!(graph.node(*id).kind, Kind::ConstInt32(n) if n < 0)
+                    });
+                    invariant = mask.is_some();
+                }
+            }
             if !invariant {
                 if effects.guard {
                     for &input in &data.inputs {
@@ -445,7 +462,11 @@ fn hoist_loop(
                 }
                 checks.push(node);
             }
-            if effects.guard {
+            if let Some(mask) = mask {
+                // CheckBounds sign-extends before an unsigned comparison. A
+                // successful check proves 0 <= (x & mask) <= mask < length.
+                masked_bounds.insert(node, mask);
+            } else if effects.guard {
                 for &input in &data.inputs {
                     proved.insert(input);
                 }
@@ -466,7 +487,10 @@ fn hoist_loop(
     for node in moved {
         // A header phi the loop never changes is, here, the value the
         // pre-header brings it: its first input.
-        let inputs = graph.node(node).inputs.clone();
+        let mut inputs = graph.node(node).inputs.clone();
+        if let Some(&mask) = masked_bounds.get(&node) {
+            inputs[0] = mask;
+        }
         let rewired: SmallVec<[NodeId; 3]> = inputs
             .iter()
             .map(|&input| {

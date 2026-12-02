@@ -110,6 +110,7 @@ pub(crate) mod metadata;
 pub(crate) mod moves;
 mod named_store;
 mod native_leaf;
+mod node_set;
 mod osr_phi_types;
 mod packed_append;
 pub(crate) mod phi_repr;

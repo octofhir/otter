@@ -386,7 +386,7 @@ impl Interpreter {
         }
         // The program loads this slot's value directly; watching it makes a
         // redefinition advance the layout the guard below compares.
-        if !object::watch_dictionary_slot(prototype, &mut self.gc_heap, hit.slot) {
+        if !object::watch_dictionary_slot(prototype, &mut self.gc_heap, hit.slot, None) {
             return None;
         }
         let field = crate::object::field_location_at(prototype, &self.gc_heap, u32::from(hit.slot));

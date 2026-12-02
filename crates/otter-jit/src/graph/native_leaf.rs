@@ -22,10 +22,12 @@ use super::ir::{BlockId, Graph, Kind};
 use otter_vm::{JitCompileSnapshot, JitStaticNativeCall, native_abi as abi};
 
 /// The existing native identity proof stays in place. Only a fixed radix of
-/// ten selects the bounded decimal parser, which owns the same cold leaf.
+/// ten selects the decimal classifier and bounded numeric path, which own
+/// the same cold leaf.
 pub(super) fn select_decimal_parse(graph: &mut Graph, layout: &[BlockId]) {
     for &block in layout {
-        for node in graph.block(block).body.clone() {
+        for index in 0..graph.block(block).body.len() {
+            let node = graph.block(block).body[index];
             let call = graph.node(node);
             if call.kind != Kind::NativeLeaf(abi::STUB_PARSE_INT_LEAF.id) {
                 continue;

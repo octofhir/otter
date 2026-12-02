@@ -315,7 +315,12 @@ fn mapped_own_value_equal_write_through_and_rejection_do_not_allocate() {
         )
         .unwrap();
         object::prevent_extensions(&mut current, &mut vm.gc_heap).unwrap();
-        assert!(object::watch_dictionary_slot(current, &mut vm.gc_heap, 0));
+        assert!(object::watch_dictionary_slot(
+            current,
+            &mut vm.gc_heap,
+            0,
+            None
+        ));
         let watched = object::dictionary_layout(current, &vm.gc_heap).unwrap();
         let shape_id = object::shape_id(current, &vm.gc_heap);
         let reserved = vm.gc_heap.max_heap_bytes() - vm.gc_heap.tracked_bytes();

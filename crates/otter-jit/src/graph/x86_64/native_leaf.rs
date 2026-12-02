@@ -4,7 +4,8 @@
 //! - The shared System V/Microsoft heap/value/value C call and relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
 //! - Isolate leaves keep committed calls and rooted probes out of the hit path.
-//! - Short radix-ten parsing over sequential Latin-1 storage.
+//! - Radix-ten parsing over sequential Latin-1 bytes, rejecting impossible
+//!   first digits before checking the bounded numeric loop's length.
 //!
 //! # Invariants
 //! The call allocation contract has homed every live and recovery-only value
@@ -32,6 +33,7 @@ impl Codegen<'_> {
         let cold = self.ops.new_dynamic_label();
         let integer = self.ops.new_dynamic_label();
         let nan = self.ops.new_dynamic_label();
+        let possible_number = self.ops.new_dynamic_label();
         let minus_zero = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch x64
@@ -42,21 +44,29 @@ impl Codegen<'_> {
             ; cmp BYTE [Rq(input) + string.string_repr_byte as i32], string.seq_latin1_tag as i8 ; jne =>cold
             ; mov Rd(remaining), [Rq(input) + string.string_len_byte as i32]
             ; test Rd(remaining), Rd(remaining) ; jz =>nan
-            ; cmp Rd(remaining), 9 ; ja =>cold
             ; lea Rq(cursor), [Rq(input) + string.string_body_size as i32]
-            ; xor Rd(negative), Rd(negative)
             ; movzx r10d, BYTE [Rq(cursor)] ; inc Rq(cursor)
+            // The only Latin-1 whitespace above '9' is NBSP.
+            ; cmp r10d, 57 ; jbe =>possible_number
+            ; cmp r10d, 0xa0 ; je =>cold
+            ; =>nan);
+        self.load_immediate(result, otter_vm::Value::number_f64(f64::NAN).to_bits());
+        dynasm!(self.ops ; .arch x64
+            ; jmp =>done ; =>possible_number
+            ; xor Rd(negative), Rd(negative)
+            ; lea r11d, [r10 - 48] ; cmp r11d, 9 ; jbe >digits
             ; cmp r10d, 43 ; je >sign
-            ; cmp r10d, 45 ; jne >first
+            ; cmp r10d, 45 ; jne >other
             ; mov Rd(negative), 1
             ; sign:
             ; dec Rd(remaining) ; jz =>nan
             ; movzx r10d, BYTE [Rq(cursor)] ; inc Rq(cursor)
-            ; first:
-            ; cmp r10d, 0x20 ; jbe =>cold
-            ; cmp r10d, 0xa0 ; je =>cold
-            ; sub r10d, 48 ; cmp r10d, 9 ; ja =>nan
-            ; mov r11d, r10d
+            ; lea r11d, [r10 - 48] ; cmp r11d, 9 ; jbe >digits
+            ; jmp =>nan
+            ; other:
+            ; cmp r10d, 0x20 ; jbe =>cold ; jmp =>nan
+            ; digits:
+            ; cmp Rd(remaining), 9 ; ja =>cold
             ; dec Rd(remaining) ; jz >complete
             ; digit:
             ; movzx r10d, BYTE [Rq(cursor)] ; inc Rq(cursor)
@@ -73,8 +83,6 @@ impl Codegen<'_> {
             ; jmp =>done ; =>integer ; mov Rq(result), Rq(input) ; jmp =>done
             ; =>minus_zero);
         self.load_immediate(result, otter_vm::Value::number_f64(-0.0).to_bits());
-        dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>nan);
-        self.load_immediate(result, otter_vm::Value::number_f64(f64::NAN).to_bits());
         dynasm!(self.ops ; .arch x64 ; =>done);
         self.defer(move |codegen| {
             dynasm!(codegen.ops ; .arch x64 ; =>cold);

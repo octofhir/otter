@@ -34,7 +34,8 @@
 //!   is built from its admitted bytecode once its own proof is established.
 //!   Passes over a module's code (IC sweeps, statistics) see built blocks only.
 //! - A tier-neutral [`crate::feedback::FeedbackVector`] owns both dense
-//!   instruction cells and their monotonic material-transition epoch.
+//!   instruction cells and their monotonic material-transition epoch. JIT
+//!   snapshots freeze the observed bits and name live cells from this owner.
 //! - Execution feedback belongs to one isolate. Snapshot copies preserve
 //!   admitted code while creating empty feedback through `executable_snapshot`.
 //! - A lazy record's slot holds a placeholder body until its first call
@@ -72,8 +73,6 @@ use std::sync::{Arc, OnceLock};
 
 use code_block_cfg::CodeBlockControlFlow;
 use code_block_prepare::{CodeBlockLayout, PreparedTables};
-
-pub(crate) const NO_PROPERTY_IC_SITE: u32 = u32::MAX;
 
 /// VM-owned executable view of a bytecode module: one [`CodeBlock`] per
 /// function, verified and built the first time the function is asked for.
@@ -443,7 +442,10 @@ impl CodeBlock {
 
     /// Build JIT feedback/layout metadata over this exact immutable CodeBlock.
     #[must_use]
-    pub(crate) fn jit_compile_snapshot(self: &Arc<Self>) -> crate::jit::JitCompileSnapshot {
+    pub(crate) fn jit_compile_snapshot(
+        self: &Arc<Self>,
+        context: Option<&crate::ExecutionContext>,
+    ) -> crate::jit::JitCompileSnapshot {
         let gc_header_bytes = otter_gc::header::HEADER_SIZE as u32;
         crate::jit::JitCompileSnapshot {
             code_block: Arc::clone(self),
@@ -582,74 +584,13 @@ impl CodeBlock {
             instructions: self
                 .code
                 .iter()
-                .enumerate()
-                .map(|(index, _)| crate::jit::JitInstructionMetadata {
-                    instruction_index: index as u32,
-                    byte_pc: self.byte_pcs[index],
-                    // Resolved by `ExecutionContext::jit_compile_snapshot`, which
-                    // can map a `MakeFunction` constant index to its target id.
-                    // Resolved by `ExecutionContext::jit_compile_snapshot`, which
-                    // can inspect constant strings without exposing them to the
-                    // external JIT crate.
-                    load_array_length: false,
-                    // Resolved by `ExecutionContext::jit_compile_snapshot`, which
-                    // can read the number-constant pool for a `LoadNumber`.
-                    load_number: None,
-                    // A call attempt is recorded before callable/property
-                    // resolution, so absence means the branch truly stayed
-                    // cold rather than merely throwing before target feedback.
-                    call_attempted: self
-                        .feedback_at(index)
-                        .is_some_and(crate::feedback::InstructionFeedback::call_attempted),
-                    property_attempted: match self.op_at(index) {
-                        Some(Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue) => self
-                            .property_feedback_at(index, crate::property_ic::PropertyIcKind::Load),
-                        Some(Op::StoreProperty | Op::StorePropertyStrict) => self
-                            .property_feedback_at(index, crate::property_ic::PropertyIcKind::Store),
-                        _ => None,
-                    }
-                    .is_some_and(crate::feedback::PropertyFeedbackSlot::attempted),
-                    // Resolved with `load_array_length` by
-                    // `ExecutionContext::jit_compile_snapshot`.
-                    length_reads_arrays_only: false,
-                    length_reads_typed_arrays_only: false,
-                    length_reads_strings_only: false,
-                    // A site that has never executed falls back to the
-                    // compiler's TypeScript annotation, which is enough for the
-                    // optimizing tier to pick a guarded numeric lowering
-                    // instead of treating the site as unreachable. Any
-                    // recorded observation supersedes the annotation.
-                    arith_feedback: match self
-                        .feedback_at(index)
-                        .map_or(0, crate::feedback::InstructionFeedback::arith_bits)
-                    {
-                        0 if self.has_number_hint(index) => {
-                            crate::feedback::ArithFeedback::number_annotation_seed()
-                        }
-                        bits => crate::feedback::ArithFeedback::from_bits(bits),
-                    },
-                    arith_cell: self
-                        .feedback_at(index)
-                        .map_or(0, crate::feedback::InstructionFeedback::arith_cell_address),
-                    call_count_cell: self
-                        .feedback
-                        .call_slot(index)
-                        .map_or(0, crate::feedback::CallFeedbackSlot::executions_address),
-                })
+                .map(|instruction| self.jit_instruction_metadata(instruction, context))
                 .collect(),
-            // Baked by `Interpreter::bake_global_lexical_loads`, which owns the
-            // live global declarative record. Raw snapshots carry no GC cell
-            // identity.
-            global_lexical_loads: rustc_hash::FxHashMap::default(),
+            has_live_feedback: true,
             array_buffer_detach_protected: false,
             array_index_push_protected: false,
-            // Baked by `Interpreter::bake_literal_cells`, which owns
-            // the address-stable traced literal cells. Raw snapshots carry no
-            // process-local cell identity.
+            // Baked from stable isolate-owned, GC-traced cells.
             literal_cells: rustc_hash::FxHashMap::default(),
-            // Baked by `Interpreter::bake_global_lexical_loads`, which owns
-            // the live global declarative record and global object.
-            global_object_loads: rustc_hash::FxHashMap::default(),
             // Baked from the authoritative typed `Op::Call` distribution by
             // `Interpreter::bake_inline_callees`.
             native_calls: rustc_hash::FxHashMap::default(),
@@ -683,6 +624,70 @@ impl CodeBlock {
             parameter_widening: Box::default(),
             safepoints: rustc_hash::FxHashMap::default(),
         }
+    }
+
+    /// Observe only the facts the current opcode uses, in the same scan
+    /// that resolves its optional source-module constant.
+    fn jit_instruction_metadata(
+        &self,
+        instruction: CodeBlockInstruction<'_>,
+        context: Option<&crate::ExecutionContext>,
+    ) -> crate::jit::JitInstructionMetadata {
+        use crate::feedback::{ArithFeedback, InstructionFeedback, PropertyFeedbackSlot};
+        use crate::property_ic::PropertyIcKind;
+
+        let index = instruction.instruction_pc as usize;
+        let op = instruction.op;
+        let mut overlay = crate::jit::JitInstructionMetadata::without_feedback(
+            instruction.instruction_pc,
+            self.byte_pcs[index],
+        );
+        let feedback = self.feedback_at(index);
+        let property = match op {
+            Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => {
+                self.property_feedback_at(index, PropertyIcKind::Load)
+            }
+            Op::StoreProperty | Op::StorePropertyStrict => {
+                self.property_feedback_at(index, PropertyIcKind::Store)
+            }
+            _ => None,
+        };
+        // An ordinary call attempt is recorded before callable resolution;
+        // even a throwing or unsupported call proves the site was reached.
+        overlay.call_attempted = feedback.is_some_and(InstructionFeedback::call_attempted);
+        overlay.property_attempted = property.is_some_and(PropertyFeedbackSlot::attempted);
+        // A live observation supersedes the compiler's numeric annotation.
+        overlay.arith_feedback = match feedback.map_or(0, InstructionFeedback::arith_bits) {
+            0 if self.has_number_hint(index) => ArithFeedback::number_annotation_seed(),
+            bits => ArithFeedback::from_bits(bits),
+        };
+
+        if let Some(context) = context {
+            match op {
+                Op::LoadProperty
+                    if context
+                        .string_constant_str_for_function(self.id, instruction.const_word(2))
+                        == Some("length") =>
+                {
+                    overlay.load_array_length = true;
+                    overlay.length_reads_arrays_only =
+                        property.is_some_and(PropertyFeedbackSlot::length_reads_arrays_only);
+                    overlay.length_reads_typed_arrays_only =
+                        property.is_some_and(PropertyFeedbackSlot::length_reads_typed_arrays_only);
+                    overlay.length_reads_strings_only =
+                        property.is_some_and(PropertyFeedbackSlot::length_reads_strings_only);
+                }
+                Op::LoadNumber => {
+                    if let Some(bits) = context
+                        .number_constant_bits_for_function(self.id, instruction.const_word(1))
+                    {
+                        overlay.set_number_constant(bits);
+                    }
+                }
+                _ => {}
+            }
+        }
+        overlay
     }
 
     /// Construct the authoritative executable body used by a backend unit-test
@@ -876,6 +881,12 @@ impl CodeBlock {
         index: usize,
     ) -> Option<crate::feedback::CallSiteDistribution> {
         self.feedback.call_slot(index)?.distribution()
+    }
+
+    pub(crate) fn call_execution_address(&self, index: usize) -> Option<u64> {
+        self.feedback
+            .call_slot(index)
+            .map(crate::feedback::CallFeedbackSlot::executions_address)
     }
 
     /// Record one ordinary bytecode target through the feedback facade.
@@ -1657,7 +1668,7 @@ mod tests {
 
         // The unrecorded hinted site reads as numeric, so the optimizing tier
         // lowers it under a guard instead of treating it as unreachable.
-        let snapshot = code_block.jit_compile_snapshot();
+        let snapshot = code_block.jit_compile_snapshot(None);
         assert!(snapshot.feedback_at(0).is_numeric_only());
         assert!(!snapshot.feedback_at(0).is_int32_only());
         // An unhinted site keeps reporting that it never executed.
@@ -1669,7 +1680,7 @@ mod tests {
             .feedback_at(0)
             .expect("arith cell")
             .record_arith(Value::number_i32(1), Value::number_i32(2));
-        let snapshot = code_block.jit_compile_snapshot();
+        let snapshot = code_block.jit_compile_snapshot(None);
         assert!(snapshot.feedback_at(0).is_int32_only());
     }
 
@@ -1677,7 +1688,7 @@ mod tests {
     fn jit_snapshot_publishes_typed_closure_call_layout() {
         let executable = ExecutableModule::from_bytecode(&module(function(Vec::new())));
         let function = executable.function_arc(0).expect("function");
-        let snapshot = function.jit_compile_snapshot();
+        let snapshot = function.jit_compile_snapshot(None);
         let gc_header_bytes = otter_gc::header::HEADER_SIZE as u32;
 
         assert_eq!(
@@ -1714,7 +1725,7 @@ mod tests {
     fn jit_snapshot_publishes_property_semantic_guard_layout() {
         let executable = ExecutableModule::from_bytecode(&module(function(Vec::new())));
         let function = executable.function_arc(0).expect("function");
-        let snapshot = function.jit_compile_snapshot();
+        let snapshot = function.jit_compile_snapshot(None);
         let header = otter_gc::header::HEADER_SIZE as u32;
 
         assert_eq!(
@@ -1786,12 +1797,8 @@ mod tests {
         let mut wordcode = builder.finish();
         let account = ResourceAccount::default();
         wordcode.admit_storage(&account).unwrap();
-        let mut lease = account
-            .reserve_exact(ResourceClass::SourceModuleBytes, 8)
-            .unwrap();
-        let mut sites = allocation::try_vec(wordcode.len(), &mut lease).unwrap();
-        sites.resize(wordcode.len(), NO_PROPERTY_IC_SITE);
-        let code = ExecutableCode::with_sites(wordcode, 0, sites.into_boxed_slice());
+        let code =
+            ExecutableCode::with_sites(wordcode, 0, execution_code::PropertySites::default());
         let load_int = code.get(0).unwrap();
         let load_number = code.get(1).unwrap();
 
@@ -1923,7 +1930,7 @@ mod tests {
 
         let executable = ExecutableModule::from_bytecode(&module);
         let block = executable.function_arc(0).unwrap();
-        let view = block.jit_compile_snapshot();
+        let view = block.jit_compile_snapshot(None);
 
         assert_eq!(view.code_block.id, 0);
         assert!(Arc::ptr_eq(&view.code_block, &block));

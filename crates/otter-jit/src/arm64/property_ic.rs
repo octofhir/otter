@@ -126,7 +126,13 @@ pub(crate) fn emit_select_entry(
         ; =>keyed
         ; and w16, W(entry), #IC.count_mask
         ; cbz w16, =>miss
-        ; add XSP(entry), XSP(slot), #IC.entries_byte
+        ; add XSP(entry), XSP(slot), #IC.first_entry_byte
+        ; ldr W(scratch), [X(entry), IC.entry_shape_byte]
+        ; cmp W(scratch), w17
+        ; b.eq =>found
+        ; subs w16, w16, #1
+        ; b.eq =>miss
+        ; ldr X(entry), [X(slot), IC.overflow_entries_byte]
         ; =>scan
         ; ldr W(scratch), [X(entry), IC.entry_shape_byte]
         ; cmp W(scratch), w17

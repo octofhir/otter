@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [`emit_number_index`] accepts either legal numeric Value encoding.
-//! - [`emit_exact_int32`] and [`emit_float64_int32`] preserve semantic Int32 facts.
+//! - [`emit_tagged_double_int32`] and [`emit_float64_int32`] preserve semantic Int32 facts.
 //! - [`emit_index_key_atom`] names a nonnegative Int32 key's property atom.
 //!
 //! # Invariants
@@ -16,6 +16,18 @@
 
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, aarch64::Assembler, dynasm};
 use otter_vm::value::tag::{DOUBLE_ENCODE_OFFSET, NUMBER_TAG};
+
+/// Project a physical Int32 in place, or branch with the source untouched.
+pub(crate) fn emit_tagged_int32_lane(
+    ops: &mut Assembler,
+    source: u8,
+    destination: u8,
+    double: DynamicLabel,
+) {
+    dynasm!(ops ; .arch aarch64
+        ; asr x16, X(source), #49 ; cmn x16, #1 ; b.ne =>double
+        ; mov W(destination), W(source));
+}
 
 /// Project an exact signed Int32 Number, excluding negative zero. Only the
 /// explicit destination/roundtrip FP register and x16/x17 change; the FP
@@ -42,30 +54,30 @@ pub(crate) fn emit_float64_int32(
         ; mov W(destination), w16);
 }
 
-/// Project either legal Number encoding to an exact signed Int32. Unlike
-/// element-index projection, -0 is refused. The boxed source survives a miss
-/// and, when distinct from the destination, a hit. Only `fp`, d31, x16/x17
-/// and the destination may change; no physical Int32-tag proof is produced.
-pub(crate) fn emit_exact_int32(
+/// Project the non-Int32 lane of a tagged value to an exact signed Int32.
+/// The caller has checked the Int32 tag. The source survives a miss and,
+/// when distinct from the destination, a hit.
+pub(crate) fn emit_tagged_double_int32(
     ops: &mut Assembler,
     source: u8,
     destination: u8,
     fp: u8,
     miss: DynamicLabel,
+    accepts_negative_zero: bool,
 ) {
     debug_assert!(![16, 17].contains(&source));
     debug_assert_ne!(fp, 31);
-    let integer = ops.new_dynamic_label();
-    let done = ops.new_dynamic_label();
     dynasm!(ops ; .arch aarch64
-        ; asr x16, X(source), #49 ; cmn x16, #1 ; b.eq =>integer
-        ; movz x16, (NUMBER_TAG >> 48) as u32, lsl #48
-        ; tst X(source), x16 ; b.eq =>miss
+        ; tst X(source), NUMBER_TAG ; b.eq =>miss
         ; movz x17, (DOUBLE_ENCODE_OFFSET >> 48) as u32, lsl #48
         ; sub x17, X(source), x17 ; fmov D(fp), x17);
-    emit_float64_int32(ops, fp, destination, 31, miss);
-    dynasm!(ops ; .arch aarch64 ; b =>done ; =>integer
-        ; mov W(destination), W(source) ; =>done);
+    if accepts_negative_zero {
+        dynasm!(ops ; .arch aarch64
+            ; fcvtzs w16, D(fp) ; scvtf d31, w16
+            ; fcmp D(fp), d31 ; b.ne =>miss ; mov W(destination), w16);
+    } else {
+        emit_float64_int32(ops, fp, destination, 31, miss);
+    }
 }
 
 pub(crate) fn emit_number_index(
@@ -122,6 +134,21 @@ pub(crate) fn emit_index_key_atom(ops: &mut Assembler, key: u8, atom: u8, miss: 
 mod tests {
     use super::*;
     use otter_vm::Value;
+
+    fn emit_exact_int32(
+        ops: &mut Assembler,
+        source: u8,
+        destination: u8,
+        fp: u8,
+        miss: DynamicLabel,
+    ) {
+        let double = ops.new_dynamic_label();
+        let done = ops.new_dynamic_label();
+        emit_tagged_int32_lane(ops, source, destination, double);
+        dynasm!(ops ; .arch aarch64 ; b =>done ; =>double);
+        emit_tagged_double_int32(ops, source, destination, fp, miss, false);
+        dynasm!(ops ; .arch aarch64 ; =>done);
+    }
 
     #[test]
     fn native_exact_number_int32_accepts_double_and_preserves_source() {

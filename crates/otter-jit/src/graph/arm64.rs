@@ -78,7 +78,7 @@ use rustc_hash::FxHashMap;
 
 use super::builder::Built;
 use super::call::{CommittedArgument, IntrinsicMethod};
-use super::emission::{Emission, ExitSite};
+use super::emission::{Emission, ExitSite, Int32Projection};
 use super::frame::{SlotLayout, exit_reason};
 use super::ir::{
     BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, MathOp, NamedPropertyReceiver,
@@ -102,6 +102,7 @@ mod array_mutation;
 mod binding;
 mod builtin_predicates;
 mod committed_call;
+mod conversions;
 mod equality;
 mod field_types;
 mod keyed_load;
@@ -182,6 +183,8 @@ struct Codegen<'a> {
     exits: Vec<ExitSite>,
     /// Deferred slow paths, emitted after the body.
     deferred: Vec<Deferred<'a>>,
+    /// Scalar paths with only register effects, emitted in the same islands.
+    integer_projections: Vec<Int32Projection>,
     /// The first failure of deferred code, reported when emission ends.
     deferred_failure: Option<Unsupported>,
     /// Shared labels.
@@ -358,6 +361,7 @@ pub(crate) fn emit(
         labels,
         exits: Vec::new(),
         deferred: Vec::new(),
+        integer_projections: Vec::new(),
         deferred_failure: None,
         returned,
         deopt,
@@ -1000,6 +1004,7 @@ impl<'a> Codegen<'a> {
     /// slow-path and exit code follows. Deferred code's own veneers follow it.
     fn flush_segment(&mut self) {
         self.flush_veneers();
+        self.flush_integer_projections();
         while let Some(deferred) = self.deferred.pop() {
             deferred(self);
         }
@@ -1757,12 +1762,12 @@ impl<'a> Codegen<'a> {
                 dynasm!(self.ops ; .arch aarch64 ; fcmp D(a), D(b));
                 self.emit_cset_bool(destination, *condition, true);
             }
-            Kind::CheckedNumberToInt32 => {
+            Kind::CheckedNumberToInt32 | Kind::CheckedTaggedToIndex => {
                 let a = Self::gp(input(0));
                 let destination = Self::gp(result.expect("a result"));
                 let double = allocation.fp_temps[0];
-                let exit = self.eager_exit(node, DeoptReason::WrongType);
-                crate::arm64::index::emit_exact_int32(&mut self.ops, a, destination, double, exit);
+                let index = data.kind == Kind::CheckedTaggedToIndex;
+                self.emit_integer_projection(node, a, destination, double, index);
             }
             Kind::CheckedTaggedToFloat64 => {
                 let a = Self::gp(input(0));
@@ -1870,37 +1875,6 @@ impl<'a> Codegen<'a> {
                         ; mov W(destination), w16
                     );
                 }
-            }
-            Kind::CheckedTaggedToIndex => {
-                let a = Self::gp(input(0));
-                let destination = Self::gp(result.expect("a result"));
-                let double = allocation.fp_temps[0];
-                let exit = self.eager_exit(node, DeoptReason::InvalidIndex);
-                let int = self.ops.new_dynamic_label();
-                let done = self.ops.new_dynamic_label();
-                dynasm!(self.ops
-                    ; .arch aarch64
-                    ; asr x16, X(a), INT32_TAG_SHIFT
-                    ; cmn x16, 1
-                    ; b.eq =>int
-                    ; tst X(a), NUMBER_TAG
-                    ; b.eq =>exit
-                );
-                self.load_immediate(17, DOUBLE_OFFSET);
-                dynasm!(self.ops
-                    ; .arch aarch64
-                    ; sub x17, X(a), x17
-                    ; fmov D(double), x17
-                    ; fcvtzs w16, D(double)
-                    ; scvtf d31, w16
-                    ; fcmp D(double), d31
-                    ; b.ne =>exit
-                    ; mov W(destination), w16
-                    ; b =>done
-                    ; =>int
-                    ; mov W(destination), W(a)
-                    ; =>done
-                );
             }
             Kind::CheckedFloat64ToIndex => {
                 let a = Self::fp(input(0));
@@ -2302,7 +2276,7 @@ impl<'a> Codegen<'a> {
             Kind::StoreOwnField { field, owners, .. }
             | Kind::StoreDoubleOwnField { field, owners, .. } => {
                 let field = *field;
-                let owners = owners.clone();
+                let owners = owners.as_ref();
                 let object = Self::gp(input(0));
                 let value = match &data.kind {
                     Kind::StoreDoubleOwnField { .. } => {
@@ -2561,7 +2535,7 @@ impl<'a> Codegen<'a> {
                 let [holder, scratch] = [allocation.gp_temps[0], allocation.gp_temps[1]];
                 let (byte_pc, owners, receiver_proof, fresh, plan, proved) = (
                     *byte_pc,
-                    owners.clone(),
+                    owners.as_ref(),
                     *receiver_proof,
                     *fresh,
                     *plan,
@@ -2570,7 +2544,7 @@ impl<'a> Codegen<'a> {
                 self.emit_store_named_property(
                     node,
                     (byte_pc, receiver_proof, fresh, plan, proved),
-                    &owners,
+                    owners,
                     [receiver, value],
                     [holder, scratch],
                 )?;

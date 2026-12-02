@@ -2227,7 +2227,7 @@ impl<'a> Builder<'a> {
             }
             Op::LoadNumber => {
                 let number = self.view.instructions[self.pc as usize]
-                    .load_number
+                    .load_number()
                     .unwrap_or(f64::NAN);
                 let value = self.constant_number(number);
                 self.write(instruction.writes[0], value);
@@ -2308,15 +2308,14 @@ impl<'a> Builder<'a> {
                 self.write(instruction.writes[0], value);
             }
             Op::NewObjectLiteral | Op::NewArray | Op::NewArrayBoilerplate => {
-                let inputs = instruction
+                let mut inputs: SmallVec<[NodeId; 8]> = instruction
                     .reads
                     .iter()
-                    .map(|register| self.read(*register))
-                    .collect::<Vec<_>>();
-                let inputs = inputs
-                    .into_iter()
-                    .map(|value| self.tagged(value))
-                    .collect::<Vec<_>>();
+                    .map(|&register| self.read(register))
+                    .collect();
+                for value in &mut inputs {
+                    *value = self.tagged(*value);
+                }
                 let kind = if op == Op::NewObjectLiteral {
                     Kind::NewObjectLiteral {
                         fields: self.literal_field_owners(&inputs),
@@ -4027,7 +4026,7 @@ impl<'a> Builder<'a> {
         projection: otter_vm::jit::PropertyStorageProjection,
         object_reg: u16,
         value: NodeId,
-    ) -> Option<SmallVec<[FieldStoreOwner; 4]>> {
+    ) -> Option<Box<[FieldStoreOwner]>> {
         use otter_vm::JitCacheIrOp as Op;
         let operand =
             u8::from(projection == otter_vm::jit::PropertyStorageProjection::ArrayExpando);

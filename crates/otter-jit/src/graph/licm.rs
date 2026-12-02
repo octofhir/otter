@@ -57,6 +57,7 @@ use super::builder::LoopHeader;
 use super::dominators::{self, Dominators};
 use super::effects::{self, AbstractHeap, HeapSet};
 use super::ir::{BlockId, FrameState, FrameStateId, Graph, Kind, NodeId, Repr};
+use super::node_set::NodeSet;
 
 /// Move the invariant nodes of every loop in `loop_headers` into a
 /// pre-header placed before the loop in `layout`.
@@ -75,9 +76,18 @@ pub(crate) fn hoist_invariants(
     // included, may leave its outer one too. A prior exit only excludes
     // the checks that can raise its reason, not the whole loop.
     loops.sort_by_key(|&(_, size)| size);
+    let mut dominators = None;
     for (header, _) in loops {
         let body = loop_body(graph, header.block);
-        hoist_loop(graph, layout, header, &body, view, inline_views);
+        hoist_loop(
+            graph,
+            layout,
+            header,
+            &body,
+            view,
+            inline_views,
+            &mut dominators,
+        );
     }
 }
 
@@ -179,6 +189,9 @@ fn loop_writes(graph: &Graph, body: &FxHashSet<BlockId>) -> HeapSet {
         for &node in &graph.block(block).body {
             for heap in effects::clobberize(&graph.node(node).kind).writes {
                 writes.add(heap);
+                if heap == AbstractHeap::World {
+                    return writes;
+                }
             }
         }
     }
@@ -298,6 +311,7 @@ fn hoist_loop(
     body: &FxHashSet<BlockId>,
     view: &JitCompileSnapshot,
     inline_views: &[Arc<JitCompileSnapshot>],
+    dominance: &mut Option<Dominators>,
 ) {
     // An entry into the body that bypasses the header, the OSR entry into an
     // inner loop among them, reaches every block of the loop without the
@@ -321,7 +335,7 @@ fn hoist_loop(
         .copied()
         .filter(|block| body.contains(block))
         .collect();
-    let dominators = Dominators::compute(graph, layout);
+    let dominators = dominance.get_or_insert_with(|| Dominators::compute(graph, layout));
     let entry = match entering.as_slice() {
         [index] if !writes.overlaps(AbstractHeap::MapWords) => Some(predecessors[*index]),
         _ => None,
@@ -344,19 +358,18 @@ fn hoist_loop(
         .filter(|block| body.contains(block))
         .collect();
     let mut moved: Vec<NodeId> = Vec::new();
-    let mut moved_set: FxHashSet<NodeId> = FxHashSet::default();
-    let mut checks: Vec<(Kind, SmallVec<[NodeId; 3]>)> = Vec::new();
+    let mut moved_set = NodeSet::default();
+    let mut checks: Vec<NodeId> = Vec::new();
     // Values a guard that stays in the loop proves: what reads through them
     // stays behind that guard.
-    let mut guarded_in_loop: FxHashSet<NodeId> = FxHashSet::default();
+    let mut guarded_in_loop = NodeSet::default();
     // Values a guard moved to the pre-header proves there.
-    let mut proved: FxHashSet<NodeId> = FxHashSet::default();
+    let mut proved = NodeSet::default();
     for &block in &ordered {
-        let equivalent =
-            control_equivalent(graph, &dominators, header.block, body, &latches, block);
-        let nodes = graph.block(block).body.clone();
-        let mut kept = Vec::with_capacity(nodes.len());
-        for node in nodes {
+        let mut equivalent = None;
+        let nodes = &graph.block(block).body;
+        let mut kept: Option<Vec<NodeId>> = None;
+        for (index, &node) in nodes.iter().enumerate() {
             let data = graph.node(node);
             let effects = effects::clobberize(&data.kind);
             let properties = data.kind.properties();
@@ -382,17 +395,25 @@ fn hoist_loop(
                         .inputs
                         .iter()
                         .all(|input| !guarded_in_loop.contains(input))
-                        && (equivalent
-                            || data.inputs.iter().all(|input| {
-                                proved.contains(input)
-                                    || moved_set.contains(input)
-                                    || graph.node(*input).block.is_none()
-                            })))
+                        && (data.inputs.iter().all(|input| {
+                            proved.contains(input)
+                                || moved_set.contains(input)
+                                || graph.node(*input).block.is_none()
+                        }) || *equivalent.get_or_insert_with(|| {
+                            control_equivalent(
+                                graph,
+                                dominators,
+                                header.block,
+                                body,
+                                &latches,
+                                block,
+                            )
+                        })))
                     || (data.repr == Repr::Tagged
                         && matches!(data.kind, Kind::LoadOwnField { .. })
                         && entry.is_some_and(|entry| {
                             let checks = entry_checks.get_or_insert_with(|| {
-                                entry_shape_checks(graph, entry, &dominators)
+                                entry_shape_checks(graph, entry, dominators)
                             });
                             entry_proves_field(graph, node, checks, view, inline_views)
                         })));
@@ -405,29 +426,41 @@ fn hoist_loop(
                 });
             if !invariant {
                 if effects.guard {
-                    guarded_in_loop.extend(data.inputs.iter().copied());
+                    for &input in &data.inputs {
+                        guarded_in_loop.insert(input);
+                    }
                 }
-                kept.push(node);
+                if let Some(kept) = &mut kept {
+                    kept.push(node);
+                }
                 continue;
             }
+            kept.get_or_insert_with(|| nodes[..index].to_vec());
             if data.repr == Repr::None {
-                let key = (data.kind.clone(), data.inputs.clone());
-                if checks.contains(&key) {
+                if checks.iter().any(|&check| {
+                    let previous = graph.node(check);
+                    previous.kind == data.kind && previous.inputs == data.inputs
+                }) {
                     continue;
                 }
-                checks.push(key);
+                checks.push(node);
             }
             if effects.guard {
-                proved.extend(data.inputs.iter().copied());
+                for &input in &data.inputs {
+                    proved.insert(input);
+                }
             }
             moved_set.insert(node);
             moved.push(node);
         }
-        graph.block_mut(block).body = kept;
+        if let Some(kept) = kept {
+            graph.block_mut(block).body = kept;
+        }
     }
     if moved.is_empty() {
         return;
     }
+    *dominance = None;
     let preheader = insert_preheader(graph, layout, header, &entering);
     let state = entry_state(graph, header);
     for node in moved {

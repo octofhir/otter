@@ -1,7 +1,8 @@
 //! Stationary storage geometry shared by native Array-expando IC tests.
 //!
 //! # Contents
-//! - A live nullable Array edge, two own storage objects and one current IC row.
+//! - A live nullable Array edge, two own storage objects and resident or
+//!   overflow IC handlers.
 //! - Source-preservation and storage-owner captures from the production emitter.
 //! - Valid value stores remain legal with a zero observation owner.
 //!
@@ -22,6 +23,7 @@ const BAG_A: usize = 64;
 const BAG_B: usize = 96;
 const SHAPE: usize = 128;
 const SLOT: usize = 256;
+const OVERFLOW: usize = 512;
 pub(super) const FIELD: usize = 16;
 pub(super) const ORIGINAL: u64 = 0xaaaa_bbbb_cccc_dddd;
 
@@ -71,11 +73,11 @@ impl Fixture {
         }
         fixture.write(SLOT + ic.state_byte as usize, 1u32);
         fixture.write(
-            SLOT + ic.entries_byte as usize + ic.entry_shape_byte as usize,
+            SLOT + ic.first_entry_byte as usize + ic.entry_shape_byte as usize,
             PropertyStorageProjection::ArrayExpando.encode_key(fixture.address(SHAPE) as u32),
         );
         fixture.write(
-            SLOT + ic.entries_byte as usize + ic.entry_field_byte as usize,
+            SLOT + ic.first_entry_byte as usize + ic.entry_field_byte as usize,
             otter_vm::object::FieldLocation::inline(0).cache_key(),
         );
         fixture.set_kind(PropertyIcHandlerKind::StoreField);
@@ -107,7 +109,7 @@ impl Fixture {
     pub(super) fn set_kind(&mut self, kind: PropertyIcHandlerKind) {
         let ic = PROPERTY_IC_LAYOUT;
         self.write(
-            SLOT + ic.entries_byte as usize + ic.entry_kind_byte as usize,
+            SLOT + ic.first_entry_byte as usize + ic.entry_kind_byte as usize,
             kind as u8,
         );
     }
@@ -124,6 +126,20 @@ impl Fixture {
             slot: self.address(SLOT),
             ..Default::default()
         }
+    }
+
+    fn move_handler_to_last_entry(&mut self) {
+        let ic = PROPERTY_IC_LAYOUT;
+        let first = (SLOT + ic.first_entry_byte as usize) / 8;
+        let words = ic.entry_bytes as usize / 8;
+        let last = OVERFLOW / 8 + 2 * words;
+        self.cells.copy_within(first..first + words, last);
+        self.cells[first..first + words].fill(0);
+        self.write(
+            SLOT + ic.overflow_entries_byte as usize,
+            self.address(OVERFLOW),
+        );
+        self.write(SLOT + ic.state_byte as usize, 4u32);
     }
 }
 
@@ -144,6 +160,12 @@ pub(super) fn check_store_contract(mut call: impl FnMut(&mut Invocation) -> usiz
         assert_eq!(fixture.field(false), invocation.value);
         assert_eq!(fixture.field(true), ORIGINAL);
     }
+    let mut overflow = Fixture::new();
+    overflow.move_handler_to_last_entry();
+    let mut invocation = overflow.invocation();
+    assert_eq!(call(&mut invocation), 1);
+    assert_eq!(invocation.returned_slot, overflow.bag(false));
+    assert_eq!(overflow.field(false), invocation.value);
     let mut fixture = Fixture::new();
     let mut invocation = fixture.invocation();
     assert_eq!(call(&mut invocation), 1);

@@ -20,13 +20,15 @@ use otter_resource::{ResourceError, ResourceLease};
 
 use super::allocation::{array_bytes, try_vec};
 use super::code_block_cfg::{CodeBlockControlFlow, ControlFlowBuilder, ControlFlowLayout};
-use super::{ExecutableCode, NO_PROPERTY_IC_SITE, has_property_ic_site};
+use super::execution_code::PropertySites;
+use super::{ExecutableCode, has_property_ic_site};
 use crate::feedback::{FeedbackLayout, FeedbackVector};
 
 pub(super) struct CodeBlockLayout {
     flow: ControlFlowLayout,
     feedback: FeedbackLayout,
     makes_function: bool,
+    has_named_sites: bool,
 }
 
 pub(super) struct PreparedTables {
@@ -43,16 +45,19 @@ impl CodeBlockLayout {
         let mut flow = ControlFlowLayout::new(code.len(), handlers.len());
         let mut feedback = FeedbackLayout::default();
         let mut makes_function = false;
+        let mut has_named_sites = false;
         for (index, instruction) in code.iter().enumerate() {
             let op = instruction.op;
             flow.count(code, index, op);
             feedback.count(op);
             makes_function |= matches!(op, Op::MakeFunction | Op::MakeClosure);
+            has_named_sites |= has_property_ic_site(op);
         }
         Self {
             flow,
             feedback,
             makes_function,
+            has_named_sites,
         }
     }
 
@@ -60,7 +65,8 @@ impl CodeBlockLayout {
         self.flow
             .bytes()
             .saturating_add(self.feedback.bytes())
-            .saturating_add(array_bytes::<[u32; 2]>(count))
+            .saturating_add(array_bytes::<u32>(count))
+            .saturating_add(PropertySites::bytes(count, self.has_named_sites))
     }
 
     pub(super) fn prepare(
@@ -72,7 +78,7 @@ impl CodeBlockLayout {
         lease: &mut ResourceLease,
     ) -> Result<PreparedTables, ResourceError> {
         let mut byte_pcs = try_vec(code.len(), lease)?;
-        let mut named_sites = try_vec(code.len(), lease)?;
+        let mut named_sites = PropertySites::new(code.len(), self.has_named_sites, lease)?;
         let mut flow = ControlFlowBuilder::new(self.flow, lease)?;
         let mut byte_len = 0;
         let ops = code.iter().enumerate().map(|(index, instruction)| {
@@ -80,21 +86,18 @@ impl CodeBlockLayout {
             byte_pcs.push(byte_len);
             byte_len += u32::from(wordcode_instruction_bytes(instruction));
             flow.record(code, index, op);
-            named_sites.push(if has_property_ic_site(op) {
-                let current = named_site;
+            if has_property_ic_site(op) {
+                named_sites.record(index, named_site);
                 named_site = named_site
                     .checked_add(1)
                     .expect("linked named site interval");
-                current
-            } else {
-                NO_PROPERTY_IC_SITE
-            });
+            }
             op
         });
         let feedback = FeedbackVector::for_instruction_ops(ops, self.feedback, lease)?;
         let control_flow = flow.finish(handlers, lease)?;
         Ok(PreparedTables {
-            code: ExecutableCode::with_sites(code.clone(), id, named_sites.into_boxed_slice()),
+            code: ExecutableCode::with_sites(code.clone(), id, named_sites),
             byte_pcs: byte_pcs.into_boxed_slice(),
             byte_len,
             control_flow,

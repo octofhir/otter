@@ -451,38 +451,10 @@ impl ExecutionContext {
     #[must_use]
     pub fn jit_compile_snapshot(&self, function_id: u32) -> Option<crate::jit::JitCompileSnapshot> {
         self.compiled_function(function_id)?;
-        let mut view = self.code_block_arc(function_id)?.jit_compile_snapshot();
-        let code_block = Arc::clone(&view.code_block);
-        for instr in &mut view.instructions {
-            if instr.op(&code_block) == otter_bytecode::Op::LoadProperty
-                && let Some(otter_bytecode::Operand::ConstIndex(idx)) =
-                    instr.operand(&code_block, 2)
-                && self
-                    .string_constant_str_for_function(function_id, idx)
-                    .is_some_and(|name| name == "length")
-            {
-                instr.load_array_length = true;
-                let slot = code_block.property_feedback_at(
-                    instr.instruction_pc(&code_block) as usize,
-                    crate::property_ic::PropertyIcKind::Load,
-                );
-                instr.length_reads_arrays_only = slot
-                    .is_some_and(crate::feedback::PropertyFeedbackSlot::length_reads_arrays_only);
-                instr.length_reads_typed_arrays_only = slot.is_some_and(
-                    crate::feedback::PropertyFeedbackSlot::length_reads_typed_arrays_only,
-                );
-                instr.length_reads_strings_only = slot
-                    .is_some_and(crate::feedback::PropertyFeedbackSlot::length_reads_strings_only);
-            }
-            if instr.op(&code_block) == otter_bytecode::Op::LoadNumber
-                && let Some(otter_bytecode::Operand::ConstIndex(idx)) =
-                    instr.operand(&code_block, 1)
-                && let Some(bits) = self.number_constant_bits_for_function(function_id, idx)
-            {
-                instr.load_number = Some(f64::from_bits(bits));
-            }
-        }
-        Some(view)
+        Some(
+            self.code_block_arc(function_id)?
+                .jit_compile_snapshot(Some(self)),
+        )
     }
 
     /// Return one schema-typed operand.
@@ -1018,7 +990,7 @@ mod tests {
         let snapshot = owner
             .jit_compile_snapshot(owner_function)
             .expect("sibling function snapshot");
-        assert_eq!(snapshot.instructions[0].load_number, Some(17.25));
+        assert_eq!(snapshot.instructions[0].load_number(), Some(17.25));
     }
 
     #[test]

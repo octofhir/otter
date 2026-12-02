@@ -89,6 +89,7 @@ fn codegen<'a>(
         labels: FxHashMap::default(),
         exits: vec![],
         deferred: vec![],
+        integer_projections: vec![],
         deferred_failure: None,
         returned,
         deopt,
@@ -167,7 +168,7 @@ fn graph_own_fields_keep_both_banks_and_allocatable_registers() {
                 Kind::StoreOwnField {
                     field,
                     atom: 0,
-                    owners: smallvec::SmallVec::new(),
+                    owners: Box::default(),
                 },
                 &[Location::Gp(7), Location::Gp(6)],
                 None,

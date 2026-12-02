@@ -9,8 +9,9 @@
 //!
 //! # Contents
 //! - [`PropertyIcSlot`] — the native slot: an own-field shape and byte
-//!   displacement for the Template fast path, the site state and key, and up to
-//!   [`PROFILED_PROPERTY_PIC_CAPACITY`] `(shape, handler)` entries.
+//!   displacement for the Template fast path, the site state and key, and
+//!   one resident entry. Only a site that learns a second shape allocates
+//!   the rest of its [`PROFILED_PROPERTY_PIC_CAPACITY`] entries.
 //! - [`IcHandler`] / [`IcHandlerKind`] — what to do once a shape matched:
 //!   own field, prototype field, nonexistent, own-field store, transition,
 //!   a dictionary-mode receiver's key-table read, or a typed view's
@@ -52,6 +53,8 @@
 //! - One VM thread writes a slot; generated code reads it on that thread.
 //!   A compiler's bank observation only limits the emitted fast path. The
 //!   site's live shape and displacement prove every access.
+//! - A side allocation is admitted on the source account and published once.
+//!   It remains address-stable until the CodeBlock and its readers die.
 //! - Megamorphic is terminal; its receivers use the isolate's shared action
 //!   table, which every resolution already records.
 //! - An entry owns one strong count of its chain proof (`validity` word).
@@ -62,7 +65,9 @@
 //! - `otter_jit` Template property sites — the generated readers.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
+
+use otter_resource::{ResourceAccount, ResourceClass, ResourceLease};
 
 use crate::Value;
 use crate::object::prototype_validity::PrototypeValidity;
@@ -284,6 +289,7 @@ const STATE_LENGTH_NON_ARRAY: u32 = 1 << 10;
 const STATE_LENGTH_NON_TYPED_ARRAY: u32 = 1 << 11;
 const STATE_LENGTH_NON_STRING: u32 = 1 << 12;
 const STATE_NUMBER_RECEIVER: u32 = 1 << 14;
+const STATE_SITE_CACHE_REFUSED: u32 = 1 << 15;
 
 /// One `(receiver shape, handler)` pair, read by generated code.
 #[derive(Debug)]
@@ -911,8 +917,10 @@ pub struct PropertyIcLayout {
     pub count_mask: u32,
     /// `u32` property atom.
     pub atom_byte: u32,
-    /// First entry.
-    pub entries_byte: u32,
+    /// The first handler embedded in the site.
+    pub first_entry_byte: u32,
+    /// Pointer to the following handlers while the entry count exceeds one.
+    pub overflow_entries_byte: u32,
     /// Bytes per entry.
     pub entry_bytes: u32,
     /// Entry `u32` receiver shape.
@@ -960,8 +968,39 @@ type SiteLoadCache = [SiteLoadCacheEntry; SITE_CACHE_ENTRIES];
 /// live action, so a rewritten or expired row cannot authorize a stale store.
 type SiteStoreCache = [AtomicU64; SITE_CACHE_ENTRIES];
 
-/// One named-property site: a `(feedback, extra)` slot pair with the
-/// polymorphic array inline.
+const OVERFLOW_ENTRIES: usize = PROFILED_PROPERTY_PIC_CAPACITY - 1;
+type OverflowEntries = [IcEntry; OVERFLOW_ENTRIES];
+
+/// The native array starts at offset zero. Its source lease follows the
+/// entries and is released only once no reader can reach the site.
+#[derive(Debug)]
+#[repr(C)]
+struct CacheAllocation<T> {
+    entries: T,
+    _lease: Option<ResourceLease>,
+}
+
+impl<T> CacheAllocation<T> {
+    fn allocate(entries: T, account: Option<&ResourceAccount>) -> Option<*mut Self> {
+        let lease = match account {
+            Some(account) => {
+                let bytes = std::mem::size_of::<Self>() as u64;
+                Some(
+                    account
+                        .reserve_exact(ResourceClass::SourceModuleBytes, bytes)
+                        .ok()?,
+                )
+            }
+            None => None,
+        };
+        Some(Box::into_raw(Box::new(Self {
+            entries,
+            _lease: lease,
+        })))
+    }
+}
+
+/// One named-property site's native feedback and lazily allocated handlers.
 #[derive(Debug)]
 #[repr(C)]
 pub struct PropertyIcSlot {
@@ -972,7 +1011,8 @@ pub struct PropertyIcSlot {
     atom: AtomicU32,
     function_id: AtomicU32,
     instruction_pc: AtomicU32,
-    entries: [IcEntry; PROFILED_PROPERTY_PIC_CAPACITY],
+    first: IcEntry,
+    overflow: AtomicPtr<CacheAllocation<OverflowEntries>>,
     hits: AtomicU32,
     misses: AtomicU32,
     installs: AtomicU32,
@@ -989,7 +1029,7 @@ pub struct PropertyIcSlot {
     /// once none is.
     retired: AtomicU64,
     /// One site cache, with layout selected by the immutable access kind.
-    site_cache: std::sync::atomic::AtomicPtr<()>,
+    site_cache: AtomicPtr<()>,
     kind: PropertyIcKind,
 }
 
@@ -1004,7 +1044,8 @@ impl PropertyIcSlot {
         megamorphic_bit: STATE_MEGAMORPHIC,
         count_mask: STATE_COUNT_MASK,
         atom_byte: std::mem::offset_of!(Self, atom) as u32,
-        entries_byte: std::mem::offset_of!(Self, entries) as u32,
+        first_entry_byte: std::mem::offset_of!(Self, first) as u32,
+        overflow_entries_byte: std::mem::offset_of!(Self, overflow) as u32,
         entry_bytes: std::mem::size_of::<IcEntry>() as u32,
         entry_shape_byte: std::mem::offset_of!(IcEntry, shape) as u32,
         entry_field_byte: std::mem::offset_of!(IcEntry, field) as u32,
@@ -1032,7 +1073,8 @@ impl PropertyIcSlot {
             function_id: AtomicU32::new(0),
             instruction_pc: AtomicU32::new(0),
 
-            entries: [const { IcEntry::new() }; PROFILED_PROPERTY_PIC_CAPACITY],
+            first: IcEntry::new(),
+            overflow: AtomicPtr::new(std::ptr::null_mut()),
             hits: AtomicU32::new(0),
             misses: AtomicU32::new(0),
             installs: AtomicU32::new(0),
@@ -1041,7 +1083,7 @@ impl PropertyIcSlot {
             version: AtomicU32::new(0),
             readers: AtomicU32::new(0),
             retired: AtomicU64::new(0),
-            site_cache: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            site_cache: AtomicPtr::new(std::ptr::null_mut()),
             kind,
         }
     }
@@ -1049,25 +1091,53 @@ impl PropertyIcSlot {
     /// Give the site its own shape cache: a site that turned megamorphic, or
     /// an element site that reads ordinary objects by string key, which the
     /// shared table serves without binding the site to one key.
-    pub(crate) fn allocate_site_cache(&self) {
-        if !self.site_cache.load(Ordering::Relaxed).is_null() {
+    pub(crate) fn allocate_site_cache(&self, account: Option<&ResourceAccount>) {
+        if !self.site_cache.load(Ordering::Relaxed).is_null()
+            || self.state() & STATE_SITE_CACHE_REFUSED != 0
+        {
             return;
         }
         let cache = match self.kind {
-            PropertyIcKind::Load => Box::into_raw(Box::new(
+            PropertyIcKind::Load => CacheAllocation::allocate(
                 [const {
                     SiteLoadCacheEntry {
                         shape_id: AtomicU64::new(0),
                         word: AtomicU64::new(0),
                     }
                 }; SITE_CACHE_ENTRIES],
-            ))
-            .cast(),
-            PropertyIcKind::Store => {
-                Box::into_raw(Box::new([const { AtomicU64::new(0) }; SITE_CACHE_ENTRIES])).cast()
+                account,
+            )
+            .map(|cache| cache.cast()),
+            PropertyIcKind::Store => CacheAllocation::allocate(
+                [const { AtomicU64::new(0) }; SITE_CACHE_ENTRIES],
+                account,
+            )
+            .map(|cache| cache.cast()),
+        };
+        if let Some(cache) = cache {
+            self.site_cache.store(cache, Ordering::Release);
+        } else {
+            self.state
+                .store(self.state() | STATE_SITE_CACHE_REFUSED, Ordering::Relaxed);
+        }
+    }
+
+    /// Additional heap bytes held beyond the resident site.
+    pub(crate) fn side_bytes(&self) -> u64 {
+        let overflow = if self.overflow.load(Ordering::Relaxed).is_null() {
+            0
+        } else {
+            std::mem::size_of::<CacheAllocation<OverflowEntries>>()
+        };
+        let cache = if self.site_cache.load(Ordering::Relaxed).is_null() {
+            0
+        } else {
+            match self.kind {
+                PropertyIcKind::Load => std::mem::size_of::<CacheAllocation<SiteLoadCache>>(),
+                PropertyIcKind::Store => std::mem::size_of::<CacheAllocation<SiteStoreCache>>(),
             }
         };
-        self.site_cache.store(cache, Ordering::Relaxed);
+        (overflow + cache) as u64
     }
 
     /// Start rewriting the entries: the version turns odd.
@@ -1142,8 +1212,8 @@ impl PropertyIcSlot {
                 return None;
             }
             let count = self.entry_count().min(PROFILED_PROPERTY_PIC_CAPACITY);
-            let mut copies = self.entries[..count]
-                .iter()
+            let mut copies = self
+                .entries_through(count)?
                 .map(|entry| (entry.copy(), None))
                 .collect::<smallvec::SmallVec<[_; PROFILED_PROPERTY_PIC_CAPACITY]>>();
             std::sync::atomic::fence(Ordering::Acquire);
@@ -1206,7 +1276,12 @@ impl PropertyIcSlot {
     /// the site megamorphic with no entries, which are keyed by shape alone.
     /// Whether the site still serves `atom` from its own entries. `index`
     /// is the integer index the atom spells, `None` for a symbol.
-    pub(crate) fn bind_keyed_atom(&self, atom: u32, index: Option<u32>) -> bool {
+    pub(crate) fn bind_keyed_atom(
+        &self,
+        atom: u32,
+        index: Option<u32>,
+        account: Option<&ResourceAccount>,
+    ) -> bool {
         let state = self.state();
         if state & STATE_MEGAMORPHIC != 0 {
             return false;
@@ -1224,19 +1299,7 @@ impl PropertyIcSlot {
             return true;
         }
         self.begin_write();
-        let dropped: smallvec::SmallVec<[u64; PROFILED_PROPERTY_PIC_CAPACITY]> =
-            self.live().iter().map(IcEntry::clear).collect();
-        self.state.store(
-            (state & !STATE_COUNT_MASK) | STATE_MEGAMORPHIC,
-            Ordering::Relaxed,
-        );
-        self.refresh_inline();
-        self.end_write();
-        self.allocate_site_cache();
-        for word in dropped {
-            self.release_validity(word);
-        }
-        self.disables.fetch_add(1, Ordering::Relaxed);
+        self.finish_megamorphic(smallvec::SmallVec::new(), account, false);
         false
     }
 
@@ -1360,7 +1423,7 @@ impl PropertyIcSlot {
             PropertyIcKind::Load => IcHandlerKind::OwnField,
             PropertyIcKind::Store => IcHandlerKind::StoreField,
         };
-        let entry = self.live().iter().find_map(|entry| {
+        let entry = self.live().find_map(|entry| {
             if entry.kind() != own || entry.projection() != PropertyStorageProjection::Receiver {
                 return None;
             }
@@ -1409,12 +1472,49 @@ impl PropertyIcSlot {
         })
     }
 
-    fn live(&self) -> &[IcEntry] {
-        &self.entries[..self.entry_count()]
+    fn overflow(&self) -> Option<&OverflowEntries> {
+        let ptr = self.overflow.load(Ordering::Acquire);
+        // SAFETY: published pointers are initialized boxes owned by this
+        // slot, and no reader can outlive the slot. The entries are atomic.
+        unsafe { ptr.as_ref() }.map(|block| &block.entries)
+    }
+
+    fn entries_through(&self, count: usize) -> Option<impl Iterator<Item = &IcEntry>> {
+        let rest = if count > 1 {
+            &self.overflow()?[..count - 1]
+        } else {
+            &[]
+        };
+        Some((count != 0).then_some(&self.first).into_iter().chain(rest))
+    }
+
+    fn live(&self) -> impl Iterator<Item = &IcEntry> {
+        self.entries_through(self.entry_count())
+            .expect("the mutator publishes overflow before raising the count")
+    }
+
+    fn entry(&self, index: usize) -> &IcEntry {
+        if index == 0 {
+            &self.first
+        } else {
+            &self.overflow().expect("overflow slot exists")[index - 1]
+        }
     }
 
     fn matching(&self, shape: u32) -> Option<&IcEntry> {
-        self.live().iter().find(|entry| entry.shape() == shape)
+        let count = self.entry_count();
+        if count == 0 {
+            return None;
+        }
+        if self.first.shape() == shape {
+            return Some(&self.first);
+        }
+        if count == 1 {
+            return None;
+        }
+        self.overflow()?[..count - 1]
+            .iter()
+            .find(|entry| entry.shape() == shape)
     }
 
     /// Run the load handler of `obj`'s shape. `None` on a miss.
@@ -1628,7 +1728,11 @@ impl PropertyIcSlot {
     /// An entry for the same receiver shape is replaced (healing a handler
     /// whose proof died); entries with dead proofs are dropped; a new shape is
     /// appended while capacity remains, otherwise the slot becomes megamorphic.
-    pub(crate) fn install(&self, handler: IcHandler) -> InstallOutcome {
+    pub(crate) fn install(
+        &self,
+        handler: IcHandler,
+        account: Option<&ResourceAccount>,
+    ) -> InstallOutcome {
         if self.is_megamorphic() {
             return InstallOutcome::Unchanged;
         }
@@ -1672,7 +1776,16 @@ impl PropertyIcSlot {
         }
         let count = self.entry_count();
         if count < PROFILED_PROPERTY_PIC_CAPACITY {
-            dropped.push(self.entries[count].write(handler));
+            if count != 0 && self.overflow.load(Ordering::Relaxed).is_null() {
+                let Some(block) =
+                    CacheAllocation::allocate(std::array::from_fn(|_| IcEntry::new()), account)
+                else {
+                    self.finish_megamorphic(dropped, account, true);
+                    return InstallOutcome::BecameMegamorphic;
+                };
+                self.overflow.store(block, Ordering::Release);
+            }
+            dropped.push(self.entry(count).write(handler));
             self.set_count(count + 1);
             self.end_write();
             for word in dropped {
@@ -1681,17 +1794,31 @@ impl PropertyIcSlot {
             self.installs.fetch_add(1, Ordering::Relaxed);
             return InstallOutcome::Installed;
         }
-        dropped.extend(self.live().iter().map(IcEntry::clear));
-        let state = (self.state() & !STATE_COUNT_MASK) | STATE_MEGAMORPHIC;
+        self.finish_megamorphic(dropped, account, false);
+        InstallOutcome::BecameMegamorphic
+    }
+
+    /// Retire the last live entries inside an open write. A declined overflow
+    /// takes the shared-table fallback without trying a second allocation.
+    fn finish_megamorphic(
+        &self,
+        mut dropped: smallvec::SmallVec<[u64; PROFILED_PROPERTY_PIC_CAPACITY]>,
+        account: Option<&ResourceAccount>,
+        allocation_refused: bool,
+    ) {
+        dropped.extend(self.live().map(IcEntry::clear));
+        let mut state = (self.state() & !STATE_COUNT_MASK) | STATE_MEGAMORPHIC;
+        if allocation_refused {
+            state |= STATE_SITE_CACHE_REFUSED;
+        }
         self.state.store(state, Ordering::Relaxed);
         self.refresh_inline();
         self.end_write();
-        self.allocate_site_cache();
+        self.allocate_site_cache(account);
         for word in dropped {
             self.release_validity(word);
         }
         self.disables.fetch_add(1, Ordering::Relaxed);
-        InstallOutcome::BecameMegamorphic
     }
 
     /// Keep only entries `keep` accepts, compacting in order, inside a
@@ -1705,13 +1832,13 @@ impl PropertyIcSlot {
         let mut kept = 0;
         let mut dropped = smallvec::SmallVec::new();
         for index in 0..count {
-            let entry = &self.entries[index];
+            let entry = self.entry(index);
             if !keep(entry) {
                 dropped.push(entry.clear());
                 continue;
             }
             if kept != index {
-                self.entries[kept].take_from(entry);
+                self.entry(kept).take_from(entry);
             }
             kept += 1;
         }
@@ -1748,9 +1875,10 @@ impl PropertyIcSlot {
     /// The first live unprojected own-field load: `(receiver shape, logical slot)`.
     #[must_use]
     pub(crate) fn mono_own_field(&self) -> Option<(ShapeHandle, u16)> {
-        let [entry] = self.live() else {
+        if self.entry_count() != 1 {
             return None;
-        };
+        }
+        let entry = &self.first;
         (entry.kind() == IcHandlerKind::OwnField
             && entry.projection() == PropertyStorageProjection::Receiver)
             .then(|| (entry.shape_handle(), entry.slot()))
@@ -1822,7 +1950,6 @@ impl PropertyIcSlot {
         }
         let entries = self
             .live()
-            .iter()
             .map(|entry| {
                 let receiver = entry.shape_handle();
                 let variant = match (entry.kind(), entry.transition_guard()) {
@@ -2135,12 +2262,22 @@ impl Drop for PropertyIcSlot {
             // chosen by its immutable kind. Code naming the slot dies with it.
             unsafe {
                 match self.kind {
-                    PropertyIcKind::Load => drop(Box::from_raw(cache.cast::<SiteLoadCache>())),
-                    PropertyIcKind::Store => drop(Box::from_raw(cache.cast::<SiteStoreCache>())),
+                    PropertyIcKind::Load => drop(Box::from_raw(
+                        cache.cast::<CacheAllocation<SiteLoadCache>>(),
+                    )),
+                    PropertyIcKind::Store => drop(Box::from_raw(
+                        cache.cast::<CacheAllocation<SiteStoreCache>>(),
+                    )),
                 }
             }
         }
-        for entry in &self.entries {
+        let overflow = *self.overflow.get_mut();
+        // SAFETY: the non-null pointer came from Box::into_raw for this
+        // slot, which now has exclusive access and no remaining readers.
+        let overflow = (!overflow.is_null()).then(|| unsafe { Box::from_raw(overflow) });
+        for entry in std::iter::once(&self.first)
+            .chain(overflow.iter().flat_map(|block| block.entries.iter()))
+        {
             let word = entry.clear();
             if word != 0 {
                 // SAFETY: the word owned its count; nothing reads a dying slot.
@@ -2159,7 +2296,10 @@ const _: () = {
     assert!(std::mem::offset_of!(IcEntry, validity) == 24);
     assert!(std::mem::offset_of!(PropertyIcSlot, inline_shape) == 0);
     assert!(std::mem::offset_of!(PropertyIcSlot, inline_displacement) == 4);
-    assert!(std::mem::offset_of!(PropertyIcSlot, entries) == 32);
+    assert!(std::mem::offset_of!(PropertyIcSlot, first) == 32);
+    assert!(std::mem::offset_of!(CacheAllocation<OverflowEntries>, entries) == 0);
+    assert!(std::mem::offset_of!(CacheAllocation<SiteLoadCache>, entries) == 0);
+    assert!(std::mem::offset_of!(CacheAllocation<SiteStoreCache>, entries) == 0);
 };
 
 #[cfg(test)]

@@ -291,6 +291,15 @@ pub struct ResourceLease {
 }
 
 impl ResourceLease {
+    /// Share this allocation's ledger with optional buffers owned by the
+    /// same subsystem. Each additional buffer retains its own exact lease.
+    #[must_use]
+    pub fn account(&self) -> ResourceAccount {
+        ResourceAccount {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Whether this lease and `account` charge the same existing ledger.
     /// Allocation owners use this safe identity query when a uniquely owned
     /// physical buffer is replaced under a different admission account.

@@ -6,6 +6,8 @@
 //!   whose every use truncates its result into the two's-complement form.
 //! - [`zero_insensitive`] — the int32 values every use of which identifies
 //!   `-0` with `0`.
+//! - Both analyses close a dense candidate set by following rejecting uses
+//!   back to their inputs.
 //!
 //! # Invariants
 //! - Both operands are int32, so the exact sum or difference is an integer
@@ -33,24 +35,22 @@
 //! - [`super::phi_repr`] — unboxes the phis these additions feed.
 //! - [`super::builder`] — builds the checked forms from int32 feedback.
 
-use rustc_hash::FxHashSet;
-
 use super::ir::{BlockId, BranchKind, Graph, Kind, NodeId, Repr};
+use super::node_set::NodeSet;
 
-/// Whether `user` reads its input `index` through `ToInt32`/`ToUint32`.
-fn truncates(kind: &Kind, wrapping: bool) -> bool {
-    match kind {
+/// Whether an operation itself truncates all its inputs.
+fn truncates(kind: &Kind) -> bool {
+    matches!(
+        kind,
         Kind::Int32BitAnd
-        | Kind::Int32BitOr
-        | Kind::Int32BitXor
-        | Kind::Int32BitNot
-        | Kind::Int32ShiftLeft
-        | Kind::Int32ShiftRight
-        | Kind::Int32ShiftRightLogical
-        | Kind::Uint32ShiftRightToFloat64 => true,
-        Kind::Int32Add | Kind::Int32Sub => wrapping,
-        _ => false,
-    }
+            | Kind::Int32BitOr
+            | Kind::Int32BitXor
+            | Kind::Int32BitNot
+            | Kind::Int32ShiftLeft
+            | Kind::Int32ShiftRight
+            | Kind::Int32ShiftRightLogical
+            | Kind::Uint32ShiftRightToFloat64
+    )
 }
 
 /// Whether `node` is an int32 whose exact value is never `-0`: a constant or
@@ -60,7 +60,7 @@ fn never_minus_zero(graph: &Graph, node: NodeId, depth: u8) -> bool {
     let data = graph.node(node);
     match &data.kind {
         Kind::ConstInt32(_) => true,
-        kind if truncates(kind, false) => true,
+        kind if truncates(kind) => true,
         Kind::Int32Add | Kind::Int32AddWrapping if depth > 0 => {
             never_minus_zero(graph, data.inputs[0], depth - 1)
                 || never_minus_zero(graph, data.inputs[1], depth - 1)
@@ -79,7 +79,7 @@ fn identifies_zeros(graph: &Graph, user: NodeId, index: usize) -> Option<bool> {
     let data = graph.node(user);
     let other = |position: usize| never_minus_zero(graph, data.inputs[position], 4);
     match &data.kind {
-        kind if truncates(kind, false) => Some(true),
+        kind if truncates(kind) => Some(true),
         Kind::Int32Compare(_)
         | Kind::Branch {
             kind: BranchKind::Int32(_),
@@ -112,100 +112,90 @@ fn identifies_zeros(graph: &Graph, user: NodeId, index: usize) -> Option<bool> {
     }
 }
 
-/// The int32 nodes whose every use identifies `-0` with `0`.
-pub(crate) fn zero_insensitive(graph: &Graph, layout: &[BlockId]) -> FxHashSet<NodeId> {
-    let mut insensitive: FxHashSet<NodeId> = FxHashSet::default();
-    let mut uses: Vec<(NodeId, NodeId, usize)> = Vec::new();
-    for &block in layout {
-        let data = graph.block(block);
-        for &node in data
+fn placed_nodes<'a>(graph: &'a Graph, layout: &'a [BlockId]) -> impl Iterator<Item = NodeId> + 'a {
+    layout.iter().flat_map(|&block| {
+        let block = graph.block(block);
+        block
             .phis
             .iter()
-            .chain(&data.body)
-            .chain(data.control.iter())
-        {
-            let node_data = graph.node(node);
-            if node_data.repr == Repr::Int32 {
-                insensitive.insert(node);
-            }
-            for (index, &input) in node_data.inputs.iter().enumerate() {
-                uses.push((input, node, index));
+            .chain(&block.body)
+            .chain(&block.control)
+            .copied()
+    })
+}
+
+/// A use admits its input unconditionally (`Some(true)`), only if the user
+/// is admitted (`None`), or never. A removal can invalidate only its own
+/// input uses. Follow those edges without rescanning unrelated uses.
+fn close_over_uses(
+    graph: &Graph,
+    layout: &[BlockId],
+    candidates: &mut NodeSet,
+    admits: impl Fn(NodeId, usize) -> Option<bool>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let mut rejected = Vec::new();
+    for user in placed_nodes(graph, layout) {
+        for (index, &input) in graph.node(user).inputs.iter().enumerate() {
+            if candidates.contains(&input)
+                && !admits(user, index).unwrap_or_else(|| candidates.contains(&user))
+            {
+                candidates.remove(input);
+                rejected.push(input);
             }
         }
     }
-    // Drop values with a use that may tell the zeros apart until the set is
-    // closed under its own transparent uses.
-    loop {
-        let mut dropped = false;
-        for &(value, user, index) in &uses {
-            if !insensitive.contains(&value) {
-                continue;
+    while let Some(user) = rejected.pop() {
+        for (index, &input) in graph.node(user).inputs.iter().enumerate() {
+            if candidates.contains(&input) && admits(user, index).is_none() {
+                candidates.remove(input);
+                rejected.push(input);
             }
-            let identifies =
-                identifies_zeros(graph, user, index).unwrap_or_else(|| insensitive.contains(&user));
-            if !identifies {
-                insensitive.remove(&value);
-                dropped = true;
-            }
-        }
-        if !dropped {
-            break;
         }
     }
+}
+
+/// The int32 nodes whose every use identifies `-0` with `0`.
+pub(crate) fn zero_insensitive(graph: &Graph, layout: &[BlockId]) -> NodeSet {
+    let mut insensitive = NodeSet::for_nodes(graph.nodes.len());
+    for node in placed_nodes(graph, layout) {
+        if graph.node(node).repr == Repr::Int32 {
+            insensitive.insert(node);
+        }
+    }
+    close_over_uses(graph, layout, &mut insensitive, |user, index| {
+        identifies_zeros(graph, user, index)
+    });
     insensitive
 }
 
 /// Select every checked int32 addition whose uses all truncate it.
 pub(crate) fn wrap_truncated_arithmetic(graph: &mut Graph, layout: &[BlockId]) {
-    let mut observed: FxHashSet<NodeId> = FxHashSet::default();
-    for state in &mut graph.frame_states {
-        state.for_each_value_mut(|value| {
-            observed.insert(*value);
-        });
-    }
-    let mut candidates: FxHashSet<NodeId> = FxHashSet::default();
-    let mut uses: Vec<(NodeId, NodeId)> = Vec::new();
-    for &block in layout {
-        let data = graph.block(block);
-        for &node in data
-            .phis
-            .iter()
-            .chain(&data.body)
-            .chain(data.control.iter())
-        {
-            let node_data = graph.node(node);
-            if matches!(node_data.kind, Kind::Int32Add | Kind::Int32Sub)
-                && !observed.contains(&node)
-            {
-                candidates.insert(node);
-            }
-            for &input in &node_data.inputs {
-                uses.push((input, node));
-            }
+    let mut candidates = NodeSet::for_nodes(graph.nodes.len());
+    for node in placed_nodes(graph, layout) {
+        if matches!(graph.node(node).kind, Kind::Int32Add | Kind::Int32Sub) {
+            candidates.insert(node);
         }
     }
     if candidates.is_empty() {
         return;
     }
-    // Drop candidates with an exact use until the selection is closed under
-    // its own wrapping uses.
-    loop {
-        let mut dropped = false;
-        for &(value, user) in &uses {
-            if !candidates.contains(&value) {
-                continue;
-            }
-            let wrapping = candidates.contains(&user);
-            if !truncates(&graph.node(user).kind, wrapping) {
-                candidates.remove(&value);
-                dropped = true;
-            }
-        }
-        if !dropped {
-            break;
+    for state in &graph.frame_states {
+        for value in state.values() {
+            candidates.remove(value);
         }
     }
-    for node in candidates {
+    close_over_uses(graph, layout, &mut candidates, |user, _| {
+        let kind = &graph.node(user).kind;
+        if matches!(kind, Kind::Int32Add | Kind::Int32Sub) {
+            None
+        } else {
+            Some(truncates(kind))
+        }
+    });
+    for node in candidates.iter() {
         let data = graph.node_mut(node);
         data.kind = match data.kind {
             Kind::Int32Add => Kind::Int32AddWrapping,
@@ -325,5 +315,56 @@ mod tests {
         assert!(!insensitive.contains(&boxed));
         assert!(!insensitive.contains(&summed));
         assert!(!insensitive.contains(&exact_sum));
+    }
+
+    #[test]
+    fn an_exact_use_reaches_the_start_of_a_long_wrapping_chain() {
+        let mut graph = Graph::default();
+        let block = graph.new_block();
+        let one = graph.constant(Kind::ConstInt32(1));
+        let mut previous = one;
+        let observed: Vec<_> = (0..96)
+            .map(|_| {
+                previous = append(
+                    &mut graph,
+                    block,
+                    Kind::Int32Add,
+                    &[previous, one],
+                    Repr::Int32,
+                );
+                previous
+            })
+            .collect();
+        append(
+            &mut graph,
+            block,
+            Kind::Int32ToTagged,
+            &[previous],
+            Repr::Tagged,
+        );
+        let first = append(&mut graph, block, Kind::Int32Sub, &[one, one], Repr::Int32);
+        let second = append(
+            &mut graph,
+            block,
+            Kind::Int32Add,
+            &[first, one],
+            Repr::Int32,
+        );
+        append(
+            &mut graph,
+            block,
+            Kind::Int32BitAnd,
+            &[second, one],
+            Repr::Int32,
+        );
+
+        wrap_truncated_arithmetic(&mut graph, &[block]);
+        assert!(
+            observed
+                .into_iter()
+                .all(|node| graph.node(node).kind == Kind::Int32Add)
+        );
+        assert_eq!(graph.node(first).kind, Kind::Int32SubWrapping);
+        assert_eq!(graph.node(second).kind, Kind::Int32AddWrapping);
     }
 }

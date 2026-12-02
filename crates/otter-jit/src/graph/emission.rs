@@ -6,6 +6,7 @@
 //! - Edge assignments and bounded forwarding share one target-neutral planner.
 //! - [`fused_branches`] picks the boolean producers each encoder emits
 //!   straight into their block's branch.
+//! - [`Int32Projection`] records the cold Double lane of a tagged input.
 //!
 //! # Invariants
 //! - One code object owns the mapping and every address-bearing retained cell.
@@ -54,6 +55,19 @@ pub(crate) struct ExitSite {
     pub(crate) lazy: bool,
     pub(crate) reason: ExitReason,
     pub(crate) action: ExitAction,
+}
+
+/// The exact Double conversion of a tagged input, emitted out of the
+/// Int32 lane's fallthrough. It reads the input before committing its
+/// result and rejoins at the same point as the native Int32 lane.
+pub(crate) struct Int32Projection {
+    pub(crate) slow: DynamicLabel,
+    pub(crate) done: DynamicLabel,
+    pub(crate) miss: DynamicLabel,
+    pub(crate) source: u8,
+    pub(crate) destination: u8,
+    pub(crate) fp: u8,
+    pub(crate) accepts_negative_zero: bool,
 }
 
 pub(crate) struct Emission {

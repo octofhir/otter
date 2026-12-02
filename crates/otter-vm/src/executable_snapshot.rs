@@ -131,7 +131,7 @@ mod tests {
     fn source_work_snapshots_retain_the_cell_and_new_isolates_start_with_zero_work() {
         let source = CodeBlock::jit_test_stub(7, 0, 1, &[], &[]);
         source.source_work().charge(37);
-        let snapshot = source.jit_compile_snapshot();
+        let snapshot = source.jit_compile_snapshot(None);
         assert!(Arc::ptr_eq(
             source.source_work(),
             snapshot.code_block.source_work()

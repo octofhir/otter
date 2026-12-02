@@ -18,8 +18,8 @@
 //!   must put inputs, the result, and how many temporaries a node needs.
 //! - Named-load plans and selected appends retain indices into their source
 //!   body's geometry-certified programs.
-//! - Field-summary checks authorize nullable value bounds; own stores select
-//!   their defining field cell by the receiver's admitted shape.
+//! - Field-summary checks and stores keep variable-length owner plans in
+//!   exact slices. The common node record carries no space for those plans.
 //!
 //! # Invariants
 //! - Constants live outside blocks and are materialized at each use; every
@@ -437,7 +437,7 @@ pub(crate) enum Kind {
     /// source body's geometry admits the native fit; otherwise only the
     /// committed allocation runs.
     NewObjectLiteral {
-        fields: Option<SmallVec<[FieldStoreOwner; 4]>>,
+        fields: Option<Box<[FieldStoreOwner]>>,
     },
     /// Dense source-order elements initialized from canonical tagged homes.
     NewArrayLiteral,
@@ -658,7 +658,7 @@ pub(crate) enum Kind {
     /// matches its snapshot. The generation subscribes to these summaries;
     /// [`super::dependency_checks`] turns the node into a
     /// [`Kind::CheckDependencies`] or removes it before allocation.
-    CheckFieldTypes(SmallVec<[JitFieldTypeGuard; 4]>),
+    CheckFieldTypes(Box<[JitFieldTypeGuard]>),
     /// Eager deopt unless input0 is an ordinary object with one of the
     /// shape handles (compressed offsets) and no object-local state
     /// overriding its slots; `writable` also requires that the object is
@@ -778,14 +778,14 @@ pub(crate) enum Kind {
     StoreOwnField {
         field: otter_vm::object::FieldLocation,
         atom: u32,
-        owners: SmallVec<[(u32, FieldStoreOwner); 4]>,
+        owners: Box<[(u32, FieldStoreOwner)]>,
     },
     /// Encode Float64 input1 as a Value-valid Double word in input0's field.
     /// The numeric word is observed after publication; it never needs a pointer barrier.
     StoreDoubleOwnField {
         field: otter_vm::object::FieldLocation,
         atom: u32,
-        owners: SmallVec<[(u32, FieldStoreOwner); 4]>,
+        owners: Box<[(u32, FieldStoreOwner)]>,
     },
     /// Read an ordinary own data slot from the live shape directory. No cache,
     /// allocation or JavaScript. Other receivers/descriptors deopt before the get.
@@ -831,7 +831,7 @@ pub(crate) enum Kind {
     StoreNamedProperty {
         plan: NamedStorePlan,
         byte_pc: u32,
-        owners: SmallVec<[FieldStoreOwner; 4]>,
+        owners: Box<[FieldStoreOwner]>,
         receiver: NamedPropertyReceiver,
         fresh: bool,
         /// The one program is the source's proved program for
@@ -1729,6 +1729,7 @@ impl Kind {
                 abi::STUB_ARRAY_PUSH_ALLOC,
                 abi::STUB_ELEMENT_WRITE_BARRIER,
                 abi::STUB_STRING_KEY_ATOM_LEAF,
+                abi::STUB_DICTIONARY_STRING_STORE_LEAF,
                 abi::STUB_FIELD_TYPE_OBSERVE,
                 abi::STUB_WRITE_BARRIER,
             ],

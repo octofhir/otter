@@ -38,6 +38,8 @@
 //!   offsets rooted elsewhere, permanent cells, or address-stable traced
 //!   cells; process-local addresses name only allocations with isolate-long
 //!   lifetime.
+//! - Frozen instruction feedback is distinct from live Template observation
+//!   cells. Native relocations name those cells in the retained CodeBlock.
 //! - No unsafe is required here. Native entry pointers, executable mappings, and
 //!   call ABI details remain encapsulated by the JIT implementation crate.
 //! - Baseline code uses the interpreter frame register array as its precise root
@@ -927,20 +929,12 @@ pub struct JitCompileSnapshot {
     pub array_index_push_protected: bool,
     /// Instruction overlays in canonical logical-PC order.
     pub instructions: Vec<JitInstructionMetadata>,
-    /// Direct reads of permanent global-lexical cells keyed by the
-    /// `Op::LoadGlobalOrThrow` byte-PC. The global declarative record roots
-    /// each non-moving cell; generated code reads its current value and takes
-    /// the semantic stub only for a TDZ hole.
-    pub global_lexical_loads: rustc_hash::FxHashMap<u32, JitGlobalLexicalLoad>,
+    /// Whether Template may name the CodeBlock's live observation cells.
+    pub(crate) has_live_feedback: bool,
     /// Prepared address-stable, GC-traced literal cells keyed by the byte PC
     /// of a `LoadString` or `LoadBigInt`. Every site is a leaf load and remains
     /// valid for the lifetime of every code object carrying its relocation.
     pub literal_cells: rustc_hash::FxHashMap<u32, JitLiteralCell>,
-    /// Guarded own-data reads from the global object record keyed by the
-    /// `Op::LoadGlobalOrThrow` byte-PC. Generated code validates both the live
-    /// global-declarative epoch and the global object's hidden class before
-    /// reading the current `Value` slot word.
-    pub global_object_loads: rustc_hash::FxHashMap<u32, JitGlobalObjectLoad>,
     /// Native source call plans keyed by byte PC. Exact audited leaves retain
     /// their bootstrap identity; general native plans prove only the live kind.
     /// Every guard miss enters the committed canonical call before any effect.
@@ -1849,13 +1843,6 @@ pub enum BindingHitProof {
     },
 }
 
-/// One permanent global-declarative binding available to generated code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JitGlobalLexicalLoad {
-    /// Compressed GC-cage offset of the rooted, non-moving global-lexical cell.
-    pub cell_offset: u32,
-}
-
 /// One string or BigInt literal cell available to generated code.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct JitLiteralCell {
@@ -1899,21 +1886,6 @@ impl std::fmt::Debug for JitLiteralCell {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "JitLiteralCell {{ cell_addr: <redacted> }}")
     }
-}
-
-/// One guarded own-data load from the global object record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JitGlobalObjectLoad {
-    /// Expected ordinary shape-handle offset or dictionary slot-layout epoch.
-    pub shape: u64,
-    /// Whether [`Self::shape`] names the dictionary slot-layout epoch rather
-    /// than an ordinary compressed shape handle.
-    pub dictionary: bool,
-    /// Logical property field in the object's selected storage.
-    pub field: crate::object::FieldLocation,
-    /// Global declarative-record epoch captured with the slot lookup. A
-    /// mismatch means a later lexical declaration may shadow this property.
-    pub global_lexical_epoch: u64,
 }
 
 /// One identity-guarded method target consumed by both native tiers.
@@ -2527,6 +2499,9 @@ impl JitGcBarrierLayout {
 /// Mutable JIT feedback overlay for one authoritative CodeBlock instruction.
 #[derive(Debug, Clone)]
 pub struct JitInstructionMetadata {
+    // Number bits and their presence flag share the normal overlay padding.
+    // Keeping the bits preserves all NaN payloads and negative zero.
+    number_bits: u64,
     /// Dense instruction index into the owning compile snapshot's CodeBlock.
     pub(crate) instruction_index: u32,
     /// Cold serialized byte PC used by profiling and diagnostics.
@@ -2535,12 +2510,7 @@ pub struct JitInstructionMetadata {
     /// `"length"`. The emitter uses it to try the Array exotic length fast
     /// path before falling back to ordinary property semantics.
     pub load_array_length: bool,
-    /// Resolved `f64` value of a `LoadNumber` instruction, whose operand is a
-    /// number-constant-pool index rather than an inline immediate. Baked at
-    /// view build so the optimizing tier can materialize the constant as a
-    /// `ConstF64` node without reaching back into the constant pool. `None` for
-    /// every other opcode.
-    pub load_number: Option<f64>,
+    has_number: bool,
     /// Whether this call-family instruction reached semantic dispatch.
     ///
     /// Recording precedes callable and method-property resolution. `false`
@@ -2559,30 +2529,35 @@ pub struct JitInstructionMetadata {
     pub length_reads_strings_only: bool,
     /// Arithmetic representation observations frozen for this canonical PC.
     pub(crate) arith_feedback: ArithFeedback,
-    /// Address of the live arithmetic observation byte baseline code
-    /// records into, or zero when the instruction has no feedback cell.
-    pub arith_cell: u64,
-    /// Address of the call site's execution count baseline code increments,
-    /// or zero when the instruction has no call feedback.
-    pub call_count_cell: u64,
 }
 
+const _: () = assert!(std::mem::size_of::<JitInstructionMetadata>() == 24);
+
 impl JitInstructionMetadata {
-    fn without_feedback(instruction_index: u32, byte_pc: u32) -> Self {
+    pub(crate) fn without_feedback(instruction_index: u32, byte_pc: u32) -> Self {
         Self {
+            number_bits: 0,
             instruction_index,
             byte_pc,
             load_array_length: false,
-            load_number: None,
+            has_number: false,
             call_attempted: false,
             property_attempted: false,
             length_reads_arrays_only: false,
             length_reads_typed_arrays_only: false,
             length_reads_strings_only: false,
             arith_feedback: ArithFeedback::default(),
-            arith_cell: 0,
-            call_count_cell: 0,
         }
+    }
+
+    /// Exact constant of a resolved `LoadNumber` in its source module.
+    pub fn load_number(&self) -> Option<f64> {
+        self.has_number.then_some(f64::from_bits(self.number_bits))
+    }
+
+    pub(crate) fn set_number_constant(&mut self, bits: u64) {
+        self.has_number = true;
+        self.number_bits = bits;
     }
 }
 
@@ -2753,9 +2728,8 @@ impl JitCompileSnapshot {
             array_buffer_detach_protected: false,
             array_index_push_protected: false,
             instructions,
-            global_lexical_loads: rustc_hash::FxHashMap::default(),
+            has_live_feedback: false,
             literal_cells: rustc_hash::FxHashMap::default(),
-            global_object_loads: rustc_hash::FxHashMap::default(),
             native_calls: rustc_hash::FxHashMap::default(),
             direct_callees: rustc_hash::FxHashMap::default(),
             direct_constructs: rustc_hash::FxHashMap::default(),
@@ -2794,6 +2768,32 @@ impl JitCompileSnapshot {
             .map_or_else(ArithFeedback::default, |instruction| {
                 instruction.arith_feedback
             })
+    }
+
+    /// Address of the CodeBlock-owned byte Template updates with observed
+    /// numeric representations. The CodeBlock retained by native code owns
+    /// the address for the entire lifetime of the relocation.
+    pub fn arith_feedback_address(&self, pc: u32) -> Option<u64> {
+        if !self.has_live_feedback {
+            return None;
+        }
+        self.code_block
+            .feedback_at(pc as usize)
+            .map(crate::feedback::InstructionFeedback::arith_cell_address)
+    }
+
+    /// Address of the CodeBlock-owned, opcode-selected execution counter.
+    pub fn call_execution_address(&self, pc: u32) -> Option<u64> {
+        if !self.has_live_feedback {
+            return None;
+        }
+        self.code_block.call_execution_address(pc as usize)
+    }
+
+    /// Seed a constant normally resolved from the verified source module.
+    #[doc(hidden)]
+    pub fn seed_number_constant_for_test(&mut self, pc: u32, value: f64) {
+        self.instructions[pc as usize].set_number_constant(value.to_bits());
     }
 
     /// Seed arithmetic feedback in a backend test snapshot.

@@ -155,7 +155,12 @@ pub(crate) fn emit_global_object_proved_read(
     miss: DynamicLabel,
 ) -> Result<(), Unsupported> {
     validate_temps([header, base]);
-    let offset = i32::try_from(field.byte_offset())
+    let bank_offset = if field.is_inline() {
+        view.field_layout.inline_values_byte
+    } else {
+        view.field_layout.slab_words_byte
+    };
+    let offset = i32::try_from(u64::from(field.byte_offset()) + u64::from(bank_offset))
         .map_err(|_| Unsupported::OperandShape("global field displacement"))?;
     emit_global_realm_guard(ops, view, miss);
     emit_load_symbol_u64(
@@ -167,10 +172,15 @@ pub(crate) fn emit_global_object_proved_read(
     );
     dynasm!(ops ; .arch x64
         ; mov Rq(base), [r15 + GLOBAL_THIS_OFFSET_PTR_OFFSET as i32]
-        ; mov Rd(header), [Rq(base)]
-        ; add Rq(header), r11);
-    emit_field_base(ops, relocations, view, header, base, 10, field);
-    dynasm!(ops ; .arch x64 ; mov Rq(destination), [Rq(base) + offset]);
+        ; mov Rd(header), [Rq(base)]);
+    let bank = if field.is_inline() {
+        header
+    } else {
+        dynasm!(ops ; .arch x64
+            ; mov Rd(base), [r11 + Rq(header) + view.field_layout.slab_handle_byte as i32]);
+        base
+    };
+    dynasm!(ops ; .arch x64 ; mov Rq(destination), [r11 + Rq(bank) + offset]);
 
     Ok(())
 }

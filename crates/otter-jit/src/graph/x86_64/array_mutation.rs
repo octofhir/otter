@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - Prove the array, default species, free capacity and active prototype.
-//! - Shift tagged suffixes backward and private numeric slices forward.
+//! - Move dense words in overlap-safe order for a growing splice suffix
+//!   or a private returned slice, sixteen words per full iteration.
 //!
 //! # Invariants
 //! All refusals precede the first write. Only an idle marker permits raw
@@ -87,18 +88,40 @@ impl Codegen<'_> {
         if growth != 0 {
             let fp = assigned.fp_temps[0];
             let step_bytes = growth * 8;
+            // A pair's source is complete before either overlapping store.
+            // Visit the high pair before the low pair.
+            macro_rules! shift_four {
+                ($offset:expr) => {
+                    dynasm!(self.ops ; .arch x64
+                        ; movdqu xmm15, [r11 + $offset] ; movdqu Rx(fp), [r11 + $offset + 16]
+                        ; movdqu [r11 + $offset + step_bytes], xmm15
+                        ; movdqu [r11 + $offset + step_bytes + 16], Rx(fp));
+                };
+            }
             dynasm!(self.ops ; .arch x64
                 ; mov r10d, Rd(length) ; sub r10d, Rd(start) ; sub r10d, delete
                 ; lea r11, [Rq(base) + Rq(length) * 8]
-                ; cmp r10d, 4 ; jb >remainder
-                ; move_four:
-                ; sub r11, 32 ; movdqu xmm15, [r11] ; movdqu Rx(fp), [r11 + 16]
-                ; movdqu [r11 + step_bytes], xmm15 ; movdqu [r11 + step_bytes + 16], Rx(fp)
-                ; sub r10d, 4 ; cmp r10d, 4 ; jae <move_four
-                ; remainder: ; test r10d, r10d ; jz >moved
-                ; move_one:
+                ; sub r10d, 16 ; jb >remainder_eight
+                ; shift_sixteen: ; sub r11, 128);
+            for offset in [96, 64, 32, 0] {
+                shift_four!(offset);
+            }
+            dynasm!(self.ops ; .arch x64
+                // Borrow ends the loop. The low four bits still name the tail.
+                ; sub r10d, 16 ; jae <shift_sixteen
+                ; remainder_eight: ; test r10b, 8 ; jz >remainder
+                ; sub r11, 64);
+            shift_four!(32);
+            shift_four!(0);
+            dynasm!(self.ops ; .arch x64
+                ; remainder: ; test r10b, 4 ; jz >shift_pair
+                ; sub r11, 32);
+            shift_four!(0);
+            dynasm!(self.ops ; .arch x64
+                ; shift_pair: ; test r10b, 2 ; jz >shift_one
+                ; sub r11, 16 ; movdqu xmm15, [r11] ; movdqu [r11 + step_bytes], xmm15
+                ; shift_one: ; test r10b, 1 ; jz >moved
                 ; sub r11, 8 ; movsd xmm15, [r11] ; movsd [r11 + step_bytes], xmm15
-                ; dec r10d ; jnz <move_one
                 ; moved:
                 ; add Rd(length), growth
                 ; mov r11d, Rd(length));
@@ -178,6 +201,13 @@ impl Codegen<'_> {
             .expect("slice temporaries");
         let pair = assigned.fp_temps[0];
         let storage = JitArrayStorage::current();
+        macro_rules! copy_four {
+            ($offset:expr) => {
+                dynasm!(self.ops ; .arch x64
+                    ; movdqu xmm15, [r10 + $offset] ; movdqu Rx(pair), [r10 + $offset + 16]
+                    ; movdqu [r11 + $offset], xmm15 ; movdqu [r11 + $offset + 16], Rx(pair));
+            };
+        }
         dynasm!(self.ops ; .arch x64
             ; mov Rd(length), [Rq(receiver) + storage.logical_length_byte as i32]
             ; mov Rd(from), Rd(index)
@@ -191,17 +221,28 @@ impl Codegen<'_> {
             ; lea r10, [Rq(base) + Rq(from) * 8]
             ; mov r11, Rq(base)
             ; mov Rd(from), Rd(length)
-            ; cmp Rd(from), 4 ; jb >remainder
-            ; copy_four:
-            ; movdqu xmm15, [r10] ; movdqu Rx(pair), [r10 + 16]
-            ; movdqu [r11], xmm15 ; movdqu [r11 + 16], Rx(pair)
+            ; sub Rd(from), 16 ; jb >remainder_eight
+            ; copy_sixteen:);
+        for offset in [0, 32, 64, 96] {
+            copy_four!(offset);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; add r10, 128 ; add r11, 128
+            ; sub Rd(from), 16 ; jae <copy_sixteen
+            ; remainder_eight: ; test Rb(from), 8 ; jz >remainder);
+        copy_four!(0);
+        copy_four!(32);
+        dynasm!(self.ops ; .arch x64
+            ; add r10, 64 ; add r11, 64
+            ; remainder: ; test Rb(from), 4 ; jz >copy_pair);
+        copy_four!(0);
+        dynasm!(self.ops ; .arch x64
             ; add r10, 32 ; add r11, 32
-            ; sub Rd(from), 4 ; cmp Rd(from), 4 ; jae <copy_four
-            ; remainder: ; test Rd(from), Rd(from) ; jz >publish
-            ; copy_one:
+            ; copy_pair: ; test Rb(from), 2 ; jz >copy_one
+            ; movdqu xmm15, [r10] ; movdqu [r11], xmm15
+            ; add r10, 16 ; add r11, 16
+            ; copy_one: ; test Rb(from), 1 ; jz >publish
             ; movsd xmm15, [r10] ; movsd [r11], xmm15
-            ; add r10, 8 ; add r11, 8
-            ; dec Rd(from) ; jnz <copy_one
             ; publish:
             ; mov [Rq(base) + storage.slab_length_from_base], Rd(length)
             ; mov [Rq(receiver) + storage.length_byte as i32], Rd(length)

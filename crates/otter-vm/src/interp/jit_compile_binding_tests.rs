@@ -128,7 +128,6 @@ fn bake_retained(
     let mut view = context.jit_compile_snapshot(fid).expect("linked snapshot");
     let env = crate::interp::jit_bake_env::BakeEnv::capture(interpreter);
     let mut baker = Baker::new(&env, None);
-    baker.bake_global_lexical_loads(&mut view, context, fid);
     baker.bake_binding_hit_proofs(&mut view, context, fid);
     let (roots, install, _) = baker.finish();
     assert!(interpreter.run_install_tasks(install));
@@ -180,36 +179,17 @@ fn assert_proofs(
         writable,
         layout,
     };
-    let mut binding_pcs = Vec::new();
-    let mut load_pcs = Vec::new();
-    for instruction in &view.instructions {
-        let op = instruction.op(&view.code_block);
-        if op == Op::ReturnUndefined {
-            continue;
-        }
-        binding_pcs.push(instruction.byte_pc);
-        assert_eq!(
-            view.binding_hit_proofs.get(&instruction.byte_pc),
-            Some(&expected)
-        );
-        if op == Op::LoadGlobalOrThrow {
-            load_pcs.push(instruction.byte_pc);
-            assert_eq!(
-                view.global_object_loads.get(&instruction.byte_pc),
-                Some(&jit::JitGlobalObjectLoad {
-                    shape,
-                    dictionary,
-                    field,
-                    global_lexical_epoch: interpreter.global_lexical_epoch(),
-                })
-            );
-        }
-    }
+    let binding_pcs: Vec<_> = view
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.op(&view.code_block) != Op::ReturnUndefined)
+        .map(|instruction| instruction.byte_pc)
+        .collect();
     assert_eq!(binding_pcs.len(), 5, "all exact binding opcode families");
     assert_eq!(view.binding_hit_proofs.len(), binding_pcs.len());
-    assert_eq!(load_pcs.len(), 1);
-    assert_eq!(view.global_object_loads.len(), load_pcs.len());
-    assert!(view.global_lexical_loads.is_empty());
+    for pc in binding_pcs {
+        assert_eq!(view.binding_hit_proofs.get(&pc), Some(&expected));
+    }
 }
 
 fn replace_value(interpreter: &mut Interpreter, value: i32) {
@@ -252,7 +232,6 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
     let updated = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &updated, false, true);
     assert_eq!(updated.binding_hit_proofs, before.binding_hit_proofs);
-    assert_eq!(updated.global_object_loads, before.global_object_loads);
     assert_eq!(
         object::get_own(interpreter.global_this, &interpreter.gc_heap, NAME),
         Some(Value::number_i32(719)),
@@ -294,7 +273,6 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
     let current = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &current, true, false);
     assert_ne!(current.binding_hit_proofs, before.binding_hit_proofs);
-    assert_ne!(current.global_object_loads, before.global_object_loads);
     assert!(
         current.binding_hit_proofs.values().all(|proof| matches!(
             proof,
@@ -350,7 +328,6 @@ fn descriptor_changes_retire_ordinary_identity_and_bake_current_dictionary_flags
         let current = bake(&mut interpreter, &context);
         assert_proofs(&interpreter, &current, true, writable);
         assert_ne!(current.binding_hit_proofs, before.binding_hit_proofs);
-        assert_ne!(current.global_object_loads, before.global_object_loads);
         assert!(
             current.binding_hit_proofs.values().all(|proof| matches!(
                 proof,
@@ -373,7 +350,6 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
     let updated = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &updated, true, true);
     assert_eq!(updated.binding_hit_proofs, before.binding_hit_proofs);
-    assert_eq!(updated.global_object_loads, before.global_object_loads);
 
     let structural = object::shape_id(interpreter.global_this, &interpreter.gc_heap);
     interpreter.with_handle_scope(|interpreter, scope| {
@@ -400,7 +376,6 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
     let unrelated = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &unrelated, true, true);
     assert_eq!(unrelated.binding_hit_proofs, before.binding_hit_proofs);
-    assert_eq!(unrelated.global_object_loads, before.global_object_loads);
 
     native_freeze(&mut interpreter, &context);
     assert!(object::is_dictionary(
@@ -444,6 +419,21 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
         &interpreter.gc_heap,
     );
     assert_eq!(valid(fresh.address), 0);
+}
+
+#[test]
+fn repeated_bindings_install_one_dictionary_watch() {
+    let (mut interpreter, context) = fixture(true);
+    let fid = context.function_base();
+    let _ = interpreter.prepare_compile_facts(&context, fid);
+    let mut view = context.jit_compile_snapshot(fid).expect("linked snapshot");
+    let env = crate::interp::jit_bake_env::BakeEnv::capture(&interpreter);
+    let mut baker = Baker::new(&env, None);
+    baker.bake_binding_hit_proofs(&mut view, &context, fid);
+    let (_roots, install, _) = baker.finish();
+    assert_eq!(view.binding_hit_proofs.len(), 5);
+    assert_eq!(install.global_slot_watches.len(), 1);
+    assert!(interpreter.run_install_tasks(install));
 }
 
 fn realm_binding_module() -> otter_bytecode::BytecodeModule {
@@ -500,8 +490,6 @@ fn foreign_linked_source_never_bakes_ambient_global_proofs_or_inline_body() {
 
     let foreign_view = bake(&mut interpreter, &foreign);
     assert!(foreign_view.binding_hit_proofs.is_empty());
-    assert!(foreign_view.global_lexical_loads.is_empty());
-    assert!(foreign_view.global_object_loads.is_empty());
     assert!(
         Baker::new(
             &crate::interp::jit_bake_env::BakeEnv::capture(&interpreter),
@@ -525,7 +513,6 @@ fn foreign_linked_source_never_bakes_ambient_global_proofs_or_inline_body() {
             let own = bake(vm, &foreign);
             let first = own.instructions[0].byte_pc;
             assert!(own.binding_hit_proofs.contains_key(&first));
-            assert!(own.global_object_loads.contains_key(&first));
             assert_eq!(own.binding_hit_proofs.len(), 2);
             assert_eq!(
                 object::get(vm.global_this, &vm.gc_heap, NAME),

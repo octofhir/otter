@@ -1471,6 +1471,12 @@ runtime_stubs! {
     STUB_ARRAY_APPEND_CODE_UNITS = 151 => "array_append_code_units",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
+
+    /// Complete a string-keyed dictionary store with existing storage and a
+    /// recorded key atom. A refused prototype or capacity proof is pre-effect.
+    STUB_DICTIONARY_STRING_STORE_LEAF = 152 => "dictionary_string_store_leaf",
+        LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
+        Never, NativePair, Probe;
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

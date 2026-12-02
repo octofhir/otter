@@ -58,10 +58,21 @@ pub(crate) fn finalize(
     inline_views: &[Arc<JitCompileSnapshot>],
 ) {
     for &block in layout {
-        for node in graph.block(block).body.clone() {
+        for index in 0..graph.block(block).body.len() {
+            let node = graph.block(block).body[index];
             let source = super::metadata::source_view(view, inline_views, graph, node);
-            match graph.node(node).kind.clone() {
-                Kind::StoreOwnField { field, .. } | Kind::StoreDoubleOwnField { field, .. } => {
+            match &graph.node(node).kind {
+                Kind::StoreOwnField {
+                    field,
+                    owners: existing,
+                    ..
+                }
+                | Kind::StoreDoubleOwnField {
+                    field,
+                    owners: existing,
+                    ..
+                } => {
+                    let field = *field;
                     let Some(bound) = numeric_word(graph, graph.node(node).inputs[1]) else {
                         continue;
                     };
@@ -94,12 +105,7 @@ pub(crate) fn finalize(
                             }
                         }
                     }
-                    let existing = match &graph.node(node).kind {
-                        Kind::StoreOwnField { owners, .. }
-                        | Kind::StoreDoubleOwnField { owners, .. } => owners,
-                        _ => unreachable!(),
-                    };
-                    for &(shape, _) in existing {
+                    for &(shape, _) in existing.iter() {
                         if !receivers.contains(&shape) {
                             receivers.push(shape);
                         }
@@ -113,9 +119,9 @@ pub(crate) fn finalize(
                         .collect();
                     if !owners.is_empty() {
                         let owners = if owners.iter().any(|(_, owner)| owner.observes()) {
-                            owners
+                            owners.into_boxed_slice()
                         } else {
-                            SmallVec::new()
+                            Box::default()
                         };
                         match &mut graph.node_mut(node).kind {
                             Kind::StoreOwnField { owners: target, .. }
@@ -135,13 +141,13 @@ pub(crate) fn finalize(
                     };
                     let Some(programs) = super::feedback::store_node_programs(
                         source,
-                        byte_pc,
+                        *byte_pc,
                         receiver.exact(),
-                        proved,
+                        *proved,
                     ) else {
                         continue;
                     };
-                    let owners: Option<SmallVec<[FieldStoreOwner; 4]>> = programs
+                    let owners: Option<Box<[FieldStoreOwner]>> = programs
                         .iter()
                         .map(|program| {
                             let (object, field) = program.ops.iter().find_map(|op| match *op {
@@ -173,27 +179,34 @@ pub(crate) fn finalize(
                     }
                 }
                 Kind::NewObjectLiteral {
-                    fields: Some(mut fields),
+                    fields: Some(fields),
                 } => {
                     let Some(plan) = source.literal_allocations.objects.get(&graph.node(node).pc)
                     else {
                         continue;
                     };
-                    for (index, &value) in graph.node(node).inputs.iter().enumerate() {
-                        if let Some(bound) = numeric_word(graph, value)
-                            && let Some(record) = source.field_types.get(&(
+                    let updates: SmallVec<[(usize, FieldStoreOwner); 4]> = graph
+                        .node(node)
+                        .inputs
+                        .iter()
+                        .take(fields.len())
+                        .enumerate()
+                        .filter_map(|(index, &value)| {
+                            let bound = numeric_word(graph, value)?;
+                            let record = source.field_types.get(&(
                                 plan.shape,
                                 otter_vm::object::FieldLocation::inline(index as u32),
-                            ))
-                            && let Some(target) = fields.get_mut(index)
-                        {
-                            *target = FieldStoreOwner::select(record, Some(&bound));
-                        }
-                    }
+                            ))?;
+                            Some((index, FieldStoreOwner::select(record, Some(&bound))))
+                        })
+                        .collect();
                     if let Kind::NewObjectLiteral { fields: target } =
                         &mut graph.node_mut(node).kind
+                        && let Some(fields) = target
                     {
-                        *target = Some(fields);
+                        for (index, owner) in updates {
+                            fields[index] = owner;
+                        }
                     }
                 }
                 _ => {}
@@ -272,7 +285,7 @@ mod tests {
             Kind::StoreNamedProperty {
                 plan: super::super::ir::NamedStorePlan::Programs,
                 byte_pc: 0,
-                owners: smallvec::smallvec![old],
+                owners: Box::new([old]),
                 receiver: crate::graph::ir::NamedPropertyReceiver::Exact(128),
                 fresh: false,
                 proved: false,
@@ -307,16 +320,16 @@ mod tests {
         );
         let literal = graph.add_node(
             Kind::NewObjectLiteral {
-                fields: Some(smallvec::smallvec![FieldStoreOwner::select(
+                fields: Some(Box::new([FieldStoreOwner::select(
                     &record,
                     Some(&StoreValueBound {
                         shapes: Default::default(),
                         nullish: 0,
                         int32: true,
                         double: false,
-                        int32_constant: None
-                    })
-                )]),
+                        int32_constant: None,
+                    }),
+                )])),
             },
             &[boxed],
             Repr::Tagged,

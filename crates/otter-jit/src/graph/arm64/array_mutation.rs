@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - Check the current array layout, default species and prototype state.
-//! - Move a growing suffix backward or compact a private returned slice.
+//! - Move dense words in overlap-safe order for a growing splice suffix
+//!   or a private returned slice, sixteen words per full iteration.
 //!
 //! # Invariants
 //! Refusals precede every write. When marking is idle, moving existing
@@ -88,28 +89,44 @@ impl Codegen<'_> {
         }
         if growth != 0 {
             let fp = assigned.fp_temps[0];
-            let step_bytes = growth * 8;
-            let move_four = self.ops.new_dynamic_label();
+            let step_bytes = (growth * 8) as i32;
+            // Each pair loads its complete source before an overlapping
+            // store. Emit the highest four words first in every block.
+            macro_rules! shift_four {
+                () => {{
+                    dynasm!(self.ops ; .arch aarch64 ; ldp q31, Q(fp), [x17, #-32]!);
+                    if growth == 1 {
+                        // Pair stores cannot encode an eight-byte displacement.
+                        dynasm!(self.ops ; .arch aarch64
+                            ; stur q31, [x17, #8] ; stur Q(fp), [x17, #24]);
+                    } else {
+                        dynasm!(self.ops ; .arch aarch64 ; stp q31, Q(fp), [x17, #16]);
+                    }
+                }};
+            }
             dynasm!(self.ops ; .arch aarch64
                 ; sub w16, W(length), W(start) ; sub w16, w16, delete
                 ; add x17, X(base), X(length), lsl #3
-                ; cmp w16, #4 ; b.lo >remainder
-                ; =>move_four
-                ; sub x17, x17, #32 ; ldp q31, Q(fp), [x17]);
-            if growth == 1 {
-                // Pair stores scale their displacement by 16. Growing by
-                // one word requires the unscaled eight-byte displacement.
-                dynasm!(self.ops ; .arch aarch64
-                    ; stur q31, [x17, #8] ; stur Q(fp), [x17, #24]);
-            } else {
-                dynasm!(self.ops ; .arch aarch64 ; stp q31, Q(fp), [x17, #16]);
-            }
+                ; subs w16, w16, #16 ; b.lo >remainder_eight
+                ; shift_sixteen:);
+            shift_four!();
+            shift_four!();
+            shift_four!();
+            shift_four!();
             dynasm!(self.ops ; .arch aarch64
-                ; sub w16, w16, #4 ; cmp w16, #4 ; b.hs =>move_four
-                ; remainder: ; cbz w16, >moved
-                ; move_one:
-                ; sub x17, x17, #8 ; ldr d31, [x17] ; str d31, [x17, step_bytes]
-                ; subs w16, w16, #1 ; b.ne <move_one
+                // Borrow ends the loop. The low four bits still name the tail.
+                ; subs w16, w16, #16 ; b.hs <shift_sixteen
+                ; remainder_eight: ; tbz w16, #3, >remainder);
+            shift_four!();
+            shift_four!();
+            dynasm!(self.ops ; .arch aarch64
+                ; remainder: ; tbz w16, #2, >shift_pair);
+            shift_four!();
+            dynasm!(self.ops ; .arch aarch64
+                ; shift_pair: ; tbz w16, #1, >shift_one
+                ; ldr q31, [x17, #-16]! ; stur q31, [x17, step_bytes]
+                ; shift_one: ; tbz w16, #0, >moved
+                ; ldr d31, [x17, #-8]! ; stur d31, [x17, step_bytes]
                 ; moved:
                 ; add WSP(length), WSP(length), growth
                 ; mov w17, W(length));
@@ -202,14 +219,22 @@ impl Codegen<'_> {
             ; add x16, X(base), X(from), lsl #3
             ; mov x17, X(base)
             ; mov W(from), W(length)
-            ; cmp WSP(from), #4 ; b.lo >remainder
-            ; copy_four:
+            ; subs W(from), WSP(from), #16 ; b.lo >remainder_eight
+            ; copy_sixteen:
             ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
-            ; sub WSP(from), WSP(from), #4 ; cmp WSP(from), #4 ; b.hs <copy_four
-            ; remainder: ; cbz W(from), >publish
-            ; copy_one:
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; subs W(from), WSP(from), #16 ; b.hs <copy_sixteen
+            ; remainder_eight: ; tbz W(from), #3, >remainder
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; remainder: ; tbz W(from), #2, >copy_pair
+            ; ldp q31, Q(pair), [x16], #32 ; stp q31, Q(pair), [x17], #32
+            ; copy_pair: ; tbz W(from), #1, >copy_one
+            ; ldr q31, [x16], #16 ; str q31, [x17], #16
+            ; copy_one: ; tbz W(from), #0, >publish
             ; ldr d31, [x16], #8 ; str d31, [x17], #8
-            ; subs W(from), WSP(from), #1 ; b.ne <copy_one
             ; publish:
             ; stur W(length), [X(base), storage.slab_length_from_base]
             ; str W(length), [X(receiver), storage.length_byte]

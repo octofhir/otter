@@ -527,7 +527,7 @@ mod tests {
         Kind::StoreOwnField {
             field: otter_vm::object::FieldLocation::inline(0),
             atom: 0,
-            owners: smallvec![(
+            owners: Box::new([(
                 40,
                 FieldStoreOwner {
                     owner_shape: 48,
@@ -536,8 +536,8 @@ mod tests {
                     int32: false,
                     double: false,
                     int32_constant: None,
-                }
-            )],
+                },
+            )]),
         }
     }
 
@@ -651,7 +651,7 @@ mod tests {
         append(
             &mut graph,
             entry,
-            Kind::CheckFieldTypes(smallvec![guard(16, 0x184)]),
+            Kind::CheckFieldTypes(Box::new([guard(16, 0x184)])),
         );
         append(&mut graph, entry, generic());
         append(&mut graph, entry, Kind::CheckStableShapes(smallvec![8]));
@@ -707,7 +707,7 @@ mod tests {
         append(
             &mut graph,
             header,
-            Kind::CheckFieldTypes(smallvec![guard(16, 4)]),
+            Kind::CheckFieldTypes(Box::new([guard(16, 4)])),
         );
         place(&mut graph, &view(), &[]);
         assert!(kinds(&graph, header).is_empty());
@@ -795,7 +795,7 @@ mod tests {
         append(
             &mut graph,
             entry,
-            Kind::CheckFieldTypes(smallvec![guard(16, 4)]),
+            Kind::CheckFieldTypes(Box::new([guard(16, 4)])),
         );
         // A literal seeds field summaries; a cached load may run a getter.
         let literal = Kind::NewObjectLiteral { fields: None };

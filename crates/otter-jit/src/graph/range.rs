@@ -26,11 +26,12 @@
 //! - [`super::truncation`] — wraps the checked additions whose uses only
 //!   truncate, which ranges cannot prove exact.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::builder::LoopHeader;
 use super::ir::{BlockId, BranchKind, Condition, Graph, Kind, NodeId, Repr};
+use super::node_set::NodeSet;
 use otter_vm::jit::JitElementRepr;
 
 /// An inclusive interval of int32 values, held wide so arithmetic on two
@@ -266,7 +267,7 @@ pub(crate) fn optimize(
     graph: &mut Graph,
     layout: &mut Vec<BlockId>,
     headers: &mut Vec<LoopHeader>,
-    zero_insensitive: &FxHashSet<NodeId>,
+    zero_insensitive: &NodeSet,
 ) {
     let ranges = infer(graph, layout);
     narrow_arithmetic(graph, layout, &ranges, zero_insensitive);
@@ -315,7 +316,7 @@ fn narrow_arithmetic(
     graph: &mut Graph,
     layout: &[BlockId],
     ranges: &[Option<Range>],
-    zero_insensitive: &FxHashSet<NodeId>,
+    zero_insensitive: &NodeSet,
 ) {
     for &block in layout {
         let mut incoming = None;
@@ -716,7 +717,7 @@ mod tests {
                 &mut graph,
                 &mut layout,
                 &mut Vec::new(),
-                &FxHashSet::default(),
+                &NodeSet::default(),
             );
             assert_eq!(graph.node(sub).kind, Kind::Int32SubWrapping);
             if effect {

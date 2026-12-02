@@ -1020,8 +1020,8 @@ mod tests {
                 &[callee],
                 Repr::Tagged,
             );
-            let owners = if observing {
-                smallvec::smallvec![(
+            let owners: Box<[_]> = if observing {
+                Box::new([(
                     128,
                     FieldStoreOwner {
                         owner_shape: 128,
@@ -1030,10 +1030,10 @@ mod tests {
                         int32: true,
                         double: false,
                         int32_constant: None,
-                    }
-                )]
+                    },
+                )])
             } else {
-                SmallVec::new()
+                Box::default()
             };
             let field = FieldLocation::inline(0);
             let store = place(

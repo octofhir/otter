@@ -136,6 +136,7 @@ fn fixture(kind: Kind) -> crate::CompiledCode {
         labels: FxHashMap::default(),
         exits: Vec::new(),
         deferred: Vec::new(),
+        integer_projections: Vec::new(),
         deferred_failure: None,
         returned,
         deopt,

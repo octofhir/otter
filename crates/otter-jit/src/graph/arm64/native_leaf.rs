@@ -4,7 +4,8 @@
 //! - The existing heap/value/value C call and VM descriptor relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
 //! - Isolate leaves keep committed calls and rooted probes out of the hit path.
-//! - Short radix-ten parsing over sequential Latin-1 storage.
+//! - Radix-ten parsing over sequential Latin-1 bytes, rejecting impossible
+//!   first digits before checking the bounded numeric loop's length.
 //!
 //! # Invariants
 //! The call allocation contract has homed every live and recovery-only value
@@ -31,6 +32,7 @@ impl Codegen<'_> {
         let cold = self.ops.new_dynamic_label();
         let integer = self.ops.new_dynamic_label();
         let nan = self.ops.new_dynamic_label();
+        let possible_number = self.ops.new_dynamic_label();
         let minus_zero = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         dynasm!(self.ops ; .arch aarch64
@@ -42,21 +44,29 @@ impl Codegen<'_> {
             ; cmp w16, u32::from(string.seq_latin1_tag) ; b.ne =>cold
             ; ldr W(remaining), [X(input), string.string_len_byte]
             ; cbz W(remaining), =>nan
-            ; cmp WSP(remaining), #9 ; b.hi =>cold
             ; add XSP(cursor), XSP(input), string.string_body_size
-            ; mov W(negative), wzr
             ; ldrb w16, [X(cursor)], #1
+            // The only Latin-1 whitespace above '9' is NBSP.
+            ; cmp w16, #57 ; b.ls =>possible_number
+            ; cmp w16, #0xa0 ; b.eq =>cold
+            ; =>nan);
+        self.load_immediate(result, otter_vm::Value::number_f64(f64::NAN).to_bits());
+        dynasm!(self.ops ; .arch aarch64
+            ; b =>done ; =>possible_number
+            ; mov W(negative), wzr
+            ; sub w17, w16, #48 ; cmp w17, #9 ; b.ls >digits
             ; cmp w16, #43 ; b.eq >sign
-            ; cmp w16, #45 ; b.ne >first
+            ; cmp w16, #45 ; b.ne >other
             ; mov W(negative), #1
             ; sign:
             ; subs W(remaining), WSP(remaining), #1 ; b.eq =>nan
             ; ldrb w16, [X(cursor)], #1
-            ; first:
-            ; cmp w16, #0x20 ; b.ls =>cold
-            ; cmp w16, #0xa0 ; b.eq =>cold
-            ; sub w16, w16, #48 ; cmp w16, #9 ; b.hi =>nan
-            ; mov w17, w16
+            ; sub w17, w16, #48 ; cmp w17, #9 ; b.ls >digits
+            ; b =>nan
+            ; other:
+            ; cmp w16, #0x20 ; b.ls =>cold ; b =>nan
+            ; digits:
+            ; cmp WSP(remaining), #9 ; b.hi =>cold
             ; subs W(remaining), WSP(remaining), #1 ; b.eq >complete
             ; digit:
             ; ldrb w16, [X(cursor)], #1
@@ -73,8 +83,6 @@ impl Codegen<'_> {
             ; =>integer ; mov X(result), X(input) ; b =>done
             ; =>minus_zero);
         self.load_immediate(result, otter_vm::Value::number_f64(-0.0).to_bits());
-        dynasm!(self.ops ; .arch aarch64 ; b =>done ; =>nan);
-        self.load_immediate(result, otter_vm::Value::number_f64(f64::NAN).to_bits());
         dynasm!(self.ops ; .arch aarch64 ; =>done);
         self.defer(move |codegen| {
             dynasm!(codegen.ops ; .arch aarch64 ; =>cold);

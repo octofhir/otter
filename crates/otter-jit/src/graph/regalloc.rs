@@ -61,6 +61,7 @@ use smallvec::SmallVec;
 
 use super::ir::{BlockId, Constraints, Graph, InputPolicy, Kind, NodeId, Repr, ResultPolicy};
 use super::liveness::{Liveness, NO_POSITION};
+use super::node_set::NodeSet;
 use super::registers::RegisterContract;
 
 /// Where a value lives at one point.
@@ -209,28 +210,6 @@ impl std::ops::Index<&NodeId> for Homes {
 
     fn index(&self, value: &NodeId) -> &Location {
         self.get(value).expect("a value with a home")
-    }
-}
-
-/// A set of values, dense over node ids.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct NodeSet {
-    words: Vec<u64>,
-}
-
-impl NodeSet {
-    pub(crate) fn contains(&self, value: &NodeId) -> bool {
-        self.words
-            .get(value.0 as usize / 64)
-            .is_some_and(|word| word & (1 << (value.0 % 64)) != 0)
-    }
-
-    fn insert(&mut self, value: NodeId) {
-        let word = value.0 as usize / 64;
-        if word >= self.words.len() {
-            self.words.resize(word + 1, 0);
-        }
-        self.words[word] |= 1 << (value.0 % 64);
     }
 }
 

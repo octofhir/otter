@@ -14,7 +14,8 @@
 //!   advances the owning vector epoch on material transitions.
 //! - Fixed-layout call and executable property-IC slots selected by opcode at
 //!   CodeBlock construction and packed into contiguous banks. A method
-//!   site owns both a load IC and ordinary-call feedback.
+//!   site owns both a load IC and ordinary-call feedback. Larger property
+//!   caches are admitted lazily on the owning source account.
 //!
 //! # Invariants
 //! - **Monotonic.** Bits are only ever set, never cleared. A site that has ever
@@ -58,6 +59,7 @@ use std::hint::spin_loop;
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 
 use otter_bytecode::Op;
+use otter_resource::ResourceAccount;
 use smallvec::SmallVec;
 
 use crate::Value;
@@ -603,12 +605,25 @@ impl<'a> PropertyFeedbackSlot<'a> {
 
     /// Install a handler; material transitions advance the epoch.
     pub(crate) fn install(self, handler: IcHandler) {
-        match self.slot.install(handler) {
+        match self
+            .slot
+            .install(handler, Some(self.vector.property_account()))
+        {
             InstallOutcome::Installed | InstallOutcome::BecameMegamorphic => {
                 self.vector.bump_epoch();
             }
             InstallOutcome::Unchanged => {}
         }
+    }
+
+    pub(crate) fn bind_keyed_atom(self, atom: u32, index: Option<u32>) -> bool {
+        self.slot
+            .bind_keyed_atom(atom, index, Some(self.vector.property_account()))
+    }
+
+    pub(crate) fn allocate_site_cache(self) {
+        self.slot
+            .allocate_site_cache(Some(self.vector.property_account()));
     }
 
     /// The single own-field load handler as the own-property hit method
@@ -1056,6 +1071,7 @@ pub struct FeedbackVector {
     cells: Box<[InstructionFeedback]>,
     banks: FeedbackBanks,
     epoch: AtomicU32,
+    source_account: Option<ResourceAccount>,
 }
 
 impl FeedbackVector {
@@ -1074,6 +1090,7 @@ impl FeedbackVector {
             cells: cells.into_boxed_slice(),
             banks: FeedbackBanks::default(),
             epoch: AtomicU32::new(0),
+            source_account: None,
         }
     }
 
@@ -1095,7 +1112,14 @@ impl FeedbackVector {
             cells: cells.into_boxed_slice(),
             banks,
             epoch: AtomicU32::new(0),
+            source_account: layout.has_property_slots().then(|| lease.account()),
         })
+    }
+
+    fn property_account(&self) -> &ResourceAccount {
+        self.source_account
+            .as_ref()
+            .expect("typed feedback banks have a source account")
     }
 
     /// Read one canonical instruction cell.

@@ -913,7 +913,7 @@ impl TemplatePlan {
                 Op::LoadNumber => {
                     let dst = lowered.destination_operands()?.dst;
                     let value = meta
-                        .load_number
+                        .load_number()
                         .ok_or(Unsupported::OperandShape("load-number constant"))?;
                     TemplateOp::LoadImmediate {
                         dst,

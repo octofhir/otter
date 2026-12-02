@@ -15,16 +15,36 @@
 //! - `crate::x86_64::values` owns double purification and integer tags.
 
 use super::*;
+use crate::x86_64::index::{emit_tagged_double_int32, emit_tagged_int32_lane};
 
 impl Codegen<'_> {
     pub(super) fn emit_conversion(&mut self, node: NodeId) -> Result<bool, Unsupported> {
         match self.graph.node(node).kind.clone() {
-            Kind::CheckedNumberToInt32 => {
+            Kind::CheckedNumberToInt32 | Kind::CheckedTaggedToIndex => {
                 let a = Self::gp(self.loc(node).inputs[0]);
                 let dst = Self::gp(self.loc(node).result.unwrap());
                 let fp = self.loc(node).fp_temps[0];
-                let exit = self.eager_exit(node, DeoptReason::WrongType);
-                crate::x86_64::index::emit_exact_int32(&mut self.ops, a, dst, fp, exit);
+                let accepts_negative_zero =
+                    self.graph.node(node).kind == Kind::CheckedTaggedToIndex;
+                let reason = if accepts_negative_zero {
+                    DeoptReason::InvalidIndex
+                } else {
+                    DeoptReason::WrongType
+                };
+                let miss = self.eager_exit(node, reason);
+                let slow = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                emit_tagged_int32_lane(&mut self.ops, a, dst, slow);
+                dynasm!(self.ops ; .arch x64 ; =>done);
+                self.integer_projections.push(Int32Projection {
+                    slow,
+                    done,
+                    miss,
+                    source: a,
+                    destination: dst,
+                    fp,
+                    accepts_negative_zero,
+                });
             }
             Kind::CheckedTaggedToFloat64 => {
                 let a = Self::gp(self.loc(node).inputs[0]);
@@ -80,20 +100,6 @@ impl Codegen<'_> {
                 let exit = self.eager_exit(node, DeoptReason::InvalidIndex);
                 emit_checked_float_to_int(&mut self.ops, a, dst, exit, None);
             }
-            Kind::CheckedTaggedToIndex => {
-                let a = Self::gp(self.loc(node).inputs[0]);
-                let dst = Self::gp(self.loc(node).result.unwrap());
-                let temp = self.loc(node).fp_temps[0];
-                let exit = self.eager_exit(node, DeoptReason::InvalidIndex);
-                let integer = self.ops.new_dynamic_label();
-                let done = self.ops.new_dynamic_label();
-                dynasm!(self.ops ; .arch x64
-                    ; mov r10, Rq(a) ; sar r10, 49 ; cmp r10, -1 ; je =>integer
-                );
-                emit_tagged_number_to_float(&mut self.ops, a, temp, exit);
-                emit_checked_float_to_int(&mut self.ops, temp, dst, exit, None);
-                dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>integer ; mov Rd(dst), Rd(a) ; =>done);
-            }
             Kind::BooleanToInt32 => {
                 let a = Self::gp(self.loc(node).inputs[0]);
                 let dst = Self::gp(self.loc(node).result.unwrap());
@@ -106,6 +112,30 @@ impl Codegen<'_> {
 
     pub(in super::super) fn emit_box_float64(&mut self, _node: NodeId, destination: u8, input: u8) {
         emit_box_number(&mut self.ops, input, destination);
+    }
+
+    pub(in super::super) fn flush_integer_projections(&mut self) {
+        for projection in self.integer_projections.drain(..) {
+            let Int32Projection {
+                slow,
+                done,
+                miss,
+                source,
+                destination,
+                fp,
+                accepts_negative_zero,
+            } = projection;
+            dynasm!(self.ops ; .arch x64 ; =>slow);
+            emit_tagged_double_int32(
+                &mut self.ops,
+                source,
+                destination,
+                fp,
+                miss,
+                accepts_negative_zero,
+            );
+            dynasm!(self.ops ; .arch x64 ; jmp =>done);
+        }
     }
 }
 

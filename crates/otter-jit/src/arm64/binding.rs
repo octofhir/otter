@@ -296,21 +296,20 @@ pub(crate) fn emit_global_object_proved_read(
     dynasm!(ops ; .arch aarch64
         ; ldr x16, [x20, GLOBAL_THIS_OFFSET_PTR_OFFSET] ; ldr W(header), [x16]
         ; add X(header), x17, X(header));
-    if field.is_inline() {
-        dynasm!(ops ; .arch aarch64
-            ; add XSP(base), XSP(header), #view.field_layout.inline_values_byte);
+    let (bank, offset) = if field.is_inline() {
+        (header, view.field_layout.inline_values_byte)
     } else {
         dynasm!(ops ; .arch aarch64
             ; ldr W(base), [X(header), view.field_layout.slab_handle_byte]
-            ; add X(base), x17, X(base)
-            ; add XSP(base), XSP(base), #view.field_layout.slab_words_byte);
-    }
-    let byte = field.byte_offset();
+            ; add X(base), x17, X(base));
+        (base, view.field_layout.slab_words_byte)
+    };
+    let byte = u64::from(field.byte_offset()) + u64::from(offset);
     if byte <= 32760 {
-        dynasm!(ops ; .arch aarch64 ; ldr X(destination), [X(base), byte]);
+        dynasm!(ops ; .arch aarch64 ; ldr X(destination), [X(bank), byte as u32]);
     } else {
-        emit_load_u64(ops, 17, u64::from(byte));
-        dynasm!(ops ; .arch aarch64 ; ldr X(destination), [X(base), x17]);
+        emit_load_u64(ops, 17, byte);
+        dynasm!(ops ; .arch aarch64 ; ldr X(destination), [X(bank), x17]);
     }
 }
 

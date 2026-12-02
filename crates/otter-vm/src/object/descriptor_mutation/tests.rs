@@ -57,7 +57,7 @@ fn identities(heap: &GcHeap, object: JsObject) -> (ShapeId, u32) {
 }
 
 fn watch(heap: &mut GcHeap, object: JsObject, index: usize) {
-    assert!(watch_dictionary_slot(object, heap, index as u16));
+    assert!(watch_dictionary_slot(object, heap, index as u16, None));
 }
 
 fn watched(heap: &GcHeap, object: JsObject, index: usize) -> bool {
@@ -204,7 +204,7 @@ fn single_slot_value_and_kind_updates_share_the_retirement_owner() {
     assert_ne!(accessor.0, before.0);
     assert_eq!(accessor.1, before.1 + 1);
     assert!(!watched(&heap, object, 0));
-    assert!(!watch_dictionary_slot(object, &mut heap, 0));
+    assert!(!watch_dictionary_slot(object, &mut heap, 0, None));
     assert!(matches!(
         get_own_descriptor(object, &heap, "p0")
             .expect("accessor")

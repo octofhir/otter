@@ -3,6 +3,8 @@
 //! # Contents
 //! - Full descriptors enter the same partial validation algorithm.
 //! - String installs prepare accessor cells, banks and dictionary metadata.
+//! - An already resolved ordinary append uses existing dictionary capacity
+//!   without reserving or rebuilding any bank.
 //! - Symbol installs take a hidden-class slot first (`super::symbol_slots`), then
 //!   keep the key and incoming values rooted across table growth.
 //!
@@ -20,6 +22,41 @@
 
 use super::*;
 use crate::rooting::RootScopeExt;
+
+/// The append index if keys, attributes and words already have capacity.
+/// The caller has established ordinary dictionary state and a missing key.
+pub(super) fn dictionary_append_index(body: &ObjectBody) -> Option<usize> {
+    let keys = body.dict_keys()?;
+    let index = keys.len();
+    if index == keys.capacity() || index >= body.slab_capacity() {
+        return None;
+    }
+    let metadata = slot_meta_body_of(body.exotic()?.slots)?;
+    // SAFETY: the dictionary body keeps the table alive throughout this
+    // payload borrow. Both tables and the word bank share one slot order.
+    let metadata = unsafe { &*metadata };
+    debug_assert_eq!(metadata.len(), index);
+    (index < metadata.capacity()).then_some(index)
+}
+
+/// Publish a prepared ordinary data append, preserving the dictionary layout
+/// epoch while advancing the structural identity for enumeration.
+pub(super) fn append_reserved_dictionary_data(
+    object: JsObject,
+    heap: &mut GcHeap,
+    index: usize,
+    atom: AtomId,
+    value: Value,
+) {
+    heap.with_payload(object, |body| {
+        debug_assert_eq!(dictionary_append_index(body), Some(index));
+        debug_assert_eq!(body.dictionary_index_get(atom), None);
+        body.enter_dictionary_mode(true);
+        dict_push_key(body, atom);
+        body.push_slot(index, SlotMeta::data_default(), value);
+    });
+    record_slot_write(heap, object, value);
+}
 
 pub(super) fn identical(existing: &SlotData, updated: &SlotData, heap: &GcHeap) -> bool {
     if existing.flags != updated.flags {

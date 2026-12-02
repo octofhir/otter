@@ -1033,7 +1033,7 @@ fn polymorphic_own_stores_select_each_defining_owner() {
         })
         .unwrap();
     assert_eq!(
-        owners.as_slice(),
+        owners.as_ref(),
         &[
             (
                 128,
@@ -1128,7 +1128,7 @@ fn partially_elided_stores_retain_every_admitted_receiver_arm() {
             .unwrap();
         if second_expected == 0 {
             assert_eq!(
-                owners.as_slice(),
+                owners.as_ref(),
                 &[
                     (
                         128,
@@ -1345,7 +1345,7 @@ fn named_store_owner(
                 assert_eq!(owners.len(), 1);
                 Some(owners[0].clone())
             }
-            Kind::StoreOwnField { owners, .. } => Some(match owners.as_slice() {
+            Kind::StoreOwnField { owners, .. } => Some(match owners.as_ref() {
                 [] => crate::graph::ir::FieldStoreOwner {
                     owner_shape: 0,
                     stored_shapes: record_stored.clone(),

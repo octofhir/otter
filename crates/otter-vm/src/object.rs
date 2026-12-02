@@ -128,6 +128,7 @@ use dictionary::{
 mod field_location;
 pub mod field_type;
 mod ordinary_set;
+pub(crate) use ordinary_set::DictionaryStringStore;
 mod own_slot_cache;
 pub(crate) use own_slot_cache::OwnSlotCache;
 mod symbol_slots;
@@ -3685,9 +3686,22 @@ pub(crate) fn dictionary_layout(
 /// advances the layout epoch and so retires the proof. Returns `false` — and
 /// the caller must not emit the proof — when `obj` is not in dictionary mode
 /// or `slot` has no metadata record.
-pub(crate) fn watch_dictionary_slot(obj: JsObject, heap: &mut otter_gc::GcHeap, slot: u16) -> bool {
+/// A deferred install supplies the baked atom and epoch so ownership is
+/// revalidated in the same access that marks the slot.
+pub(crate) fn watch_dictionary_slot(
+    obj: JsObject,
+    heap: &mut otter_gc::GcHeap,
+    slot: u16,
+    expected: Option<(AtomId, u32)>,
+) -> bool {
     heap.with_payload(obj, |body| {
         if !body.is_dictionary() || !body.slots_materialized() {
+            return false;
+        }
+        if expected.is_some_and(|(atom, layout)| {
+            body.dictionary_layout() != layout
+                || body.dictionary_index_get(atom) != Some(u32::from(slot))
+        }) {
             return false;
         }
         match body.slots_mut().entries_mut().get_mut(usize::from(slot)) {

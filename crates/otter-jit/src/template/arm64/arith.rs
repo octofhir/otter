@@ -103,8 +103,8 @@ pub(super) struct ArithSite {
 
 impl ArithSite {
     pub(super) fn of(view: &JitCompileSnapshot, pc: u32) -> Option<Self> {
-        let cell = view.instructions.get(pc as usize)?.arith_cell;
-        (cell != 0).then_some(Self {
+        let cell = view.arith_feedback_address(pc)?;
+        Some(Self {
             cell,
             function_id: view.code_block.id,
             pc,

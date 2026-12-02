@@ -16,7 +16,7 @@ function fixture(size, marker) {
 
 let checksum = 0;
 for (let i = 0; i < 1600; ++i) {
-  const size = 13 + (i & 15);
+  const size = 13 + (i & 31);
   const marker = { box: 70000 + i };
   const start = 1 + (i % (size - 1));
   const array = fixture(size, marker);

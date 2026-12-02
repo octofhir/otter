@@ -1460,7 +1460,7 @@ impl Interpreter {
                     crate::property_ic::PropertyIcKind::Load,
                 )
             {
-                slot.native().allocate_site_cache();
+                slot.allocate_site_cache();
             }
             // Symbol and nonnegative integer keys can bind to a named site.
             if (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))

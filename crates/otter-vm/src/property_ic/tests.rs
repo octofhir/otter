@@ -92,12 +92,12 @@ fn numeric_cache_words_preserve_values_with_an_absorbing_top_owner() {
             IcHandler::store_existing_hit(receiver, &vm.gc_heap, property).unwrap();
         assert!(handler.owner.is_null(), "Top skips observation only");
         let store = PropertyIcSlot::new(PropertyIcKind::Store);
-        store.install(handler);
+        store.install(handler, None);
         vm.property_cache.record_own_store(hit);
         let load = PropertyIcSlot::new(PropertyIcKind::Load);
         let resolved =
             crate::cache_ir::resolve_atom_data_slot(receiver, &vm.gc_heap, property).unwrap();
-        load.install(IcHandler::load_resolved(shape, &resolved).unwrap());
+        load.install(IcHandler::load_resolved(shape, &resolved).unwrap(), None);
         for physical in [
             Value::double(0.0),
             Value::double(-0.0),
@@ -235,7 +235,7 @@ fn attempted_uncacheable_site_is_distinct_from_cold_and_can_later_attach() {
     let obj = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     shaped_data_fixture(obj, &mut heap, "x", Value::boolean(true));
     assert_eq!(
-        slot.install(own_load_handler(obj, &heap, "x")),
+        slot.install(own_load_handler(obj, &heap, "x"), None),
         InstallOutcome::Installed
     );
     assert_eq!(slot.entry_count(), 1);
@@ -250,7 +250,7 @@ fn slot_grows_until_capacity_then_becomes_terminally_megamorphic() {
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     for (index, obj) in receivers.iter().take(4).enumerate() {
         assert_eq!(
-            slot.install(own_load_handler(*obj, &heap, "x")),
+            slot.install(own_load_handler(*obj, &heap, "x"), None),
             InstallOutcome::Installed
         );
         assert_eq!(slot.entry_count(), index + 1);
@@ -262,18 +262,74 @@ fn slot_grows_until_capacity_then_becomes_terminally_megamorphic() {
         );
     }
     assert_eq!(
-        slot.install(own_load_handler(receivers[4], &heap, "x")),
+        slot.install(own_load_handler(receivers[4], &heap, "x"), None),
         InstallOutcome::BecameMegamorphic
     );
     assert!(slot.is_megamorphic());
     assert_eq!(slot.entry_count(), 0);
     assert_eq!(slot.probe_load(receivers[0], &heap), None);
     assert_eq!(
-        slot.install(own_load_handler(receivers[0], &heap, "x")),
+        slot.install(own_load_handler(receivers[0], &heap, "x"), None),
         InstallOutcome::Unchanged
     );
     assert_eq!(slot.stats().load_installs, 4);
     assert_eq!(slot.stats().load_disables, 1);
+}
+
+#[test]
+fn overflow_and_site_cache_charge_only_retained_storage() {
+    use otter_resource::{ResourceAccount, ResourceClass, ResourceLimits};
+
+    let mut heap = fresh_heap();
+    let receivers = distinct_receivers(&mut heap, 5);
+    let class = ResourceClass::SourceModuleBytes;
+    let overflow = std::mem::size_of::<super::CacheAllocation<super::OverflowEntries>>() as u64;
+    let cache = std::mem::size_of::<super::CacheAllocation<super::SiteLoadCache>>() as u64;
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(class, overflow + cache)
+            .build(),
+    );
+    let slot = PropertyIcSlot::new(PropertyIcKind::Load);
+    assert_eq!(std::mem::size_of_val(&slot), 128);
+    for (index, receiver) in receivers.iter().enumerate() {
+        slot.install(own_load_handler(*receiver, &heap, "x"), Some(&account));
+        let expected = match index {
+            0 => 0,
+            4 => overflow + cache,
+            _ => overflow,
+        };
+        assert_eq!(slot.side_bytes(), expected);
+        assert_eq!(account.snapshot().get(class).current(), expected);
+    }
+    assert!(slot.is_megamorphic());
+    drop(slot);
+    assert_eq!(account.snapshot().get(class).current(), 0);
+}
+
+#[test]
+fn denied_overflow_falls_back_without_repeated_admission() {
+    use otter_resource::{ResourceAccount, ResourceClass, ResourceLimits};
+
+    let mut heap = fresh_heap();
+    let receivers = distinct_receivers(&mut heap, 2);
+    let class = ResourceClass::SourceModuleBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, 0).build());
+    let slot = PropertyIcSlot::new(PropertyIcKind::Load);
+    assert_eq!(
+        slot.install(own_load_handler(receivers[0], &heap, "x"), Some(&account)),
+        InstallOutcome::Installed
+    );
+    assert_eq!(
+        slot.install(own_load_handler(receivers[1], &heap, "x"), Some(&account)),
+        InstallOutcome::BecameMegamorphic
+    );
+    for _ in 0..2 {
+        slot.allocate_site_cache(Some(&account));
+        assert_eq!(slot.probe_load(receivers[0], &heap), None);
+    }
+    assert_eq!(slot.side_bytes(), 0);
+    assert_eq!(account.snapshot().get(class).rejections(), 1);
 }
 
 #[test]
@@ -283,14 +339,14 @@ fn same_receiver_shape_heals_in_place() {
     shaped_data_fixture(obj, &mut heap, "x", Value::boolean(true));
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     assert_eq!(
-        slot.install(own_load_handler(obj, &heap, "x")),
+        slot.install(own_load_handler(obj, &heap, "x"), None),
         InstallOutcome::Installed
     );
     // Reinstalling the handler the entry already holds changes nothing, so
     // the slot's feedback epoch stays put.
     for _ in 0..7 {
         assert_eq!(
-            slot.install(own_load_handler(obj, &heap, "x")),
+            slot.install(own_load_handler(obj, &heap, "x"), None),
             InstallOutcome::Unchanged
         );
     }
@@ -308,8 +364,8 @@ fn generated_inline_pair_names_the_first_own_field_entry() {
         slot.inline_shape.load(std::sync::atomic::Ordering::Relaxed),
         super::EMPTY_SHAPE
     );
-    slot.install(own_load_handler(receivers[0], &heap, "x"));
-    slot.install(own_load_handler(receivers[1], &heap, "x"));
+    slot.install(own_load_handler(receivers[0], &heap, "x"), None);
+    slot.install(own_load_handler(receivers[1], &heap, "x"), None);
     let shape = object::keyed_shape(receivers[0], &heap).offset();
     assert_eq!(
         slot.inline_shape.load(std::sync::atomic::Ordering::Relaxed),
@@ -331,7 +387,7 @@ fn generated_inline_pair_encodes_the_overflow_cell_displacement() {
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     let mut handler = IcHandler::fixture_load(128);
     handler.field = object::FieldLocation::overflow(239);
-    slot.install(handler);
+    slot.install(handler, None);
     assert_eq!(
         slot.inline_field_bank(),
         Some(crate::jit::JitInlineFieldBank::Slab)
@@ -361,6 +417,7 @@ fn nonexistent_handler_answers_undefined_until_the_chain_gains_the_key() {
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     slot.install(
         IcHandler::load_nonexistent(object::keyed_shape(receiver, &heap), validity).unwrap(),
+        None,
     );
     assert_eq!(slot.probe_load(receiver, &heap), Some(Value::undefined()));
 
@@ -408,7 +465,7 @@ fn direct_prototype_load_ic_rejects_dictionary_prototype() {
     let handler = IcHandler::load_resolved(object::keyed_shape(receiver, &heap), &resolved)
         .expect("prototype handler");
     assert_eq!(handler.kind, IcHandlerKind::PrototypeField);
-    slot.install(handler);
+    slot.install(handler, None);
     assert_eq!(slot.probe_load(receiver, &heap), Some(Value::boolean(true)));
 
     assert!(object::delete(&mut proto, &mut heap, "y").expect("non-final property deletion"));
@@ -454,7 +511,7 @@ fn direct_prototype_store_transition_rejects_dictionary_prototype() {
     assert!(handler.owner.is_null());
     assert_eq!(handler.field, object::FieldLocation::from_cache_key(0));
     let slot = PropertyIcSlot::new(PropertyIcKind::Store);
-    slot.install(handler);
+    slot.install(handler, None);
     let mut second = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _second_root = fixture_roots.local(second);
     assert!(
@@ -496,7 +553,10 @@ fn dictionary_store_replay_assigns_distinct_structural_ids() {
         .expect("captured dictionary append");
         assert!(transition.to_shape.get().is_null());
         let slot = PropertyIcSlot::new(PropertyIcKind::Store);
-        slot.install(IcHandler::store_transition(source, &transition).expect("dictionary handler"));
+        slot.install(
+            IcHandler::store_transition(source, &transition).expect("dictionary handler"),
+            None,
+        );
         let receiver = object::alloc_object_old_for_fixture(&mut heap).unwrap();
         let _receiver_root = roots.local(receiver);
         assert_eq!(object::keyed_shape(receiver, &heap), source);
@@ -569,6 +629,7 @@ fn deep_prototype_proof_is_shared_and_retires_on_shadowing() {
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     slot.install(
         IcHandler::load_resolved(object::keyed_shape(receiver, &heap), &resolved).unwrap(),
+        None,
     );
     assert_eq!(slot.probe_load(receiver, &heap), Some(Value::boolean(true)));
     assert!(
@@ -621,9 +682,12 @@ fn opaque_lookup_state_rejects_ordinary_slot_attachment_and_replay() {
     let _obj_root = fixture_roots.local(obj);
     shaped_data_fixture(obj, &mut heap, "x", Value::boolean(true));
     let load = PropertyIcSlot::new(PropertyIcKind::Load);
-    load.install(own_load_handler(obj, &heap, "x"));
+    load.install(own_load_handler(obj, &heap, "x"), None);
     let store = PropertyIcSlot::new(PropertyIcKind::Store);
-    store.install(IcHandler::store_existing(obj, &heap, key(&heap, "x")).unwrap());
+    store.install(
+        IcHandler::store_existing(obj, &heap, key(&heap, "x")).unwrap(),
+        None,
+    );
 
     // The mapped-arguments producer changes immutable shape state; the
     // retained ordinary handlers cannot authorize that new lookup model.
@@ -682,7 +746,7 @@ fn jit_snapshot_lowers_own_load_and_store_handlers() {
     let shape = handle.offset();
     let resolved = crate::cache_ir::resolve_atom_data_slot(obj, heap, property).unwrap();
     let load = PropertyIcSlot::new(PropertyIcKind::Load);
-    load.install(IcHandler::load_resolved(handle, &resolved).unwrap());
+    load.install(IcHandler::load_resolved(handle, &resolved).unwrap(), None);
     let programs = load
         .jit_programs(
             atom.raw(),
@@ -710,7 +774,10 @@ fn jit_snapshot_lowers_own_load_and_store_handlers() {
     );
 
     let store = PropertyIcSlot::new(PropertyIcKind::Store);
-    store.install(IcHandler::store_existing(obj, heap, property).unwrap());
+    store.install(
+        IcHandler::store_existing(obj, heap, property).unwrap(),
+        None,
+    );
     let programs = store
         .jit_programs(
             atom.raw(),
@@ -760,7 +827,10 @@ fn jit_snapshot_lowers_prototype_handler_through_its_holder_root() {
     let property = AtomizedPropertyKey::new(PropertyAtom::new(atom), "x");
     let resolved = crate::cache_ir::resolve_atom_data_slot(receiver, heap, property).unwrap();
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
-    slot.install(IcHandler::load_resolved(receiver_handle, &resolved).unwrap());
+    slot.install(
+        IcHandler::load_resolved(receiver_handle, &resolved).unwrap(),
+        None,
+    );
     assert_eq!(holder_root, receiver_handle, "the empty instance root");
     assert!(
         slot.jit_programs(
@@ -832,7 +902,10 @@ fn jit_snapshot_preserves_transition_guards_and_publication() {
         object::StorePropertyTransitionKind::OwnAdd
     ));
     let slot = PropertyIcSlot::new(PropertyIcKind::Store);
-    slot.install(IcHandler::store_transition(from_handle, &transition).unwrap());
+    slot.install(
+        IcHandler::store_transition(from_handle, &transition).unwrap(),
+        None,
+    );
     let program = slot
         .jit_programs(
             atom.raw(),
@@ -901,7 +974,10 @@ fn settled_overwrite_evicts_superseded_transition_at_capacity() {
         .expect("own-add preparation")
         .expect("resident own-add transition");
         assert_eq!(
-            slot.install(IcHandler::store_transition(from_handle, &transition).unwrap()),
+            slot.install(
+                IcHandler::store_transition(from_handle, &transition).unwrap(),
+                None
+            ),
             InstallOutcome::Installed
         );
         settled.push(obj);
@@ -916,14 +992,13 @@ fn settled_overwrite_evicts_superseded_transition_at_capacity() {
         let handler =
             IcHandler::store_existing(*obj, interpreter.gc_heap(), property).expect("settled slot");
         assert_eq!(handler.kind, IcHandlerKind::StoreField);
-        assert_eq!(slot.install(handler), InstallOutcome::Installed);
+        assert_eq!(slot.install(handler, None), InstallOutcome::Installed);
         assert!(!slot.is_megamorphic());
         assert_eq!(slot.entry_count(), 4);
     }
     assert_eq!(slot.stats().store_disables, 0);
     assert!(
         slot.live()
-            .iter()
             .all(|entry| entry.kind() == IcHandlerKind::StoreField),
         "every surviving entry is a plain own-field store"
     );
@@ -942,7 +1017,10 @@ fn full_collection_forgets_entries_naming_dead_shapes() {
         shaped_data_fixture(obj, &mut heap, "own", Value::null());
         let resolved = crate::cache_ir::resolve_atom_data_slot(obj, &heap, key(&heap, "own"))
             .expect("own data");
-        slot.install(IcHandler::load_resolved(object::keyed_shape(obj, &heap), &resolved).unwrap());
+        slot.install(
+            IcHandler::load_resolved(object::keyed_shape(obj, &heap), &resolved).unwrap(),
+            None,
+        );
     }
     assert_eq!(slot.entry_count(), 1);
     // The turn that built the shapes ends; only its pins kept them strong.
@@ -983,6 +1061,7 @@ fn storage_projection_codec_and_own_array_domain_are_disjoint() {
         own_load_handler(bag, &heap, "x")
             .projected(Projection::ArrayExpando)
             .unwrap(),
+        None,
     );
     assert_eq!(
         slot.probe_load(bag, &heap),
@@ -1050,7 +1129,7 @@ fn projected_array_overwrite_uses_bag_field_authority() {
         .unwrap()
         .projected(Projection::ArrayExpando)
         .unwrap();
-    slot.install(handler);
+    slot.install(handler, None);
     assert!(!slot.probe_projected_store(bag, Projection::Receiver, &mut heap, Value::TRUE));
     assert!(slot.probe_projected_store(bag, Projection::ArrayExpando, &mut heap, Value::TRUE));
     assert_eq!(object::load_proven_data_slot(bag, &heap, 0), Value::TRUE);
@@ -1117,7 +1196,7 @@ fn dictionary_receivers_of_one_shape_share_a_key_table_handler() {
     ));
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     let handler = IcHandler::load_dictionary(shape, atom, chain).expect("dictionary handler");
-    assert_eq!(slot.install(handler), InstallOutcome::Installed);
+    assert_eq!(slot.install(handler, None), InstallOutcome::Installed);
     let heap = vm.gc_heap();
     assert_eq!(slot.probe_load(first, heap), Some(Value::number_i32(3)));
     assert_eq!(slot.probe_load(second, heap), Some(Value::number_i32(103)));

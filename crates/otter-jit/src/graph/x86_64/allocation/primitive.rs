@@ -3,6 +3,8 @@
 //! # Contents
 //! - Native string LAB fits and Number addition on one source operation,
 //!   placed by the `+` instruction's allocation site.
+//! - An owned short-string append falls through; allocation and growth share
+//!   one deferred path that rejoins before the definition's spill.
 //! - A Number's decimal string read from the isolate's cache.
 //! - Inline indexed string reads with a collecting rope path.
 //! - BigInt binary operators through their allocating Probe.
@@ -38,41 +40,13 @@ impl Codegen<'_> {
         &self,
         node: NodeId,
     ) -> Result<[AllocationValue; N], crate::Unsupported> {
-        let assigned = self.allocation.node(node);
-        let inputs = if N == 2
-            && matches!(
-                self.graph.node(node).kind,
-                Kind::PrimitiveAdd { .. } | Kind::AppendArrayCharCodes
-            ) {
-            &assigned.inputs[..2]
-        } else {
-            assigned.inputs.as_slice()
-        };
-        let mut values = Vec::with_capacity(N);
-        for &location in inputs {
-            values.push(match location {
-                Location::Gp(register) => AllocationValue::Register(register),
-                Location::TaggedSlot(_) => {
-                    AllocationValue::StackByte(self.slots.offset(location) + self.sp_delta)
-                }
-                Location::Constant(value) => match self.graph.node(value).kind {
-                    Kind::ConstTagged(bits) => AllocationValue::Constant(bits),
-                    _ => {
-                        return Err(crate::Unsupported::OperandShape(
-                            "primitive input must be tagged",
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(crate::Unsupported::OperandShape(
-                        "primitive input must be boxed",
-                    ));
-                }
-            });
-        }
-        values
-            .try_into()
-            .map_err(|_| crate::Unsupported::OperandShape("primitive add arity"))
+        crate::graph::frame::primitive_operands(
+            self.graph,
+            self.allocation,
+            self.slots,
+            node,
+            self.sp_delta,
+        )
     }
 
     /// Read an in-range UTF-16 unit inline. The rope and surrogate paths
@@ -534,7 +508,54 @@ impl Codegen<'_> {
                 ; cmp BYTE [r10 + JIT_SITE_DECISION_OFFSET as i32], JIT_SITE_TENURE as i8
                 ; je =>exit);
         }
-        if let Some(proof) = local_tail {
+        let concat = crate::allocation::ConcatInputs {
+            values,
+            input_strings,
+            latin1_lengths,
+            reserve_private_tail: local_tail.is_some() && latin1_lengths[1] != 0,
+            buffer_short_suffix: local_tail.is_some()
+                || input_strings == [true, true]
+                    && crate::graph::string_values::buffer_short_suffix(self.graph, node),
+        };
+        let emit_concat = move |codegen: &mut Self| {
+            let old_cons = crate::x86_64::allocation::emit_concat(
+                &mut codegen.ops,
+                15,
+                layout,
+                concat,
+                regs,
+                ConcatPlacement::Site(site),
+                slow,
+            );
+            if let Some(old_cons) = old_cons {
+                // Finish both barriers before publishing the result or memo.
+                let initialized = codegen.ops.new_dynamic_label();
+                dynasm!(codegen.ops ; .arch x64 ; jmp =>initialized ; =>old_cons);
+                crate::x86_64::allocation::emit_value(&mut codegen.ops, regs.buffer, values[0]);
+                crate::x86_64::allocation::emit_value(&mut codegen.ops, regs.end, values[1]);
+                codegen.emit_cell_edge_barrier(
+                    node,
+                    regs.candidate,
+                    regs.buffer,
+                    &[regs.candidate, regs.end],
+                );
+                codegen.emit_cell_edge_barrier(node, regs.candidate, regs.end, &[regs.candidate]);
+                dynasm!(codegen.ops ; .arch x64 ; =>initialized);
+            }
+            if cacheable {
+                super::concat_cache::emit_record(
+                    &mut codegen.ops,
+                    values,
+                    regs,
+                    regs.candidate,
+                    barrier_layout,
+                );
+            }
+            dynasm!(codegen.ops ; .arch x64
+              ; mov Rq(destination), Rq(regs.candidate)
+            );
+        };
+        let ordinary = if let Some(proof) = local_tail {
             if latin1_lengths[1] == 0 {
                 // Do not publish an ownership proof for a borrowed identity.
                 let exit = self.eager_exit(node, DeoptReason::WrongType);
@@ -556,53 +577,19 @@ impl Codegen<'_> {
                 regs,
                 ordinary,
             );
-            dynasm!(self.ops ; .arch x64 ; mov Rq(destination), Rq(regs.buffer) ; jmp =>done ; =>ordinary);
-        }
-        let old_cons = crate::x86_64::allocation::emit_concat(
-            &mut self.ops,
-            15,
-            layout,
-            crate::allocation::ConcatInputs {
-                values,
-                input_strings,
-                latin1_lengths,
-                reserve_private_tail: local_tail.is_some() && latin1_lengths[1] != 0,
-                buffer_short_suffix: local_tail.is_some()
-                    || input_strings == [true, true]
-                        && crate::graph::string_values::buffer_short_suffix(self.graph, node),
-            },
-            regs,
-            ConcatPlacement::Site(site),
-            slow,
-        );
-        if let Some(old_cons) = old_cons {
-            // Finish both barriers before publishing the result or memo.
-            let initialized = self.ops.new_dynamic_label();
-            dynasm!(self.ops ; .arch x64 ; jmp =>initialized ; =>old_cons);
-            crate::x86_64::allocation::emit_value(&mut self.ops, regs.buffer, values[0]);
-            crate::x86_64::allocation::emit_value(&mut self.ops, regs.end, values[1]);
-            self.emit_cell_edge_barrier(
-                node,
-                regs.candidate,
-                regs.buffer,
-                &[regs.candidate, regs.end],
-            );
-            self.emit_cell_edge_barrier(node, regs.candidate, regs.end, &[regs.candidate]);
-            dynasm!(self.ops ; .arch x64 ; =>initialized);
-        }
-        if cacheable {
-            super::concat_cache::emit_record(
-                &mut self.ops,
-                values,
-                regs,
-                regs.candidate,
-                barrier_layout,
-            );
-        }
-        dynasm!(self.ops ; .arch x64
-            ; mov Rq(destination), Rq(regs.candidate)
-            ; =>done);
+            dynasm!(self.ops ; .arch x64 ; mov Rq(destination), Rq(regs.buffer));
+            Some(ordinary)
+        } else {
+            emit_concat(self);
+            None
+        };
+        dynasm!(self.ops ; .arch x64 ; =>done);
         self.defer(move |codegen| {
+            if let Some(ordinary) = ordinary {
+                dynasm!(codegen.ops ; .arch x64 ; =>ordinary);
+                emit_concat(codegen);
+                dynasm!(codegen.ops ; .arch x64 ; jmp =>done);
+            }
             dynasm!(codegen.ops ; .arch x64 ; =>slow);
             codegen.emit_probe_allocation(
                 node,

@@ -78,6 +78,7 @@ fn final_delete_retires_old_load_proof_and_restores_valid_parent_identity() {
     old.install(
         crate::property_ic::IcHandler::load_resolved(shape(object, &heap), &resolved)
             .expect("own handler"),
+        None,
     );
     assert_eq!(old.probe_load(object, &heap), Some(Value::boolean(true)));
     assert!(super::delete(&mut object, &mut heap, "x").expect("actual final delete"));
@@ -92,6 +93,7 @@ fn final_delete_retires_old_load_proof_and_restores_valid_parent_identity() {
     fresh.install(
         crate::property_ic::IcHandler::load_resolved(shape(object, &heap), &current)
             .expect("own handler"),
+        None,
     );
     assert_eq!(fresh.probe_load(object, &heap), Some(Value::boolean(false)));
 }

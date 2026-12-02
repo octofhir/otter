@@ -18,6 +18,8 @@
 //!   terminal megamorphic site; a cached load alone cannot refresh store policy.
 //! - Dense element completion accepts numeric array indices independently of
 //!   their Int32 or Double Value encoding, without coercing them to strings.
+//! - A primitive string write to an ordinary dictionary commits in existing
+//!   capacity only after its own data or inherited Set proof is complete.
 //!
 //! # See also
 //! - `property_ic` and `object::shape_transition` own the complete store guards.
@@ -261,10 +263,7 @@ impl Interpreter {
         let mut digits = itoa::Buffer::new();
         let (atom, symbol) = self.keyed_site_name(key, &mut digits)?;
         let index = symbol.is_none().then(|| key.as_i32()).flatten();
-        if !slot
-            .native()
-            .bind_keyed_atom(atom.raw(), index.map(|index| index as u32))
-        {
+        if !slot.bind_keyed_atom(atom.raw(), index.map(|index| index as u32)) {
             return None;
         }
         if let Some(LoadHit::Value(value)) = slot.probe_load_hit(obj, &self.gc_heap) {
@@ -324,10 +323,7 @@ impl Interpreter {
             return Ok(false);
         };
         let index = symbol.is_none().then(|| key.as_i32()).flatten();
-        if !slot
-            .native()
-            .bind_keyed_atom(atom.raw(), index.map(|index| index as u32))
-        {
+        if !slot.bind_keyed_atom(atom.raw(), index.map(|index| index as u32)) {
             return Ok(false);
         }
         let mut spelling = itoa::Buffer::new();
@@ -909,62 +905,69 @@ impl Interpreter {
                 return Ok(());
             }
         }
-        // A string key naming an existing own writable data slot of an
-        // ordinary non-prototype receiver, or an append the shared table
-        // recorded for its class, completes without rooting or `[[Set]]`
-        // resolution, as a megamorphic named store does.
-        if let Some(mut obj) = receiver.as_object()
-            && object::supports_fast_property_ic(obj, &self.gc_heap)
-            && !object::state(obj, &self.gc_heap).is_prototype()
-            && let Some((atom, name, symbol)) = self.keyed_property_atom(key_value)
-        {
-            let key = match symbol {
-                Some(symbol) => crate::property_atom::AtomizedPropertyKey::symbol(atom, symbol),
-                None => crate::property_atom::AtomizedPropertyKey::new(
-                    crate::property_atom::PropertyAtom::new(atom),
-                    name.as_deref().unwrap_or_default(),
-                ),
-            };
-            if self
-                .property_cache
-                .replay_store(obj, &mut self.gc_heap, key, &value)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                .is_some()
-            {
-                return Ok(());
-            }
-            // An existing writable own slot is also recorded for the class,
-            // so generated keyed stores of the same key write it in place.
-            if let Some((_, hit)) =
-                crate::property_ic::IcHandler::store_existing_hit(obj, &self.gc_heap, key)
-            {
-                object::store_proven_data_slot(obj, &mut self.gc_heap, hit.slot, value);
-                self.property_cache.record_own_store(hit);
-                return Ok(());
-            }
-            // The generic keyed store adds a key its receiver's chain lets it
-            // add by the receiver class's transition, shared with every site
-            // as a named add is, unless the keyed soft limit first leaves the
-            // receiver a dictionary.
-            if !object::keyed_addition_normalizes(obj, &self.gc_heap) {
-                // Interning the child shape may collect; a refused add leaves
-                // the full path below with current receiver and key words.
-                let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-                // SAFETY: both locals stay declared and unmoved while the
-                // scope is live; it is dropped before either is read again.
-                unsafe {
-                    roots.add_value(&mut receiver);
-                    roots.add_value(&mut key_value);
-                }
-                let transition = self
-                    .capture_store_property_transition_with_stack_roots(
-                        stack, &mut obj, key, &mut value,
-                    )
-                    .map_err(CommittedValueError::JavaScript)?;
-                drop(roots);
-                if let Some(transition) = transition {
-                    self.property_cache.record_store(transition);
-                    return Ok(());
+        // Ordinary receivers can commit a proved dictionary write or a
+        // shaped cache hit before bringing up the full Set machinery.
+        if let Some(mut obj) = receiver.as_object() {
+            let state = object::state(obj, &self.gc_heap);
+            if !state.is_prototype() && !state.is_opaque() {
+                if state.is_dictionary() {
+                    if let Some(key) = key_value.as_string(&self.gc_heap)
+                        && self.try_dictionary_string_store(obj, key, value)
+                    {
+                        return Ok(());
+                    }
+                } else if let Some((atom, name, symbol)) = self.keyed_property_atom(key_value) {
+                    let key = match symbol {
+                        Some(symbol) => {
+                            crate::property_atom::AtomizedPropertyKey::symbol(atom, symbol)
+                        }
+                        None => crate::property_atom::AtomizedPropertyKey::new(
+                            crate::property_atom::PropertyAtom::new(atom),
+                            name.as_deref().unwrap_or_default(),
+                        ),
+                    };
+                    if self
+                        .property_cache
+                        .replay_store(obj, &mut self.gc_heap, key, &value)
+                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                        .is_some()
+                    {
+                        return Ok(());
+                    }
+                    // An existing writable own slot is also recorded for the class,
+                    // so generated keyed stores of the same key write it in place.
+                    if let Some((_, hit)) =
+                        crate::property_ic::IcHandler::store_existing_hit(obj, &self.gc_heap, key)
+                    {
+                        object::store_proven_data_slot(obj, &mut self.gc_heap, hit.slot, value);
+                        self.property_cache.record_own_store(hit);
+                        return Ok(());
+                    }
+                    // The generic keyed store adds a key its receiver's chain lets it
+                    // add by the receiver class's transition, shared with every site
+                    // as a named add is, unless the keyed soft limit first leaves the
+                    // receiver a dictionary.
+                    if !object::keyed_addition_normalizes(obj, &self.gc_heap) {
+                        // Interning the child shape may collect; a refused add leaves
+                        // the full path below with current receiver and key words.
+                        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
+                        // SAFETY: both locals stay declared and unmoved while the
+                        // scope is live; it is dropped before either is read again.
+                        unsafe {
+                            roots.add_value(&mut receiver);
+                            roots.add_value(&mut key_value);
+                        }
+                        let transition = self
+                            .capture_store_property_transition_with_stack_roots(
+                                stack, &mut obj, key, &mut value,
+                            )
+                            .map_err(CommittedValueError::JavaScript)?;
+                        drop(roots);
+                        if let Some(transition) = transition {
+                            self.property_cache.record_store(transition);
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
@@ -1057,6 +1060,7 @@ impl Interpreter {
         // receiver in dictionary mode.
         if let Some(mut obj) = receiver.as_object()
             && !matches!(key, VmPropertyKey::Symbol(_))
+            && object::keyed_addition_normalizes(obj, &self.gc_heap)
             && matches!(
                 self.lookup_own_vm_property_key(obj, &key),
                 crate::object::PropertyLookup::Absent
@@ -1101,6 +1105,35 @@ impl Interpreter {
         }
         drop(roots);
         Ok(())
+    }
+
+    /// A primitive string needs no observable key coercion. Complete a
+    /// proved dictionary write before allocating a generic Set frame or
+    /// decoding the spelling of an already interned key.
+    fn try_dictionary_string_store(
+        &mut self,
+        object: object::JsObject,
+        key: crate::JsString,
+        value: Value,
+    ) -> bool {
+        use crate::property_atom::AtomId;
+
+        let atom = self.string_key_atom(key).unwrap_or(AtomId::NONE);
+        let Some(store) = object::DictionaryStringStore::prepare(object, &self.gc_heap, atom)
+        else {
+            return false;
+        };
+        let atom = if atom == AtomId::NONE {
+            let name = key.to_key_spelling(&self.gc_heap);
+            let atom = crate::isolate_names::names_mut(&mut self.gc_heap).intern(&name);
+            self.gc_heap
+                .with_payload(key.handle(), |body| body.set_cached_atom(atom));
+            atom
+        } else {
+            atom
+        };
+        store.commit(&mut self.gc_heap, atom, value);
+        true
     }
 
     /// This store site's cache program lowered for inline execution, or `None`

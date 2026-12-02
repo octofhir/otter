@@ -283,7 +283,12 @@ fn no_op_rejection_and_symbol_kinds_preserve_watched_string_epoch_at_full_cap() 
             .unwrap()
         );
         object::freeze(&mut current, &mut vm.gc_heap).unwrap();
-        assert!(object::watch_dictionary_slot(current, &mut vm.gc_heap, 0));
+        assert!(object::watch_dictionary_slot(
+            current,
+            &mut vm.gc_heap,
+            0,
+            None
+        ));
         let before = vm.gc_heap.read_payload(current, |body| {
             (body.dictionary_shape_id(), body.dictionary_layout())
         });

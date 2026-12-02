@@ -828,6 +828,12 @@ pub const COLLECTION_MAP_SET_MUTATING: MutatingLeafStub3 = MutatingLeafStub3 {
     entry: collection_map_set_mutating,
 };
 
+/// Callable ABI entry for stores into an ordinary dictionary's reserved banks.
+pub const DICTIONARY_STRING_STORE_LEAF: MutatingLeafStub3 = MutatingLeafStub3 {
+    descriptor: crate::native_abi::STUB_DICTIONARY_STRING_STORE_LEAF,
+    entry: dictionary_string_store_leaf,
+};
+
 /// Callable ABI entry for `Math.abs`.
 pub const MATH_ABS_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     descriptor: STUB_MATH_ABS_LEAF,
@@ -1381,13 +1387,16 @@ pub const fn mutating_leaf_stub2_by_id(id: RuntimeStubId) -> Option<MutatingLeaf
 /// Resolve a three-argument mutating-leaf entry by descriptor id.
 #[must_use]
 pub const fn mutating_leaf_stub3_by_id(id: RuntimeStubId) -> Option<MutatingLeafStub3> {
-    if id == STUB_COLLECTION_MAP_SET_MUTATING.id {
-        return Some(COLLECTION_MAP_SET_MUTATING);
+    match id {
+        id if id == STUB_COLLECTION_MAP_SET_MUTATING.id => Some(COLLECTION_MAP_SET_MUTATING),
+        id if id == crate::native_abi::STUB_ELEMENT_WRITE_BARRIER.id => {
+            Some(ELEMENT_WRITE_BARRIER_MUTATING)
+        }
+        id if id == crate::native_abi::STUB_DICTIONARY_STRING_STORE_LEAF.id => {
+            Some(DICTIONARY_STRING_STORE_LEAF)
+        }
+        _ => None,
     }
-    if id == crate::native_abi::STUB_ELEMENT_WRITE_BARRIER.id {
-        return Some(ELEMENT_WRITE_BARRIER_MUTATING);
-    }
-    None
 }
 
 /// Resolve a fixed two-argument leaf/no-allocation stub by ABI descriptor id.
@@ -2114,6 +2123,36 @@ pub extern "C" fn keyed_named_load_leaf(
     );
     crate::object::get_data_atom(object, heap, key)
         .map_or_else(NativeResultPair::miss, NativeResultPair::success)
+}
+
+/// A generated dictionary store already found and recorded the spelling's
+/// atom. Complete the write without a collecting Set boundary if the receiver
+/// and its reserved storage permit it.
+extern "C" fn dictionary_string_store_leaf(
+    heap: *mut otter_gc::GcHeap,
+    receiver_bits: u64,
+    key_bits: u64,
+    value_bits: u64,
+) -> NativeResultPair {
+    let _guard = LeafNoAllocGuard::new(heap);
+    let Some(heap) = heap_mut(heap) else {
+        return NativeResultPair::miss();
+    };
+    let (Some(object), Some(key)) = (
+        Value::from_abi_bits(receiver_bits).as_object(),
+        Value::from_abi_bits(key_bits).as_string(heap),
+    ) else {
+        return NativeResultPair::miss();
+    };
+    let Some(atom) = heap.read_payload(key.handle(), crate::string::JsStringBody::cached_atom)
+    else {
+        return NativeResultPair::miss();
+    };
+    let Some(store) = crate::object::DictionaryStringStore::prepare(object, heap, atom) else {
+        return NativeResultPair::miss();
+    };
+    store.commit(heap, atom, Value::from_abi_bits(value_bits));
+    NativeResultPair::success(Value::undefined())
 }
 
 /// `typeof value === kind` (or its negation) for an `Op::TestTypeOf`

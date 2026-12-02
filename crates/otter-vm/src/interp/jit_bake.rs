@@ -166,6 +166,8 @@ pub(crate) struct Baker<'a> {
     roots: Vec<crate::jit_roots::CompilationRoot>,
     /// Mutator-side work the isolate runs before publishing the code.
     install: InstallTasks,
+    /// One rooted layout witness for this bake's active global object.
+    global_layout_proof: std::cell::OnceCell<Option<jit::JitPrototypeValidity>>,
     /// Debug events recorded while baking, published by the session.
     events: Vec<jit_debug::JitDebugEvent>,
     /// Hidden classes this pass found itself (a family's initial shape, a
@@ -187,6 +189,7 @@ impl<'a> Baker<'a> {
             abandoned: None,
             roots: Vec::new(),
             install: InstallTasks::default(),
+            global_layout_proof: std::cell::OnceCell::new(),
             events: Vec::new(),
             found_shapes: rustc_hash::FxHashMap::default(),
         }
@@ -346,11 +349,18 @@ impl<'a> Baker<'a> {
                     .is_some()
             })
             .count();
-        let global_load_sites = view
-            .instructions
-            .iter()
-            .filter(|instruction| instruction.op(&view.code_block) == Op::LoadGlobalOrThrow)
-            .count();
+        let (mut global_load_sites, mut global_lexical_loads, mut global_object_loads) = (0, 0, 0);
+        for instruction in &view.instructions {
+            if instruction.op(&view.code_block) != Op::LoadGlobalOrThrow {
+                continue;
+            }
+            global_load_sites += 1;
+            match view.binding_hit_proofs.get(&instruction.byte_pc) {
+                Some(jit::BindingHitProof::GlobalLexical { .. }) => global_lexical_loads += 1,
+                Some(jit::BindingHitProof::GlobalObject { .. }) => global_object_loads += 1,
+                None => {}
+            }
+        }
         let source_work = view.code_block.source_work().total();
         let exit_count = u64::from(self.env.entry_bail_count).saturating_add(
             self.env
@@ -371,11 +381,10 @@ impl<'a> Baker<'a> {
             exit_count,
             call_feedback_sites: u32::try_from(call_feedback_sites).unwrap_or(u32::MAX),
             method_feedback_sites: u32::try_from(method_feedback_sites).unwrap_or(u32::MAX),
-            global_load_sites: u32::try_from(global_load_sites).unwrap_or(u32::MAX),
-            global_lexical_loads: u32::try_from(view.global_lexical_loads.len())
-                .unwrap_or(u32::MAX),
+            global_load_sites,
+            global_lexical_loads,
             literal_cells: u32::try_from(view.literal_cells.len()).unwrap_or(u32::MAX),
-            global_object_loads: u32::try_from(view.global_object_loads.len()).unwrap_or(u32::MAX),
+            global_object_loads,
             direct_callees: u32::try_from(view.direct_callees.len()).unwrap_or(u32::MAX),
             direct_constructs: u32::try_from(view.direct_constructs.len()).unwrap_or(u32::MAX),
             direct_method_sites: u32::try_from(
@@ -498,7 +507,6 @@ impl Baker<'_> {
         Self::bake_typed_array_layout(&mut view);
         Self::bake_string_layout(&mut view);
         self.bake_literal_cells(&mut view, context, fid, true)?;
-        self.bake_global_lexical_loads(&mut view, context, fid);
         self.bake_binding_hit_proofs(&mut view, context, fid);
         self.bake_property_cache_ir(&mut view, context);
         self.bake_inline_callees(&mut view, context, fid, jit_debug::JitDebugTier::Template);
@@ -535,7 +543,6 @@ impl Baker<'_> {
         Self::bake_typed_array_layout(&mut snapshot);
         Self::bake_string_layout(&mut snapshot);
         let _ = self.bake_literal_cells(&mut snapshot, context, fid, false);
-        self.bake_global_lexical_loads(&mut snapshot, context, fid);
         self.bake_binding_hit_proofs(&mut snapshot, context, fid);
         self.bake_property_cache_ir(&mut snapshot, context);
         self.bake_inline_callees(
@@ -1621,102 +1628,6 @@ impl Baker<'_> {
         }
     }
 
-    /// Bake direct reads for global-declarative bindings and guarded own-data
-    /// slots already owned by the isolate's global object record.
-    ///
-    /// Global lexical cells are old-space, non-moving GC objects rooted for the
-    /// lifetime of the binding. Their identity cannot be replaced by later
-    /// declarations, while their contained `Value` remains mutable. Generated
-    /// code may therefore read the live cell directly; a TDZ hole still enters
-    /// the canonical `LoadGlobalOrThrow` stub to construct the named error.
-    /// Object-record reads additionally guard the live declarative-record epoch
-    /// and the global object's hidden class or dictionary slot layout, so later
-    /// eval/script lexicals, deletions and redefinitions miss before reading
-    /// the baked slot; appending unrelated globals keeps the proof.
-    fn bake_global_lexical_loads(
-        &mut self,
-        view: &mut jit::JitCompileSnapshot,
-        context: &ExecutionContext,
-        fid: u32,
-    ) {
-        // The linked FID owns its realm. A foreign call may reach compilation
-        // while the caller's realm is active; those cells cannot prove this
-        // source's bindings. Keep the source-aware committed operation instead.
-        if self.env.foreign_function_realm(fid).is_some() {
-            return;
-        }
-        for instruction in &view.instructions {
-            if instruction.op(&view.code_block) != Op::LoadGlobalOrThrow {
-                continue;
-            }
-            let Some(name_index) = instruction.const_index(&view.code_block, 1) else {
-                continue;
-            };
-            let Some(key) = context.property_atom_for_function(fid, name_index) else {
-                continue;
-            };
-            let name = key.name();
-            if let Some((cell, _)) = self.env.global_lexical(name) {
-                view.global_lexical_loads.insert(
-                    instruction.byte_pc,
-                    jit::JitGlobalLexicalLoad {
-                        cell_offset: cell.offset(),
-                    },
-                );
-                continue;
-            }
-            let crate::object::AtomPropertyLookup {
-                hit: Some(hit),
-                lookup: crate::object::PropertyLookup::Data { .. },
-            } = crate::object::lookup_own_atom(self.env.global_this, &self.env.heap, key)
-            else {
-                continue;
-            };
-            let state = crate::object::state_in(self.env.global_this, &self.env.heap);
-            if state.is_opaque() {
-                continue;
-            }
-            let shape = crate::object::keyed_shape(self.env.global_this, &self.env.heap);
-            let (shape, dictionary) = if shape.is_null() {
-                // A dictionary global object is proven by its slot layout, so
-                // globals the program adds later do not retire the proof. The
-                // generated read trusts this slot's kind; watching it makes a
-                // redefinition advance the layout the proof guards.
-                let Some(layout) =
-                    crate::object::dictionary_layout(self.env.global_this, &self.env.heap)
-                else {
-                    continue;
-                };
-                // The isolate watches the slot before publishing the code,
-                // once it re-proves the name still owns it under this layout.
-                self.install.global_slot_watches.push(GlobalSlotWatch {
-                    name: name.into(),
-                    slot: hit.slot,
-                    layout,
-                });
-                (u64::from(layout), true)
-            } else {
-                let Some(shape) = self.bake_shape(shape) else {
-                    continue;
-                };
-                (u64::from(shape), false)
-            };
-            view.global_object_loads.insert(
-                instruction.byte_pc,
-                jit::JitGlobalObjectLoad {
-                    shape,
-                    dictionary,
-                    field: crate::object::field_location_at(
-                        self.env.global_this,
-                        &self.env.heap,
-                        u32::from(hit.slot),
-                    ),
-                    global_lexical_epoch: self.env.global_lexical_epoch(),
-                },
-            );
-        }
-    }
-
     /// Bake direct hit proofs for global-declarative bindings and guarded
     /// own-data slots already owned by the isolate's global object record.
     ///
@@ -1804,10 +1715,10 @@ impl Baker<'_> {
                 };
                 // The isolate watches the slot before publishing the code,
                 // once it re-proves the name still owns it under this layout.
-                self.install.global_slot_watches.push(GlobalSlotWatch {
-                    name: name.into(),
-                    slot: hit.slot,
+                self.install.global_slot_watches.insert(GlobalSlotWatch {
                     layout,
+                    slot: hit.slot,
+                    atom: key.atom().id(),
                 });
                 (u64::from(layout), true)
             } else {
@@ -1816,15 +1727,11 @@ impl Baker<'_> {
                 };
                 (u64::from(shape), false)
             };
-            let layout = dictionary
-                .then(|| {
-                    crate::object::current_dictionary_layout_validity(
-                        self.env.global_this,
-                        &self.env.heap,
-                    )
-                })
-                .flatten()
-                .and_then(|cell| self.bake_prototype_validity(&cell));
+            let layout = if dictionary {
+                self.global_dictionary_layout_proof()
+            } else {
+                None
+            };
             view.binding_hit_proofs.insert(
                 instruction.byte_pc,
                 jit::BindingHitProof::GlobalObject {
@@ -1841,6 +1748,17 @@ impl Baker<'_> {
                 },
             );
         }
+    }
+
+    fn global_dictionary_layout_proof(&mut self) -> Option<jit::JitPrototypeValidity> {
+        if let Some(&proof) = self.global_layout_proof.get() {
+            return proof;
+        }
+        let proof =
+            crate::object::current_dictionary_layout_validity(self.env.global_this, &self.env.heap)
+                .and_then(|cell| self.bake_prototype_validity(&cell));
+        let _ = self.global_layout_proof.set(proof);
+        proof
     }
 
     /// Publish direct reads of already-canonical string and BigInt literals.
@@ -1952,7 +1870,6 @@ impl Baker<'_> {
             Self::bake_string_layout(&mut body);
             self.bake_literal_cells(&mut body, context, fid, false)
                 .ok()?;
-            self.bake_global_lexical_loads(&mut body, context, fid);
             self.bake_binding_hit_proofs(&mut body, context, fid);
             self.bake_property_cache_ir(&mut body, context);
             self.bake_call_site_plans(&mut body, context, fid, tier, budget);
@@ -3240,7 +3157,7 @@ pub(crate) struct InstallTasks {
     /// to a cached constructor empties them.
     pub(crate) instanceof_cells: Vec<std::sync::Arc<crate::jit_roots::InstanceofCell>>,
     /// Dictionary slots of the global object the code reads directly.
-    pub(crate) global_slot_watches: Vec<GlobalSlotWatch>,
+    pub(crate) global_slot_watches: std::collections::BTreeSet<GlobalSlotWatch>,
     /// Context slots the code reads as constants.
     pub(crate) context_slot_watches: Vec<ContextSlotWatch>,
 }
@@ -3251,11 +3168,12 @@ pub(crate) struct InstallTasks {
 /// append to it), then watches the slot, so a redefinition advances the
 /// layout the code guards; it declines when the layout moved on since baking
 /// or the name no longer owns the slot as data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct GlobalSlotWatch {
-    /// The global's name, whose own data slot the code reads.
-    pub(crate) name: Box<str>,
-    pub(crate) slot: u16,
     pub(crate) layout: u32,
+    pub(crate) slot: u16,
+    /// Isolate-global atom owning the exact data slot.
+    pub(crate) atom: crate::property_atom::AtomId,
 }
 
 /// A context slot generated code reads as the constant it held when baked.

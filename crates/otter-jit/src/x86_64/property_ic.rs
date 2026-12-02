@@ -127,7 +127,10 @@ pub(crate) fn emit_select_entry(
     dynasm!(ops ; .arch x64
         ; =>keyed
         ; and Rd(scratch), IC.count_mask as i32 ; jz =>miss
-        ; lea Rq(entry), [Rq(slot) + IC.entries_byte as i32]
+        ; lea Rq(entry), [Rq(slot) + IC.first_entry_byte as i32]
+        ; cmp r11d, [Rq(entry) + IC.entry_shape_byte as i32] ; je =>found
+        ; dec Rd(scratch) ; jz =>miss
+        ; mov Rq(entry), [Rq(slot) + IC.overflow_entries_byte as i32]
         ; =>scan
         ; cmp r11d, [Rq(entry) + IC.entry_shape_byte as i32] ; je =>found
         ; dec Rd(scratch) ; jz =>miss

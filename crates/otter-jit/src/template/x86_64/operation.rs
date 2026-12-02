@@ -54,12 +54,7 @@ fn emit_count_call(
     pc: u32,
     callee: Option<u16>,
 ) -> Result<(), Unsupported> {
-    let Some(cell) = view
-        .instructions
-        .get(pc as usize)
-        .map(|instruction| instruction.call_count_cell)
-        .filter(|&cell| cell != 0)
-    else {
+    let Some(cell) = view.call_execution_address(pc) else {
         return Ok(());
     };
     crate::x86_64::values::emit_load_symbol_u64(
@@ -113,12 +108,7 @@ pub(super) fn emit_record_method_target(
     pc: u32,
     receiver: u16,
 ) -> Result<(), Unsupported> {
-    let Some(cell) = view
-        .instructions
-        .get(pc as usize)
-        .map(|instruction| instruction.call_count_cell)
-        .filter(|&cell| cell != 0)
-    else {
+    let Some(cell) = view.call_execution_address(pc) else {
         return Ok(());
     };
     let recorded = ops.new_dynamic_label();

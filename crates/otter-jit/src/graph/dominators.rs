@@ -9,17 +9,16 @@
 //! # Contents
 //! - [`Dominators`] — immediate dominators over reverse postorder, computed
 //!   by iterating the intersect-of-predecessors equation to a fixed point,
-//!   and each block's immediate dominator.
+//!   with dense BlockId lookup and constant-time subtree membership.
 //! - [`successors`] — a block's control successors.
 //!
 //! # Invariants
 //! - Unreachable blocks have no dominator and dominate nothing.
-//! - [`Dominators::dominates`] is reflexive.
+//! - A reachable block dominates exactly the blocks in its half-open tree interval.
 //!
 //! # See also
 //! - [`super::licm`] — reads which loop blocks run every iteration.
 
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::ir::{BlockId, Graph, Kind};
@@ -39,58 +38,59 @@ pub(crate) fn successors(graph: &Graph, block: BlockId) -> SmallVec<[BlockId; 2]
     }
 }
 
-/// Immediate dominators.
+/// All dominance facts for one block. An empty interval is unreachable.
+#[derive(Clone, Copy, Default)]
+struct BlockDominance {
+    immediate: Option<BlockId>,
+    start: u32,
+    end: u32,
+}
+
+/// Dominator tree indexed by the graph's original block ids.
 pub(crate) struct Dominators {
-    /// Reverse-postorder number of each reachable block; the virtual root is
-    /// number zero.
-    order: FxHashMap<BlockId, u32>,
-    /// Immediate dominator by reverse-postorder number; the root's is
-    /// itself, an entry's is the root.
-    idom: Vec<u32>,
-    /// The block of each reverse-postorder number past the root.
-    blocks: Vec<BlockId>,
+    blocks: Vec<BlockDominance>,
 }
 
 impl Dominators {
     /// Compute the dominators of every block reachable from an entry.
     #[must_use]
     pub(crate) fn compute(graph: &Graph, blocks: &[BlockId]) -> Self {
-        let entries: Vec<BlockId> = blocks
-            .iter()
-            .copied()
-            .filter(|&block| graph.block(block).predecessors.is_empty())
-            .collect();
-        // Iterative depth-first postorder from every entry.
-        let mut postorder: Vec<BlockId> = Vec::new();
-        let mut visited: FxHashMap<BlockId, ()> = FxHashMap::default();
-        for &entry in &entries {
-            if visited.insert(entry, ()).is_some() {
+        let mut order = vec![0u32; graph.blocks.len()];
+        let mut reverse_postorder = Vec::with_capacity(blocks.len());
+        let mut stack = Vec::new();
+        // During the traversal, nonzero marks a visited block. Each visited
+        // block gets its actual reverse-postorder number afterwards.
+        for &entry in blocks {
+            if !graph.block(entry).predecessors.is_empty() || order[entry.0 as usize] != 0 {
                 continue;
             }
-            let mut stack: Vec<(BlockId, SmallVec<[BlockId; 2]>)> =
-                vec![(entry, successors(graph, entry))];
+            order[entry.0 as usize] = 1;
+            stack.push((entry, successors(graph, entry)));
             while let Some((block, pending)) = stack.last_mut() {
                 if let Some(next) = pending.pop() {
-                    if visited.insert(next, ()).is_none() {
-                        let next_successors = successors(graph, next);
-                        stack.push((next, next_successors));
+                    if order[next.0 as usize] == 0 {
+                        order[next.0 as usize] = 1;
+                        stack.push((next, successors(graph, next)));
                     }
                 } else {
-                    postorder.push(*block);
+                    reverse_postorder.push(*block);
                     stack.pop();
                 }
             }
         }
-        let mut order = FxHashMap::default();
-        for (index, &block) in postorder.iter().rev().enumerate() {
-            order.insert(block, index as u32 + 1);
-        }
-        let count = postorder.len() + 1;
+        drop(stack);
+        reverse_postorder.reverse();
+        let count = reverse_postorder.len() + 1;
         let mut idom = vec![u32::MAX; count];
-        idom[0] = 0;
-        for &entry in &entries {
-            idom[order[&entry] as usize] = 0;
+        idom[0] = 0; // virtual root
+        for (index, &block) in reverse_postorder.iter().enumerate() {
+            let number = index + 1;
+            order[block.0 as usize] = number as u32;
+            if graph.block(block).predecessors.is_empty() {
+                idom[number] = 0;
+            }
         }
+
         let intersect = |idom: &[u32], mut a: u32, mut b: u32| -> u32 {
             while a != b {
                 while a > b {
@@ -105,78 +105,91 @@ impl Dominators {
         let mut changed = true;
         while changed {
             changed = false;
-            for &block in postorder.iter().rev() {
-                let number = order[&block];
-                if idom[number as usize] == 0 && entries.contains(&block) {
+            for (index, &block) in reverse_postorder.iter().enumerate() {
+                let predecessors = &graph.block(block).predecessors;
+                if predecessors.is_empty() {
                     continue;
                 }
-                let mut new_idom = u32::MAX;
-                for predecessor in &graph.block(block).predecessors {
-                    let Some(&p) = order.get(predecessor) else {
-                        continue;
-                    };
-                    if idom[p as usize] == u32::MAX {
+                let number = index + 1;
+                let mut common = u32::MAX;
+                for predecessor in predecessors {
+                    let parent = order[predecessor.0 as usize];
+                    if parent == 0 || idom[parent as usize] == u32::MAX {
                         continue;
                     }
-                    new_idom = if new_idom == u32::MAX {
-                        p
+                    common = if common == u32::MAX {
+                        parent
                     } else {
-                        intersect(&idom, p, new_idom)
+                        intersect(&idom, parent, common)
                     };
                 }
-                if new_idom != u32::MAX && idom[number as usize] != new_idom {
-                    idom[number as usize] = new_idom;
+                if common != u32::MAX && idom[number] != common {
+                    idom[number] = common;
                     changed = true;
                 }
             }
         }
-        let blocks = postorder.iter().rev().copied().collect();
-        Self {
-            order,
-            idom,
-            blocks,
+
+        // Each immediate dominator precedes its descendants in RPO. First
+        // accumulate each subtree size, then reserve disjoint child ranges
+        // within its parent's interval. Queries need only two bounds checks.
+        let mut size = vec![1u32; count];
+        for number in (1..count).rev() {
+            let parent = idom[number];
+            if parent != 0 && parent != u32::MAX {
+                debug_assert!((parent as usize) < number);
+                size[parent as usize] += size[number];
+            }
         }
+        order.resize(count, 0);
+        order.fill(0);
+        let mut cursor = order;
+        let mut facts = vec![BlockDominance::default(); graph.blocks.len()];
+        for (index, &block) in reverse_postorder.iter().enumerate() {
+            let number = index + 1;
+            let parent = idom[number];
+            if parent == u32::MAX {
+                continue;
+            }
+            let parent = parent as usize;
+            let start = cursor[parent];
+            let end = start + size[number];
+            cursor[parent] = end;
+            cursor[number] = start + 1;
+            facts[block.0 as usize] = BlockDominance {
+                immediate: parent
+                    .checked_sub(1)
+                    .map(|parent| reverse_postorder[parent]),
+                start,
+                end,
+            };
+        }
+
+        Self { blocks: facts }
     }
 
     /// Whether an entry reaches `block`.
     #[must_use]
     pub(crate) fn reachable(&self, block: BlockId) -> bool {
-        self.order
-            .get(&block)
-            .is_some_and(|&number| self.idom[number as usize] != u32::MAX)
+        self.blocks
+            .get(block.0 as usize)
+            .is_some_and(|facts| facts.end != 0)
     }
 
-    /// The immediate dominator of `block`; `None` for an entry and for an
-    /// unreachable block.
+    /// The immediate dominator of `block`, if it has a real parent.
     #[must_use]
     pub(crate) fn immediate(&self, block: BlockId) -> Option<BlockId> {
-        let number = *self.order.get(&block)?;
-        match self.idom[number as usize] {
-            0 | u32::MAX => None,
-            parent => Some(self.blocks[parent as usize - 1]),
-        }
+        self.blocks.get(block.0 as usize)?.immediate
     }
 
     /// Whether `a` dominates `b`; false when either is unreachable.
     #[must_use]
     pub(crate) fn dominates(&self, a: BlockId, b: BlockId) -> bool {
-        let (Some(&a), Some(&b)) = (self.order.get(&a), self.order.get(&b)) else {
+        let (Some(a), Some(b)) = (self.blocks.get(a.0 as usize), self.blocks.get(b.0 as usize))
+        else {
             return false;
         };
-        let mut current = b;
-        loop {
-            if current == a {
-                return true;
-            }
-            if current == 0 || self.idom[current as usize] == u32::MAX {
-                return false;
-            }
-            let next = self.idom[current as usize];
-            if next >= current {
-                return false;
-            }
-            current = next;
-        }
+        b.end != 0 && a.start <= b.start && b.start < a.end
     }
 }
 
@@ -228,5 +241,52 @@ mod tests {
         // The OSR entry reaches b4 without b1.
         assert!(!dominators.dominates(b[1], b[4]));
         assert!(!dominators.dominates(b[5], b[1]));
+    }
+
+    #[test]
+    fn sibling_intervals_stay_disjoint_in_interleaved_layout() {
+        let mut graph = Graph::default();
+        let b: Vec<_> = (0..13).map(|_| graph.new_block()).collect();
+        let condition = graph.constant(Kind::ConstInt32(0));
+        for (from, left, right) in [(0, 1, 2), (3, 5, 7)] {
+            let node = graph.add_node(
+                Kind::Branch {
+                    kind: BranchKind::WordEqual(0),
+                    if_true: b[left],
+                    if_false: b[right],
+                },
+                &[condition],
+                Repr::None,
+            );
+            graph.node_mut(node).block = Some(b[from]);
+            graph.block_mut(b[from]).control = Some(node);
+            for next in [left, right] {
+                graph.block_mut(b[next]).predecessors.push(b[from]);
+            }
+        }
+        for (from, to) in [
+            (1, 4),
+            (2, 3),
+            (4, 6),
+            (6, 8),
+            (5, 9),
+            (7, 9),
+            (11, 12),
+            (12, 11),
+        ] {
+            jump(&mut graph, b[from], Kind::Jump(b[to]));
+            graph.block_mut(b[to]).predecessors.push(b[from]);
+        }
+        let layout: Vec<_> = b.iter().rev().copied().collect();
+        let dom = Dominators::compute(&graph, &layout);
+        assert!(dom.dominates(b[1], b[8]));
+        assert!(dom.dominates(b[2], b[9]));
+        assert!(!dom.dominates(b[1], b[9]));
+        assert!(!dom.dominates(b[2], b[8]));
+        assert_eq!(dom.immediate(b[9]), Some(b[3]));
+        assert!(dom.reachable(b[10]));
+        assert!(!dom.dominates(b[0], b[10]));
+        assert!(!dom.reachable(b[11]));
+        assert!(!dom.dominates(b[11], b[11]));
     }
 }

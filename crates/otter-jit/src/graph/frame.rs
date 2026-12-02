@@ -5,6 +5,7 @@
 //! - [`deopt_frames`] maps complete inline states to the VM's recovery frames.
 //! - [`exit_reason`] selects the shared semantic exit and recovery action.
 //! - [`allocation_exit_reason`] distinguishes receiver and value probe misses.
+//! - [`primitive_operands`] resolves boxed native inputs without a heap buffer.
 //!
 //! # Invariants
 //! - Only initialized tagged words are collector roots; unboxed homes follow.
@@ -182,6 +183,47 @@ pub(crate) fn probe_operands<const N: usize>(
             },
         }
     })
+}
+
+/// Boxed operands at their native instruction locations. A primitive Add
+/// uses its first two operands here; its remaining inputs carry proofs.
+pub(crate) fn primitive_operands<const N: usize>(
+    graph: &Graph,
+    allocation: &Allocation,
+    slots: SlotLayout,
+    node: NodeId,
+    sp_delta: u32,
+) -> Result<[crate::allocation::AllocationValue; N], Unsupported> {
+    use crate::allocation::AllocationValue;
+
+    let inputs = &allocation.node(node).inputs;
+    let inputs = if N == 2
+        && matches!(
+            graph.node(node).kind,
+            Kind::PrimitiveAdd { .. } | Kind::AppendArrayCharCodes
+        ) {
+        inputs.get(..2).unwrap_or_default()
+    } else {
+        inputs.as_slice()
+    };
+    if inputs.len() != N {
+        return Err(Unsupported::OperandShape("primitive operand arity"));
+    }
+    let mut values = [AllocationValue::Constant(VALUE_UNDEFINED); N];
+    for (value, &location) in values.iter_mut().zip(inputs) {
+        *value = match location {
+            Location::Gp(register) => AllocationValue::Register(register),
+            Location::TaggedSlot(_) => {
+                AllocationValue::StackByte(slots.offset(location) + sp_delta)
+            }
+            Location::Constant(node) => match graph.node(node).kind {
+                Kind::ConstTagged(bits) => AllocationValue::Constant(bits),
+                _ => return Err(Unsupported::OperandShape("primitive input must be tagged")),
+            },
+            _ => return Err(Unsupported::OperandShape("primitive input must be boxed")),
+        };
+    }
+    Ok(values)
 }
 
 /// Lower the complete inline chain, outermost first, with values in

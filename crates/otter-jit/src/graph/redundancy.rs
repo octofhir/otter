@@ -13,6 +13,7 @@
 //! # Contents
 //! - [`eliminate`] — replace every redundant node in `layout`; a field or
 //!   context-slot store's value also answers later reads of the same word.
+//! - One dense traversal workspace and one undo stack serve the entire pass.
 //!
 //! # Invariants
 //! - A node whose payload names a site of the body it was built for (a
@@ -39,7 +40,7 @@
 //! - [`super::dominators`] — the tree the walk follows.
 //! - [`super::licm`] — moves invariant nodes out of loops before this pass.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -275,50 +276,91 @@ fn block_writes(graph: &Graph, block: BlockId) -> HeapSet {
     for &node in data.body.iter().chain(data.control.iter()) {
         for heap in effects::clobberize(&graph.node(node).kind).writes {
             writes.add(heap);
+            if heap == AbstractHeap::World {
+                return writes;
+            }
         }
     }
     writes
 }
 
-/// The heaps a path from the end of `dominator` to the start of `block`
-/// may write: the writes of every block such a path passes, `block`
-/// included when a path returns to it.
-fn entry_kills(
-    graph: &Graph,
-    writes: &FxHashMap<BlockId, HeapSet>,
-    dominator: BlockId,
-    block: BlockId,
-) -> HeapSet {
-    let mut kills = HeapSet::default();
-    let predecessors = &graph.block(block).predecessors;
-    if predecessors.as_slice() == [dominator] {
-        return kills;
-    }
-    let mut seen: FxHashSet<BlockId> = FxHashSet::default();
-    let mut work: Vec<BlockId> = predecessors
-        .iter()
-        .copied()
-        .filter(|&p| p != dominator)
-        .collect();
-    while let Some(current) = work.pop() {
-        if !seen.insert(current) {
-            continue;
-        }
-        if let Some(set) = writes.get(&current) {
-            for heap in set.iter() {
-                kills.add(heap);
+/// Only blocks that write memory own a heap set. All path walks reuse the
+/// same marks and traversal stack, including walks that stop at World.
+struct BlockClobbers {
+    indices: Vec<u32>,
+    sets: Vec<HeapSet>,
+    marks: Vec<u32>,
+    epoch: u32,
+    pending: Vec<BlockId>,
+}
+
+impl BlockClobbers {
+    fn new(graph: &Graph, layout: &[BlockId]) -> Self {
+        let mut indices = vec![u32::MAX; graph.blocks.len()];
+        let mut sets = Vec::new();
+        for &block in layout {
+            let writes = block_writes(graph, block);
+            if !writes.is_empty() {
+                indices[block.0 as usize] = sets.len() as u32;
+                sets.push(writes);
             }
         }
-        if current == block {
-            continue;
-        }
-        for &predecessor in &graph.block(current).predecessors {
-            if predecessor != dominator {
-                work.push(predecessor);
-            }
+        Self {
+            indices,
+            sets,
+            marks: vec![0; graph.blocks.len()],
+            epoch: 0,
+            pending: Vec::new(),
         }
     }
-    kills
+
+    fn writes(&self, block: BlockId) -> Option<&HeapSet> {
+        self.sets.get(self.indices[block.0 as usize] as usize)
+    }
+
+    /// The writes of every intervening block, including the destination
+    /// when a path returns to it.
+    fn entry_kills(&mut self, graph: &Graph, dominator: BlockId, block: BlockId) -> HeapSet {
+        let mut kills = HeapSet::default();
+        let predecessors = &graph.block(block).predecessors;
+        if predecessors.as_slice() == [dominator] {
+            return kills;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
+        }
+        self.pending.clear();
+        self.pending
+            .extend(predecessors.iter().copied().filter(|&p| p != dominator));
+        while let Some(current) = self.pending.pop() {
+            let mark = &mut self.marks[current.0 as usize];
+            if *mark == self.epoch {
+                continue;
+            }
+            *mark = self.epoch;
+            if let Some(set) = self.writes(current) {
+                for heap in set.iter() {
+                    kills.add(heap);
+                    if heap == AbstractHeap::World {
+                        return kills;
+                    }
+                }
+            }
+            if current != block {
+                self.pending.extend(
+                    graph
+                        .block(current)
+                        .predecessors
+                        .iter()
+                        .copied()
+                        .filter(|&p| p != dominator),
+                );
+            }
+        }
+        kills
+    }
 }
 
 /// Replace every node of `layout` a dominating equivalent makes redundant.
@@ -329,27 +371,31 @@ pub(crate) fn eliminate(
     sources: Option<(&JitCompileSnapshot, &[Arc<JitCompileSnapshot>])>,
 ) -> usize {
     let dominators = Dominators::compute(graph, layout);
-    let mut children: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
+    let mut first_child = vec![u32::MAX; graph.blocks.len()];
+    let mut next_sibling = vec![u32::MAX; graph.blocks.len()];
     let mut roots = Vec::new();
     for &block in layout {
         match dominators.immediate(block) {
-            Some(parent) => children.entry(parent).or_default().push(block),
+            Some(parent) => {
+                // Prepending gives the reverse layout order the work stack
+                // needs to enter siblings in layout order.
+                next_sibling[block.0 as usize] = first_child[parent.0 as usize];
+                first_child[parent.0 as usize] = block.0;
+            }
             None if dominators.reachable(block) => roots.push(block),
             None => {}
         }
     }
-    let writes: FxHashMap<BlockId, HeapSet> = layout
-        .iter()
-        .map(|&block| (block, block_writes(graph, block)))
-        .collect();
+    let mut clobbers = BlockClobbers::new(graph, layout);
     let mut entries: Vec<Entry> = Vec::new();
-    let mut index: FxHashMap<Key, Vec<usize>> = FxHashMap::default();
+    let mut index: FxHashMap<Key, SmallVec<[usize; 2]>> = FxHashMap::default();
     let mut replaced: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+    let mut undo: Vec<usize> = Vec::new();
     // Depth-first over the tree; each frame undoes its block's changes to
     // the table before its siblings run.
     enum Step {
         Enter(BlockId, Option<BlockId>),
-        Leave { added: usize, killed: Vec<usize> },
+        Leave { added: usize, undo_from: usize },
     }
     let mut stack: Vec<Step> = roots
         .iter()
@@ -358,20 +404,28 @@ pub(crate) fn eliminate(
         .collect();
     while let Some(step) = stack.pop() {
         match step {
-            Step::Leave { added, killed } => {
-                for slot in killed {
+            Step::Leave { added, undo_from } => {
+                for slot in undo.drain(undo_from..) {
                     entries[slot].live = true;
                 }
                 while entries.len() > added {
-                    let entry = entries.pop().expect("an added entry");
-                    if let Some(slots) = index.get_mut(&entry.key) {
-                        slots.pop();
+                    let removed = entries.pop().expect("an added entry");
+                    let std::collections::hash_map::Entry::Occupied(mut entry) =
+                        index.entry(removed.key)
+                    else {
+                        unreachable!("a live entry owns its index");
+                    };
+                    let slots = entry.get_mut();
+                    debug_assert_eq!(slots.last(), Some(&entries.len()));
+                    slots.pop();
+                    if slots.is_empty() {
+                        entry.remove();
                     }
                 }
             }
             Step::Enter(block, parent) => {
                 let added = entries.len();
-                let mut killed = Vec::new();
+                let undo_from = undo.len();
                 let mut kill = |entries: &mut Vec<Entry>, heaps: &HeapSet| {
                     if heaps.is_empty() {
                         return;
@@ -379,19 +433,20 @@ pub(crate) fn eliminate(
                     for (slot, entry) in entries.iter_mut().enumerate() {
                         if entry.live && entry.reads.iter().any(|&read| heaps.overlaps(read)) {
                             entry.live = false;
-                            killed.push(slot);
+                            undo.push(slot);
                         }
                     }
                 };
                 if let Some(parent) = parent {
-                    let kills = entry_kills(graph, &writes, parent, block);
+                    let kills = clobbers.entry_kills(graph, parent, block);
                     kill(&mut entries, &kills);
-                } else if graph.block(block).is_loop {
-                    kill(&mut entries, &writes[&block]);
+                } else if graph.block(block).is_loop
+                    && let Some(writes) = clobbers.writes(block)
+                {
+                    kill(&mut entries, writes);
                 }
-                let body = graph.block(block).body.clone();
-                let mut kept = Vec::with_capacity(body.len());
-                for node in body {
+                let mut body = std::mem::take(&mut graph.block_mut(block).body);
+                body.retain(|&node| {
                     let inputs: SmallVec<[NodeId; 3]> = graph
                         .node(node)
                         .inputs
@@ -418,7 +473,7 @@ pub(crate) fn eliminate(
                         });
                         if let Some(entry) = found {
                             replaced.insert(node, entry.node);
-                            continue;
+                            return false;
                         }
                         let kind = data.kind.clone();
                         index.entry(key.clone()).or_default().push(entries.len());
@@ -427,7 +482,7 @@ pub(crate) fn eliminate(
                             kind,
                             semantic,
                             key,
-                            reads: effects.reads.clone(),
+                            reads: effects.reads,
                             live: true,
                         });
                     } else if !effects.writes.is_empty() {
@@ -457,9 +512,9 @@ pub(crate) fn eliminate(
                             });
                         }
                     }
-                    kept.push(node);
-                }
-                graph.block_mut(block).body = kept;
+                    true
+                });
+                graph.block_mut(block).body = body;
                 if let Some(control) = graph.block(block).control {
                     let inputs: SmallVec<[NodeId; 3]> = graph
                         .node(control)
@@ -469,11 +524,11 @@ pub(crate) fn eliminate(
                         .collect();
                     graph.node_mut(control).inputs = inputs;
                 }
-                stack.push(Step::Leave { added, killed });
-                if let Some(blocks) = children.get(&block) {
-                    for &child in blocks.iter().rev() {
-                        stack.push(Step::Enter(child, Some(block)));
-                    }
+                stack.push(Step::Leave { added, undo_from });
+                let mut child = first_child[block.0 as usize];
+                while child != u32::MAX {
+                    stack.push(Step::Enter(BlockId(child), Some(block)));
+                    child = next_sibling[child as usize];
                 }
             }
         }

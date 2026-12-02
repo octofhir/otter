@@ -28,7 +28,7 @@ use rustc_hash::FxHashMap;
 
 use super::builder::Built;
 use super::call::CommittedArgument;
-use super::emission::{Emission, ExitSite};
+use super::emission::{Emission, ExitSite, Int32Projection};
 use super::frame::{SlotLayout, exit_reason};
 use super::ir::{BlockId, BranchKind, Condition, DeoptReason, Graph, Kind, NodeId, Repr};
 use super::metadata::{self, FIRST_SITE_SAFEPOINT};
@@ -77,6 +77,7 @@ struct Codegen<'a> {
     labels: FxHashMap<BlockId, DynamicLabel>,
     exits: Vec<ExitSite>,
     deferred: Vec<Deferred<'a>>,
+    integer_projections: Vec<Int32Projection>,
     /// The first failure of deferred code, reported when emission ends.
     deferred_failure: Option<Unsupported>,
     returned: DynamicLabel,
@@ -180,6 +181,7 @@ pub(crate) fn emit(
         labels,
         exits: Vec::new(),
         deferred: Vec::new(),
+        integer_projections: Vec::new(),
         deferred_failure: None,
         returned,
         deopt,
@@ -246,6 +248,7 @@ pub(crate) fn emit(
     codegen.emit_body()?;
     let body_end = codegen.ops.offset().0;
     codegen.emit_return_path();
+    codegen.flush_integer_projections();
     crate::x86_64::frame::emit_exits(
         &mut codegen.ops,
         &mut codegen.relocations,

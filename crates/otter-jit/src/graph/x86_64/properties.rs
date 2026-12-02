@@ -588,45 +588,45 @@ impl Codegen<'_> {
         )
         .ok_or(Unsupported::OperandShape("x86 graph named programs"))?
         .to_vec();
-        let (selected, receiver_proof, owners, fresh, plan) =
-            match self.graph.node(node).kind.clone() {
-                Kind::LoadNamedProperty {
-                    programs, receiver, ..
-                } => (
-                    programs,
-                    receiver,
-                    smallvec::SmallVec::new(),
-                    false,
-                    NamedStorePlan::Programs,
-                ),
-                Kind::StoreNamedProperty {
-                    owners,
-                    receiver: receiver_proof,
-                    fresh,
-                    plan,
-                    ..
-                } if owners.len() == programs.len() => (
-                    // A proved receiver matches only the programs that guard its
-                    // shape.
-                    (0..programs.len())
-                        .filter(|&index| {
-                            plan.program()
-                                .is_none_or(|selected| usize::from(selected) == index)
-                                && (receiver_shape.is_none()
-                                    || programs[index].ops.iter().find_map(|op| match *op {
-                                        Op::GuardShape { object: 0, shape } => Some(shape),
-                                        _ => None,
-                                    }) == receiver_shape)
-                        })
-                        .map(|index| index as u32)
-                        .collect(),
-                    receiver_proof,
-                    owners,
-                    fresh,
-                    plan,
-                ),
-                _ => return Err(Unsupported::OperandShape("x86 graph named program plan")),
-            };
+        let graph = self.graph;
+        let (selected, receiver_proof, owners, fresh, plan) = match &graph.node(node).kind {
+            Kind::LoadNamedProperty {
+                programs, receiver, ..
+            } => (
+                programs.clone(),
+                *receiver,
+                &[][..],
+                false,
+                NamedStorePlan::Programs,
+            ),
+            Kind::StoreNamedProperty {
+                owners,
+                receiver: receiver_proof,
+                fresh,
+                plan,
+                ..
+            } if owners.len() == programs.len() => (
+                // A proved receiver matches only the programs that guard its
+                // shape.
+                (0..programs.len())
+                    .filter(|&index| {
+                        plan.program()
+                            .is_none_or(|selected| usize::from(selected) == index)
+                            && (receiver_shape.is_none()
+                                || programs[index].ops.iter().find_map(|op| match *op {
+                                    Op::GuardShape { object: 0, shape } => Some(shape),
+                                    _ => None,
+                                }) == receiver_shape)
+                    })
+                    .map(|index| index as u32)
+                    .collect(),
+                *receiver_proof,
+                owners.as_ref(),
+                *fresh,
+                *plan,
+            ),
+            _ => return Err(Unsupported::OperandShape("x86 graph named program plan")),
+        };
         if plan.program().is_some_and(|index| {
             programs
                 .get(usize::from(index))

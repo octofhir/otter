@@ -276,7 +276,7 @@ impl Builder<'_> {
         &mut self,
         owners: SmallVec<[otter_vm::jit::JitFieldTypeGuard; 4]>,
     ) -> SmallVec<[NodeId; 4]> {
-        let mut guards = SmallVec::new();
+        let mut guards: SmallVec<[otter_vm::jit::JitFieldTypeGuard; 4]> = SmallVec::new();
         let mut existing = SmallVec::new();
         for guard in owners {
             if let Some(&(expected, node)) = self.known.checked_field_types.get(&guard.owner_shape)
@@ -290,7 +290,11 @@ impl Builder<'_> {
             }
         }
         if !guards.is_empty() {
-            let node = self.add(Kind::CheckFieldTypes(guards.clone()), &[], Repr::None);
+            let node = self.add(
+                Kind::CheckFieldTypes(Box::from(guards.as_slice())),
+                &[],
+                Repr::None,
+            );
             existing.push(node);
             for guard in guards {
                 self.known
@@ -396,8 +400,8 @@ impl Builder<'_> {
         receivers: &[u32],
         field: FieldLocation,
         value: NodeId,
-    ) -> Option<SmallVec<[(u32, FieldStoreOwner); 4]>> {
-        let records: Option<Vec<_>> = receivers
+    ) -> Option<Box<[(u32, FieldStoreOwner)]>> {
+        let records: Option<SmallVec<[_; 4]>> = receivers
             .iter()
             .map(|&shape| {
                 self.view
@@ -412,7 +416,7 @@ impl Builder<'_> {
             .iter()
             .all(|(_, record)| record.guard.expected & TOP != 0)
         {
-            return Some(SmallVec::new());
+            return Some(Box::default());
         }
         let current = self
             .known
@@ -464,7 +468,7 @@ impl Builder<'_> {
         if owners.iter().all(|(_, owner)| !owner.observes()) {
             owners.clear();
         }
-        Some(owners)
+        Some(owners.into_boxed_slice())
     }
 
     /// One selected record per literal input, in source order, for the fit of
@@ -472,10 +476,7 @@ impl Builder<'_> {
     /// every input, so no input aliases it, and the fit neither collects nor
     /// reenters: each input keeps its current bound. `None` leaves only the
     /// committed allocation: no geometry, or a field without authority.
-    pub(super) fn literal_field_owners(
-        &self,
-        inputs: &[NodeId],
-    ) -> Option<SmallVec<[FieldStoreOwner; 4]>> {
+    pub(super) fn literal_field_owners(&self, inputs: &[NodeId]) -> Option<Box<[FieldStoreOwner]>> {
         let plan = self.view.literal_allocations.objects.get(&self.pc)?;
         if plan.value_count as usize != inputs.len() {
             return None;

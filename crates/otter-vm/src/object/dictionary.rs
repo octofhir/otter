@@ -124,7 +124,7 @@ impl DictKeysBody {
         self.len as usize
     }
 
-    fn capacity(&self) -> usize {
+    pub(super) fn capacity(&self) -> usize {
         self.bucket_mask as usize + 1
     }
 

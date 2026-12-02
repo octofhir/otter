@@ -170,7 +170,7 @@ fn own_fields_keep_the_bank_in_a_single_access_and_barrier_the_receiver() {
                     Kind::StoreOwnField {
                         field,
                         atom: 1,
-                        owners: smallvec::SmallVec::new(),
+                        owners: Box::default(),
                     }
                 } else {
                     Kind::LoadOwnField { field, atom: 1 }
@@ -335,7 +335,7 @@ fn inline_appends_and_existing_suffix_overwrites_still_specialize() {
             == Kind::StoreOwnField {
                 field,
                 atom: 1,
-                owners: smallvec::SmallVec::new()
+                owners: Box::default()
             }));
         assert!(
             !built.graph.nodes.iter().any(|node| matches!(
@@ -1000,7 +1000,9 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
                 JitTestInstruction::new(Op::ReturnValue, 3, 12, vec![Operand::Register(1)]),
             ],
         );
-        view.instructions[1].load_number = numeric.then_some(0.5);
+        if numeric {
+            view.seed_number_constant_for_test(1, 0.5);
+        }
         view.property_programs
             .insert(0, vec![load_program(128, FieldLocation::inline(0), false)]);
         view.property_programs.insert(
@@ -1096,7 +1098,7 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
         Kind::StoreNamedProperty {
             plan: NamedStorePlan::TransitionTagged(0),
             byte_pc: 8,
-            owners: smallvec::smallvec![owner],
+            owners: Box::new([owner]),
             receiver: crate::graph::ir::NamedPropertyReceiver::Exact(128),
             fresh: false,
             proved: false,

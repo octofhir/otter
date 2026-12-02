@@ -42,6 +42,138 @@ fn runtime_store_probe_preserves_invalidations_and_exact_effects() {
 }
 
 #[test]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn compiled_dictionary_append_publishes_young_value_without_committed_set() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use otter_runtime::inspect::{StepEvent, StepTracer};
+    use otter_runtime::{JitDebugEvent, JitDebugRequest, JitDebugTier};
+    use otter_vm::native_abi::{CodeLifetimeState, NativeFrameKind};
+
+    struct StoreTrace {
+        function_id: u32,
+        interpreted: Arc<AtomicBool>,
+    }
+
+    impl StepTracer for StoreTrace {
+        fn on_step(&mut self, event: &StepEvent<'_>) {
+            if event.function_id == self.function_id {
+                self.interpreted.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    for (selection, debug_tier, frame_kind) in [
+        (
+            JitSelection::Template,
+            JitDebugTier::Template,
+            NativeFrameKind::Baseline,
+        ),
+        (
+            JitSelection::ProductionTiered,
+            JitDebugTier::Optimizing,
+            NativeFrameKind::Optimizing,
+        ),
+    ] {
+        let mut runtime = Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(selection)
+            .jit_debug(JitDebugRequest::events())
+            .expose_gc(true)
+            .build()
+            .expect("runtime");
+        let warm = runtime
+            .run_script(
+                SourceInput::from_javascript(
+                    r#"
+                    function dictionaryPut(object, key, value) { object[key] = value; }
+                    const hotReceiver = { warmSlot: 0 };
+                    const dictionaryReceiver = Object.create(null);
+                    for (let i = 0; i < 80; i++) {
+                        dictionaryPut(dictionaryReceiver, 'seed' + i, i);
+                    }
+                    for (let i = 0; i < 7000; i++) {
+                        dictionaryPut(hotReceiver, 'warmSlot', i);
+                    }
+                    const atomOwner = { dictionaryAppend: 0 };
+                    gc();
+                    "#,
+                ),
+                "dictionary-append-warm.js",
+            )
+            .expect("warm dictionary store");
+        let report = warm.jit_debug_report().expect("captured JIT events");
+        let function_id = report
+            .events()
+            .iter()
+            .find_map(|event| match event {
+                JitDebugEvent::CompilePrepared {
+                    function_name,
+                    function_id,
+                    tier,
+                    ..
+                } if function_name == "dictionaryPut" && *tier == debug_tier => Some(*function_id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{selection:?}: expected compiled store"));
+        assert!(
+            runtime
+                .jit_code_generation_snapshot()
+                .iter()
+                .any(|generation| {
+                    generation.function_id == function_id
+                        && generation.tier == frame_kind
+                        && generation.lifecycle == CodeLifetimeState::Installed
+                        && generation.linked
+                }),
+            "{selection:?}: linked native store"
+        );
+
+        let before = runtime.execution_stats();
+        let interpreted = Arc::new(AtomicBool::new(false));
+        runtime.set_tracer(Some(Box::new(StoreTrace {
+            function_id,
+            interpreted: interpreted.clone(),
+        })));
+        runtime
+            .run_script(
+                SourceInput::from_javascript(
+                    "dictionaryPut(dictionaryReceiver, 'dictionaryAppend', { marker: 91 });",
+                ),
+                "dictionary-append-fit.js",
+            )
+            .expect("append young object to dictionary");
+        runtime.set_tracer(None);
+        let after = runtime.execution_stats();
+        assert!(
+            !interpreted.load(Ordering::Relaxed),
+            "{selection:?}: native store must run"
+        );
+        assert_eq!(
+            after.jit_runtime_property_stubs, before.jit_runtime_property_stubs,
+            "{selection:?}: the append fit needs no committed Set"
+        );
+        assert_eq!(after.jit_optimized_deopts, before.jit_optimized_deopts);
+
+        let result = runtime
+            .run_script(
+                SourceInput::from_javascript(
+                    "gc(); JSON.stringify([dictionaryReceiver.dictionaryAppend.marker, \
+                     Object.keys(dictionaryReceiver).length, Object.keys(dictionaryReceiver)[80]]);",
+                ),
+                "dictionary-append-observe.js",
+            )
+            .expect("observe moved dictionary value");
+        assert_eq!(
+            result.completion_string(),
+            "[91,81,\"dictionaryAppend\"]",
+            "{selection:?}"
+        );
+    }
+}
+
+#[test]
 fn property_handles_survive_nested_and_abrupt_reentry() {
     let source = include_str!("../../otter-difftest/corpus/property_handle_reentry.js");
     for selection in [

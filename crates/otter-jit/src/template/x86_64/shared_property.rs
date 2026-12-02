@@ -21,12 +21,10 @@
 //! - Keyed load and store, name case: a string key probes the shared action
 //!   table under its atom, recorded in the string or found by the interning
 //!   leaf and then recorded. A spelling with no atom is absent through a
-//!   wholly ordinary prototype chain. A load the table misses on a dictionary-mode
-//!   receiver, which the table never holds, runs the generic own-data walk
-//!   leaf; any other key, a shaped receiver's or a store's table miss, or a
-//!   walk the leaf cannot finish returns to the element site, which
-//!   completes through its committed element runtime (which records the
-//!   table entry).
+//!   wholly ordinary prototype chain. A dictionary receiver probes its own
+//!   key table. A missing string key can append through a noncollecting leaf
+//!   with spare dictionary storage. Unresolved element operations return to
+//!   the site for the committed runtime, which can seed the action table.
 //!
 //! # Invariants
 //! - Inputs arrive in the System V argument registers the miss passes on:
@@ -36,7 +34,7 @@
 //! - Sites call with a 16-byte aligned stack, so every routine that calls
 //!   out first realigns by one word and restores it before returning.
 //! - Selection and handlers neither allocate nor collect; every handler check
-//!   precedes the first effect. Only barriers and the miss call out.
+//!   precedes its first effect. The keyed store leaf owns its write barrier.
 //! - Feedback is read, never baked: a miss's slot update serves the next
 //!   execution of already-published code.
 //! - The probe entries complete no miss and call nothing that collects: the
@@ -549,7 +547,15 @@ fn emit_keyed_load(
         // A dictionary-mode receiver's own data property, by its key table.
         ; =>dictionary
     );
-    emit_dictionary_slot(ops, view, KEYED_LOAD_RECEIVER, 9, [7, 8, 2], false, generic);
+    emit_dictionary_slot(
+        ops,
+        view,
+        KEYED_LOAD_RECEIVER,
+        9,
+        [7, 8, 2],
+        false,
+        [generic, generic],
+    );
     dynasm!(ops ; .arch x64
         ; mov rax, [rdi]
         ; xor edx, edx
@@ -606,11 +612,10 @@ fn emit_uninterned_string_absence(
 }
 
 /// `slot` = the address of the own data property `atom` names on the
-/// dictionary-mode object in `receiver`; `absent` for an opaque lookup, an
-/// absent key or an accessor. A `write` also goes to `absent` for a
-/// prototype, whose writes retire proofs, and for a read-only slot or one a
-/// compiled proof reads. Writes only `slot`, `metas`, `index`, `r10` and
-/// `r11`.
+/// dictionary-mode object in `receiver`. `missing` is the end of the key
+/// chain. `absent` covers an opaque lookup or accessor, and for a write,
+/// a prototype, read-only slot or watched slot. Clobbers `slot`, `metas`,
+/// `index`, `r10` and `r11`.
 fn emit_dictionary_slot(
     ops: &mut Assembler,
     view: &JitCompileSnapshot,
@@ -618,7 +623,7 @@ fn emit_dictionary_slot(
     atom: u8,
     [slot, metas, index]: [u8; 3],
     write: bool,
-    absent: DynamicLabel,
+    [absent, missing]: [DynamicLabel; 2],
 ) {
     let layout = otter_vm::object::DictionaryLayout::current();
     let field = otter_vm::object::FieldLayout::current();
@@ -661,7 +666,7 @@ fn emit_dictionary_slot(
         ; lea Rq(slot), [Rq(slot) + r11 * 4]
         ; =>chain
         ; cmp Rd(index), -1
-        ; je =>absent
+        ; je =>missing
         ; mov r11d, Rd(index)
         ; shl r11, layout.entry_shift as i8
         ; add r11, Rq(slot)
@@ -772,7 +777,15 @@ fn emit_keyed_load_probe(
             otter_vm::object::ShapeState::DICTIONARY_MASK as i8
         ; jz =>shaped
     );
-    emit_dictionary_slot(ops, view, KEYED_LOAD_RECEIVER, 9, [7, 8, 2], false, miss);
+    emit_dictionary_slot(
+        ops,
+        view,
+        KEYED_LOAD_RECEIVER,
+        9,
+        [7, 8, 2],
+        false,
+        [miss, miss],
+    );
     dynasm!(ops ; .arch x64
         ; mov Rq(PROBE_KEYED_RESULT), [rdi]
         ; jmp =>loaded
@@ -863,6 +876,7 @@ fn emit_keyed_store(
     let appended = ops.new_dynamic_label();
     let stored = ops.new_dynamic_label();
     let miss = ops.new_dynamic_label();
+    let dictionary_append = ops.new_dynamic_label();
     // Realign for the barrier calls.
     let object = ops.new_dynamic_label();
     dynasm!(ops ; .arch x64 ; =>label ; sub rsp, 8);
@@ -887,7 +901,15 @@ fn emit_keyed_store(
             otter_vm::object::ShapeState::DICTIONARY_MASK as i8
         ; jz =>shaped
     );
-    emit_dictionary_slot(ops, view, KEYED_STORE_RECEIVER, 9, [0, 7, 8], true, miss);
+    emit_dictionary_slot(
+        ops,
+        view,
+        KEYED_STORE_RECEIVER,
+        9,
+        [0, 7, 8],
+        true,
+        [miss, dictionary_append],
+    );
     dynasm!(ops ; .arch x64
         ; mov [rax], Rq(KEYED_STORE_VALUE)
         ; jmp =>stored
@@ -939,6 +961,23 @@ fn emit_keyed_store(
     super::emit_template_value_barrier(ops, relocations, view, STORE_RECEIVER, STORE_VALUE);
     dynasm!(ops ; .arch x64
         ; xor edx, edx
+        ; add rsp, 8
+        ; ret
+        ; =>dictionary_append
+        ; mov r8, Rq(KEYED_STORE_KEY)
+        ; mov rcx, Rq(KEYED_STORE_VALUE)
+        ; mov rdx, r8
+        ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
+        ; mov rdi, [rdi + crate::entry::VM_THREAD_GC_HEAP_OFFSET as i32]
+    );
+    emit_load_runtime_stub(
+        ops,
+        relocations,
+        otter_vm::runtime_stubs::DICTIONARY_STRING_STORE_LEAF.entry_addr() as u64,
+        abi::STUB_DICTIONARY_STRING_STORE_LEAF,
+    );
+    emit_runtime_call(ops, abi::STUB_DICTIONARY_STRING_STORE_LEAF);
+    dynasm!(ops ; .arch x64
         ; add rsp, 8
         ; ret
         ; =>miss

@@ -382,10 +382,10 @@ mod tests {
         let code_block = call_code_block();
         let mut interpreter = Interpreter::new().expect("fixture interpreter bootstrap");
 
-        assert!(!code_block.jit_compile_snapshot().instructions[0].call_attempted);
+        assert!(!code_block.jit_compile_snapshot(None).instructions[0].call_attempted);
         assert!(interpreter.record_call_attempt_feedback(&code_block, 0));
         assert_eq!(code_block.feedback_epoch(), 1);
-        assert!(code_block.jit_compile_snapshot().instructions[0].call_attempted);
+        assert!(code_block.jit_compile_snapshot(None).instructions[0].call_attempted);
 
         assert_eq!(
             interpreter.record_ordinary_call_feedback(

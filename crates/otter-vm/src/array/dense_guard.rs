@@ -35,11 +35,10 @@ pub(crate) const DENSE_OWN_GUARD_SHARED: u8 = 2;
 
 impl ArrayExoticSlots {
     /// Whether every present dense slot still has default own data
-    /// semantics: no sparse or JSON-source state, extensible, and no accessor
+    /// semantics: no sparse state, extensible, and no accessor
     /// or descriptor on an index key.
     fn leaves_dense_slots_ordinary(&self) -> bool {
         self.sparse_elements.is_none()
-            && self.source_bytes.is_none()
             && self.extensible.0
             && self
                 .accessors
@@ -51,7 +50,6 @@ impl ArrayExoticSlots {
                 .is_none_or(|flags| flags.is_empty())
         // `prototype_override` cannot affect a proved present own element.
         // The managed expando never aliases an index.
-        // `dirty` is bookkeeping, not a property or descriptor.
     }
 }
 

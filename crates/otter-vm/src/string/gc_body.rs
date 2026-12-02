@@ -660,6 +660,20 @@ pub(crate) fn alloc_latin1_string_body_at(
     )
 }
 
+/// An inline Latin-1 cell in an existing, noncollecting nursery reservation.
+pub(crate) fn place_latin1(
+    heap: &mut GcHeap,
+    carve: &mut otter_gc::CellCarve,
+    bytes: &[u8],
+) -> JsStringHandle {
+    heap.place(
+        carve,
+        JsStringBody::seq(true, bytes.len() as u32),
+        bytes.len(),
+        |body| body.init_seq_latin1(bytes),
+    )
+}
+
 /// Allocate a flat WTF-16 string body for an allocation site.
 ///
 /// # Errors

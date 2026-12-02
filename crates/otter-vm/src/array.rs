@@ -34,12 +34,10 @@
 //!   relocation preserves those semantic facts.
 //! - Bulk fill proves a writable live length when extending it; writes within
 //!   the existing length remain admissible with a read-only length descriptor.
-//! - Only indexed mutation invalidates captured JSON element bytes; named bags
-//!   cannot alias an index, and the semantic JSON owner resolves toJSON first.
 //! - Non-index string and symbol properties live in one managed ordinary
 //!   null-prototype expando object; it stores properties, never the receiver.
-//! - Rare indexed descriptors, sparse elements, captured JSON text and explicit
-//!   prototype overrides live behind a separate sidecar.
+//! - Rare indexed descriptors, sparse elements and explicit prototype
+//!   overrides live behind a separate sidecar.
 //! - The rare and expando compressed handles form one aligned 8-byte pair;
 //!   a whole prototype lookup proves both absent with one zero-word read.
 //! - Plain-slot completion never grows storage; it may only replace an existing
@@ -77,7 +75,6 @@ pub(crate) use indexed_snapshot::ArrayIndexedSnapshot;
 pub(crate) use splice::DenseSplice;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -314,6 +311,7 @@ impl ArrayBody {
     }
 
     /// Materialize the live dense prefix as tagged values.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn dense_values(&self) -> Vec<Value> {
         let Some(body) = elements::body_of(self.slab) else {
@@ -500,15 +498,6 @@ pub(crate) struct ArrayExoticSlots {
     property_flags: Option<HashMap<u32, PropertyFlags>>,
     /// The Array length descriptor has become non-writable.
     length_nonwritable: bool,
-    /// Verbatim slice of input text captured by `JSON.parse` for the
-    /// lazy stringify memcpy fast-path. `Some` only when the array
-    /// originated from `JSON.parse`; the slice spans the closing
-    /// brackets `[…]` exactly.
-    ///
-    /// Spec: <https://tc39.es/ecma262/#sec-json.stringify> §25.5.2
-    source_bytes: Option<Arc<[u8]>>,
-    /// Mutation latch checked when captured JSON source bytes are present.
-    dirty: bool,
     /// `[[Extensible]]` internal slot per §10.1.3. Starts `true`
     /// (`Default::default()`); flipped to `false` by
     /// `Object.preventExtensions` / `seal` / `freeze` on the array
@@ -557,16 +546,15 @@ impl ArrayExoticSlots {
 
     pub(crate) fn snapshot_content_summary(&self) -> String {
         format!(
-            "sparse:{} accessors:{} flags:{} src:{}",
+            "sparse:{} accessors:{} flags:{}",
             self.sparse_elements.as_ref().map_or(0, |m| m.len()),
             self.accessors.as_ref().map_or(0, |m| m.len()),
             self.property_flags.as_ref().map_or(0, |m| m.len()),
-            self.source_bytes.is_some()
         )
     }
 
     pub(crate) fn is_empty_for_snapshot(&self) -> bool {
-        self.sparse_elements.is_none() && self.accessors.is_none() && self.source_bytes.is_none()
+        self.sparse_elements.is_none() && self.accessors.is_none()
     }
 }
 
@@ -582,7 +570,6 @@ impl otter_gc::trace::SeverRestoredPayload for ArrayExoticSlots {
             std::ptr::write(&mut self.sparse_elements, None);
             std::ptr::write(&mut self.accessors, None);
             std::ptr::write(&mut self.property_flags, None);
-            std::ptr::write(&mut self.source_bytes, None);
         }
     }
 }
@@ -755,14 +742,6 @@ impl ArrayBody {
     #[inline]
     fn extensible(&self) -> bool {
         self.exotic().is_none_or(|e| e.extensible.0)
-    }
-
-    #[inline]
-    fn mark_dirty(&mut self) {
-        if let Some(exotic) = self.exotic_opt_mut() {
-            exotic.dirty = true;
-        }
-        self.refresh_dense_own_guard();
     }
 }
 
@@ -1166,113 +1145,6 @@ fn alloc_body_with_adopted_elements(
     }
 }
 
-/// Construct an array from initial elements **and** attach the
-/// verbatim slice of input text the elements were parsed from.
-///
-/// Used exclusively by `JSON.parse`: the captured `source_bytes`
-/// powers the lazy stringify memcpy fast-path that re-emits the
-/// original textual representation without iterating elements
-/// when the array has not been mutated.
-///
-/// Spec: <https://tc39.es/ecma262/#sec-json.parse> §25.5.1
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] if either the array shell or
-/// off-slot dense storage reservation would exceed the heap cap.
-#[cfg(test)]
-fn from_elements_with_source_old_for_fixture(
-    heap: &mut GcHeap,
-    values: impl IntoIterator<Item = Value>,
-    source_bytes: Arc<[u8]>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let mut collected: Vec<Value> = values.into_iter().collect();
-    let length = collected.len();
-    let mut sidecar = alloc_source_sidecar(heap, source_bytes, &mut collected, &mut |_| {})?;
-    let sidecar_slot = std::ptr::addr_of_mut!(sidecar);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visitor(sidecar_slot.cast::<RawGc>());
-    };
-    let slab = slab_from_values(
-        heap,
-        &mut collected,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-    )?;
-    let mut body = ArrayBody {
-        exotic: sidecar,
-        ..Default::default()
-    };
-    body.set_length(length);
-    body.adopt_slab(slab);
-    heap.alloc_old(body)
-}
-
-/// Allocate a source-bytes sidecar before its array shell exists.
-///
-/// The sidecar holds no GC references at this point, but allocating it
-/// can move the caller's pending element values, so they are rooted for
-/// the duration.
-fn alloc_source_sidecar(
-    heap: &mut GcHeap,
-    source_bytes: Arc<[u8]>,
-    pending: &mut [Value],
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<ArrayExoticHandle, otter_gc::OutOfMemory> {
-    let count = pending.len();
-    let base = pending.as_mut_ptr();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        for index in 0..count {
-            // SAFETY: `index < count` and the caller's slice outlives
-            // this call, so the entry is a live slot to rewrite.
-            let value = unsafe { &mut *base.add(index) };
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    heap.alloc_variable_with_roots(
-        ArrayExoticSlots {
-            source_bytes: Some(source_bytes),
-            dirty: false,
-            ..ArrayExoticSlots::default()
-        },
-        0,
-        &mut visit,
-    )
-}
-
-/// Construct an array from initial elements, attach source bytes, and expose
-/// caller-owned roots during dense-storage reservation and array shell
-/// allocation.
-pub(crate) fn from_elements_with_source_and_roots(
-    heap: &mut GcHeap,
-    values: impl IntoIterator<Item = Value>,
-    source_bytes: Arc<[u8]>,
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let mut collected: Vec<Value> = values.into_iter().collect();
-    let length = collected.len();
-    let mut sidecar = alloc_source_sidecar(heap, source_bytes, &mut collected, external_visit)?;
-    let sidecar_slot = std::ptr::addr_of_mut!(sidecar);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        visitor(sidecar_slot.cast::<RawGc>());
-    };
-    let slab = slab_from_values(
-        heap,
-        &mut collected,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-    )?;
-    let mut body = ArrayBody {
-        exotic: sidecar,
-        ..Default::default()
-    };
-    body.set_length(length);
-    body.adopt_slab(slab);
-    alloc_body_with_adopted_elements(heap, body, otter_gc::SitePlacement::Young(0), &mut visit)
-}
-
 /// Length in elements (O(1)).
 #[must_use]
 pub fn len(arr: JsArray, heap: &otter_gc::GcHeap) -> usize {
@@ -1480,7 +1352,7 @@ pub(crate) fn set_plain_dense_slot(
         }
         body.write_dense_value(idx, value);
         body.set_length(body.length().max(idx.saturating_add(1)));
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
         true
     });
     if stored {
@@ -1547,7 +1419,7 @@ fn set_index_value(
                 .get_or_insert_with(HashMap::new);
             sparse.insert(idx, value);
             body.set_length(body.length().max(target_len));
-            body.mark_dirty();
+            body.refresh_dense_own_guard();
         });
         record_exotic_array_write(heap, arr, &value);
         return Ok(());
@@ -1566,7 +1438,7 @@ fn set_index_value(
         if idx < body.dense_len() {
             body.write_dense_value(idx, value);
             body.set_length(body.length().max(target_len));
-            body.mark_dirty();
+            body.refresh_dense_own_guard();
             return;
         }
         body.refresh_element_cache();
@@ -1575,7 +1447,7 @@ fn set_index_value(
         }
         body.push_dense(value);
         body.set_length(body.length().max(target_len));
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     record_array_write(heap, arr, &value);
     Ok(())
@@ -1720,7 +1592,7 @@ pub(crate) fn fill_dense_range_with_roots(
             }
         }
         body.set_length(body.length().max(end));
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     if let Some(slab) = new_slab {
         heap.record_write(arr, &slab);
@@ -1778,7 +1650,7 @@ pub(crate) fn push_with_roots(
         }
         body.push_dense(value);
         body.set_length(target_len);
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
         body.length()
     });
     record_array_write(heap, arr, &value);
@@ -1818,7 +1690,7 @@ pub(crate) fn extend_with_roots(
             body.push_dense(*value);
         }
         body.set_length(target_len);
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     for value in values {
         record_array_write(heap, arr, value);
@@ -1870,13 +1742,13 @@ pub fn set_length(
                     exotic.property_flags = None;
                 }
             }
-            body.mark_dirty();
+            body.refresh_dense_own_guard();
         });
         return Ok(());
     }
     heap.with_payload(arr, |body| {
         body.set_length(new_len);
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     Ok(())
 }
@@ -1969,7 +1841,7 @@ pub(crate) fn set_length_writable(
     ensure_exotic(&mut arr, heap, &mut |_| {})?;
     heap.with_payload(arr, |body| {
         body.exotic_mut().length_nonwritable = !writable;
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     Ok(())
 }
@@ -2003,7 +1875,7 @@ fn delete_array_body_index(body: &mut ArrayBody, idx: usize) {
             exotic.property_flags = None;
         }
     }
-    body.mark_dirty();
+    body.refresh_dense_own_guard();
 }
 
 fn truncate_array_body_to(body: &mut ArrayBody, len: usize) {
@@ -2033,7 +1905,7 @@ fn truncate_array_body_to(body: &mut ArrayBody, len: usize) {
             exotic.property_flags = None;
         }
     }
-    body.mark_dirty();
+    body.refresh_dense_own_guard();
 }
 
 /// Remove the head element of a fully dense array, sliding the rest down.
@@ -2254,7 +2126,7 @@ pub(crate) fn set_index_flags(
             .property_flags
             .get_or_insert_with(HashMap::new);
         map.insert(key, flags);
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     Ok(())
 }
@@ -2271,7 +2143,7 @@ pub(crate) fn clear_index_flags(arr: JsArray, heap: &mut otter_gc::GcHeap, key: 
             if flags.is_empty() {
                 exotic.property_flags = None;
             }
-            body.mark_dirty();
+            body.refresh_dense_own_guard();
         }
     });
 }
@@ -2356,7 +2228,7 @@ pub(crate) fn set_index_accessor(
         {
             sparse.remove(&idx);
         }
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     if let Some(value) = &getter {
         record_exotic_array_write(heap, arr, value);
@@ -2380,7 +2252,7 @@ pub(crate) fn delete_index_accessor(arr: JsArray, heap: &mut GcHeap, index: u32)
             {
                 e.accessors = None;
             }
-            body.mark_dirty();
+            body.refresh_dense_own_guard();
         }
         removed
     })
@@ -2415,7 +2287,7 @@ pub(crate) fn set_indexed_integrity_level(
                 .or_insert_with(|| PropertyFlags::new(true, true, true));
             *entry = PropertyFlags::new(!frozen && entry.writable(), entry.enumerable(), false);
         }
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     Ok(())
 }
@@ -2675,7 +2547,7 @@ pub(crate) fn write_dense_range_with_roots(
             body.push_dense(*value);
         }
         body.set_length(body.length().max(end));
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     for value in values {
         record_array_write(heap, arr, value);
@@ -2709,7 +2581,7 @@ pub(crate) fn with_elements_rewrite<R>(
             (out, SmallVec::new())
         };
         body.refresh_element_cache();
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
         (out, children)
     });
     for child in children {
@@ -2722,40 +2594,6 @@ pub(crate) fn with_elements_rewrite<R>(
 #[must_use]
 pub fn ptr_eq(a: JsArray, b: JsArray) -> bool {
     a == b
-}
-
-/// Return a clone of the verbatim source-text bytes captured from
-/// `JSON.parse` iff the array still matches that snapshot — i.e.
-/// `source_bytes` is set, the body has not been mutated, and every
-/// element is a primitive whose textual form cannot have drifted
-/// from the captured render (numbers, strings, booleans, null).
-///
-/// Nested arrays / objects mutate independently of their parent, so
-/// the parent's `source_bytes` would render stale data after such a
-/// mutation; we therefore disqualify the fast path here rather than
-/// performing a recursive freshness walk.
-#[must_use]
-pub fn clean_source_bytes(arr: JsArray, heap: &otter_gc::GcHeap) -> Option<Arc<[u8]>> {
-    heap.read_payload(arr, |body| {
-        let exotic = body.exotic()?;
-        if exotic.dirty {
-            return None;
-        }
-        let source = exotic.source_bytes.as_ref()?;
-        if !body.dense_values().iter().all(is_render_stable_primitive) {
-            return None;
-        }
-        Some(Arc::clone(source))
-    })
-}
-
-/// `true` for value variants whose JSON serialisation can be read
-/// off the value alone, with no dependency on a separately-mutable
-/// nested object or array. Used by [`clean_source_bytes`] to decide
-/// whether a captured source slice is still safe to re-emit.
-#[inline]
-fn is_render_stable_primitive(v: &Value) -> bool {
-    v.is_null() || v.is_boolean() || v.is_number() || v.is_string()
 }
 
 /// Convert a numeric computed-property key to an Array index.
@@ -3243,61 +3081,6 @@ mod tests {
         assert_eq!(pop(a, &mut heap), Value::boolean(true));
         assert_eq!(pop(a, &mut heap), Value::undefined());
         assert!(is_empty(a, &heap));
-    }
-
-    #[test]
-    fn clean_source_bytes_fast_path_for_unmutated_primitive_array() {
-        let mut heap = fresh_heap();
-        let bytes: Arc<[u8]> = Arc::from(&b"[1,2,3]"[..]);
-        let a = from_elements_with_source_old_for_fixture(
-            &mut heap,
-            [
-                Value::number(NumberValue::from_i32(1)),
-                Value::number(NumberValue::from_i32(2)),
-                Value::number(NumberValue::from_i32(3)),
-            ],
-            Arc::clone(&bytes),
-        )
-        .unwrap();
-        // Fresh, unmutated, all primitives → fast path applies.
-        let snapshot = clean_source_bytes(a, &heap).expect("fast path eligible");
-        assert_eq!(&*snapshot, b"[1,2,3]");
-    }
-
-    #[test]
-    fn clean_source_bytes_disqualified_after_mutation() {
-        let mut heap = fresh_heap();
-        let bytes: Arc<[u8]> = Arc::from(&b"[1,2,3]"[..]);
-        let a = from_elements_with_source_old_for_fixture(
-            &mut heap,
-            [
-                Value::number(NumberValue::from_i32(1)),
-                Value::number(NumberValue::from_i32(2)),
-                Value::number(NumberValue::from_i32(3)),
-            ],
-            Arc::clone(&bytes),
-        )
-        .unwrap();
-        push(a, &mut heap, Value::number(NumberValue::from_i32(99))).unwrap();
-        assert!(clean_source_bytes(a, &heap).is_none());
-    }
-
-    #[test]
-    fn clean_source_bytes_disqualified_when_holding_compound_element() {
-        let mut heap = fresh_heap();
-        // An array containing a nested array is *not* eligible for
-        // the fast path even when its own dirty bit is clear, because
-        // the nested array can mutate independently and would render
-        // the captured `[…]` slice stale.
-        let inner = alloc_array_old_for_fixture(&mut heap).unwrap();
-        let bytes: Arc<[u8]> = Arc::from(&b"[[]]"[..]);
-        let outer = from_elements_with_source_old_for_fixture(
-            &mut heap,
-            [Value::array(inner)],
-            Arc::clone(&bytes),
-        )
-        .unwrap();
-        assert!(clean_source_bytes(outer, &heap).is_none());
     }
 
     #[test]

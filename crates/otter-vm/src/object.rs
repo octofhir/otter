@@ -3140,14 +3140,14 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
     )
 }
 
-/// An object of `shape`, a layout whose field summaries were generalized
-/// ([`field_type::generalize`]) so its `values` are not observed, placed in
-/// a group's carve ([`object_cell_bytes`] of the shape's inline capacity).
-pub(crate) fn place_generalized_object(
+/// Place an ordinary object wholly inside a reserved nursery group.
+/// Observe every field unless its shape has already been generalized.
+pub(crate) fn place_inline_object(
     heap: &mut GcHeap,
     carve: &mut otter_gc::CellCarve,
     shape: ShapeHandle,
     values: &[Value],
+    observe_fields: bool,
 ) -> JsObject {
     debug_assert_eq!(shape_body::property_count_of(shape) as usize, values.len());
     let capacity = shape_body::inline_capacity_of(shape);
@@ -3160,6 +3160,9 @@ pub(crate) fn place_generalized_object(
             unsafe {
                 *FieldLocation::inline(index as u32).word_ptr(body.inline_values_ptr()) = value
             };
+        }
+        if observe_fields {
+            body.seed_field_types(values.len());
         }
     })
 }

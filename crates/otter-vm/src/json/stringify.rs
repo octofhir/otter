@@ -120,7 +120,7 @@ pub fn stringify_with_options(
     let mut out = String::new();
     let mut visit = VisitSet::default();
     let mut stack: Vec<Frame> = Vec::with_capacity(8);
-    emit_value(value, &mut out, &mut stack, &mut visit, options, gc_heap)?;
+    emit_value(value, &mut out, &mut stack, &mut visit, gc_heap)?;
     drive(&mut out, &mut stack, &mut visit, options, gc_heap)?;
     Ok(Some(out))
 }
@@ -218,7 +218,7 @@ fn drive(
                     out.push_str("null");
                     continue;
                 }
-                emit_value(&elem, out, stack, visit, options, gc_heap)?;
+                emit_value(&elem, out, stack, visit, gc_heap)?;
             }
             Frame::Object {
                 entries,
@@ -259,7 +259,7 @@ fn drive(
                 if options.pretty() {
                     out.push(' ');
                 }
-                emit_value(&value, out, stack, visit, options, gc_heap)?;
+                emit_value(&value, out, stack, visit, gc_heap)?;
             }
         }
     }
@@ -272,7 +272,6 @@ fn emit_value(
     out: &mut String,
     stack: &mut Vec<Frame>,
     visit: &mut VisitSet,
-    options: &StringifyOptions,
     gc_heap: &mut otter_gc::GcHeap,
 ) -> Result<(), JsonError> {
     if value.is_null() {
@@ -290,14 +289,6 @@ fn emit_value(
     } else if let Some(s) = value.as_string(gc_heap) {
         write_string_literal(out, &s.to_key_spelling(gc_heap));
     } else if let Some(arr) = value.as_array() {
-        // Lazy stringify memcpy fast-path: capture text from JSON.parse.
-        if !options.pretty()
-            && let Some(source) = crate::array::clean_source_bytes(arr, gc_heap)
-            && let Ok(text) = std::str::from_utf8(&source)
-        {
-            out.push_str(text);
-            return Ok(());
-        }
         if stack.len() >= MAX_NESTING_DEPTH {
             return Err(JsonError::TooDeep {
                 limit: MAX_NESTING_DEPTH,
@@ -352,7 +343,7 @@ fn emit_value(
                 out.push(',');
             }
             let value = ta.get(gc_heap, i)?;
-            emit_value(&value, out, stack, visit, options, gc_heap)?;
+            emit_value(&value, out, stack, visit, gc_heap)?;
         }
         out.push(']');
     } else {
@@ -360,7 +351,6 @@ fn emit_value(
         // — render as `null` per §25.5.2 + foundation fallback.
         out.push_str("null");
     }
-    let _ = options;
     Ok(())
 }
 

@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - Default and source-realm boxed/numeric slabs under every stress stride.
-//! - Descriptor, accessor, sparse, and JSON-source rejection and removal.
+//! - Descriptor, accessor, and sparse rejection and removal.
+//! - Parsed JSON arrays use the ordinary packed element families.
 //! - Managed named state admitted beside indexed state rejected.
 //! - Collecting inherited hole getters and restored indexed writability.
 //!
@@ -43,6 +44,17 @@ fn assert_family(interp: &Interpreter, value: Value, expected: JitElementFamily)
         );
         assert_eq!(body.dense_own_guard.get(), body.current_dense_own_guard());
     });
+}
+
+#[test]
+fn parsed_arrays_admit_packed_elements() {
+    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+    let parsed = crate::json::parse("[1,2]", interp.gc_heap_mut()).unwrap();
+    assert_family(&interp, parsed, JitElementFamily::DenseInt32);
+    let parsed = crate::json::parse("[1,2.5]", interp.gc_heap_mut()).unwrap();
+    assert_family(&interp, parsed, JitElementFamily::DenseFloat64);
+    let parsed = crate::json::parse(r#"[null,"x",[]]"#, interp.gc_heap_mut()).unwrap();
+    assert_family(&interp, parsed, JitElementFamily::DenseTagged);
 }
 
 fn moving_own_slots(interp: &mut Interpreter, stride: u32) -> Result<(), VmError> {
@@ -193,7 +205,7 @@ fn prototype_only_own_slots_keep_boxed_aliases_and_numeric_bits_after_real_gc() 
 }
 
 #[test]
-fn descriptor_accessor_sparse_and_source_mutations_refresh_dense_eligibility() {
+fn descriptor_accessor_and_sparse_mutations_refresh_dense_eligibility() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     interp.gc_heap_mut().set_gc_stress(0, false);
     let context = context(&mut interp);
@@ -329,22 +341,6 @@ fn descriptor_accessor_sparse_and_source_mutations_refresh_dense_eligibility() {
                         interp.escape_scoped(array),
                         JitElementFamily::Generic,
                     );
-                    let parsed = crate::array::from_elements_with_source_and_roots(
-                        interp.gc_heap_mut(),
-                        [Value::number_i32(1)],
-                        std::sync::Arc::from(&b"[1]"[..]),
-                        &mut |_| {},
-                    )
-                    .unwrap();
-                    assert_family(interp, Value::array(parsed), JitElementFamily::Generic);
-                    assert_eq!(
-                        crate::array::clean_source_bytes(parsed, interp.gc_heap()).as_deref(),
-                        Some(&b"[1]"[..])
-                    );
-                    crate::array::set(parsed, interp.gc_heap_mut(), 0, Value::number_i32(2))
-                        .unwrap();
-                    assert_family(interp, Value::array(parsed), JitElementFamily::Generic);
-                    assert!(crate::array::clean_source_bytes(parsed, interp.gc_heap()).is_none());
                 });
                 Ok::<_, NativeError>(())
             })

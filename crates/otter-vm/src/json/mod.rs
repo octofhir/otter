@@ -34,6 +34,7 @@
 //! - <https://tc39.es/ecma262/#sec-json-object>
 
 mod parse;
+mod record;
 pub mod scan;
 mod serialize;
 mod stringify;
@@ -486,37 +487,32 @@ mod tests {
     }
 
     #[test]
-    fn stringify_uses_source_bytes_for_unmutated_parsed_array() {
+    fn stringify_normalizes_parsed_array_elements() {
         let mut heap = make_heap();
-        let parsed = parse("[1,2,3,4]", &mut heap).unwrap();
-        // Re-stringify should reproduce the input verbatim.
+        let parsed = parse(r#"[ 1e0, -0, 1e400, "\u0061" ]"#, &mut heap).unwrap();
         let s = stringify(&parsed, &mut heap).unwrap().unwrap();
-        assert_eq!(s, "[1,2,3,4]");
+        assert_eq!(s, r#"[1,0,null,"a"]"#);
     }
 
     #[test]
-    fn stringify_observably_equivalent_when_fast_path_disqualified() {
+    fn stringify_reads_updated_array_elements() {
         let mut heap = make_heap();
         let Some(arr) = parse("[1,2,3]", &mut heap).unwrap().as_array() else {
             panic!("parsed value should be an array")
         };
-        // Mutating the array invalidates source_bytes; stringify must
-        // still produce a correct (though re-rendered) result.
         crate::array::set(arr, &mut heap, 0, Value::number_i32(99)).unwrap();
         let s = stringify(&Value::array(arr), &mut heap).unwrap().unwrap();
         assert_eq!(s, "[99,2,3]");
     }
 
     #[test]
-    fn stringify_pretty_disables_source_bytes_fast_path() {
+    fn stringify_indents_parsed_arrays() {
         let mut heap = make_heap();
         let parsed = parse("[1,2,3]", &mut heap).unwrap();
         let opts = StringifyOptions::from_space(&Value::number_i32(2)).unwrap();
         let s = stringify_with_options(&parsed, &opts, &mut heap)
             .unwrap()
             .unwrap();
-        // Pretty output must reflect the indent setting, proving we
-        // did not short-circuit through the captured raw bytes.
         assert_eq!(s, "[\n  1,\n  2,\n  3\n]");
     }
 

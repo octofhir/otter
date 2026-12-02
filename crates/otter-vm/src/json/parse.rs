@@ -13,15 +13,24 @@
 //! # Invariants
 //! - Fresh ordinary object fields use complete CreateDataProperty descriptors;
 //!   allocation failure retains its original typed cause.
+//! - Small records can be born with their complete interned layout. Other
+//!   records install their data properties in input order.
+//! - Unescaped keys borrow their spelling from the input until the object
+//!   is materialized. Escaped keys own their decoded spelling.
+//! - Parsed arrays use the ordinary dense storage constructor. Reviver source
+//!   spans belong to the separate primitive-token tree.
 //! - Recursion-free. Object / array bodies live on a Rust stack of
 //!   builder frames capped at [`super::MAX_NESTING_DEPTH`] levels.
 //! - Strict spec: trailing commas, comments, single quotes, leading
 //!   `+`, leading zeros, NaN / Infinity / undefined / hex literals
 //!   — all rejected.
+//! - Short decimals round once from an exact significand and power of ten.
 //! - Numeric overflow falls back to `f64::INFINITY` per IEEE-754
 //!   round-toward-infinity.
 
-use std::sync::Arc;
+mod flat;
+
+use std::borrow::Cow;
 
 use otter_gc::heap::RootSlotVisitor;
 
@@ -60,22 +69,18 @@ impl ParseError {
 /// Builder frame for the iterative parser. Each frame represents
 /// a `[` or `{` we've descended into and is responsible for
 /// stitching its children together.
-enum Builder {
+enum Builder<'input> {
     Array {
         elements: Vec<Value>,
         // `true` once we've emitted at least one element so the
         // separator state machine knows whether to demand a `,`.
         has_member: bool,
-        // Byte offset of the opening `[` in the input. Lets
-        // `finish_builder` capture the verbatim slice for the
-        // stringify memcpy fast-path.
-        array_start: usize,
     },
     Object {
-        entries: Vec<(String, Value)>,
+        entries: Vec<(Cow<'input, str>, Value)>,
         // The most recently parsed key, awaiting its value. `None`
         // before the next key starts.
-        pending_key: Option<String>,
+        pending_key: Option<Cow<'input, str>>,
         has_member: bool,
     },
 }
@@ -371,25 +376,31 @@ pub(crate) fn parse_with_roots(
     unsafe {
         roots.add_value(&mut *prototype.as_ptr());
     }
-    let bytes = text.as_bytes();
-    let mut cursor = Cursor { bytes, pos: 0 };
+    let mut cursor = Cursor {
+        text,
+        pos: 0,
+        record_transitions: super::record::NEW_TRANSITIONS_PER_PARSE,
+        last_layout: Default::default(),
+    };
     cursor.skip_ws();
     let value = read_value(&mut cursor, gc_heap, external_visit, &prototype)?;
     cursor.skip_ws();
-    if cursor.pos != bytes.len() {
+    if cursor.pos != text.len() {
         return Err(ParseError::at(cursor.pos, "unexpected trailing content"));
     }
     Ok(value)
 }
 
 struct Cursor<'a> {
-    bytes: &'a [u8],
+    text: &'a str,
     pos: usize,
+    record_transitions: u8,
+    last_layout: super::record::LastLayout<'a>,
 }
 
 impl Cursor<'_> {
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.text.as_bytes().get(self.pos).copied()
     }
 
     fn expect(&mut self, byte: u8, expected: &'static str) -> Result<(), ParseError> {
@@ -425,7 +436,7 @@ fn read_value(
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &std::cell::Cell<Value>,
 ) -> Result<Value, ParseError> {
-    let mut stack: Vec<Builder> = Vec::with_capacity(8);
+    let mut stack = Vec::with_capacity(8);
     let result = read_step(cursor, &mut stack, gc_heap, external_visit, object_proto)?;
     let mut current = result;
     while stack.last().is_some() {
@@ -445,9 +456,9 @@ fn read_value(
 /// Read one value. If it's a primitive, return immediately. If
 /// it's a container, push a builder frame and return a sentinel
 /// `Undefined` — the driver picks up from `continue_container`.
-fn read_step(
-    cursor: &mut Cursor<'_>,
-    stack: &mut Vec<Builder>,
+fn read_step<'input>(
+    cursor: &mut Cursor<'input>,
+    stack: &mut Vec<Builder<'input>>,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &std::cell::Cell<Value>,
@@ -462,6 +473,9 @@ fn read_step(
             if stack.len() >= MAX_NESTING_DEPTH {
                 return Err(ParseError::at(cursor.pos, "JSON nesting too deep"));
             }
+            if let Some(record) = flat::try_record(cursor, gc_heap) {
+                return Ok(record);
+            }
             stack.push(Builder::Object {
                 entries: Vec::new(),
                 pending_key: None,
@@ -472,16 +486,7 @@ fn read_step(
             if cursor.peek() == Some(b'}') {
                 cursor.pos += 1;
                 let frame = stack.pop().expect("just pushed");
-                let bytes = cursor.bytes;
-                return finish_builder(
-                    frame,
-                    stack,
-                    bytes,
-                    gc_heap,
-                    cursor.pos,
-                    external_visit,
-                    object_proto,
-                );
+                return finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto);
             }
             // Otherwise read the first key.
             let key = read_object_key(cursor, gc_heap, stack.as_slice(), external_visit)?;
@@ -495,7 +500,6 @@ fn read_step(
             read_step(cursor, stack, gc_heap, external_visit, object_proto)
         }
         b'[' => {
-            let array_start = cursor.pos;
             cursor.pos += 1;
             if stack.len() >= MAX_NESTING_DEPTH {
                 return Err(ParseError::at(cursor.pos, "JSON nesting too deep"));
@@ -503,22 +507,12 @@ fn read_step(
             stack.push(Builder::Array {
                 elements: Vec::new(),
                 has_member: false,
-                array_start,
             });
             cursor.skip_ws();
             if cursor.peek() == Some(b']') {
                 cursor.pos += 1;
                 let frame = stack.pop().expect("just pushed");
-                let bytes = cursor.bytes;
-                return finish_builder(
-                    frame,
-                    stack,
-                    bytes,
-                    gc_heap,
-                    cursor.pos,
-                    external_visit,
-                    object_proto,
-                );
+                return finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto);
             }
             read_step(cursor, stack, gc_heap, external_visit, object_proto)
         }
@@ -550,9 +544,9 @@ fn read_step(
 
 /// After completing one value inside a compound, decide whether
 /// we close the container or read the next member.
-fn continue_container(
-    cursor: &mut Cursor<'_>,
-    stack: &mut Vec<Builder>,
+fn continue_container<'input>(
+    cursor: &mut Cursor<'input>,
+    stack: &mut Vec<Builder<'input>>,
     just_read: Value,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
@@ -580,16 +574,7 @@ fn continue_container(
                 Some(b']') => {
                     cursor.pos += 1;
                     let frame = stack.pop().expect("just had it");
-                    let bytes = cursor.bytes;
-                    finish_builder(
-                        frame,
-                        stack,
-                        bytes,
-                        gc_heap,
-                        cursor.pos,
-                        external_visit,
-                        object_proto,
-                    )
+                    finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto)
                 }
                 Some(other) => Err(ParseError::at(
                     cursor.pos,
@@ -628,16 +613,7 @@ fn continue_container(
                 Some(b'}') => {
                     cursor.pos += 1;
                     let frame = stack.pop().expect("just had it");
-                    let bytes = cursor.bytes;
-                    finish_builder(
-                        frame,
-                        stack,
-                        bytes,
-                        gc_heap,
-                        cursor.pos,
-                        external_visit,
-                        object_proto,
-                    )
+                    finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto)
                 }
                 Some(other) => Err(ParseError::at(
                     cursor.pos,
@@ -649,42 +625,26 @@ fn continue_container(
     }
 }
 
-fn finish_builder(
-    builder: Builder,
-    stack: &[Builder],
-    bytes: &[u8],
+fn finish_builder<'input>(
+    builder: Builder<'input>,
+    stack: &[Builder<'_>],
+    cursor: &mut Cursor<'input>,
     gc_heap: &mut otter_gc::GcHeap,
-    pos: usize,
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &std::cell::Cell<Value>,
 ) -> Result<Value, ParseError> {
     match builder {
-        Builder::Array {
-            elements,
-            array_start,
-            ..
-        } => {
-            // Capture the verbatim source slice spanning `[…]` so a
-            // subsequent `JSON.stringify` of an unmodified parsed
-            // array can re-emit it via memcpy. The slice is
-            // freshly-cloned (not aliased into the input) so the
-            // input buffer is free to drop independently.
-            let source: Arc<[u8]> = Arc::from(&bytes[array_start..pos]);
+        Builder::Array { mut elements, .. } => {
             let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
                 external_visit(visitor);
                 trace_builder_stack(stack, visitor);
-                for value in &elements {
-                    value.trace_value_slots(visitor);
-                }
             };
-            Ok(Value::array(
-                crate::array::from_elements_with_source_and_roots(
-                    gc_heap,
-                    elements.iter().cloned(),
-                    source,
-                    &mut roots,
-                )?,
-            ))
+            Ok(Value::array(crate::array::from_values_with_roots(
+                gc_heap,
+                &mut elements,
+                otter_gc::SitePlacement::Young(0),
+                &mut roots,
+            )?))
         }
         Builder::Object { entries, .. } => {
             let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
@@ -694,9 +654,18 @@ fn finish_builder(
                     value.trace_value_slots(visitor);
                 }
             };
-            // The realm `%Object.prototype%`'s lineage fixes the prototype
-            // (§25.5.1); its own keys go straight to dictionary storage, so
-            // an own `"__proto__"` stays a data property.
+            if let Some(value) = super::record::materialize(
+                gc_heap,
+                object_proto.get(),
+                &entries,
+                &mut cursor.last_layout,
+                &mut cursor.record_transitions,
+                &mut roots,
+            )? {
+                return Ok(value);
+            }
+            // The dictionary preserves duplicate-key updates and their first
+            // insertion order. The realm prototype is fixed at allocation.
             let root = crate::object::root_for_prototype(
                 gc_heap,
                 object_proto.get().as_object(),
@@ -708,20 +677,20 @@ fn finish_builder(
                 crate::object::shape_body::dictionary_of(root),
                 &mut roots,
             )?;
-            // Filling each property transitions the hidden class and can grow the
-            // value slab — an allocation that may collect. The object being
+            // Filling each property can grow the value slab — an allocation
+            // that may collect. The object being
             // filled, the values not yet installed, and the enclosing builder
             // stack live only in Rust locals, so root them in place for the
             // duration (the object's `Gc` handle is `repr(transparent)` over its
             // compressed offset, so the collector rewrites `obj` through the slot
             // it is traced by — the same in-place rooting the interpreter frame
             // registers use across an allocating opcode).
-            struct ObjectBuildRoots {
+            struct ObjectBuildRoots<'input> {
                 obj: *mut crate::object::JsObject,
-                entries: *const Vec<(String, Value)>,
-                stack: *const [Builder],
+                entries: *const [(Cow<'input, str>, Value)],
+                stack: *const [Builder<'input>],
             }
-            impl otter_gc::ExtraRootSource for ObjectBuildRoots {
+            impl otter_gc::ExtraRootSource for ObjectBuildRoots<'_> {
                 fn visit_extra_roots(
                     &self,
                     _roots: otter_gc::RootSet,
@@ -741,7 +710,7 @@ fn finish_builder(
             }
             let build_roots = ObjectBuildRoots {
                 obj: &mut obj,
-                entries: &entries,
+                entries: entries.as_slice(),
                 stack,
             };
             let _build_roots_guard =
@@ -763,7 +732,7 @@ fn finish_builder(
     }
 }
 
-fn trace_builder_stack(stack: &[Builder], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+fn trace_builder_stack(stack: &[Builder<'_>], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
     for builder in stack {
         match builder {
             Builder::Array { elements, .. } => {
@@ -783,42 +752,39 @@ fn trace_builder_stack(stack: &[Builder], visitor: &mut dyn FnMut(*mut otter_gc:
 fn consume_keyword(cursor: &mut Cursor<'_>, keyword: &[u8]) -> Result<(), ParseError> {
     let start = cursor.pos;
     let end = start + keyword.len();
-    if end > cursor.bytes.len() || &cursor.bytes[start..end] != keyword {
+    if end > cursor.text.as_bytes().len() || &cursor.text.as_bytes()[start..end] != keyword {
         return Err(ParseError::at(start, "invalid literal"));
     }
     cursor.pos = end;
     Ok(())
 }
 
-fn read_object_key(
-    cursor: &mut Cursor<'_>,
+fn read_object_key<'input>(
+    cursor: &mut Cursor<'input>,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder],
+    stack: &[Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<String, ParseError> {
+) -> Result<Cow<'input, str>, ParseError> {
     if cursor.peek() != Some(b'"') {
         return Err(ParseError::at(
             cursor.pos,
             "expected '\"' starting object key",
         ));
     }
-    // Fast path — an escape-free key is the overwhelming common case
-    // (`"id"`, `"name"`, …). Build the Rust `String` straight from the
-    // input slice, skipping the GC `JsString` allocation that the general
-    // `read_string` path would mint only to immediately stringify and drop.
+    // The parser owns this input borrow until materialization. A cached
+    // shape transition can use the key without allocating a spelling.
     let key_start = cursor.pos + 1;
-    let next = super::scan::find_first_escape_pub(cursor.bytes, key_start);
-    if next < cursor.bytes.len() && cursor.bytes[next] == b'"' {
-        let slice = &cursor.bytes[key_start..next];
-        let text = std::str::from_utf8(slice)
-            .map_err(|_| ParseError::at(key_start, "invalid utf-8 in object key"))?;
+    let next = super::scan::find_first_escape_pub(cursor.text.as_bytes(), key_start);
+    if next < cursor.text.as_bytes().len() && cursor.text.as_bytes()[next] == b'"' {
+        // Both boundaries follow or precede an ASCII quote in validated UTF-8.
+        let text = &cursor.text[key_start..next];
         cursor.pos = next + 1;
-        return Ok(text.to_string());
+        return Ok(Cow::Borrowed(text));
     }
     // Escape / control / unterminated: defer to the full string reader,
     // which decodes escapes (and reports the precise error) identically.
     let s = read_string(cursor, heap, stack, external_visit)?;
-    Ok(s.to_key_spelling(heap))
+    Ok(Cow::Owned(s.to_key_spelling(heap)))
 }
 
 /// Strict number parser. Accepts the JSON subset of JS numeric
@@ -828,10 +794,12 @@ fn read_object_key(
 /// accepted. Overflow → `f64::INFINITY` (matches `parseFloat`).
 fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
     let start = cursor.pos;
-    if cursor.peek() == Some(b'-') {
+    let negative = cursor.peek() == Some(b'-');
+    if negative {
         cursor.pos += 1;
     }
     let int_start = cursor.pos;
+    let mut magnitude = 0u64;
     match cursor.peek() {
         Some(b'0') => {
             cursor.pos += 1;
@@ -841,28 +809,34 @@ fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
             }
         }
         Some(b'1'..=b'9') => {
-            cursor.pos += 1;
-            while let Some(b'0'..=b'9') = cursor.peek() {
+            while let Some(digit @ b'0'..=b'9') = cursor.peek() {
+                magnitude = magnitude
+                    .wrapping_mul(10)
+                    .wrapping_add(u64::from(digit - b'0'));
                 cursor.pos += 1;
             }
         }
         _ => return Err(ParseError::at(cursor.pos, "expected digit")),
     }
-    let _ = int_start;
+    let integer_digits = cursor.pos - int_start;
 
-    let mut has_fraction = false;
+    let mut fraction_digits = 0;
     if cursor.peek() == Some(b'.') {
         cursor.pos += 1;
-        has_fraction = true;
+        let fraction_start = cursor.pos;
         if !matches!(cursor.peek(), Some(b'0'..=b'9')) {
             return Err(ParseError::at(
                 cursor.pos,
                 "expected digit after decimal point",
             ));
         }
-        while let Some(b'0'..=b'9') = cursor.peek() {
+        while let Some(digit @ b'0'..=b'9') = cursor.peek() {
+            magnitude = magnitude
+                .wrapping_mul(10)
+                .wrapping_add(u64::from(digit - b'0'));
             cursor.pos += 1;
         }
+        fraction_digits = cursor.pos - fraction_start;
     }
     let mut has_exponent = false;
     if matches!(cursor.peek(), Some(b'e' | b'E')) {
@@ -879,19 +853,18 @@ fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
         }
     }
 
-    let text = std::str::from_utf8(&cursor.bytes[start..cursor.pos])
-        .map_err(|_| ParseError::at(start, "invalid utf-8 in number"))?;
-
-    // Smi fast path: integer-only literal that fits i32. `-0` is
-    // excluded so it round-trips as IEEE negative zero rather than
-    // collapsing to the `+0` Smi.
-    if !has_fraction
-        && !has_exponent
-        && text != "-0"
-        && let Ok(n) = text.parse::<i32>()
-    {
-        return Ok(NumberValue::from_i32(n));
+    // Up to 15 decimal digits and their decimal scale are both exactly
+    // representable in binary64. Division rounds once to the specified
+    // JSON Number, including negative zero. Longer decimals and exponents
+    // use the full correctly rounded conversion.
+    if !has_exponent && integer_digits + fraction_digits <= 15 {
+        const POW10: [f64; 16] = [
+            1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+        ];
+        let value = magnitude as f64 / POW10[fraction_digits];
+        return Ok(NumberValue::from_f64(if negative { -value } else { value }));
     }
+    let text = &cursor.text[start..cursor.pos];
     let f: f64 = text
         .parse()
         .map_err(|_| ParseError::at(start, "invalid number"))?;
@@ -908,21 +881,21 @@ fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
 fn read_string(
     cursor: &mut Cursor<'_>,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder],
+    stack: &[Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsString, ParseError> {
     debug_assert_eq!(cursor.peek(), Some(b'"'));
     cursor.pos += 1;
     let start = cursor.pos;
     // SWAR scan over the input until we hit a special byte or end.
-    let next = super::scan::find_first_escape_pub(cursor.bytes, cursor.pos);
+    let next = super::scan::find_first_escape_pub(cursor.text.as_bytes(), cursor.pos);
     cursor.pos = next;
-    if cursor.pos >= cursor.bytes.len() {
+    if cursor.pos >= cursor.text.as_bytes().len() {
         return Err(ParseError::at(cursor.pos, "unterminated string"));
     }
-    let b = cursor.bytes[cursor.pos];
+    let b = cursor.text.as_bytes()[cursor.pos];
     if b == b'"' {
-        let slice = &cursor.bytes[start..cursor.pos];
+        let text = &cursor.text[start..cursor.pos];
         cursor.pos += 1;
         // The string body allocation can collect, so the in-progress builder
         // stack (partially built arrays / objects whose parsed children live
@@ -933,17 +906,7 @@ fn read_string(
             external_visit(visitor);
             trace_builder_stack(stack, visitor);
         };
-        // Escape-free common case. An all-ASCII span is valid UTF-8 by
-        // construction and maps one byte per Latin-1 code unit, so build the
-        // body straight from the bytes — skipping both the `from_utf8`
-        // validation here and the redundant ASCII re-scan inside `from_str`.
-        // A span carrying high bytes still needs UTF-8 validation first.
-        if slice.is_ascii() {
-            return JsString::from_latin1_with_roots(slice, heap, &mut roots)
-                .map_err(ParseError::from);
-        }
-        let text = std::str::from_utf8(slice)
-            .map_err(|_| ParseError::at(start, "invalid utf-8 in string"))?;
+        // The source and both ASCII delimiters already establish valid UTF-8.
         return JsString::from_str_with_roots(text, heap, &mut roots).map_err(ParseError::from);
     }
     if b < 0x20 {
@@ -959,15 +922,14 @@ fn read_string_with_escapes(
     cursor: &mut Cursor<'_>,
     plain_start: usize,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder],
+    stack: &[Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsString, ParseError> {
     // Lift the plain prefix into a UTF-16 buffer. It holds no quote,
     // backslash or control character, but it may hold any other
     // character, so it is decoded as the UTF-8 it is: a byte-per-unit
     // cast turned `— \u003c` into `â\u{80}\u{94} <`.
-    let prefix = std::str::from_utf8(&cursor.bytes[plain_start..cursor.pos])
-        .map_err(|_| ParseError::at(plain_start, "invalid utf-8 in string"))?;
+    let prefix = &cursor.text[plain_start..cursor.pos];
     let mut buf: Vec<u16> = prefix.encode_utf16().collect();
 
     while let Some(b) = cursor.peek() {
@@ -1012,20 +974,11 @@ fn read_string_with_escapes(
                 return Err(ParseError::at(cursor.pos, "control character in string"));
             }
             _ => {
-                let ch_start = cursor.pos;
-                // Decode one UTF-8 codepoint, push as 1–2 UTF-16 units.
-                let bytes = &cursor.bytes[ch_start..];
-                let len = utf8_char_len(bytes[0]);
-                if len == 0 || bytes.len() < len {
-                    return Err(ParseError::at(ch_start, "invalid utf-8 sequence"));
-                }
-                let slice = &bytes[..len];
-                let s = std::str::from_utf8(slice)
-                    .map_err(|_| ParseError::at(ch_start, "invalid utf-8 sequence"))?;
-                for unit in s.encode_utf16() {
-                    buf.push(unit);
-                }
-                cursor.pos += len;
+                // Advance to the next ASCII delimiter in one pass. The span
+                // starts at a character boundary and contains complete scalars.
+                let end = super::scan::find_first_escape(cursor.text.as_bytes(), cursor.pos);
+                buf.extend(cursor.text[cursor.pos..end].encode_utf16());
+                cursor.pos = end;
             }
         }
     }
@@ -1034,12 +987,12 @@ fn read_string_with_escapes(
 
 fn read_hex_escape(cursor: &mut Cursor<'_>) -> Result<u16, ParseError> {
     let start = cursor.pos;
-    if cursor.bytes.len() < start + 4 {
+    if cursor.text.as_bytes().len() < start + 4 {
         return Err(ParseError::at(start, "incomplete \\u escape"));
     }
     let mut value: u16 = 0;
     for i in 0..4 {
-        let b = cursor.bytes[start + i];
+        let b = cursor.text.as_bytes()[start + i];
         let nibble = match b {
             b'0'..=b'9' => b - b'0',
             b'a'..=b'f' => b - b'a' + 10,
@@ -1052,22 +1005,6 @@ fn read_hex_escape(cursor: &mut Cursor<'_>) -> Result<u16, ParseError> {
     }
     cursor.pos += 4;
     Ok(value)
-}
-
-fn utf8_char_len(first: u8) -> usize {
-    if first < 0x80 {
-        1
-    } else if first < 0xC0 {
-        0 // continuation byte → invalid lead
-    } else if first < 0xE0 {
-        2
-    } else if first < 0xF0 {
-        3
-    } else if first < 0xF8 {
-        4
-    } else {
-        0
-    }
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ impl ArrayBody {
 /// Complete a plain tail append, or decline before any mutation.
 ///
 /// No sidecar means extensible, writable length, default prototype ownership,
-/// and no indexed descriptors, accessors, sparse elements, or captured JSON.
+/// and no indexed descriptors, accessors, or sparse elements.
 /// The named expando cannot affect indexed writes after callable resolution.
 pub(crate) fn try_push_without_collection(
     arr: JsArray,

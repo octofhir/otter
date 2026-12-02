@@ -120,7 +120,7 @@ pub(crate) fn append_plain_dense(
     }
     heap.with_payload(dst, |body| {
         body.set_length(target_len);
-        body.mark_dirty();
+        body.refresh_dense_own_guard();
     });
     Ok(true)
 }

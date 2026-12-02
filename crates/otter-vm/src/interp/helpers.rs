@@ -819,17 +819,8 @@ pub(crate) fn step_iterator(
             }
         }
         FastIteratorSnapshot::MapCollection(map, index, kind) => {
-            let raw_len = crate::collections::map_raw_len(map, gc_heap);
             let mut next_index = index;
-            let mut next_entry = None;
-            while next_index < raw_len {
-                let probe_index = next_index;
-                next_index += 1;
-                if let Some(entry) = crate::collections::map_entry_at(map, gc_heap, probe_index) {
-                    next_entry = Some(entry);
-                    break;
-                }
-            }
+            let next_entry = crate::collections::map_next(map, gc_heap, &mut next_index);
             if let Some((key, value)) = next_entry {
                 gc_heap.with_payload(iter, |state| {
                     if let IteratorState::MapCollection { index, .. } = &mut **state {
@@ -862,17 +853,8 @@ pub(crate) fn step_iterator(
             }
         }
         FastIteratorSnapshot::SetCollection(set, index, kind) => {
-            let raw_len = crate::collections::set_raw_len(set, gc_heap);
             let mut next_index = index;
-            let mut next_value = None;
-            while next_index < raw_len {
-                let probe_index = next_index;
-                next_index += 1;
-                if let Some(value) = crate::collections::set_value_at(set, gc_heap, probe_index) {
-                    next_value = Some(value);
-                    break;
-                }
-            }
+            let next_value = crate::collections::set_next(set, gc_heap, &mut next_index);
             if let Some(value) = next_value {
                 gc_heap.with_payload(iter, |state| {
                     if let IteratorState::SetCollection { index, .. } = &mut **state {

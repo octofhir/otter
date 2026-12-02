@@ -2193,12 +2193,9 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
                 name: "NativeScope::map_entries",
                 reason: "value is not a Map".to_string(),
             })?;
-        let raw_len = collections::map_raw_len(map, self.ctx.heap());
+        let mut index = 0;
         let mut entries = Vec::with_capacity(collections::map_len(map, self.ctx.heap()));
-        for index in 0..raw_len {
-            let Some((key, value)) = collections::map_entry_at(map, self.ctx.heap(), index) else {
-                continue;
-            };
+        while let Some((key, value)) = collections::map_next(map, self.ctx.heap(), &mut index) {
             let key = self.value(key);
             let value = self.value(value);
             entries.push((key, value));
@@ -2233,12 +2230,9 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
                 name: "NativeScope::set_values",
                 reason: "value is not a Set".to_string(),
             })?;
-        let raw_len = collections::set_raw_len(set, self.ctx.heap());
+        let mut index = 0;
         let mut values = Vec::with_capacity(collections::set_len(set, self.ctx.heap()));
-        for index in 0..raw_len {
-            let Some(value) = collections::set_value_at(set, self.ctx.heap(), index) else {
-                continue;
-            };
+        while let Some(value) = collections::set_next(set, self.ctx.heap(), &mut index) {
             values.push(self.value(value));
         }
         Ok(values)

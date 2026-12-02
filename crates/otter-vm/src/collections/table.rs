@@ -1,15 +1,7 @@
 //! Insertion-ordered hash table for `Map` and `Set`, inside the GC heap.
 //!
-//! A collection kept two Rust containers: a `Vec` of entries and an
-//! `FxHashMap` index from key hash to entry indices. Both are malloc
-//! memory the collector does not own, so a page image could not carry
-//! them, a restored copy would alias the original buffers, and the
-//! tracer handed the collector slot addresses outside the heap.
-//!
-//! Both now live in one GC body — a bucket array followed by the entry
-//! array, in the same cell, with collision chains threaded through the
-//! entries themselves: one object, no side allocation, and insertion
-//! order falls out of the entry array being append-only.
+//! Buckets, insertion-ordered entries and optional cursor positions occupy
+//! one collector-owned cell. Collision chains thread through the entries.
 //!
 //! # Contents
 //!
@@ -20,9 +12,9 @@
 //!
 //! # Invariants
 //!
-//! - Entries are append-only. A delete tombstones in place, so an index
-//!   handed out once names the same entry for the table's life — which is
-//!   what lets live iterators observe later additions.
+//! - Deletion clears an entry immediately. A full table reclaims deleted
+//!   slots in live insertion order. Iterators carry stable insertion numbers.
+//!   See [`order`] for cursor translation across compaction and clear.
 //! - `len` counts appended entries, tombstones included, and is the only
 //!   prefix that is traced. Capacity past it is not guaranteed to be
 //!   zero: a swept cell from the old-space free list arrives with
@@ -44,6 +36,10 @@
 //!
 //! - [`crate::value_slab`] — the same shape for dense elements.
 
+mod order;
+use order::Reservation;
+pub(super) use order::reservation_for;
+
 use std::marker::PhantomData;
 
 use otter_gc::raw::SlotVisitor;
@@ -52,7 +48,10 @@ use otter_gc::raw::SlotVisitor;
 pub const EMPTY: u32 = u32::MAX;
 
 /// What the table needs to know about the records it stores.
-pub trait TableEntry: Sized + 'static {
+pub trait TableEntry: Sized + Clone + 'static {
+    /// Whether this record still belongs to the collection.
+    fn live_entry(&self) -> bool;
+
     /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a table of these.
     const TABLE_TYPE_TAG: u8;
 
@@ -93,6 +92,10 @@ pub struct OrderedTableBody<E> {
     /// Nonzero once a collection moved a key hashed by its address: the
     /// chains no longer match the entries' hashes.
     stale: u32,
+    pub(super) live: u32,
+    prefix: u32,
+    tail_start: usize,
+    has_positions: bool,
     _entry: PhantomData<E>,
 }
 
@@ -104,7 +107,6 @@ pub(crate) const ORDERED_TABLE_BODY_SIZE: usize = std::mem::size_of::<OrderedTab
 
 const _: () = assert!(ORDERED_TABLE_LEN_OFFSET == 4);
 const _: () = assert!(ORDERED_TABLE_BUCKET_MASK_OFFSET == 8);
-const _: () = assert!(ORDERED_TABLE_BODY_SIZE == 16);
 
 impl<E: TableEntry> OrderedTableBody<E> {
     /// Buckets a table of `capacity` entries uses.
@@ -119,10 +121,15 @@ impl<E: TableEntry> OrderedTableBody<E> {
 
     /// Trailing bytes a table of `capacity` entries needs.
     #[must_use]
-    pub fn trailing_bytes(capacity: usize) -> usize {
+    pub fn trailing_bytes(capacity: usize, positions: bool) -> usize {
         Self::bucket_count_for(capacity) * std::mem::size_of::<u32>()
             + Self::entry_array_offset_padding(capacity)
             + capacity * std::mem::size_of::<E>()
+            + if positions {
+                capacity * std::mem::size_of::<usize>()
+            } else {
+                0
+            }
     }
 
     /// Bytes of padding between the bucket array and the entry array, so
@@ -135,13 +142,17 @@ impl<E: TableEntry> OrderedTableBody<E> {
 
     /// Header for an empty table sized for `capacity` entries.
     #[must_use]
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize, has_positions: bool) -> Self {
         let buckets = Self::bucket_count_for(capacity);
         Self {
             capacity: u32::try_from(capacity).expect("table capacity exceeds u32"),
             len: 0,
             bucket_mask: u32::try_from(buckets - 1).expect("bucket count exceeds u32"),
             stale: 0,
+            live: 0,
+            prefix: 0,
+            tail_start: 0,
+            has_positions,
             _entry: PhantomData,
         }
     }
@@ -251,6 +262,7 @@ impl<E: TableEntry> OrderedTableBody<E> {
         // SAFETY: `index < capacity`, so the slot is inside the table.
         unsafe { self.entries_ptr().add(index).write(entry) };
         self.len += 1;
+        self.live += 1;
         if let Some(hash) = hash {
             let bucket = self.bucket_of(hash);
             self.buckets_mut()[bucket] = index as u32;
@@ -324,28 +336,14 @@ impl<E: TableEntry> OrderedTableBody<E> {
         }
     }
 
-    /// Drop every entry and empty every bucket.
-    pub fn clear(&mut self) {
-        for entry in self.entries_mut() {
-            *entry = E::vacant();
+    /// Release a live slot after resolving its key and bucket.
+    pub(super) fn delete(&mut self, index: usize, hash: Option<u64>) {
+        if let Some(hash) = hash {
+            self.refresh_chains();
+            self.unlink(hash, index);
         }
-        self.len = 0;
-        self.init_buckets();
-    }
-
-    /// Adopt `entries` as this table's contents, rebuilding the chains.
-    ///
-    /// Used by growth: the replacement table starts empty and takes the
-    /// old one's records in order, so indices are preserved.
-    pub fn refill_from(&mut self, entries: &[E])
-    where
-        E: Clone,
-    {
-        debug_assert!(self.is_empty());
-        debug_assert!(entries.len() <= self.capacity());
-        for entry in entries {
-            self.push(entry.clone());
-        }
+        self.entries_mut()[index] = E::vacant();
+        self.live -= 1;
     }
 }
 
@@ -402,14 +400,14 @@ pub fn body_of<E: TableEntry>(table: TableHandle<E>) -> Option<*mut OrderedTable
 ///
 /// # Errors
 /// Propagates [`otter_gc::OutOfMemory`].
-pub fn alloc_table<E: TableEntry>(
+pub(super) fn alloc_table<E: TableEntry>(
     heap: &mut otter_gc::GcHeap,
-    capacity: usize,
+    reservation: Reservation,
     external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<TableHandle<E>, otter_gc::OutOfMemory> {
     let table: TableHandle<E> = heap.alloc_variable_with_roots(
-        OrderedTableBody::<E>::new(capacity),
-        OrderedTableBody::<E>::trailing_bytes(capacity),
+        OrderedTableBody::<E>::new(reservation.capacity, reservation.positions),
+        OrderedTableBody::<E>::trailing_bytes(reservation.capacity, reservation.positions),
         external_visit,
     )?;
     // Trailing storage is not guaranteed zeroed, and an unset bucket must

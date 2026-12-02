@@ -1072,14 +1072,9 @@ fn map_proto_for_each(
                     err = Some(VmError::InvalidOperand);
                     break;
                 };
-                if index >= collections::map_raw_len(map, interp.gc_heap()) {
+                let Some((k, v)) = collections::map_next(map, interp.gc_heap(), &mut index) else {
                     break;
-                }
-                let Some((k, v)) = collections::map_entry_at(map, interp.gc_heap(), index) else {
-                    index += 1;
-                    continue;
                 };
-                index += 1;
                 let this_arg = interp.iteration_anchor(anchor_base + THIS_ARG);
                 let callback = interp.iteration_anchor(anchor_base + CALLBACK);
                 let cb_args: smallvec::SmallVec<[Value; 8]> = smallvec::smallvec![v, k, map_value];
@@ -1243,14 +1238,9 @@ fn set_proto_for_each(
                     err = Some(VmError::InvalidOperand);
                     break;
                 };
-                if index >= collections::set_raw_len(set, interp.gc_heap()) {
+                let Some(v) = collections::set_next(set, interp.gc_heap(), &mut index) else {
                     break;
-                }
-                let Some(v) = collections::set_value_at(set, interp.gc_heap(), index) else {
-                    index += 1;
-                    continue;
                 };
-                index += 1;
                 let this_arg = interp.iteration_anchor(anchor_base + THIS_ARG);
                 let callback = interp.iteration_anchor(anchor_base + CALLBACK);
                 let cb_args: smallvec::SmallVec<[Value; 8]> = smallvec::smallvec![v, v, set_value];
@@ -1373,14 +1363,9 @@ fn set_proto_intersection(
             let mut index = 0;
             loop {
                 let this = anchored_set(ctx, base, NAME)?;
-                if index >= collections::set_raw_len(this, ctx.heap()) {
+                let Some(value) = collections::set_next(this, ctx.heap(), &mut index) else {
                     break;
-                }
-                let Some(value) = collections::set_value_at(this, ctx.heap(), index) else {
-                    index += 1;
-                    continue;
                 };
-                index += 1;
                 let value_slot = push_anchored(ctx, value);
                 let has = set_record_has(ctx, &other_rec, &value);
                 let value = anchored(ctx, value_slot);
@@ -1545,14 +1530,9 @@ fn set_proto_is_subset_of(
         let mut index = 0;
         loop {
             let this = anchored_set(ctx, base, NAME)?;
-            if index >= collections::set_raw_len(this, ctx.heap()) {
+            let Some(value) = collections::set_next(this, ctx.heap(), &mut index) else {
                 break;
-            }
-            let Some(value) = collections::set_value_at(this, ctx.heap(), index) else {
-                index += 1;
-                continue;
             };
-            index += 1;
             if !set_record_has(ctx, &other_rec, &value)? {
                 return Ok(Value::boolean(false));
             }
@@ -1617,14 +1597,9 @@ fn set_proto_is_disjoint_from(
             let mut index = 0;
             loop {
                 let this = anchored_set(ctx, base, NAME)?;
-                if index >= collections::set_raw_len(this, ctx.heap()) {
+                let Some(value) = collections::set_next(this, ctx.heap(), &mut index) else {
                     break;
-                }
-                let Some(value) = collections::set_value_at(this, ctx.heap(), index) else {
-                    index += 1;
-                    continue;
                 };
-                index += 1;
                 if set_record_has(ctx, &other_rec, &value)? {
                     return Ok(Value::boolean(false));
                 }

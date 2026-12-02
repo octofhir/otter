@@ -7,8 +7,8 @@
 //! already reachable through another path.
 //!
 //! # Contents
-//! - [`JsMap`] — heap-shared, tombstone-list associative store.
-//! - [`JsSet`] — heap-shared, tombstone-list unique-element store.
+//! - [`JsMap`] — insertion-ordered associative store.
+//! - [`JsSet`] — insertion-ordered unique-element store.
 //! - [`JsWeakMap`] — GC-managed weak map.
 //! - [`JsWeakSet`] — GC-managed weak set.
 //! - [`MapKey`] — equality key used by `JsMap`/`JsSet`. Implements
@@ -290,8 +290,14 @@ const _: () = assert!(MAP_ENTRY_VALUE_OFFSET == 8);
 const _: () = assert!(MAP_ENTRY_NEXT_OFFSET == 24);
 const _: () = assert!(MAP_ENTRY_FLAGS_OFFSET == 28);
 
+const _: () = assert!(std::mem::align_of::<MapEntry>() >= std::mem::align_of::<usize>());
+
 impl table::TableEntry for MapEntry {
     const TABLE_TYPE_TAG: u8 = MAP_TABLE_BODY_TYPE_TAG;
+
+    fn live_entry(&self) -> bool {
+        self.is_live()
+    }
 
     fn trace_entry(&mut self, visitor: &mut SlotVisitor<'_>) {
         <Self as crate::pelt::PeltField>::pelt_trace(self, visitor);
@@ -369,13 +375,6 @@ impl MapEntry {
     fn pair(&self) -> Option<(Value, Value)> {
         self.is_live().then_some((self.key, self.value))
     }
-
-    fn clear(&mut self) {
-        self.key = Value::hole();
-        self.value = Value::hole();
-        self.hash = 0;
-        self.flags = 0;
-    }
 }
 
 impl MapKey {
@@ -415,14 +414,6 @@ impl MapBody {
         })
     }
 
-    /// Entries the table can take before it must grow.
-    pub(crate) fn entry_capacity(&self) -> usize {
-        table::body_of(self.table).map_or(0, |body| {
-            // SAFETY: the handle names a live table payload.
-            unsafe { (*body).capacity() }
-        })
-    }
-
     fn table_mut(&mut self) -> Option<&mut table::OrderedTableBody<MapEntry>> {
         // SAFETY: the handle names a live table payload, and `&mut self`
         // rules out another borrow of it through this map.
@@ -437,24 +428,6 @@ impl SetBody {
             // SAFETY: the handle names a live table payload whose entry
             // prefix outlives this borrow of the set body.
             unsafe { std::slice::from_raw_parts((*body).entries().as_ptr(), (*body).len()) }
-        })
-    }
-
-    /// The appended entries, mutably.
-    pub(crate) fn entries_mut(&mut self) -> &mut [SetEntry] {
-        table::body_of(self.table).map_or(&mut [], |body| {
-            // SAFETY: as in `entries`.
-            unsafe {
-                std::slice::from_raw_parts_mut((*body).entries_mut().as_mut_ptr(), (*body).len())
-            }
-        })
-    }
-
-    /// Entries the table can take before it must grow.
-    pub(crate) fn entry_capacity(&self) -> usize {
-        table::body_of(self.table).map_or(0, |body| {
-            // SAFETY: the handle names a live table payload.
-            unsafe { (*body).capacity() }
         })
     }
 
@@ -536,11 +509,9 @@ fn avalanche_map_hash(mut hash: u64) -> u64 {
 
 /// Locate the live entry index for `key` in `body`.
 ///
-/// Indexable keys probe the hash index then verify the real key via
-/// [`MapEntry::key_matches`] (so hash collisions stay correct); identity
-/// keys fall back to the linear scan. Returns the index into `body.entries`
-/// (which is append-plus-tombstone, so indices are stable for the life of
-/// the entry).
+/// Indexable keys probe one collision chain and verify the stored key.
+/// Symbols use a linear scan. The physical index is valid until the next
+/// structural mutation; live iterators keep insertion numbers instead.
 fn map_find_entry(body: &MapBody, key: &MapKey, heap: &otter_gc::GcHeap) -> Option<usize> {
     if let Some(table) = table::body_of(body.table) {
         // SAFETY: the handle names a live table payload no borrow reaches.
@@ -562,17 +533,6 @@ fn map_find_entry(body: &MapBody, key: &MapKey, heap: &otter_gc::GcHeap) -> Opti
         current = entry.next;
     }
     None
-}
-
-/// Unlink a now-tombstoned entry from its collision chain (no-op for
-/// non-indexable keys, which were never chained).
-fn map_index_remove(body: &mut MapBody, key: &MapKey, entry_idx: usize) {
-    if let Some(hash) = map_key_hash(key)
-        && let Some(table) = body.table_mut()
-    {
-        table.refresh_chains();
-        table.unlink(hash, entry_idx);
-    }
 }
 
 /// Allocate a fresh empty `Map`.
@@ -632,12 +592,12 @@ pub(crate) fn map_set_expando(
 /// Number of entries.
 #[must_use]
 pub fn map_len(map: JsMap, heap: &otter_gc::GcHeap) -> usize {
-    heap.read_payload(map, |body| {
-        body.entries()
-            .iter()
-            .filter(|entry| entry.is_live())
-            .count()
-    })
+    let table = heap.read_payload(map, |body| body.table);
+    if table.is_null() {
+        0
+    } else {
+        heap.read_payload(table, |body| body.live as usize)
+    }
 }
 
 /// `true` when empty.
@@ -775,8 +735,9 @@ pub fn map_delete(map: JsMap, heap: &mut otter_gc::GcHeap, key: &Value) -> bool 
     match idx {
         Some(idx) => {
             heap.with_payload(map, |body| {
-                map_index_remove(body, &k, idx);
-                body.entries_mut()[idx].clear();
+                body.table_mut()
+                    .expect("live Map entry")
+                    .delete(idx, map_key_hash(&k));
             });
             true
         }
@@ -787,11 +748,8 @@ pub fn map_delete(map: JsMap, heap: &mut otter_gc::GcHeap, key: &Value) -> bool 
 /// `Map.prototype.clear` — Spec §24.1.3.2.
 pub fn map_clear(map: JsMap, heap: &mut otter_gc::GcHeap) {
     heap.with_payload(map, |body| {
-        for entry in body.entries_mut() {
-            entry.clear();
-        }
         if let Some(table) = body.table_mut() {
-            table.clear();
+            table.clear_entries();
         }
     });
 }
@@ -826,21 +784,18 @@ pub fn map_entries(map: JsMap, heap: &otter_gc::GcHeap) -> Vec<(Value, Value)> {
     })
 }
 
-/// Raw backing-list length, including deleted tombstone slots.
-#[must_use]
-pub(crate) fn map_raw_len(map: JsMap, heap: &otter_gc::GcHeap) -> usize {
-    heap.read_payload(map, |body| body.entries().len())
-}
-
-/// Read the raw entry currently at `index` in insertion order.
-#[must_use]
-pub(crate) fn map_entry_at(
+/// Advance an insertion-order cursor past the next live Map entry.
+pub(crate) fn map_next(
     map: JsMap,
     heap: &otter_gc::GcHeap,
-    index: usize,
+    cursor: &mut usize,
 ) -> Option<(Value, Value)> {
-    heap.read_payload(map, |body| {
-        body.entries().get(index).and_then(MapEntry::pair)
+    let table = heap.read_payload(map, |body| body.table);
+    if table.is_null() {
+        return None;
+    }
+    heap.read_payload(table, |body| {
+        body.next_live(cursor).and_then(MapEntry::pair)
     })
 }
 
@@ -899,8 +854,14 @@ pub(crate) struct SetEntry {
     next: u32,
 }
 
+const _: () = assert!(std::mem::align_of::<SetEntry>() >= std::mem::align_of::<usize>());
+
 impl table::TableEntry for SetEntry {
     const TABLE_TYPE_TAG: u8 = SET_TABLE_BODY_TYPE_TAG;
+
+    fn live_entry(&self) -> bool {
+        self.value.is_some()
+    }
 
     fn trace_entry(&mut self, visitor: &mut SlotVisitor<'_>) {
         <Self as crate::pelt::PeltField>::pelt_trace(self, visitor);
@@ -970,11 +931,6 @@ impl SetEntry {
                 .as_ref()
                 .is_some_and(|stored| stored.matches(key, heap))
     }
-
-    fn clear(&mut self) {
-        self.key_hash = None;
-        self.value = None;
-    }
 }
 
 /// Set analogue of [`map_find_entry`] — hash-index probe with linear
@@ -998,16 +954,6 @@ fn set_find_entry(body: &SetBody, key: &MapKey, heap: &otter_gc::GcHeap) -> Opti
         None
     } else {
         body.entries().iter().position(|e| e.key_matches(key, heap))
-    }
-}
-
-/// Unlink a now-tombstoned entry from its collision chain.
-fn set_index_remove(body: &mut SetBody, key: &MapKey, entry_idx: usize) {
-    if let Some(hash) = map_key_hash(key)
-        && let Some(table) = body.table_mut()
-    {
-        table.refresh_chains();
-        table.unlink(hash, entry_idx);
     }
 }
 
@@ -1068,12 +1014,12 @@ pub(crate) fn set_set_prototype_override(
 /// Number of unique entries.
 #[must_use]
 pub fn set_len(set: JsSet, heap: &otter_gc::GcHeap) -> usize {
-    heap.read_payload(set, |body| {
-        body.entries()
-            .iter()
-            .filter(|entry| entry.value.is_some())
-            .count()
-    })
+    let table = heap.read_payload(set, |body| body.table);
+    if table.is_null() {
+        0
+    } else {
+        heap.read_payload(table, |body| body.live as usize)
+    }
 }
 
 /// `true` when empty.
@@ -1169,8 +1115,9 @@ pub fn set_delete(set: JsSet, heap: &mut otter_gc::GcHeap, value: &Value) -> boo
     match idx {
         Some(idx) => {
             heap.with_payload(set, |body| {
-                set_index_remove(body, &k, idx);
-                body.entries_mut()[idx].clear();
+                body.table_mut()
+                    .expect("live Set entry")
+                    .delete(idx, map_key_hash(&k));
             });
             true
         }
@@ -1184,11 +1131,8 @@ pub fn set_clear(set: JsSet, heap: &mut otter_gc::GcHeap) {
         return;
     }
     heap.with_payload(set, |body| {
-        for entry in body.entries_mut() {
-            entry.clear();
-        }
         if let Some(table) = body.table_mut() {
-            table.clear();
+            table.clear_entries();
         }
     });
 }
@@ -1229,17 +1173,14 @@ pub fn set_values(set: JsSet, heap: &otter_gc::GcHeap) -> Vec<Value> {
     })
 }
 
-/// Raw backing-list length, including deleted tombstone slots.
-#[must_use]
-pub(crate) fn set_raw_len(set: JsSet, heap: &otter_gc::GcHeap) -> usize {
-    heap.read_payload(set, |body| body.entries().len())
-}
-
-/// Read the raw set value currently at `index` in insertion order.
-#[must_use]
-pub(crate) fn set_value_at(set: JsSet, heap: &otter_gc::GcHeap, index: usize) -> Option<Value> {
-    heap.read_payload(set, |body| {
-        body.entries().get(index).and_then(|entry| entry.value)
+/// Advance an insertion-order cursor past the next live Set entry.
+pub(crate) fn set_next(set: JsSet, heap: &otter_gc::GcHeap, cursor: &mut usize) -> Option<Value> {
+    let table = heap.read_payload(set, |body| body.table);
+    if table.is_null() {
+        return None;
+    }
+    heap.read_payload(table, |body| {
+        body.next_live(cursor).and_then(|entry| entry.value)
     })
 }
 
@@ -1893,39 +1834,32 @@ where
 /// the map being written. So callers reserve first — which roots the map
 /// across the allocation — and then mutate.
 ///
-/// Capacity doubles, so a run of inserts pays for growth a logarithmic
-/// number of times. The replacement table rebuilds its chains as it takes
-/// the old entries in order, which keeps every index a live iterator is
-/// holding valid.
+/// Reclaim dead entries before growing. A replacement retains insertion
+/// numbers, so suspended iterators survive moves and compaction.
 fn reserve_map_for_target_len_with_roots(
     map: &mut JsMap,
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let capacity = heap.read_payload(*map, |body| body.entry_capacity());
-    if target_len <= capacity {
+    let previous = heap.read_payload(*map, |body| body.table);
+    let Some(reservation) = table::reservation_for(heap, previous, target_len) else {
         return Ok(());
-    }
-    let grown = target_len.max(capacity.saturating_mul(2)).max(4);
+    };
     let owner_slot = std::ptr::addr_of_mut!(*map);
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
         visitor(owner_slot.cast::<RawGc>());
     };
-    let table = table::alloc_table::<MapEntry>(heap, grown, &mut visit)?;
+    let table = table::alloc_table::<MapEntry>(heap, reservation, &mut visit)?;
     let owner = *map;
-    heap.with_payload(owner, |body| {
-        let carried: Vec<MapEntry> = body.entries().to_vec();
-        // SAFETY: the handle names the table just allocated, which no
-        // other borrow reaches.
-        unsafe { (*table::body_of(table).expect("fresh table")).refill_from(&carried) };
-        body.table = table;
-        true
-    });
-    // The table handle was installed by a raw payload write, and the
-    // entries were copied in behind the mutator's back, so record both
-    // edges the barrier would have.
+    let previous = heap.read_payload(owner, |body| body.table);
+    if let Some(source) = table::body_of(previous) {
+        // SAFETY: the rooted owner retains the source. The destination is a
+        // distinct fresh table and copying cannot allocate or reenter JS.
+        heap.with_payload(table, |dest| dest.copy_live(unsafe { &*source }));
+    }
+    heap.with_payload(owner, |body| body.table = table);
     heap.record_write(owner, &table);
     record_map_table_contents(heap, table);
     Ok(())
@@ -1958,25 +1892,24 @@ fn reserve_set_for_target_len_with_roots(
     target_len: usize,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let capacity = heap.read_payload(*set, |body| body.entry_capacity());
-    if target_len <= capacity {
+    let previous = heap.read_payload(*set, |body| body.table);
+    let Some(reservation) = table::reservation_for(heap, previous, target_len) else {
         return Ok(());
-    }
-    let grown = target_len.max(capacity.saturating_mul(2)).max(4);
+    };
     let owner_slot = std::ptr::addr_of_mut!(*set);
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
         visitor(owner_slot.cast::<RawGc>());
     };
-    let table = table::alloc_table::<SetEntry>(heap, grown, &mut visit)?;
+    let table = table::alloc_table::<SetEntry>(heap, reservation, &mut visit)?;
     let owner = *set;
-    heap.with_payload(owner, |body| {
-        let carried: Vec<SetEntry> = body.entries().to_vec();
-        // SAFETY: as in the map path.
-        unsafe { (*table::body_of(table).expect("fresh table")).refill_from(&carried) };
-        body.table = table;
-        true
-    });
+    let previous = heap.read_payload(owner, |body| body.table);
+    if let Some(source) = table::body_of(previous) {
+        // SAFETY: the rooted owner retains the source. The destination is a
+        // distinct fresh table and copying cannot allocate or reenter JS.
+        heap.with_payload(table, |dest| dest.copy_live(unsafe { &*source }));
+    }
+    heap.with_payload(owner, |body| body.table = table);
     heap.record_write(owner, &table);
     record_set_table_contents(heap, table);
     Ok(())
@@ -2198,6 +2131,27 @@ mod tests {
         set_add(s, &mut heap, b).unwrap();
         assert_eq!(set_len(s, &heap), 1);
         assert!(set_has(s, &heap, &b));
+    }
+
+    #[test]
+    fn map_reinsertion_keeps_storage_bounded() {
+        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
+        let mut map = alloc_map(&mut heap).unwrap();
+        let mut roots = otter_gc::RootScope::new(&mut heap);
+        // SAFETY: the map slot precedes the scope and stays in place.
+        unsafe { roots.add_raw_slot(std::ptr::addr_of_mut!(map).cast::<RawGc>()) };
+        for key in 0..12 {
+            map_set(map, &mut heap, n(key), n(key)).unwrap();
+        }
+        for i in 0..512 {
+            let key = n(1 + i % 11);
+            assert!(map_delete(map, &mut heap, &key));
+            map_set(map, &mut heap, key, n(i)).unwrap();
+        }
+        let table = heap.read_payload(map, |body| body.table);
+        assert_eq!(heap.read_payload(table, |body| body.capacity()), 16);
+        assert_eq!(map_len(map, &heap), 12);
+        assert_eq!(map_keys(map, &heap)[0], n(0));
     }
 
     #[test]

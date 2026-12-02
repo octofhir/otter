@@ -1,0 +1,41 @@
+{
+  "input": {
+    "url": "https://raw.githubusercontent.com/vega/vega-datasets/192178cf90a83fedccbab80c1f067c29cac6a697/data/flights-10k.json",
+    "sha256": "27d210ac12331b65934961f0448515f20a9479524da85382bc7bef7469b4ae4e"
+  },
+  "protocol": {
+    "rounds": 5,
+    "reverseRounds": 2,
+    "closeRatio": 1.10,
+    "startupTimeoutSeconds": 15,
+    "requestTimeoutSeconds": 5,
+    "upstreamDelaySeconds": 0.002,
+    "coldRequest": "lookup",
+    "portableWarmup": 14,
+    "portableCount": 70
+  },
+  "frameworks": ["node-http", "express", "hono", "fastify"],
+  "moduleSystems": ["cjs", "esm"],
+  "http": [
+    {"id": "health", "count": 100, "warmup": 24, "clients": 1},
+    {"id": "lookup", "count": 100, "warmup": 24, "clients": 1},
+    {"id": "search", "count": 80, "warmup": 20, "clients": 1},
+    {"id": "batch", "count": 60, "warmup": 16, "clients": 1},
+    {"id": "invalid", "count": 60, "warmup": 16, "clients": 1},
+    {"id": "fanout", "count": 32, "warmup": 8, "clients": 1},
+    {"id": "search-parallel", "request": "search", "count": 160, "warmup": 32, "clients": 8},
+    {"id": "mixed", "requests": ["lookup", "search", "batch", "invalid", "fanout"], "count": 160, "warmup": 40, "clients": 8}
+  ],
+  "post": {
+    "count": 800,
+    "warmup": 140,
+    "clients": 4,
+    "cases": [
+      ["hono.cjs", "batch"],
+      ["hono.esm", "batch"],
+      ["hono.esm", "invalid"],
+      ["fastify.cjs", "batch"]
+    ]
+  },
+  "portable": ["search", "batch", "invalid"]
+}

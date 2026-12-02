@@ -1,0 +1,35 @@
+{
+  "protocol": {
+    "rounds": 5,
+    "reverseRounds": 2,
+    "closeRatio": 1.10,
+    "coldTimeoutSeconds": 25,
+    "warmTimeoutSeconds": 75,
+    "groupWeight": 0.25
+  },
+  "main": [
+    {"id":"ts-zod","group":"source","package":"typescript","work":"Typecheck and emit the Zod v3 source project","warmup":2,"count":4},
+    {"id":"acorn-jquery","group":"source","package":"acorn","work":"Parse jQuery 3.2.1 into an ESTree AST","warmup":12,"count":24,"throughputCount":360},
+    {"id":"terser-backbone","group":"source","package":"terser","work":"Compress and mangle Backbone 1.1.0","warmup":4,"count":12},
+    {"id":"marked-handbook","group":"documents","package":"marked","work":"Render Otter's engine and extension handbook to HTML","warmup":12,"count":30},
+    {"id":"xml-icons","group":"documents","package":"fast-xml-parser","work":"Parse the Bootstrap Icons SVG sprite to an ordered object tree","warmup":6,"count":16},
+    {"id":"diff-bootstrap","group":"documents","package":"diff","work":"Create a unified patch from two Bootstrap CSS releases","warmup":8,"count":24},
+    {"id":"csv-weather","group":"data","package":"d3-dsv","work":"Parse Seattle weather CSV and aggregate monthly observations","warmup":36,"count":100},
+    {"id":"geo-counties","group":"data","package":"topojson-client","work":"Decode US county TopoJSON and emit per-county bounds","warmup":10,"count":24},
+    {"id":"pako-movies","group":"data","package":"pako","work":"Gzip Vega's movie catalog and verify exact decompression","warmup":5,"count":16},
+    {"id":"css-live","group":"gc","package":"postcss","work":"Rebuild a CSS declaration index and retain three generations of PostCSS trees","warmup":8,"count":32},
+    {"id":"maps-live","group":"gc","package":"source-map-js","work":"Decode four production source maps, resolve stack positions, and retain three generations","warmup":10,"count":36},
+    {"id":"json-live","group":"gc","work":"Rebuild per-origin flight indexes and retain six changing snapshots of public flight records","warmup":12,"count":120}
+  ],
+  "focused": [
+    {"id":"pako-web","workload":"pako-movies","package":"pako","work":"Gzip and decode a catalog using each runtime's TextEncoder and TextDecoder","warmup":3,"throughputCount":8},
+    {"id":"semver-lock","package":"semver","work":"Resolve the declared dependency ranges in a real npm lockfile","warmup":12,"throughputCount":120}
+  ],
+  "controls": [
+    {"id":"octane-pdfjs","warmup":64,"count":96},
+    {"id":"octane-typescript","warmup":0,"count":8},
+    {"id":"fixed-zlib","warmup":0,"count":1},
+    {"id":"fixed-regexp","warmup":0,"count":1}
+  ],
+  "cli": [{"id":"tsc-zod","work":"Run the real tsc CLI on disk and validate all emitted JS and declaration files"}]
+}

@@ -1,0 +1,17 @@
+{
+  "dependencies": {
+    "acorn": "8.15.0",
+    "d3-dsv": "3.0.1",
+    "diff": "7.0.0",
+    "esbuild": "0.25.12",
+    "fast-xml-parser": "4.5.3",
+    "marked": "15.0.12",
+    "pako": "2.1.0",
+    "postcss": "8.5.6",
+    "semver": "7.8.6",
+    "source-map-js": "1.2.1",
+    "terser": "5.44.1",
+    "topojson-client": "3.1.0",
+    "typescript": "5.9.3"
+  }
+}

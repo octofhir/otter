@@ -1,0 +1,161 @@
+"""Compare flight API protocols and portable controls on Darwin. See README."""
+import argparse
+import csv
+import importlib.util
+import json
+from itertools import product
+import shutil
+import subprocess
+from pathlib import Path
+
+import psutil
+from h2.exceptions import H2Error
+
+import run as web
+from cycle_h2 import Client
+
+HERE = Path(__file__).resolve().parent
+REAL = HERE.parent / "real-programs"
+spec = importlib.util.spec_from_file_location("real_programs", REAL / "run.py")
+real = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(real)
+
+
+def prepare(args):
+    work = args.work
+    flights = args.inputs / "flights-10k.json"
+    weather = args.inputs / "seattle-weather.csv"
+    expected = {flights: web.MANIFEST["input"]["sha256"],
+                weather: "0845078a290b48e3149ab8639966824110a251db4e06fc144c06ebb534af23be",
+                work / "package-lock.json": web.sha(HERE / "package-lock.json")}
+    for path, digest in expected.items():
+        if web.sha(path) != digest:
+            raise ValueError(f"Input checksum differs for {path}")
+    for base in ("application", "server-core"):
+        shutil.copyfile(HERE / f"{base}.mjs", work / f"{base}.mjs")
+        subprocess.run([work / "node_modules/.bin/esbuild", f"{base}.mjs", "--format=cjs",
+                        "--platform=node", f"--outfile={base}.cjs"], cwd=work, check=True)
+    for ext, prefix in (("mjs", "export default "), ("cjs", "module.exports = ")):
+        entry = f"cycle-server.{ext}"
+        shutil.copyfile(HERE / entry, work / entry)
+        (work / f"flight-data.{ext}").write_text(prefix + json.dumps(flights.read_text()) + ";\n")
+    with weather.open() as stream:
+        records = list(csv.DictReader(stream))
+    for row in records:
+        for key in ("precipitation", "temp_max", "temp_min", "wind"):
+            row[key] = float(row[key])
+    feed = "\n".join(json.dumps(records[i:i+64], separators=(",", ":")) for i in range(0, len(records), 64))
+    scripts = {}
+    for phase, warmup, count in (("cold", 0, 1), ("warm", 12, 120)):
+        ndjson = work / f"ndjson.{phase}.cjs"
+        ndjson.write_text(f"const count={count}, warmup={warmup}, weatherFeed={json.dumps(feed)};\n" +
+                          (HERE / "ndjson.js").read_text())
+        scripts["ndjson", phase] = ndjson
+        for case in ("acorn-jquery", "json-live"):
+            scripts[case, phase] = args.generated / f"{case}.{phase}.cjs"
+    return json.loads(flights.read_text()), scripts
+
+
+def cpu_time(pid):
+    times = psutil.Process(pid).cpu_times()
+    return times.user + times.system
+
+
+def run(args):
+    flights, scripts = prepare(args)
+    if args.steady_http:
+        scripts = {}
+    node = web.capture("fnm", "exec", "--using=26.14.0", "node", "-p", "process.execPath")
+    engines = {"before": [str(args.before)], "bun": [shutil.which("bun")], "node": [node], "jsc": [str(web.JSC)]}
+    if args.after:
+        engines["after"] = [str(args.after)]
+    otter_engines = {"before", "after"}
+    for label, binary in args.intermediate:
+        if label in engines or label in otter_engines:
+            raise ValueError(f"Duplicate engine label {label!r}")
+        engines[label] = [str(Path(binary).resolve())]
+        otter_engines.add(label)
+    oracles = {}
+    for key, path in scripts.items():
+        ref = real.execute([node, str(path)], 75, False)
+        if ref["timeout"] or ref["exit"] or not ref["payload"]:
+            raise RuntimeError(f"Reference failed for {path}: {ref['stderr']}")
+        oracles[key] = ref["payload"]["hashes"]
+    metadata = {"commands": engines, "sha256": {k: web.sha(Path(v[0])) for k, v in engines.items()},
+                "scripts": {str(p): web.sha(p) for p in scripts.values()},
+                "dependencies": json.loads((args.work / "package.json").read_text()),
+                "inputLock": web.sha(args.work / "package-lock.json")}
+    load_size = dict(clients=2, warmup=400, count=1200) if args.steady_http else dict(clients=1, warmup=36, count=120)
+    metadata["load"] = load_size
+    metadata["httpFixtures"] = "held-out" if args.held_out else "original"
+    metadata["versions"] = {key: web.capture(cmd[0], "--version") for key, cmd in engines.items() if key != "jsc"}
+    metadata["versions"]["jsc"] = web.capture("/usr/libexec/PlistBuddy", "-c", "Print CFBundleVersion",
+                                               str(web.JSC_FRAMEWORK / "Resources/Info.plist"))
+    metadata["versions"]["fnm"] = web.capture("fnm", "--version")
+    metadata["inputs"] = {name: web.sha(args.inputs / name) for name in ("flights-10k.json", "seattle-weather.csv")}
+    metadata["host"] = web.capture("/usr/sbin/sysctl", "hw.model", "machdep.cpu.brand_string")
+    metadata["serverModules"] = {p.name: web.sha(p) for p in args.work.iterdir()
+                                 if p.suffix in (".mjs", ".cjs") and not p.name.startswith("ndjson.")}
+    args.out.mkdir(parents=True, exist_ok=False)
+    (args.out / "metadata.json").write_text(json.dumps(metadata, indent=2))
+    (args.out / "oracles.json").write_text(json.dumps({"/".join(k): v for k, v in oracles.items()}))
+    requests, _ = web.fixtures(flights, held_out=args.held_out)
+    (args.out / "http-oracles.json").write_text(json.dumps({
+        name: [dict(method=req.method, path=req.path, expected=req.expected) for req in group]
+        for name, group in requests.items()
+    }, indent=2))
+    upstream = web.upstream_server(flights)
+    try:
+        with (args.out / "raw.jsonl").open("x", buffering=1) as log:
+            for rnd in range(args.rounds):
+                for idx, ((case, phase), script) in enumerate(scripts.items()):
+                    for engine in web.rotate(tuple(engines), rnd + idx, rnd >= 5):
+                        command = engines[engine] + [str(script)]
+                        row = real.execute(command, 75, True)
+                        payload = row.pop("payload") or {}
+                        row["observed"] = payload.pop("hashes", [])
+                        row["status"] = real.status(row, oracles[case, phase])
+                        if row["status"] == "ok":
+                            del row["observed"]
+                            row["ms"] = row["readyMs"] if phase == "cold" else payload["workMs"] / payload["count"]
+                        print(json.dumps(dict(row, case=case, phase=phase, engine=engine, round=rnd + 1)), file=log)
+                servers = product(("hono", "fastify"), ("h1", "h2"), ("mjs", "cjs"))
+                if args.steady_http:
+                    servers = product(("hono", "fastify"), ("h1",), ("cjs",))
+                pool = tuple(e for e in engines if e != "jsc")
+                for framework, proto, ext in servers:
+                    entry = str(args.work / f"cycle-server.{ext}")
+                    routes = ("lookup", "batch") if args.steady_http else ("lookup", "batch", "fanout")
+                    for idx, route in enumerate(routes):
+                        load = dict(id=route, **load_size)
+                        for engine in web.rotate(pool, rnd + idx, rnd >= 5):
+                            cmd = engines[engine].copy()
+                            if engine in otter_engines:
+                                cmd += ["--timeout", "0", "--allow-net=127.0.0.1", "run"]
+                            cmd += [entry, framework, proto, str(upstream.server_port)]
+                            options = dict(connect=Client, receive=Client.receive) if proto == "h2" else {}
+                            try:
+                                row = web.http_trial(cmd, args.work, requests, load, True,
+                                                     cpu_time=cpu_time, **options)
+                            except (H2Error, psutil.Error, OSError) as error:
+                                row = dict(result=dict(status="error", error=str(error)))
+                            print(json.dumps(dict(row, case=f"{framework}.{ext}.{proto}", phase=route,
+                                                  engine=engine, cmd=cmd, round=rnd + 1)), file=log)
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("before", "work", "generated", "inputs", "out"):
+        parser.add_argument("--" + arg, type=lambda p: Path(p).resolve(), required=True)
+    parser.add_argument("--after", type=lambda p: Path(p).resolve())
+    parser.add_argument("--intermediate", nargs=2, metavar=("LABEL", "BINARY"), action="append", default=[],
+                        help="include a separately built Otter to isolate part of a change (repeatable)")
+    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--steady-http", action="store_true",
+                        help="compare Hono and Fastify HTTP/1.1 GET and POST using two persistent clients")
+    parser.add_argument("--held-out", action="store_true",
+                        help="use a second set of 20 flight IDs and validate 32 flights per POST")
+    run(parser.parse_args())

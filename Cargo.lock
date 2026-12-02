@@ -2648,8 +2648,11 @@ name = "otter-node"
 version = "0.1.0"
 dependencies = [
  "brotli",
+ "bytes",
  "crc32fast",
  "getrandom 0.3.4",
+ "h2",
+ "http",
  "idna",
  "libc",
  "libloading",
@@ -2666,6 +2669,7 @@ dependencies = [
  "oxc_ast_visit",
  "oxc_span",
  "oxc_syntax",
+ "rustls",
  "serde_json",
  "sha1",
  "sha2",
@@ -2673,6 +2677,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots",
  "zstd-safe",
 ]
 

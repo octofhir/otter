@@ -46,6 +46,7 @@ mod fs_cp;
 pub mod fs_events;
 mod fs_watch;
 pub mod globals;
+mod http2_ext;
 mod http_scan;
 pub mod misc_modules;
 pub mod napi;
@@ -373,6 +374,9 @@ pub const HOSTED_MODULES: &[HostedModule] = &[
     ),
     HostedModule::cjs_only("node:http", nodelib::node_http),
     HostedModule::cjs_only("http", nodelib::node_http),
+    HostedModule::cjs_only("node:http2", nodelib::node_http2),
+    HostedModule::cjs_only("http2", nodelib::node_http2),
+    HostedModule::cjs_only("internal/otter/http2", http2_ext::install),
     HostedModule::cjs_only("node:https", nodelib::node_https),
     HostedModule::cjs_only("https", nodelib::node_https),
     HostedModule::cjs_only("_http_common", nodelib::http_common),

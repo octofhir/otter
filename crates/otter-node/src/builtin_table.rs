@@ -190,6 +190,7 @@ builtin_table! {
     installer http_outgoing "_http_outgoing" vendored "nodelib/_http_outgoing.js";
     installer http_server "_http_server" vendored "nodelib/_http_server.js";
     installer node_http "node:http" vendored "nodelib/http.js";
+    installer node_http2 "node:http2" plain "http2.js";
     installer parse_args "internal/util/parse_args/parse_args" vendored "nodelib/internal/util/parse_args/parse_args.js";
     installer parse_args_utils "internal/util/parse_args/utils" vendored "nodelib/internal/util/parse_args/utils.js";
     installer internal_mime "internal/mime" vendored "nodelib/internal/mime.js";

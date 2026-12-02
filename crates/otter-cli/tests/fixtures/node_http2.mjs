@@ -11,6 +11,16 @@ const payload = 'x'.repeat(192 * 1024);
 const ids = new Set();
 const server = createServer((request, response) => {
   assert.equal(request.httpVersion, '2.0');
+  if (request.url === '/snapshot') {
+    const fields = { ':status': 202, 'x-original': 'yes' };
+    request.stream.respond(fields);
+    fields[':status'] = 204;
+    fields['x-original'] = 'changed';
+    assert.equal(request.stream.sentHeaders[':status'], 202);
+    assert.equal(request.stream.sentHeaders['x-original'], 'yes');
+    request.stream.end('snapshot');
+    return;
+  }
   if (request.method === 'GET') {
     const raw = request.rawHeaders;
     raw[raw.indexOf(':method') + 1] = 'POST';
@@ -62,6 +72,15 @@ let small = '';
 direct.on('data', (chunk) => { small += chunk.toString(); });
 await once(direct, 'end');
 assert.equal(small, 'direct response');
+
+const snapshot = client.request({ ':path': '/snapshot' });
+const snapshotHeaders = once(snapshot, 'response');
+snapshot.resume();
+const snapshotEnd = once(snapshot, 'end');
+const [sent] = await snapshotHeaders;
+assert.equal(sent[':status'], 202);
+assert.equal(sent['x-original'], 'yes');
+await snapshotEnd;
 
 const clientClosed = once(client, 'close');
 client.close();

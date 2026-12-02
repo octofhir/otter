@@ -5,6 +5,7 @@
 const { EventEmitter } = require('node:events');
 const { Duplex, Readable, Writable } = require('node:stream');
 const { Buffer } = require('node:buffer');
+const { utcDate } = require('internal/http');
 const native = require('internal/otter/http2');
 
 const servers = new Map();
@@ -131,7 +132,9 @@ class Http2Stream extends Duplex {
       this.rstCode ||= err ? constants.NGHTTP2_INTERNAL_ERROR : constants.NGHTTP2_CANCEL;
       native.reset(this._handle, this.rstCode);
     }
-    this._completeWrite(err || error('ERR_HTTP2_INVALID_STREAM', 'HTTP/2 stream closed'));
+    if (this._writeDone) {
+      this._completeWrite(err || error('ERR_HTTP2_INVALID_STREAM', 'HTTP/2 stream closed'));
+    }
     callback(err);
   }
 
@@ -159,15 +162,18 @@ class ServerHttp2Stream extends Http2Stream {
   }
 
   respond(headers = {}, options = {}) {
-    this._sendHead(headers, options.endStream === true);
-    if (this._endSent && !this.writableEnded) this.end();
-  }
-
-  _sendHead(headers, end, chunk) {
+    const end = options.endStream === true;
     if (this.sentHeaders) {
       throw error('ERR_HTTP2_HEADERS_SENT', 'Response headers have already been sent');
     }
-    const outgoing = { ':status': 200, ...headers };
+    this._sendHead({ ':status': 200, ...headers }, end);
+    if (this._endSent && !this.writableEnded) this.end();
+  }
+
+  _sendHead(outgoing, end, chunk) {
+    if (this.sentHeaders) {
+      throw error('ERR_HTTP2_HEADERS_SENT', 'Response headers have already been sent');
+    }
     native.respond(this._handle, pairs(outgoing), end, chunk);
     this.sentHeaders = outgoing;
     this._endSent = end;
@@ -335,7 +341,7 @@ class Http2ServerResponse extends Writable {
   }
 
   _responseHeaders() {
-    if (this.sendDate && !this.hasHeader('date')) this.setHeader('date', new Date().toUTCString());
+    if (this.sendDate && !this.hasHeader('date')) this.setHeader('date', utcDate());
     return { ...this._headers, ':status': this.statusCode };
   }
 

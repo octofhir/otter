@@ -1,6 +1,7 @@
 //! Folded construction of the array a RegExp match returns.
 //!
 //! # Contents
+//! - [`exec_result`] shares matching and result placement across native and generated callers.
 //! - [`carve_match_result`] — the match array, its substrings and its
 //!   `index` / `input` / `groups` record, carved from an allocation buffer
 //!   that already holds them: the leaf `exec` entry's builder.
@@ -39,6 +40,46 @@ use crate::rooting::RootScopeExt;
 use crate::string::gc_body::{SubstringCell, SubstringSource};
 use crate::{Interpreter, Value, VmError};
 use std::mem::MaybeUninit;
+
+/// A completed call or committed captures requiring the general array builder.
+pub(crate) enum ExecResult {
+    Value(Value),
+    Record(crate::regexp::engine::MatchRecord, bool),
+}
+
+/// Match once, publish the RegExp state, then place the result. A caller
+/// falls back to the full operation only when admission declined before
+/// matching. A declined placement carries the captures already found.
+pub(crate) fn exec_result(
+    vm: &mut Interpreter,
+    receiver: &mut Value,
+    input: &mut Value,
+    test: bool,
+) -> Option<Result<ExecResult, VmError>> {
+    let direct = crate::regexp_fast::exec_direct(vm, *receiver, *input, test)?;
+    Some(direct.and_then(|direct| {
+        let offsets = match direct {
+            crate::regexp_fast::DirectExec::Done(value) => return Ok(ExecResult::Value(value)),
+            crate::regexp_fast::DirectExec::Matched(offsets) => offsets,
+        };
+        let regexp = receiver.as_regexp().expect("direct RegExp receiver");
+        let indices = regexp.flags(&vm.gc_heap).has_indices;
+        let placed = if indices {
+            Ok(None)
+        } else {
+            build_match_result_folded(vm, receiver, input, &offsets)
+        };
+        let result = placed.map(|value| match value {
+            Some(value) => ExecResult::Value(value),
+            None => {
+                let regexp = receiver.as_regexp().expect("rooted RegExp receiver");
+                ExecResult::Record(regexp.match_record(&vm.gc_heap, &offsets), indices)
+            }
+        });
+        vm.recycle_match_offsets(offsets);
+        result
+    }))
+}
 
 /// Common results keep their entire plan on the stack. Large capture lists
 /// recompute the excess entries during placement within the same reservation.

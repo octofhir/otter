@@ -57,39 +57,22 @@ impl crate::native_abi::JitCtx {
             let Some(vm) = vm else {
                 return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
             };
-            match crate::regexp_fast::exec_direct(vm, receiver, argument, test) {
-                Some(Ok(crate::regexp_fast::DirectExec::Done(value))) => return Ok(value),
-                Some(Ok(crate::regexp_fast::DirectExec::Matched(offsets))) => {
-                    let has_indices = receiver
-                        .as_regexp()
-                        .is_some_and(|regexp| regexp.flags(&vm.gc_heap).has_indices);
-                    if !has_indices
-                        && let Ok(Some(result)) = crate::regexp_result::build_match_result_folded(
-                            vm,
-                            &mut receiver,
-                            &mut argument,
-                            &offsets,
-                        )
-                    {
-                        vm.recycle_match_offsets(offsets);
-                        return Ok(result);
-                    }
-                    let regexp = receiver.as_regexp().expect("exec receiver is a RegExp");
-                    let matched = regexp.match_record(&vm.gc_heap, &offsets);
-                    vm.recycle_match_offsets(offsets);
-                    Some(Ok((matched, has_indices)))
-                }
-                Some(Err(error)) => Some(Err(error)),
-                None => None,
-            }
+            crate::regexp_result::exec_result(vm, &mut receiver, &mut argument, test)
         };
-        let mut runtime = self.runtime_call().map_err(CommittedValueError::Fatal)?;
         match direct {
-            Some(Ok((matched, has_indices))) => {
-                runtime.regexp_match_result(receiver, argument, &matched, has_indices)
-            }
-            Some(Err(error)) => Err(runtime.regexp_error(error)),
-            None => runtime.regexp_body(receiver, argument, test),
+            Some(Ok(crate::regexp_result::ExecResult::Record(matched, indices))) => self
+                .runtime_call()
+                .map_err(CommittedValueError::Fatal)?
+                .regexp_match_result(receiver, argument, &matched, indices),
+            Some(Ok(crate::regexp_result::ExecResult::Value(value))) => Ok(value),
+            Some(Err(error)) => Err(self
+                .runtime_call()
+                .map_err(CommittedValueError::Fatal)?
+                .regexp_error(error)),
+            None => self
+                .runtime_call()
+                .map_err(CommittedValueError::Fatal)?
+                .regexp_body(receiver, argument, test),
         }
     }
 }
@@ -134,11 +117,12 @@ impl crate::native_abi::JitCtx {
             Some(crate::IntrinsicCallKind::StringSearch) => crate::string::prototype::bridge_search,
             _ => return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand)),
         };
-        // A string subject, a pristine RegExp and a string template replace
-        // without the method's frame: nothing the method would observe runs.
-        if kind == Some(crate::IntrinsicCallKind::StringReplace)
-            && receiver.is_string()
-            && arguments[1].is_string()
+        // The pristine protocol cannot run custom JS. A non-global match
+        // is exactly one original exec, including a sticky lastIndex write.
+        if receiver.is_string()
+            && (kind == Some(crate::IntrinsicCallKind::StringMatch)
+                || (kind == Some(crate::IntrinsicCallKind::StringReplace)
+                    && arguments[1].is_string()))
         {
             // SAFETY: the trampoline publishes this activation for the
             // dynamic extent of the shared context; `&mut self` keeps any
@@ -154,7 +138,17 @@ impl crate::native_abi::JitCtx {
             let Some(vm) = vm else {
                 return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
             };
-            if vm.is_pristine_regexp_proved(arguments[0])
+            let pristine = vm.is_pristine_regexp_proved(arguments[0]);
+            if pristine
+                && kind == Some(crate::IntrinsicCallKind::StringMatch)
+                && arguments[0]
+                    .as_regexp()
+                    .is_some_and(|re| !re.flags(&vm.gc_heap).global)
+            {
+                return self.regexp_method(arguments[0], receiver, false);
+            }
+            if pristine
+                && kind == Some(crate::IntrinsicCallKind::StringReplace)
                 && let Some(result) =
                     crate::regexp_fast::replace_direct(vm, arguments[0], receiver, arguments[1])
             {

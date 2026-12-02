@@ -14,6 +14,8 @@
 //! # Invariants
 //! - Receivers are validated as `Value::RegExp`; non-regex native
 //!   method receivers raise `TypeError`.
+//! - A contiguous subject and simple lastIndex share the folded result
+//!   builder with generated calls. Stateful matches complete once.
 //! - Match metadata is born once in a null-prototype shaped bag; every
 //!   substring, group and array remains rooted until attachment.
 //!   Three isolate-owned layout slots retain its final signatures across
@@ -85,6 +87,28 @@ pub(crate) fn exec_once_native(
     text: JsString,
     ctx: &mut NativeCtx<'_>,
 ) -> Result<Value, NativeError> {
+    let mut re = *receiver;
+    let mut argument = Value::string(text);
+    if let Some(result) =
+        crate::regexp_result::exec_result(ctx.interp_mut(), &mut re, &mut argument, false)
+    {
+        return match result {
+            Ok(crate::regexp_result::ExecResult::Value(value)) => Ok(value),
+            Ok(crate::regexp_result::ExecResult::Record(matched, indices)) => {
+                ctx.scope(|mut scope| {
+                    let input = scope.value(argument);
+                    let result =
+                        build_match_result_native(&matched.as_match(), input, indices, &mut scope)?;
+                    Ok(scope.finish(result))
+                })
+            }
+            Err(error) => Err(crate::native_function::vm_to_native_error(
+                ctx.interp_mut(),
+                error,
+                "RegExp",
+            )),
+        };
+    }
     ctx.scope(|mut scope| {
         let receiver = scope.value(*receiver);
         let input = scope.value(Value::string(text));

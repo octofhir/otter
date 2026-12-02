@@ -935,62 +935,9 @@ pub(crate) fn proto_exec(
     // A RegExp receiver and a string subject need no coercion: the match
     // roots both before it allocates.
     let receiver = *ctx.this_value();
-    if let Some(regexp) = receiver.as_regexp()
+    if receiver.is_regexp()
         && let Some(input) = args.first().and_then(|input| input.as_string(ctx.heap()))
     {
-        // An int32 `lastIndex` and a contiguous subject match directly; the
-        // array then comes from one reservation, or the scoped builder.
-        if !regexp.flags(ctx.heap()).has_indices {
-            let mut receiver = receiver;
-            let mut argument = Value::string(input);
-            let interp = ctx.interp_mut();
-            match crate::regexp_fast::exec_direct(interp, receiver, argument, false) {
-                Some(Ok(crate::regexp_fast::DirectExec::Done(value))) => return Ok(value),
-                Some(Ok(crate::regexp_fast::DirectExec::Matched(offsets))) => {
-                    let folded = crate::regexp_result::build_match_result_folded(
-                        interp,
-                        &mut receiver,
-                        &mut argument,
-                        &offsets,
-                    );
-                    let matched = match folded {
-                        Ok(Some(result)) => {
-                            interp.recycle_match_offsets(offsets);
-                            return Ok(result);
-                        }
-                        Ok(None) => {
-                            let regexp = receiver.as_regexp().expect("exec receiver is a RegExp");
-                            let matched = regexp.match_record(&interp.gc_heap, &offsets);
-                            interp.recycle_match_offsets(offsets);
-                            matched
-                        }
-                        Err(error) => {
-                            interp.recycle_match_offsets(offsets);
-                            return Err(crate::native_function::vm_to_native_error(
-                                interp, error, "RegExp",
-                            ));
-                        }
-                    };
-                    return ctx.scope(|mut scope| {
-                        let input = scope.value(argument);
-                        let result = crate::regexp_prototype::build_match_result_native(
-                            &matched.as_match(),
-                            input,
-                            false,
-                            &mut scope,
-                        )?;
-                        Ok(scope.finish(result))
-                    });
-                }
-                Some(Err(error)) => {
-                    let interp = ctx.interp_mut();
-                    return Err(crate::native_function::vm_to_native_error(
-                        interp, error, "RegExp",
-                    ));
-                }
-                None => {}
-            }
-        }
         return crate::regexp_prototype::exec_once_native(&receiver, input, ctx);
     }
     ctx.scope(|mut scope| {

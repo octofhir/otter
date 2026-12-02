@@ -20,6 +20,8 @@
 //! - Every network resolution passes through the runtime capability boundary
 //!   with both target and initiator URLs before any host I/O.
 //! - Package scopes are memoized by importer directory as they are observed.
+//! - The host may grant CommonJS source loading under one canonical project
+//!   root. That grant belongs to the loader and leaves filesystem APIs gated.
 //! - Remote source caching and concurrent fetch scheduling are owned by the
 //!   higher-level async graph driver. This loader only reads its completed
 //!   cache while CPU-bound graph construction runs on a blocking worker.
@@ -33,6 +35,7 @@
 //! - <https://tc39.es/ecma262/#sec-hostloadimportedmodule>
 //!   — the host-defined module-loading hook this struct backs.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -748,6 +751,10 @@ pub struct LoaderConfig {
     /// to ban implicit dependencies (sandbox / per-test
     /// isolation) flip this off and bare specifiers fail.
     pub enable_node_modules: bool,
+    /// Canonical project root from which the loader may read JavaScript,
+    /// TypeScript and JSON modules via CommonJS. The default has no grant.
+    /// Explicit filesystem deny patterns also apply to this root.
+    pub project_module_root: Option<PathBuf>,
     /// Runtime-provided hosted module specifiers such as `otter:kv`.
     pub hosted_specifiers: Vec<String>,
     /// Ledger charged for every retained module source byte this loader
@@ -800,6 +807,7 @@ impl LoaderConfig {
                 "default".into(),
             ],
             enable_node_modules: true,
+            project_module_root: None,
             hosted_specifiers: Vec::new(),
             resource_account: otter_resource::ResourceAccount::default(),
             capabilities: CapabilitySet::sandbox(),
@@ -1053,6 +1061,27 @@ impl ModuleLoader {
         dir: &Path,
     ) -> Result<PathBuf, LoaderError> {
         self.resolve_file_path(specifier, None, referrer_file, dir, ImportKind::Cjs)
+    }
+
+    /// Authorize one CommonJS module source read and return the path to open.
+    /// Native addons have their own read and FFI checks.
+    pub(crate) fn commonjs_module_read_path<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
+        let read = &self.config.capabilities.read;
+        if read.matches_path(path) {
+            return Some(Cow::Borrowed(path));
+        }
+        let root = self.config.project_module_root.as_ref()?;
+        // Resolve again before opening. A cached resolver result may name a
+        // path whose filesystem target changed since resolution.
+        let path = std::fs::canonicalize(path).ok()?;
+        if path.starts_with(root)
+            && !read.explicitly_denies_canonical_path(&path)
+            && (otter_syntax::detect_source_kind(&path).is_some()
+                || path.extension().is_some_and(|ext| ext == "json"))
+        {
+            return Some(Cow::Owned(path));
+        }
+        None
     }
 
     /// Resolve a relative, absolute-path or bare specifier to the canonical

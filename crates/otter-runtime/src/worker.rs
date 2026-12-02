@@ -498,6 +498,9 @@ fn configure_worker_child(
     // Nested workers narrow again from the already-narrowed set.
     if let Some(requested) = requested_capabilities {
         config.capabilities = config.capabilities.narrowed(requested);
+        if let Some(loader) = &mut config.loader {
+            loader.project_module_root = None;
+        }
     }
     config
 }

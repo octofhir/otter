@@ -63,6 +63,14 @@ otter info
 ```
 
 The active developer loop is `init -> install/add/remove -> run/check/test -> diagnose/profile`.
+The CLI loads JavaScript, TypeScript
+and JSON CommonJS dependencies within the launched project by default.
+The root is the current package directory when it contains the entry,
+otherwise the nearest enclosing package directory or the standalone
+entry's directory. Dependencies outside that root and filesystem APIs
+use `--allow-read`. Native addons also require `--allow-ffi`.
+`--deny-read` applies to CommonJS modules. `--sandbox` disables the
+project module grant.
 `run` is the single execution command for files, package scripts, and package
 binaries; there is no separate `exec` or `build` command in the current surface.
 Otter writes `otter.lock`. When `otter.lock` is not present, `otter install`

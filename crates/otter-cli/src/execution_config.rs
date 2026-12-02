@@ -43,6 +43,7 @@ pub(crate) struct CliExecutionConfig {
     gc_trace: bool,
     perf_map: bool,
     expose_internals: bool,
+    pub(crate) project_module_loading: bool,
     /// How much stack a call may use, in kilobytes, as `--stack-size` named it.
     stack_size: Option<u32>,
     flag_spellings: Vec<String>,
@@ -63,6 +64,7 @@ impl Default for CliExecutionConfig {
             gc_trace: false,
             perf_map: false,
             expose_internals: false,
+            project_module_loading: true,
             stack_size: None,
             flag_spellings: Vec::new(),
             node_options: Vec::new(),
@@ -91,6 +93,7 @@ impl CliExecutionConfig {
             gc_trace: false,
             perf_map: false,
             expose_internals: false,
+            project_module_loading: true,
             stack_size: None,
             flag_spellings: Vec::new(),
             node_options: Vec::new(),

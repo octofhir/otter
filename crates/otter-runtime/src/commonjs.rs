@@ -784,11 +784,9 @@ fn load_resolved_scoped<'scope>(
                 Ok(exports)
             }
             CjsTarget::File(path) => {
-                // `read` gates filesystem access, so it is checked at each
-                // point that actually opens the file. The entry arrives with
-                // its source already in hand: that is code loading, not
-                // `fs_read`, and it is reached identically by the ESM path,
-                // which requires no capability either.
+                // The entry arrives with its source already in hand. Other
+                // files go through the module loader's source-read grant or
+                // explicit filesystem permission. Addons require the latter.
                 let denied = || {
                     runtime_type_error(
                         "require",
@@ -816,6 +814,16 @@ fn load_resolved_scoped<'scope>(
                     )?;
                     return finish_module(scope, record.module, exports);
                 }
+                let authorized_path;
+                let path = if entry_source.is_none() {
+                    authorized_path = cfg
+                        .resolver
+                        .commonjs_module_read_path(path)
+                        .ok_or_else(denied)?;
+                    authorized_path.as_ref()
+                } else {
+                    path.as_path()
+                };
                 // A data file is not code: `require` parses it and publishes
                 // the value, the way an `import` of the same file does.
                 if entry_source.is_none()
@@ -824,9 +832,6 @@ fn load_resolved_scoped<'scope>(
                         .and_then(|extension| extension.to_str())
                         .and_then(crate::data_modules::DataFormat::from_extension)
                 {
-                    if !cfg.capabilities.read.matches_path(path) {
-                        return Err(denied());
-                    }
                     let bytes = std::fs::read(path).map_err(|err| {
                         runtime_type_error(
                             "require",
@@ -853,9 +858,6 @@ fn load_resolved_scoped<'scope>(
                 let source = if let Some(source) = entry_source {
                     source
                 } else {
-                    if !cfg.capabilities.read.matches_path(path) {
-                        return Err(denied());
-                    }
                     owned_source = std::fs::read_to_string(path).map_err(|err| {
                         runtime_type_error(
                             "require",

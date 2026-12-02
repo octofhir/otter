@@ -1,8 +1,12 @@
-//! `read` gates filesystem access, not code loading.
+//! CLI CommonJS module loading and its filesystem boundary.
 //!
-//! The CommonJS entry arrives with its source already in hand, so running it
-//! opens no file and needs no `read` capability — the same way the ESM entry
-//! path behaves. Every dependency that is actually read off disk stays gated.
+//! # Contents
+//! - Local code and JSON dependencies through the CLI loader.
+//! - Filesystem APIs, external dependencies and explicit denials.
+//!
+//! # Invariants
+//! - The CLI's canonical project root grants source reads only.
+//! - Explicit read denials and external symlink targets remain gated.
 
 use std::process::Command;
 
@@ -36,40 +40,75 @@ fn a_commonjs_entry_runs_without_a_read_capability() {
 }
 
 #[test]
-fn requiring_a_file_off_disk_still_needs_the_read_capability() {
+fn commonjs_loads_project_modules_without_a_filesystem_grant() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(tmp.path().join("dep.js"), "module.exports = 7;\n").expect("write dep");
+    std::fs::create_dir_all(tmp.path().join("src")).expect("create src");
+    std::fs::create_dir_all(tmp.path().join("node_modules/demo")).expect("create dependency");
+    std::fs::write(tmp.path().join("package.json"), r#"{"private":true}"#).expect("write manifest");
     std::fs::write(
-        tmp.path().join("main.js"),
-        "const dep = require('./dep.js');\nif (dep !== 7) { throw new Error('bad dep'); }\n",
+        tmp.path().join("node_modules/demo/package.json"),
+        r#"{"name":"demo","main":"index.cjs"}"#,
+    )
+    .expect("write dependency metadata");
+    std::fs::write(
+        tmp.path().join("node_modules/demo/index.cjs"),
+        "module.exports = require('./answer.json').value;",
+    )
+    .expect("write dependency");
+    std::fs::write(
+        tmp.path().join("node_modules/demo/answer.json"),
+        r#"{"value":42}"#,
+    )
+    .expect("write JSON module");
+    std::fs::write(tmp.path().join("private.txt"), "only for filesystem reads")
+        .expect("write data");
+    std::fs::write(
+        tmp.path().join("src/main.cjs"),
+        r#"
+        const assert = require('node:assert');
+        assert.strictEqual(require('demo'), 42);
+        assert.throws(() => require('node:fs').readFileSync(__dirname + '/../private.txt'), /permission denied/i);
+        assert.throws(() => require('../private.txt'), /permission denied/i);
+        "#,
     )
     .expect("write entry");
+    assert_run(tmp.path(), &["src/main.cjs"], true);
+}
 
-    let denied = otter(tmp.path())
-        .arg("run")
-        .arg("main.js")
-        .output()
-        .expect("run entry");
-    assert!(
-        !denied.status.success(),
-        "a dependency read off disk must stay gated by `read`"
-    );
-    let stderr = String::from_utf8_lossy(&denied.stderr);
-    assert!(
-        stderr.contains("permission denied"),
-        "the diagnostic names the denied read: {stderr}"
-    );
+#[test]
+fn explicit_denials_and_the_sandbox_gate_project_dependencies() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("dep.cjs"), "module.exports = 42;").expect("write dep");
+    std::fs::write(tmp.path().join("main.cjs"), "require('./dep.cjs');").expect("write entry");
+    assert_run(tmp.path(), &["main.cjs"], true);
+    assert_run(tmp.path(), &["--deny-read=dep.cjs", "main.cjs"], false);
+    assert_run(tmp.path(), &["--sandbox", "main.cjs"], false);
+}
 
-    let allowed = otter(tmp.path())
-        .arg("run")
-        .arg(format!("--allow-read={}", tmp.path().to_string_lossy()))
-        .arg("main.js")
-        .output()
-        .expect("run entry with read");
-    assert!(
-        allowed.status.success(),
-        "granting `read` admits the dependency\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&allowed.stdout),
-        String::from_utf8_lossy(&allowed.stderr)
-    );
+#[test]
+fn external_dependencies_require_a_separate_read_grant() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project).expect("create project");
+    std::fs::write(tmp.path().join("outside.cjs"), "module.exports = 42;").expect("write dep");
+    std::fs::write(project.join("main.cjs"), "require('../outside.cjs');").expect("write entry");
+    assert_run(&project, &["main.cjs"], false);
+    let allow = format!("--allow-read={}", tmp.path().join("outside.cjs").display());
+    assert_run(&project, &[&allow, "main.cjs"], true);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(tmp.path().join("outside.cjs"), project.join("link.cjs"))
+            .expect("link external dependency");
+        std::fs::write(project.join("main.cjs"), "require('./link.cjs');").expect("write entry");
+        assert_run(&project, &["main.cjs"], false);
+    }
+}
+
+fn assert_run(root: &std::path::Path, args: &[&str], success: bool) {
+    let output = otter(root).args(args).output().expect("run entry");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), success, "{args:?}\n{stderr}");
+    if !success {
+        assert!(stderr.contains("permission denied"), "{stderr}");
+    }
 }

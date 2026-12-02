@@ -402,12 +402,7 @@ impl Permission<PathBuf> {
                 // around by naming the other spelling of the same file.
                 let resolved = canonical_policy_path(value);
                 let value = resolved.as_deref().unwrap_or(value);
-                let covers = |entry: &PathBuf| {
-                    if value.starts_with(entry) {
-                        return true;
-                    }
-                    canonical_policy_path(entry).is_some_and(|entry| value.starts_with(entry))
-                };
+                let covers = |entry: &PathBuf| policy_path_covers(entry, value);
                 if deny_list.iter().any(&covers) {
                     return false;
                 }
@@ -418,6 +413,26 @@ impl Permission<PathBuf> {
             }
         }
     }
+
+    /// Whether an explicit deny pattern covers an already canonical path.
+    /// The module loader uses this to honor denials on its separate grant.
+    pub(crate) fn explicitly_denies_canonical_path(&self, path: &Path) -> bool {
+        match self {
+            Self::Scoped { deny_list, .. } => deny_list
+                .iter()
+                .any(|entry| policy_path_covers(entry, path)),
+            Self::Intersect { outer, inner } => {
+                outer.explicitly_denies_canonical_path(path)
+                    || inner.explicitly_denies_canonical_path(path)
+            }
+            Self::Deny | Self::AllowAll => false,
+        }
+    }
+}
+
+fn policy_path_covers(pattern: &Path, path: &Path) -> bool {
+    path.starts_with(pattern)
+        || canonical_policy_path(pattern).is_some_and(|pattern| path.starts_with(pattern))
 }
 
 /// Resolve `value` to the form path policies are stored in.

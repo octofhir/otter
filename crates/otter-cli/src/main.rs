@@ -63,6 +63,7 @@ mod error_render;
 mod execution_config;
 mod gc_trace;
 mod output;
+mod project_modules;
 mod watch;
 
 use dlx::DlxArgs;
@@ -1048,10 +1049,11 @@ async fn run_cli(cli: Cli, startup_timer: CliStartupTimer) -> ExitCode {
     let is_test_command = matches!(cli.command, Some(Command::Test(_)));
     let test_mode = cli.test_flags.test;
     execution.set_node_options(node_option_switches(&cli, is_test_command));
-    let execution = execution;
     let json = cli.json;
     let dump_mode = cli.dump_bytecode.clone();
     let caps = cli.perms.clone().into_capabilities();
+    execution.project_module_loading = !cli.perms.sandbox && !caps.read.is_allow_all();
+    let execution = execution;
     startup_timer.mark("build_capabilities");
     let inline_eval = cli.eval_source.clone();
     let inline_print = cli.print_source.clone();
@@ -1287,9 +1289,13 @@ async fn run_file_with_cwd(
     // detection is AST-based (see `Otter::run_file` for the
     // shared helper used in the embedder Layer-A path).
     //
+    let mut loader = cli_loader_config_for_entry(path);
+    if execution.project_module_loading {
+        loader.project_module_root = project_modules::root_for_entry(path, process_cwd);
+    }
     let mut builder = cli_otter_builder(caps, execution)
         .process_argv(process_argv_for_file(path, args))
-        .module_loader(cli_loader_config_for_entry(path))
+        .module_loader(loader)
         .cpu_profile_interval(cpu_profile.map(|profile| profile.interval));
     if let Some(bytes) = max_heap_bytes {
         builder = builder.max_heap_bytes(bytes);

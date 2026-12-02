@@ -17,7 +17,7 @@
 //! - Plain reviver objects and stringify wrappers use the canonical handle
 //!   scope; their incoming leaves are parked before collecting preparation.
 //! - **Cycle / depth guard.** `state.stack` holds the identity
-//!   pointer of every object/array currently being serialised.
+//!   root index of every container currently being serialised.
 //!   Revisiting one raises a `TypeError`; exceeding
 //!   [`MAX_NESTING_DEPTH`] does too, which also bounds host-stack
 //!   recursion.
@@ -33,6 +33,7 @@ use crate::native_abi::CommittedValueError;
 use smallvec::{SmallVec, smallvec};
 
 use super::MAX_NESTING_DEPTH;
+use super::serialize_keys::MemberList;
 use crate::number::NumberValue;
 use crate::object;
 use crate::string::JsString;
@@ -53,8 +54,8 @@ enum WrapperKind {
 /// Mutable serialisation state threaded through the recursion.
 #[derive(Default)]
 struct JsonState {
-    /// Identity pointers of in-progress containers (cycle guard).
-    stack: Vec<*const ()>,
+    /// Existing traced holder slots, including across reentrant moving GC.
+    stack: SmallVec<[usize; 8]>,
     /// `gap` — the indent unit (§25.5.2.1 steps 6–9).
     gap: String,
     /// Current cumulative indentation.
@@ -65,14 +66,6 @@ struct JsonState {
     /// is callable). Held on the interpreter's root stack rather than
     /// inline so a scavenge during traversal can't strand it.
     replacer_root: Option<usize>,
-    /// Per-call cache of the enumerable string key list (name + flat slot
-    /// offset) for each hidden class seen on the fast object path. Objects
-    /// of one shape share an identical enumerable key set, so a homogeneous
-    /// array (the common `JSON.stringify` of records) clones each key name
-    /// once per stringify rather than once per element. Scoped to a single
-    /// call: shapes are stable for the duration, so a [`object::ShapeId`]
-    /// key cannot alias a different shape mid-serialisation.
-    key_cache: rustc_hash::FxHashMap<object::ShapeId, std::rc::Rc<[(Box<str>, u16)]>>,
 }
 
 /// Resolved enumerable member list for one object container.
@@ -80,7 +73,7 @@ enum KeySource {
     /// Ordinary fast path: a hidden-class-cached `(name, flat slot)` list
     /// shared (via `Rc`) across every object of the same shape, plus the
     /// shape id used to re-validate the holder before each direct slot read.
-    Fast(std::rc::Rc<[(Box<str>, u16)]>, object::ShapeId),
+    Fast(MemberList, object::ShapeId),
     /// Observable/replacer path: owned key names read through `[[Get]]`.
     Slow(Vec<String>),
 }
@@ -154,19 +147,24 @@ impl Interpreter {
             // §25.5.2.1 steps 6–9 — derive `gap` from `space`.
             state.gap = self.json_gap(stack, context, &self.json_root_get(space_root))?;
 
-            // §25.5.2.1 step 10 — wrapper = { "": value }.
-            let rooted_value = self.json_root_get(value_root);
-            let wrapper = self
-                .json_make_wrapper(rooted_value)
-                .map_err(CommittedValueError::JavaScript)?;
-
+            // Only the replacer function can observe the top-level holder as
+            // its receiver. Its own data property already contains the input.
+            let holder_root = if state.replacer_root.is_some() {
+                let wrapper = self
+                    .json_make_wrapper(self.json_root_get(value_root))
+                    .map_err(CommittedValueError::JavaScript)?;
+                Some(self.json_root_push(Value::object(wrapper)))
+            } else {
+                None
+            };
             let mut buffer = String::with_capacity(self.json_stringify_capacity_hint);
-            let wrote = self.serialize_json_property_into(
+            let wrote = self.serialize_json_property_rooted_into(
                 stack,
                 context,
                 &mut state,
                 "",
-                Value::object(wrapper),
+                holder_root,
+                value_root,
                 &mut buffer,
             )?;
             Ok((wrote, buffer))
@@ -448,7 +446,7 @@ impl Interpreter {
                 context,
                 state,
                 key,
-                holder_root,
+                Some(holder_root),
                 value_root,
                 out,
             )
@@ -474,13 +472,18 @@ impl Interpreter {
         value: Value,
         out: &mut String,
     ) -> Result<bool, CommittedValueError> {
+        if state.replacer_root.is_none()
+            && let Some(rendered) = render_json_primitive(value, self.gc_heap(), out)
+        {
+            return Ok(rendered);
+        }
         let value_root = self.json_root_push(value);
         let rendered = self.serialize_json_property_rooted_into(
             stack,
             context,
             state,
             key,
-            holder_root,
+            Some(holder_root),
             value_root,
             out,
         );
@@ -499,7 +502,7 @@ impl Interpreter {
         context: &ExecutionContext,
         state: &mut JsonState,
         key: &str,
-        holder_root: usize,
+        holder_root: Option<usize>,
         value_root: usize,
         out: &mut String,
     ) -> Result<bool, CommittedValueError> {
@@ -529,7 +532,7 @@ impl Interpreter {
                 .json_key_value(key)
                 .map_err(CommittedValueError::JavaScript)?;
             let args: SmallVec<[Value; 8]> = smallvec![key_arg, self.json_root_get(value_root)];
-            let holder = self.json_root_get(holder_root);
+            let holder = self.json_root_get(holder_root.expect("root holder for the replacer"));
             let replacer = self.json_root_get(replacer_root);
             let next = self
                 .run_callable_sync_rooted(stack, Some(context), &replacer, holder, args)
@@ -585,21 +588,8 @@ impl Interpreter {
         }
 
         // steps 5–12 — render by type.
-        if value.is_null() {
-            out.push_str("null");
-            return Ok(true);
-        }
-        if let Some(b) = value.as_boolean() {
-            out.push_str(if b { "true" } else { "false" });
-            return Ok(true);
-        }
-        if let Some(s) = value.as_string(self.gc_heap()) {
-            quote_json_string_into(s, self.gc_heap(), out);
-            return Ok(true);
-        }
-        if let Some(n) = value.as_number() {
-            render_number_into(n, out);
-            return Ok(true);
+        if let Some(rendered) = render_json_primitive(value, self.gc_heap(), out) {
+            return Ok(rendered);
         }
         if value.is_big_int() {
             return Err(CommittedValueError::JavaScript(
@@ -631,12 +621,12 @@ impl Interpreter {
         value: Value,
         out: &mut String,
     ) -> Result<(), CommittedValueError> {
-        self.json_enter(state, &value)
+        let value_root = self
+            .json_enter(state, value)
             .map_err(CommittedValueError::JavaScript)?;
         // Park the container: `json_enumerable_string_keys` mints a
         // `JsString` per key and each property may recurse, so a
         // scavenge can move `value` mid-loop. Re-read from the slot.
-        let value_root = self.json_root_push(value);
         let stepback = state.indent.clone();
         let result = (|| {
             // Each entry is `(key, Some(slot))` for the fast path (read the value
@@ -661,23 +651,20 @@ impl Interpreter {
                             && object::module_namespace_env(*obj, heap).is_none()
                             && object::string_data(*obj, heap).is_none()
                     });
-                    let fast_sid = fast.and_then(|obj| {
-                        let sid = object::shape_id(obj, heap);
-                        if state.key_cache.contains_key(&sid) {
-                            return Some(sid);
-                        }
-                        let offs = object::with_properties(obj, heap, |p| {
-                            p.enumerable_string_data_offsets()
-                        })?;
-                        let list: std::rc::Rc<[(Box<str>, u16)]> = offs
-                            .into_iter()
-                            .map(|(k, o)| (k.into_boxed_str(), o))
-                            .collect();
-                        state.key_cache.insert(sid, list);
-                        Some(sid)
+                    let layout = fast.and_then(|obj| {
+                        let sid = object::shape_id(obj, self.gc_heap());
+                        let list = if let Some(list) = self.json_member_cache.get(sid) {
+                            list
+                        } else {
+                            let offsets = object::with_properties(obj, self.gc_heap(), |p| {
+                                p.enumerable_string_data_offsets()
+                            })?;
+                            self.json_member_cache.remember(sid, offsets)
+                        };
+                        Some(KeySource::Fast(list, sid))
                     });
-                    match fast_sid {
-                        Some(sid) => KeySource::Fast(state.key_cache[&sid].clone(), sid),
+                    match layout {
+                        Some(keys) => keys,
                         None => {
                             let keys = self.json_enumerable_string_keys(stack, context, &v)?;
                             KeySource::Slow(keys)
@@ -747,7 +734,7 @@ impl Interpreter {
 
         state.indent = stepback;
         self.json_root_pop_to(value_root);
-        self.json_leave(state);
+        state.stack.pop();
         result
     }
 
@@ -760,11 +747,11 @@ impl Interpreter {
         value: Value,
         out: &mut String,
     ) -> Result<(), CommittedValueError> {
-        self.json_enter(state, &value)
+        let value_root = self
+            .json_enter(state, value)
             .map_err(CommittedValueError::JavaScript)?;
         // Park the container so per-index recursion (which allocates
         // index-key strings and may scavenge) can't strand a stale copy.
-        let value_root = self.json_root_push(value);
         let stepback = state.indent.clone();
         let result = (|| {
             let len = {
@@ -782,7 +769,8 @@ impl Interpreter {
                     out.push('\n');
                     out.push_str(&state.indent);
                 }
-                let key = index.to_string();
+                let mut index_buf = itoa::Buffer::new();
+                let key = index_buf.format(index);
                 let holder = self.json_root_get(value_root);
                 // Fast path: read the element straight from the dense vector,
                 // skipping the per-index `Get(holder, ToString(index))` string-keyed
@@ -801,11 +789,11 @@ impl Interpreter {
                 };
                 let rendered = match fast_value {
                     Some(value) => self.serialize_json_known_value_into(
-                        stack, context, state, &key, value_root, value, out,
+                        stack, context, state, key, value_root, value, out,
                     )?,
                     // §25.5.2.5 — an omitted element serialises as `null`.
                     None => {
-                        self.serialize_json_property_into(stack, context, state, &key, holder, out)?
+                        self.serialize_json_property_into(stack, context, state, key, holder, out)?
                     }
                 };
                 if !rendered {
@@ -822,40 +810,27 @@ impl Interpreter {
 
         state.indent = stepback;
         self.json_root_pop_to(value_root);
-        self.json_leave(state);
+        state.stack.pop();
         result
     }
 
-    /// Push `value`'s identity onto the cycle stack, rejecting
-    /// revisits (§25.5.2.4/.5 step 1) and over-deep nesting.
-    fn json_enter(&self, state: &mut JsonState, value: &Value) -> Result<(), VmError> {
+    /// Keep the current container in the same traced slot used to read its
+    /// children. A getter or nested replacer may move any ancestor.
+    fn json_enter(&mut self, state: &mut JsonState, value: Value) -> Result<usize, VmError> {
         if state.stack.len() >= MAX_NESTING_DEPTH {
             return Err(self
                 .err_type((format!("JSON nesting exceeded {MAX_NESTING_DEPTH} levels.")).into()));
         }
-        let id = self.json_identity(value);
-        if !id.is_null() && state.stack.contains(&id) {
+        if state
+            .stack
+            .iter()
+            .any(|&root| self.json_root_get(root) == value)
+        {
             return Err(self.err_type((CYCLIC_MESSAGE.to_string()).into()));
         }
-        state.stack.push(id);
-        Ok(())
-    }
-
-    fn json_leave(&self, state: &mut JsonState) {
-        state.stack.pop();
-    }
-
-    /// Identity pointer for cycle detection across object/array/proxy.
-    fn json_identity(&self, value: &Value) -> *const () {
-        if let Some(obj) = value.as_object() {
-            obj.as_header_ptr() as *const ()
-        } else if let Some(arr) = value.as_array() {
-            crate::array::identity_addr(arr)
-        } else if let Some(proxy) = value.as_proxy_gc() {
-            proxy.as_header_ptr() as *const ()
-        } else {
-            core::ptr::null()
-        }
+        let root = self.json_root_push(value);
+        state.stack.push(root);
+        Ok(root)
     }
 
     /// §7.3.18 LengthOfArrayLike(value) for the array branch.
@@ -1226,6 +1201,31 @@ pub(super) fn quote_units_into(units: &[u16], out: &mut String) {
         i += 1;
     }
     out.push('"');
+}
+
+/// Values whose JSON representation is independent of user code and holder.
+fn render_json_primitive(value: Value, heap: &otter_gc::GcHeap, out: &mut String) -> Option<bool> {
+    if value.is_null() {
+        out.push_str("null");
+        return Some(true);
+    }
+    if let Some(b) = value.as_boolean() {
+        out.push_str(if b { "true" } else { "false" });
+        return Some(true);
+    }
+    if let Some(s) = value.as_string(heap) {
+        quote_json_string_into(s, heap, out);
+        return Some(true);
+    }
+    if let Some(n) = value.as_number() {
+        render_number_into(n, out);
+        return Some(true);
+    }
+    if value.is_undefined() || value.is_symbol() {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// ToString(Number) with the §25.5.2.2 non-finite → `null` rule,

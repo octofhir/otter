@@ -918,6 +918,8 @@ pub struct Interpreter {
     /// pre-size the next call's scratch buffer. Repeated stringify of
     /// similarly-shaped data then never re-grows the buffer from empty.
     json_stringify_capacity_hint: usize,
+    /// Bounded scalar key/slot plans for repeated JSON records.
+    json_member_cache: json::MemberCache,
     /// Cumulative host-reported memory retained outside GC cells. The RAII
     /// token is declared before `gc_heap` so Rust drops it first, while its
     /// owning heap is still live.

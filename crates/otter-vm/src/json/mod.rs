@@ -37,6 +37,8 @@ mod parse;
 mod record;
 pub mod scan;
 mod serialize;
+mod serialize_keys;
+pub(crate) use serialize_keys::MemberCache;
 mod stringify;
 
 use crate::ValueWindow;

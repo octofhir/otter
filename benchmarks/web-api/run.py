@@ -95,6 +95,8 @@ class Request:
     path: str
     body: bytes | None
     expected: str
+    status: int
+    response_sha256: str
 
 
 def summarize(flights):
@@ -116,7 +118,7 @@ def fixtures(flights, *, held_out=False):
     def add(name, path, status, output, body=None):
         method = "POST" if body is not None else "GET"
         requests[name].append(Request(method, path, encode(body) if body is not None else None,
-                                      digest(status, output)))
+                                      digest(status, output), status, hashlib.sha256(encode(output)).hexdigest()))
 
     first, stride, batch_size = (109, 487, 32) if held_out else (857, 431, 24)
     for seed in range(20):
@@ -189,12 +191,10 @@ def received(connection, request):
 
 def validate(request, result):
     _, status, body = result
-    try:
-        observed = digest(status, json.loads(body))
-    except (UnicodeError, ValueError):
-        observed = None
-    if observed != request.expected:
-        return {"httpStatus": status, "expected": request.expected, "observed": observed,
+    observed = hashlib.sha256(body).hexdigest()
+    if status != request.status or observed != request.response_sha256:
+        return {"httpStatus": status, "expectedStatus": request.status,
+                "expectedBodySha256": request.response_sha256, "observedBodySha256": observed,
                 "response": body[:600].decode(errors="replace"), "path": request.path}
     return None
 
@@ -463,7 +463,8 @@ def main(args):
             "generatedModules": {name: sha(args.work / name) for name in ("application.cjs", "server-core.cjs")},
             "oracle": {name: [{"method": item.method, "path": item.path,
                                "bodySha256": hashlib.sha256(item.body).hexdigest() if item.body else None,
-                               "responseSha256": item.expected} for item in values]
+                               "responseSha256": item.response_sha256, "expectedStatus": item.status,
+                               "canonicalStatusBodySha256": item.expected} for item in values]
                        for name, values in requests.items()},
         }
         (args.out / "lock.json").write_text(json.dumps(lock, indent=2) + "\n")

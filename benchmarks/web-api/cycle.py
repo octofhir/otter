@@ -104,7 +104,8 @@ def run(args):
     (args.out / "oracles.json").write_text(json.dumps({"/".join(k): v for k, v in oracles.items()}))
     requests, _ = web.fixtures(flights, held_out=args.held_out)
     (args.out / "http-oracles.json").write_text(json.dumps({
-        name: [dict(method=req.method, path=req.path, expected=req.expected) for req in group]
+        name: [dict(method=req.method, path=req.path, status=req.status, responseSha256=req.response_sha256,
+                    canonicalStatusBodySha256=req.expected) for req in group]
         for name, group in requests.items()
     }, indent=2))
     def run_multiplex_wave(port, jobs, clients, connect, receive):

@@ -600,36 +600,42 @@ pub(super) fn alloc_utf8_string_with_roots(
         requested_bytes: units as u64 * if latin1 { 1 } else { 2 },
         max_bytes: u64::from(u32::MAX) * if latin1 { 1 } else { 2 },
     })?;
-    let handle = heap.alloc_trailing_at_site_with_roots_initialized(
-        JsStringBody::seq(latin1, len),
-        JsStringBody::trailing_bytes(latin1, units),
-        otter_gc::SitePlacement::Young(0),
-        external_visit,
-        |body| {
-            let dest = body.trailing_ptr().cast_mut();
-            if latin1 {
-                // SAFETY: the new unpublished cell reserves exactly one byte
-                // per scalar, and every scalar has already been proven Latin-1.
-                let dst = unsafe {
-                    std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u8>>(), units)
-                };
-                let mut chars = text.chars();
-                for slot in dst {
-                    slot.write(chars.next().expect("one slot per scalar") as u8);
-                }
-            } else {
-                // SAFETY: the payload is u16-aligned and reserves one slot per
-                // UTF-16 unit. No references to initialized data are created.
-                let dst = unsafe {
-                    std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u16>>(), units)
-                };
-                let mut source = text.encode_utf16();
-                for slot in dst {
-                    slot.write(source.next().expect("one slot per UTF-16 unit"));
-                }
+    let encode = |body: &mut JsStringBody| {
+        let dest = body.trailing_ptr().cast_mut();
+        if latin1 {
+            // SAFETY: the new unpublished cell reserves exactly one byte
+            // per scalar, and every scalar has already been proven Latin-1.
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u8>>(), units)
+            };
+            let mut chars = text.chars();
+            for slot in dst {
+                slot.write(chars.next().expect("one slot per scalar") as u8);
             }
-        },
-    )?;
+        } else {
+            // SAFETY: the payload is u16-aligned and reserves one slot per
+            // UTF-16 unit. No references to initialized data are created.
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u16>>(), units)
+            };
+            let mut source = text.encode_utf16();
+            for slot in dst {
+                slot.write(source.next().expect("one slot per UTF-16 unit"));
+            }
+        }
+    };
+    // SAFETY: the exact UTF-16/Latin-1 length above accounts for every
+    // initialized slot. The collector owns the alignment padding and
+    // the borrowed UTF-8 source remains live across allocation.
+    let handle = unsafe {
+        heap.alloc_unzeroed_trailing_at_site_with_roots(
+            JsStringBody::seq(latin1, len),
+            JsStringBody::trailing_bytes(latin1, units),
+            otter_gc::SitePlacement::Young(0),
+            external_visit,
+            encode,
+        )?
+    };
     Ok((handle, len))
 }
 
@@ -703,13 +709,18 @@ pub(crate) fn alloc_latin1_string_body_at(
     placement: otter_gc::SitePlacement,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
-    heap.alloc_trailing_at_site_with_roots_initialized(
-        JsStringBody::seq(true, bytes.len() as u32),
-        JsStringBody::trailing_bytes(true, bytes.len()),
-        placement,
-        external_visit,
-        |body| body.init_seq_latin1(bytes),
-    )
+    // SAFETY: the initializer copies the entire bytes slice into an exactly
+    // sized sequential cell before publication. The source is independent
+    // of the collecting heap borrow. Alignment padding belongs to the allocator.
+    unsafe {
+        heap.alloc_unzeroed_trailing_at_site_with_roots(
+            JsStringBody::seq(true, bytes.len() as u32),
+            JsStringBody::trailing_bytes(true, bytes.len()),
+            placement,
+            external_visit,
+            |body| body.init_seq_latin1(bytes),
+        )
+    }
 }
 
 /// An inline Latin-1 cell in an existing, noncollecting nursery reservation.
@@ -736,13 +747,18 @@ pub(crate) fn alloc_flat_string_body_at(
     placement: otter_gc::SitePlacement,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
-    heap.alloc_trailing_at_site_with_roots_initialized(
-        JsStringBody::seq(false, units.len() as u32),
-        JsStringBody::trailing_bytes(false, units.len()),
-        placement,
-        external_visit,
-        |body| body.init_seq_flat(units),
-    )
+    // SAFETY: the initializer copies the entire units slice into an exactly
+    // sized sequential cell before publication. The source is independent
+    // of the collecting heap borrow. Alignment padding belongs to the allocator.
+    unsafe {
+        heap.alloc_unzeroed_trailing_at_site_with_roots(
+            JsStringBody::seq(false, units.len() as u32),
+            JsStringBody::trailing_bytes(false, units.len()),
+            placement,
+            external_visit,
+            |body| body.init_seq_flat(units),
+        )
+    }
 }
 
 /// Allocate a cons (`kind` [`STRING_REPR_CONS`], `second` the right child)

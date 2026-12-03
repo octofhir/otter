@@ -392,7 +392,7 @@ fn write_string_literal(out: &mut String, s: &str) {
     use std::fmt::Write as _;
     if crate::wtf16_escape::is_escaped(s) {
         let units: Vec<u16> = crate::wtf16_escape::units(s).collect();
-        super::serialize::quote_units_into(&units, out);
+        super::output::quote_units(&units, out);
         return;
     }
     out.push('"');

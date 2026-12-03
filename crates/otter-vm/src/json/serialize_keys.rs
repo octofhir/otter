@@ -1,7 +1,7 @@
 //! Enumerable data-property plans for repeated JSON serialization.
 //!
 //! # Contents
-//! - `MemberCache` retains short name/slot lists across stringify calls.
+//! - `MemberCache` retains slots and already quoted Latin-1 or UTF-16 key prefixes.
 //!
 //! # Invariants
 //! - Shape IDs are never reused. A descriptor or dictionary layout change
@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 pub(super) struct Member {
     pub name: Box<str>,
-    pub prefix: Box<str>,
+    pub prefix: super::output::JsonOutput,
     pub slot: u16,
 }
 
@@ -66,12 +66,12 @@ impl MemberCache {
         let members: MemberList = offsets
             .into_iter()
             .map(|(name, slot)| {
-                let mut prefix = String::with_capacity(name.len() + 3);
-                super::serialize::quote_json_string_str_into(&name, &mut prefix);
-                prefix.push(':');
+                let mut prefix = super::output::JsonOutput::with_capacity(name.len() + 3);
+                super::output::quote_key(&name, &mut prefix);
+                prefix.push_ascii(b':');
                 Member {
                     name: name.into_boxed_str(),
-                    prefix: prefix.into_boxed_str(),
+                    prefix,
                     slot,
                 }
             })
@@ -79,7 +79,7 @@ impl MemberCache {
         if members.len() <= 64
             && members
                 .iter()
-                .map(|m| m.name.len() + m.prefix.len())
+                .map(|m| m.name.len() + m.prefix.retained_bytes())
                 .sum::<usize>()
                 <= 8192
         {

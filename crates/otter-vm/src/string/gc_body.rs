@@ -28,6 +28,7 @@
 //! - String bytes/code units live in the cell's trailing storage. No `Rc` /
 //!   `Arc` / `Box` / `Cell` / `RefCell` inside the body, and nothing outside
 //!   the heap.
+//! - UTF-8 host strings are classified and encoded into one initialized sequential cell.
 //! - A body's capacity is fixed at allocation: byte or WTF-16 storage for
 //!   sequential strings and two words for a cons or slice. Flattening can
 //!   rewrite a cons into a sliced view at the same size. A JIT append with
@@ -579,6 +580,57 @@ impl otter_gc::SafeTraceable for JsStringBody {
         }
         true
     }
+}
+
+/// Encode a valid UTF-8 source directly into the final sequential cell.
+/// The collector sees the caller's roots before the initializer runs.
+pub(super) fn alloc_utf8_string_with_roots(
+    heap: &mut GcHeap,
+    text: &str,
+    external_visit: &mut RootSlotVisitor<'_>,
+) -> Result<(JsStringHandle, u32), otter_gc::OutOfMemory> {
+    // Continuations and Latin-1 leading bytes are all below 0xC4.
+    // Supplementary scalars have one leading byte >= 0xF0 and need two units.
+    let latin1 = text.bytes().all(|byte| byte < 0xc4);
+    let mut units = text.chars().count();
+    if !latin1 {
+        units += text.bytes().filter(|&byte| byte >= 0xf0).count();
+    }
+    let len = u32::try_from(units).map_err(|_| otter_gc::OutOfMemory::AllocationTooLarge {
+        requested_bytes: units as u64 * if latin1 { 1 } else { 2 },
+        max_bytes: u64::from(u32::MAX) * if latin1 { 1 } else { 2 },
+    })?;
+    let handle = heap.alloc_trailing_at_site_with_roots_initialized(
+        JsStringBody::seq(latin1, len),
+        JsStringBody::trailing_bytes(latin1, units),
+        otter_gc::SitePlacement::Young(0),
+        external_visit,
+        |body| {
+            let dest = body.trailing_ptr().cast_mut();
+            if latin1 {
+                // SAFETY: the new unpublished cell reserves exactly one byte
+                // per scalar, and every scalar has already been proven Latin-1.
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u8>>(), units)
+                };
+                let mut chars = text.chars();
+                for slot in dst {
+                    slot.write(chars.next().expect("one slot per scalar") as u8);
+                }
+            } else {
+                // SAFETY: the payload is u16-aligned and reserves one slot per
+                // UTF-16 unit. No references to initialized data are created.
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(dest.cast::<std::mem::MaybeUninit<u16>>(), units)
+                };
+                let mut source = text.encode_utf16();
+                for slot in dst {
+                    slot.write(source.next().expect("one slot per UTF-16 unit"));
+                }
+            }
+        },
+    )?;
+    Ok((handle, len))
 }
 
 /// Allocate a flat WTF-16 string body.

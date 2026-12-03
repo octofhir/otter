@@ -113,29 +113,6 @@ const UNIT_STRINGS_SLOT: usize = 1;
 /// Index of the shared empty string in the JIT's Latin-1 value table.
 pub const EMPTY_STRING_INDEX: usize = 256;
 
-fn latin1_bytes_from_utf16(units: &[u16]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(units.len());
-    for &unit in units {
-        if unit > u8::MAX as u16 {
-            return None;
-        }
-        bytes.push(unit as u8);
-    }
-    Some(bytes)
-}
-
-fn latin1_bytes_from_str(s: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(s.len());
-    for ch in s.chars() {
-        let code = ch as u32;
-        if code > u8::MAX as u32 {
-            return None;
-        }
-        bytes.push(code as u8);
-    }
-    Some(bytes)
-}
-
 impl JsString {
     /// Wrap an existing string body, such as a hidden class's key, without
     /// allocating.
@@ -200,7 +177,8 @@ impl JsString {
         if let Some(shared) = Self::shared_unit_string(units.len(), units.first().copied(), heap) {
             return Ok(shared);
         }
-        if let Some(bytes) = latin1_bytes_from_utf16(units) {
+        if units.iter().all(|&unit| unit <= u16::from(u8::MAX)) {
+            let bytes: Vec<_> = units.iter().map(|&unit| unit as u8).collect();
             return Self::from_latin1_with_roots(&bytes, heap, external_visit);
         }
         let handle = gc_body::alloc_flat_string_body_with_roots(heap, units, external_visit)?;
@@ -215,16 +193,7 @@ impl JsString {
     /// # Errors
     /// See [`Self::from_utf16_units`].
     pub fn from_str(s: &str, heap: &mut GcHeap) -> Result<Self, OutOfMemory> {
-        // ASCII is valid Latin-1 verbatim: byte `i` equals UTF-16 code unit
-        // `i`. Take the compact body directly from the UTF-8 bytes.
-        if s.is_ascii() {
-            return Self::from_latin1(s.as_bytes(), heap);
-        }
-        if let Some(bytes) = latin1_bytes_from_str(s) {
-            return Self::from_latin1(&bytes, heap);
-        }
-        let units: Vec<u16> = s.encode_utf16().collect();
-        Self::from_utf16_units(&units, heap)
+        Self::from_str_with_roots(s, heap, &mut no_extra_roots)
     }
 
     /// Construct from a Rust `&str` while exposing caller roots.
@@ -239,11 +208,16 @@ impl JsString {
         if s.is_ascii() {
             return Self::from_latin1_with_roots(s.as_bytes(), heap, external_visit);
         }
-        if let Some(bytes) = latin1_bytes_from_str(s) {
-            return Self::from_latin1_with_roots(&bytes, heap, external_visit);
+        // A single non-ASCII Latin-1 unit occupies two UTF-8 bytes and is
+        // eligible for the same per-heap table as from_utf16_units.
+        if s.len() == 2 {
+            let unit = u32::from(s.chars().next().expect("two UTF-8 bytes"));
+            if unit <= u32::from(u8::MAX) {
+                return Self::from_latin1_with_roots(&[unit as u8], heap, external_visit);
+            }
         }
-        let units: Vec<u16> = s.encode_utf16().collect();
-        Self::from_utf16_units_with_roots(&units, heap, external_visit)
+        let (handle, cached_len) = gc_body::alloc_utf8_string_with_roots(heap, s, external_visit)?;
+        Ok(Self { handle, cached_len })
     }
 
     /// The string a property-key spelling stands for: the exact code units,
@@ -697,26 +671,17 @@ impl JsString {
     }
 
     /// Render as a lossy Rust `String` for display / diagnostics.
-    /// Lone surrogates round-trip via `String::from_utf16_lossy`.
+    /// Lone surrogates become the Unicode replacement character.
     #[must_use]
     pub fn to_lossy_string(self, heap: &GcHeap) -> String {
-        // A Latin-1 body maps one byte per code point, so it never carries a
-        // surrogate: an all-ASCII body is already valid UTF-8 (a single memcpy),
-        // and any other Latin-1 body widens byte→char directly. Both avoid the
-        // general path's widen-to-`u16`-then-narrow-`char` round trip — the
-        // dominant cost when, e.g., `JSON.parse` lifts a large ASCII input.
-        if let Some(s) = self.with_latin1(heap, |bytes| {
-            if bytes.is_ascii() {
+        self.with_code_units(heap, |units| match units {
+            CodeUnits::Latin1(bytes) if bytes.is_ascii() => {
                 // SAFETY: ASCII bytes are valid UTF-8.
                 unsafe { String::from_utf8_unchecked(bytes.to_vec()) }
-            } else {
-                bytes.iter().map(|&b| b as char).collect()
             }
-        }) {
-            return s;
-        }
-        let units = gc_body::to_utf16_vec(heap, self.handle);
-        String::from_utf16_lossy(&units)
+            CodeUnits::Latin1(bytes) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+            CodeUnits::Utf16(wide) => String::from_utf16_lossy(wide),
+        })
     }
 
     /// Borrow the underlying Latin-1 bytes when the body is the

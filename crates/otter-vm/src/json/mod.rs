@@ -33,6 +33,7 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-json-object>
 
+mod output;
 mod parse;
 mod record;
 pub mod scan;

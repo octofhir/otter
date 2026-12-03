@@ -9,7 +9,7 @@
 //! chains — for the native `JSON.stringify` entry point.
 //!
 //! # Contents
-//! - [`Interpreter::json_stringify_spec`] — §25.5.2.1 entry.
+//! - [`Interpreter::json_stringify_spec`] writes the result at its JavaScript code-unit width.
 //! - `serialize_json_property` — §25.5.2.2 SerializeJSONProperty.
 //! - `serialize_json_object` / `serialize_json_array` — §25.5.2.4/.5.
 //!
@@ -33,6 +33,7 @@ use crate::native_abi::CommittedValueError;
 use smallvec::{SmallVec, smallvec};
 
 use super::MAX_NESTING_DEPTH;
+use super::output::{JsonOutput, TextSink, quote_key};
 use super::serialize_keys::MemberList;
 use crate::number::NumberValue;
 use crate::object;
@@ -57,9 +58,9 @@ struct JsonState {
     /// Existing traced holder slots, including across reentrant moving GC.
     stack: SmallVec<[usize; 8]>,
     /// `gap` — the indent unit (§25.5.2.1 steps 6–9).
-    gap: String,
+    gap: Vec<u16>,
     /// Current cumulative indentation.
-    indent: String,
+    indent: Vec<u16>,
     /// `PropertyList` from an array replacer (§25.5.2.1 step 5).
     property_list: Option<Vec<String>>,
     /// Scratch-root index of the `ReplacerFunction` (when the replacer
@@ -130,7 +131,7 @@ impl Interpreter {
         // is the bottom of this call's scratch-root region.
         let value_root = self.json_root_push(value);
         let space_root = self.json_root_push(space);
-        let result: Result<(bool, String), CommittedValueError> = (|| {
+        let result: Result<(bool, JsonOutput), CommittedValueError> = (|| {
             // §25.5.2.1 steps 4–5 — classify the replacer argument.
             if replacer.is_object_type() {
                 if replacer.is_callable() {
@@ -157,7 +158,7 @@ impl Interpreter {
             } else {
                 None
             };
-            let mut buffer = String::with_capacity(self.json_stringify_capacity_hint);
+            let mut buffer = JsonOutput::with_capacity(self.json_stringify_capacity_hint);
             let wrote = self.serialize_json_property_rooted_into(
                 stack,
                 context,
@@ -178,7 +179,8 @@ impl Interpreter {
             // Pre-size the next stringify from this one's output length so a
             // repeated call on similarly-shaped data never re-grows from empty.
             self.json_stringify_capacity_hint = buffer.len();
-            let s = JsString::from_str(&buffer, self.gc_heap_mut())
+            let s = buffer
+                .finish(self.gc_heap_mut())
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             Ok(Value::string(s))
         } else {
@@ -424,7 +426,7 @@ impl Interpreter {
         state: &mut JsonState,
         key: &str,
         holder: Value,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
         // step 1 — value = ? Get(holder, key).
         // `holder` and the evolving `value` are parked on the scratch
@@ -470,7 +472,7 @@ impl Interpreter {
         key: &str,
         holder_root: usize,
         value: Value,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
         if state.replacer_root.is_none()
             && let Some(rendered) = render_json_primitive(value, self.gc_heap(), out)
@@ -504,7 +506,7 @@ impl Interpreter {
         key: &str,
         holder_root: Option<usize>,
         value_root: usize,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
         // step 2 — invoke `toJSON` when present and callable.
         let value = self.json_root_get(value_root);
@@ -572,10 +574,7 @@ impl Interpreter {
                     value = Value::number(self.coerce_to_number(stack, context, &value)?)
                 }
                 WrapperKind::String => {
-                    let s = self.coerce_to_string(stack, context, &value)?;
-                    let js = JsString::from_str(&s, self.gc_heap_mut())
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-                    value = Value::string(js);
+                    value = Value::string(self.json_wrapper_string(stack, context, &value)?);
                 }
                 WrapperKind::Boolean(b) => value = Value::boolean(b),
                 WrapperKind::BigInt(bi) => value = Value::big_int(bi),
@@ -590,7 +589,7 @@ impl Interpreter {
         {
             let raw = self.get_property_value_for_call(stack, context, value, "rawJSON")?;
             if let Some(s) = raw.as_string(self.gc_heap()) {
-                out.push_str(&s.to_lossy_string(self.gc_heap()));
+                out.push_string(s, self.gc_heap());
                 return Ok(true);
             }
         }
@@ -627,7 +626,7 @@ impl Interpreter {
         &mut self,
         obj: object::JsObject,
         state: &JsonState,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> bool {
         let Some(members) = self.plain_json_members(obj) else {
             return false;
@@ -672,7 +671,7 @@ impl Interpreter {
         &mut self,
         state: &JsonState,
         array: crate::JsArray,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> usize {
         if state.replacer_root.is_some()
             || state.property_list.is_some()
@@ -706,7 +705,7 @@ impl Interpreter {
                 }
                 let mark = out.len();
                 if count > 0 {
-                    out.push(',');
+                    out.push_ascii(b',');
                 }
                 if object::plain_record::with_inline_layout(obj, heap, shape, |slots| {
                     render_record(
@@ -734,7 +733,7 @@ impl Interpreter {
         context: &ExecutionContext,
         state: &mut JsonState,
         value: Value,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> Result<(), CommittedValueError> {
         let value_root = self
             .json_enter(state, value)
@@ -790,9 +789,9 @@ impl Interpreter {
             let fast_shape = keys.fast_shape();
             let key_count = keys.len();
 
-            state.indent.push_str(&state.gap);
+            state.indent.extend_from_slice(&state.gap);
 
-            out.push('{');
+            out.push_ascii(b'{');
             let mut any = false;
             for entry_idx in 0..key_count {
                 let (key, fast_slot) = keys.entry(entry_idx);
@@ -802,20 +801,20 @@ impl Interpreter {
                 // the prefix so no stray comma/key survives.
                 let mark = out.len();
                 if any {
-                    out.push(',');
+                    out.push_ascii(b',');
                 }
                 if !state.gap.is_empty() {
-                    out.push('\n');
-                    out.push_str(&state.indent);
+                    out.push_ascii(b'\n');
+                    out.push_units(&state.indent);
                 }
                 if let KeySource::Fast(list, _) = &keys {
-                    out.push_str(&list[entry_idx].prefix);
+                    out.append(&list[entry_idx].prefix);
                 } else {
-                    quote_json_string_str_into(key, out);
-                    out.push(':');
+                    quote_key(key, out);
+                    out.push_ascii(b':');
                 }
                 if !state.gap.is_empty() {
-                    out.push(' ');
+                    out.push_ascii(b' ');
                 }
                 // Fast path: read the value directly from its data slot, but only
                 // while the holder's live shape still matches the one enumerated
@@ -844,10 +843,10 @@ impl Interpreter {
                 }
             }
             if any && !state.gap.is_empty() {
-                out.push('\n');
-                out.push_str(&stepback);
+                out.push_ascii(b'\n');
+                out.push_units(&stepback);
             }
-            out.push('}');
+            out.push_ascii(b'}');
             Ok(())
         })();
 
@@ -864,7 +863,7 @@ impl Interpreter {
         context: &ExecutionContext,
         state: &mut JsonState,
         value: Value,
-        out: &mut String,
+        out: &mut JsonOutput,
     ) -> Result<(), CommittedValueError> {
         let value_root = self
             .json_enter(state, value)
@@ -877,20 +876,20 @@ impl Interpreter {
                 let v = self.json_root_get(value_root);
                 self.json_length(stack, context, &v)?
             };
-            state.indent.push_str(&state.gap);
+            state.indent.extend_from_slice(&state.gap);
 
-            out.push('[');
+            out.push_ascii(b'[');
             let prefix = self
                 .json_root_get(value_root)
                 .as_array()
                 .map_or(0, |array| self.serialize_record_prefix(state, array, out));
             for index in prefix..len {
                 if index > 0 {
-                    out.push(',');
+                    out.push_ascii(b',');
                 }
                 if !state.gap.is_empty() {
-                    out.push('\n');
-                    out.push_str(&state.indent);
+                    out.push_ascii(b'\n');
+                    out.push_units(&state.indent);
                 }
                 let mut index_buf = itoa::Buffer::new();
                 let key = index_buf.format(index);
@@ -924,10 +923,10 @@ impl Interpreter {
                 }
             }
             if len > 0 && !state.gap.is_empty() {
-                out.push('\n');
-                out.push_str(&stepback);
+                out.push_ascii(b'\n');
+                out.push_units(&stepback);
             }
-            out.push(']');
+            out.push_ascii(b']');
             Ok(())
         })();
 
@@ -1096,10 +1095,32 @@ impl Interpreter {
                 object::number_data(obj, heap).is_some() || object::string_data(obj, heap).is_some()
             };
             if is_wrapper {
-                return Ok(Some(self.coerce_to_string(stack, context, item)?));
+                let text = self.json_wrapper_string(stack, context, item)?;
+                return Ok(Some(text.to_key_spelling(self.gc_heap())));
             }
         }
         Ok(None)
+    }
+
+    /// ToString for a wrapper whose primitive conversion can supply arbitrary WTF-16.
+    fn json_wrapper_string(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        value: &Value,
+    ) -> Result<JsString, CommittedValueError> {
+        let primitive = self.evaluate_to_primitive(
+            stack,
+            context,
+            value,
+            crate::abstract_ops::ToPrimitiveHint::String,
+        )?;
+        if let Some(string) = primitive.as_string(self.gc_heap()) {
+            return Ok(string);
+        }
+        let text = self.coerce_to_string(stack, context, &primitive)?;
+        JsString::from_str(&text, self.gc_heap_mut())
+            .map_err(|error| CommittedValueError::JavaScript(error.into()))
     }
 
     /// §25.5.2.1 steps 5–9 — translate `space` into the `gap` string.
@@ -1110,14 +1131,14 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         space: &Value,
-    ) -> Result<String, CommittedValueError> {
+    ) -> Result<Vec<u16>, CommittedValueError> {
         let space = if let Some(obj) = space.as_object() {
             let heap = self.gc_heap();
             if object::number_data(obj, heap).is_some() {
                 Value::number(self.coerce_to_number(stack, context, space)?)
             } else if object::string_data(obj, heap).is_some() {
-                let text = self.coerce_to_string(stack, context, space)?;
-                return Ok(text.chars().take(10).collect());
+                let text = self.json_wrapper_string(stack, context, space)?;
+                return Ok(text.code_units(self.gc_heap()).take(10).collect());
             } else {
                 *space
             }
@@ -1132,13 +1153,12 @@ impl Interpreter {
             } else {
                 (f.trunc() as usize).min(10)
             };
-            return Ok(" ".repeat(count));
+            return Ok(vec![u16::from(b' '); count]);
         }
         if let Some(s) = space.as_string(self.gc_heap()) {
-            let text = s.to_lossy_string(self.gc_heap());
-            return Ok(text.chars().take(10).collect());
+            return Ok(s.code_units(self.gc_heap()).take(10).collect());
         }
-        Ok(String::new())
+        Ok(Vec::new())
     }
 
     /// Allocate the `{ "": value }` wrapper holder (§25.5.2.1 steps
@@ -1172,159 +1192,16 @@ impl Interpreter {
     }
 }
 
-/// §25.5.2.3 QuoteJSONString over UTF-16 code units so lone
-/// surrogates are escaped as `\uXXXX` (well-formed `JSON.stringify`).
-fn quote_json_string_into(s: JsString, heap: &otter_gc::GcHeap, out: &mut String) {
-    // Fast path: a Latin-1 string body's bytes are exactly its code units
-    // (each in `0..=0xFF`, none a surrogate), so it can be escaped without
-    // materialising a `Vec<u16>` — the dominant allocation for short ASCII
-    // string members like `"user_123"` / `"a"` / `"tag5"`.
-    if s.with_latin1(heap, |bytes| quote_latin1_into(bytes, out))
-        .is_some()
-    {
-        return;
-    }
-    let units = s.to_utf16_vec(heap);
-    quote_units_into(&units, out);
-}
-
-/// QuoteJSONString for a property-key spelling. A spelling that escapes a
-/// lone surrogate quotes over its code units; any other spelling is
-/// well-formed UTF-8 whose bytes escape in place: only ASCII `"`, `\\`,
-/// and control bytes need escaping, and every multi-byte UTF-8 sequence —
-/// being `>= 0x80` and never JSON-special — is copied verbatim, producing
-/// the same output as the UTF-16 path with no Vec.
-pub(super) fn quote_json_string_str_into(s: &str, out: &mut String) {
-    use std::fmt::Write as _;
-    if crate::wtf16_escape::is_escaped(s) {
-        let units: Vec<u16> = crate::wtf16_escape::units(s).collect();
-        quote_units_into(&units, out);
-        return;
-    }
-    let bytes = s.as_bytes();
-    out.reserve(bytes.len() + 2);
-    out.push('"');
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let i = super::scan::find_first_escape(bytes, start);
-        if start < i {
-            out.push_str(&s[start..i]);
-        }
-        if i == bytes.len() {
-            break;
-        }
-        let b = bytes[i];
-        match b {
-            0x22 => out.push_str("\\\""),
-            0x5C => out.push_str("\\\\"),
-            0x08 => out.push_str("\\b"),
-            0x0C => out.push_str("\\f"),
-            0x0A => out.push_str("\\n"),
-            0x0D => out.push_str("\\r"),
-            0x09 => out.push_str("\\t"),
-            _ => {
-                let _ = write!(out, "\\u{b:04x}");
-            }
-        }
-        start = i + 1;
-    }
-    out.push('"');
-}
-
-/// QuoteJSONString over a Latin-1 byte body. A byte in `0x00..=0x7F` is an
-/// ASCII code unit; `0x80..=0xFF` is the Latin-1 code point `U+0080..=U+00FF`
-/// (no surrogates possible), pushed as its `char`. ASCII runs are flushed as
-/// `&str` slices so the common pure-ASCII member stays a single `push_str`.
-fn quote_latin1_into(bytes: &[u8], out: &mut String) {
-    use std::fmt::Write as _;
-    out.reserve(bytes.len() + 2);
-    out.push('"');
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let i = super::scan::find_latin1_special(bytes, start);
-        if start < i {
-            // SAFETY: every byte in `bytes[start..i]` is in `0x20..0x80`, i.e.
-            // printable ASCII, which is valid UTF-8.
-            out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[start..i]) });
-        }
-        if i == bytes.len() {
-            break;
-        }
-        let b = bytes[i];
-        match b {
-            0x22 => out.push_str("\\\""),
-            0x5C => out.push_str("\\\\"),
-            0x08 => out.push_str("\\b"),
-            0x0C => out.push_str("\\f"),
-            0x0A => out.push_str("\\n"),
-            0x0D => out.push_str("\\r"),
-            0x09 => out.push_str("\\t"),
-            0x00..=0x1F => {
-                let _ = write!(out, "\\u{b:04x}");
-            }
-            // 0x80..=0xFF: Latin-1 code point == `char` value.
-            _ => out.push(b as char),
-        }
-        start = i + 1;
-    }
-    out.push('"');
-}
-
-pub(super) fn quote_units_into(units: &[u16], out: &mut String) {
-    use std::fmt::Write as _;
-    out.reserve(units.len() + 2);
-    out.push('"');
-    let mut i = 0;
-    while i < units.len() {
-        let c = units[i];
-        match c {
-            0x22 => out.push_str("\\\""),
-            0x5C => out.push_str("\\\\"),
-            0x08 => out.push_str("\\b"),
-            0x0C => out.push_str("\\f"),
-            0x0A => out.push_str("\\n"),
-            0x0D => out.push_str("\\r"),
-            0x09 => out.push_str("\\t"),
-            0x00..=0x1F => {
-                let _ = write!(out, "\\u{c:04x}");
-            }
-            0xD800..=0xDBFF => {
-                if let Some(&low) = units.get(i + 1)
-                    && (0xDC00..=0xDFFF).contains(&low)
-                {
-                    let cp = 0x10000 + (((c as u32) - 0xD800) << 10) + ((low as u32) - 0xDC00);
-                    if let Some(ch) = char::from_u32(cp) {
-                        out.push(ch);
-                    }
-                    i += 2;
-                    continue;
-                }
-                let _ = write!(out, "\\u{c:04x}");
-            }
-            0xDC00..=0xDFFF => {
-                let _ = write!(out, "\\u{c:04x}");
-            }
-            _ => {
-                if let Some(ch) = char::from_u32(c as u32) {
-                    out.push(ch);
-                }
-            }
-        }
-        i += 1;
-    }
-    out.push('"');
-}
-
 /// Render only scalar members. The first object-valued member restores the
 /// original output position before the full algorithm can observe it.
 fn render_record(
     members: &MemberList,
     read: impl Fn(u16) -> Option<Value>,
     heap: &otter_gc::GcHeap,
-    out: &mut String,
+    out: &mut JsonOutput,
 ) -> bool {
     let mark = out.len();
-    out.push('{');
+    out.push_ascii(b'{');
     let complete = (|| {
         let mut emitted = false;
         for member in members.iter() {
@@ -1333,9 +1210,9 @@ fn render_record(
             };
             let start = out.len();
             if emitted {
-                out.push(',');
+                out.push_ascii(b',');
             }
-            out.push_str(&member.prefix);
+            out.append(&member.prefix);
             match render_json_primitive(value, heap, out) {
                 Some(true) => emitted = true,
                 Some(false) => out.truncate(start),
@@ -1345,7 +1222,7 @@ fn render_record(
         true
     })();
     if complete {
-        out.push('}');
+        out.push_ascii(b'}');
     } else {
         out.truncate(mark);
     }
@@ -1353,7 +1230,11 @@ fn render_record(
 }
 
 /// Values whose JSON representation is independent of user code and holder.
-fn render_json_primitive(value: Value, heap: &otter_gc::GcHeap, out: &mut String) -> Option<bool> {
+fn render_json_primitive(
+    value: Value,
+    heap: &otter_gc::GcHeap,
+    out: &mut JsonOutput,
+) -> Option<bool> {
     if value.is_null() {
         out.push_str("null");
         return Some(true);
@@ -1363,7 +1244,7 @@ fn render_json_primitive(value: Value, heap: &otter_gc::GcHeap, out: &mut String
         return Some(true);
     }
     if let Some(s) = value.as_string(heap) {
-        quote_json_string_into(s, heap, out);
+        out.quoted(s, heap);
         return Some(true);
     }
     if let Some(n) = value.as_number() {
@@ -1380,9 +1261,9 @@ fn render_json_primitive(value: Value, heap: &otter_gc::GcHeap, out: &mut String
 /// ToString(Number) with the §25.5.2.2 non-finite → `null` rule,
 /// written straight into `out` so a number member never allocates an
 /// intermediate `String` (number rendering is a per-element hot path).
-fn render_number_into(n: NumberValue, out: &mut String) {
+fn render_number_into(n: NumberValue, out: &mut JsonOutput) {
     if let NumberValue::Smi(integer) = n {
-        out.push_str(itoa::Buffer::new().format(integer));
+        out.latin1(itoa::Buffer::new().format(integer).as_bytes());
         return;
     }
     let f = n.as_f64();
@@ -1391,13 +1272,13 @@ fn render_number_into(n: NumberValue, out: &mut String) {
         return;
     }
     if f == 0.0 {
-        out.push('0');
+        out.push_ascii(b'0');
         return;
     }
     let mut buf = [0u8; crate::number::ecma::ECMA_BUF_LEN];
     let len = crate::number::ecma::f64_to_ecma_string_buf(f, &mut buf);
     // `f64_to_ecma_string_buf` emits ASCII by construction.
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..len]) });
+    out.latin1(&buf[..len]);
 }
 
 /// ToString(Number) for a PropertyList key (no `null` substitution —

@@ -2669,6 +2669,15 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// A fresh ordinary object's identity survives property and prototype
+    /// mutations. Its computed stores never address Array or typed storage.
+    pub(super) fn keyed_store_has_ordinary_receiver(&self, node: NodeId) -> bool {
+        matches!(
+            self.node(self.node(node).inputs[0]).kind,
+            Kind::NewObject { .. } | Kind::NewObjectLiteral { .. } | Kind::NewReceiver(_)
+        )
+    }
+
     /// Reuse arenas after a loop-fact trial. No value or block survives the
     /// retry; the next pass rebuilds the graph from bytecode.
     pub(super) fn clear(&mut self) {

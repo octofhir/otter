@@ -69,8 +69,7 @@ fn source() -> (BytecodeModule, Box<[u32]>) {
     // Both successfully completed objects are real inputs to observable source
     // control. The failure return distinguishes an aliased group from two
     // distinct cells; the ordinary success path still returns the first.
-    // Current Graph passes retain StrictEqual's two tagged SSA inputs and its
-    // branch consumer. No constant or oddball operand allows builder folding.
+    // The comparison and its branch must consume both distinct members.
     let comparison = code.push(
         Op::Equal,
         &[
@@ -350,14 +349,14 @@ fn assert_group(
             r["logicalPc"] == 4
                 && r["operation"]
                     .as_str()
-                    .is_some_and(|s| s.contains("Branch { kind: Truthy,"))
+                    .is_some_and(|s| s.contains("Branch { kind: BitSet(0),"))
         })
         .expect("own source branch consumes the member comparison");
     let branch_id = branch["operationIndex"].as_u64().unwrap();
     assert!(
         text.lines().any(|line| {
             line.trim()
-                .starts_with(&format!("v{branch_id} = Branch {{ kind: Truthy,"))
+                .starts_with(&format!("v{branch_id} = Branch {{ kind: BitSet(0),"))
                 && line.contains(&format!(" [{comparison_id}] None"))
         }),
         "the member comparison must remain a live source-control input: {text}"
@@ -737,18 +736,21 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     assert!(!large.is_empty());
     // A multi-page LOS request can fail with 1..3 pages still free. Consume
     // those pages with actual one-page large cells before requiring zero.
-    let cell = otter_gc::header::HEADER_SIZE + std::mem::size_of::<PressureCell>();
-    while otter_gc::cage_stats().unwrap().free_pages != 0 {
-        let value = vm
-            .gc_heap_mut()
-            .alloc_trailing_with_roots(
-                PressureCell { word: 0x105 },
-                LARGE_OBJECT_THRESHOLD + CELL_SIZE - cell,
-                &mut |_| {},
-            )
-            .expect("real residual cage page pressure");
-        large.push(pressure_scope.local(value));
-    }
+    let mut fill_residual_pages = |vm: &mut Interpreter| {
+        let cell = otter_gc::header::HEADER_SIZE + std::mem::size_of::<PressureCell>();
+        while otter_gc::cage_stats().unwrap().free_pages != 0 {
+            let value = vm
+                .gc_heap_mut()
+                .alloc_trailing_with_roots(
+                    PressureCell { word: 0x105 },
+                    LARGE_OBJECT_THRESHOLD + CELL_SIZE - cell,
+                    &mut |_| {},
+                )
+                .expect("real residual cage page pressure");
+            large.push(pressure_scope.local(value));
+        }
+    };
+    fill_residual_pages(&mut vm);
     assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
     // LOS exhaustion may run real collections. Prepare the young survivor only
     // after that phase so its nursery identity remains live until the probe.
@@ -773,22 +775,31 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     assert_ne!(child.offset(), young);
     let aged = child.offset();
     assert!(page_state(aged).2 > otter_gc::page::PAGE_HEADER_SIZE);
-    assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
     let no_gc = vm.gc_heap_mut().always_allocate_scope();
-    let mut last_page = fill_page(&mut vm, aged, 0);
+    // The survival collection can return an empty nursery page to the cage.
+    // Retain that page as LOS pressure before arranging the exact LAB tail.
+    fill_residual_pages(&mut vm);
+    assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
+    assert_eq!(
+        child.offset(),
+        aged,
+        "pressure setup must preserve the survivor"
+    );
+    // Empty from/to pairs can be released during the preceding collections.
+    // With the cage exhausted, only the still-resident nursery pages can fit.
+    let resident_pages = vm.gc_heap().census().young.page_count;
+    assert!(resident_pages > 0);
+    let tail = plan.cell_bytes as usize;
+    let mut last_page = fill_page(&mut vm, aged, if resident_pages == 1 { tail } else { 0 });
     let mut tail_offset = aged;
-    for index in 1..otter_gc::space::DEFAULT_NEW_SPACE_PAGES {
+    for index in 1..resident_pages {
         let first = vm
             .gc_heap_mut()
             .alloc(PressureCell { word: index as u64 })
             .expect("next existing nursery page");
         let page = page_state(first.offset()).0;
         assert_ne!(page, last_page);
-        let leave = if index + 1 == otter_gc::space::DEFAULT_NEW_SPACE_PAGES {
-            plan.cell_bytes as usize
-        } else {
-            0
-        };
+        let leave = if index + 1 == resident_pages { tail } else { 0 };
         last_page = fill_page(&mut vm, first.offset(), leave);
         tail_offset = first.offset();
     }

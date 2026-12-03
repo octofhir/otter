@@ -489,7 +489,13 @@ mod tests {
     fn empty_allocation_geometry_matches_vm_header_and_bodies() {
         let object = JitEmptyObjectAllocationPlan::new(8);
         assert_eq!(object.cell_bytes, 56);
-        assert_eq!(object.initial_value_bytes, [24, 32, 40, 48]);
+        assert!(object.initial_value_bytes().eq([24, 32, 40, 48]));
+        let wide = JitEmptyObjectAllocationPlan::with_capacity(8, 8);
+        assert_eq!(wide.cell_bytes, 88);
+        assert!(
+            wide.initial_value_bytes()
+                .eq([24, 32, 40, 48, 56, 64, 72, 80])
+        );
         assert_eq!(
             object.header_word as u8,
             crate::object::OBJECT_BODY_TYPE_TAG

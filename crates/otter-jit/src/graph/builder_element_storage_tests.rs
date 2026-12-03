@@ -239,10 +239,7 @@ fn boxed_and_numeric_bases_expire_at_every_collecting_kind() {
         (
             Op::ArrayPush,
             vec![Operand::Register(0), Operand::Register(2)],
-            Kind::Generic {
-                pc: 1,
-                registers: vec![0, 2].into_boxed_slice(),
-            },
+            Kind::ArrayPush(None),
         ),
     ];
     for element in [JitElementRepr::Boxed, JitElementRepr::Float64] {

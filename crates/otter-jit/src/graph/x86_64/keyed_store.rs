@@ -9,6 +9,7 @@
 //!   object's keyed table routine, and every other store in the runtime.
 //!
 //! # Invariants
+//! - Ordinary object allocation nodes omit Array and typed-view machine code.
 //! - Every guard precedes the one store; a failed guard has written nothing
 //!   and takes the next path, never a deopt.
 //! - A hole is written only while the realm's array-index accessor protector
@@ -72,9 +73,6 @@ impl Codegen<'_> {
         let raw_index = self.keyed_int32_index(node);
         let raw_value =
             self.graph.node(self.graph.node(node).inputs[2]).repr == crate::graph::ir::Repr::Int32;
-        let storage = JitArrayStorage::current();
-        let numeric = storage.numeric;
-        let other = self.ops.new_dynamic_label();
         let runtime = self.ops.new_dynamic_label();
         let runtime_boxed = if raw_index || raw_value {
             self.ops.new_dynamic_label()
@@ -82,6 +80,73 @@ impl Codegen<'_> {
             runtime
         };
         let done = self.ops.new_dynamic_label();
+        if !self.graph.keyed_store_has_ordinary_receiver(node) {
+            self.emit_indexed_store_paths(
+                node,
+                [receiver, key, value],
+                [length, base, index],
+                runtime,
+                done,
+            )?;
+        }
+        let boxed_key = if raw_index {
+            self.box_keyed_int32(key, index);
+            index
+        } else {
+            key
+        };
+        let boxed_value = if raw_value {
+            self.box_keyed_int32(value, length);
+            length
+        } else {
+            value
+        };
+        self.emit_keyed_table_store(
+            node,
+            [receiver, boxed_key, boxed_value],
+            runtime_boxed,
+            done,
+        );
+        dynasm!(self.ops ; .arch x64 ; =>runtime);
+        if raw_index {
+            self.box_keyed_int32(key, index);
+        }
+        if raw_value {
+            self.box_keyed_int32(value, length);
+        }
+        if raw_index || raw_value {
+            dynasm!(self.ops ; .arch x64 ; =>runtime_boxed);
+        }
+        self.emit_committed_call(
+            node,
+            abi::STUB_JIT_STORE_ELEMENT,
+            &[
+                CommittedArgument::Value(receiver),
+                CommittedArgument::Value(boxed_key),
+                CommittedArgument::Value(boxed_value),
+            ],
+            None,
+        )?;
+        dynasm!(self.ops ; .arch x64 ; =>done);
+        Ok(true)
+    }
+
+    /// Emit the Array and typed-view cases. A receiver of any other kind
+    /// falls through into the shared named-key probe.
+    fn emit_indexed_store_paths(
+        &mut self,
+        node: NodeId,
+        [receiver, key, value]: [u8; 3],
+        [length, base, index]: [u8; 3],
+        runtime: DynamicLabel,
+        done: DynamicLabel,
+    ) -> Result<(), Unsupported> {
+        let raw_index = self.keyed_int32_index(node);
+        let raw_value =
+            self.graph.node(self.graph.node(node).inputs[2]).repr == crate::graph::ir::Repr::Int32;
+        let storage = JitArrayStorage::current();
+        let numeric = storage.numeric;
+        let other = self.ops.new_dynamic_label();
         let tagged = self.ops.new_dynamic_label();
         let holey = self.ops.new_dynamic_label();
         let store_int32 = self.ops.new_dynamic_label();
@@ -238,46 +303,7 @@ impl Codegen<'_> {
             done,
         );
         dynasm!(self.ops ; .arch x64 ; =>other);
-        let boxed_key = if raw_index {
-            self.box_keyed_int32(key, index);
-            index
-        } else {
-            key
-        };
-        let boxed_value = if raw_value {
-            self.box_keyed_int32(value, length);
-            length
-        } else {
-            value
-        };
-        self.emit_keyed_table_store(
-            node,
-            [receiver, boxed_key, boxed_value],
-            runtime_boxed,
-            done,
-        );
-        dynasm!(self.ops ; .arch x64 ; =>runtime);
-        if raw_index {
-            self.box_keyed_int32(key, index);
-        }
-        if raw_value {
-            self.box_keyed_int32(value, length);
-        }
-        if raw_index || raw_value {
-            dynasm!(self.ops ; .arch x64 ; =>runtime_boxed);
-        }
-        self.emit_committed_call(
-            node,
-            abi::STUB_JIT_STORE_ELEMENT,
-            &[
-                CommittedArgument::Value(receiver),
-                CommittedArgument::Value(boxed_key),
-                CommittedArgument::Value(boxed_value),
-            ],
-            None,
-        )?;
-        dynasm!(self.ops ; .arch x64 ; =>done);
-        Ok(true)
+        Ok(())
     }
 
     fn emit_check_packed_append_entry(&mut self, node: NodeId, array: u8, index: u8) {

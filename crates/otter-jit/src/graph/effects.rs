@@ -302,6 +302,8 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::CheckReceiverPlan(_) => Effects::reads(&[H::Heap]),
         // The countdown cell is the polls' own word; no program reads it.
         Kind::LoadBackedgeFuel | Kind::StoreBackedgeFuel => Effects::default(),
+        Kind::NativeLeaf(id) if *id == otter_vm::native_abi::STUB_HAS_STRING_PROPERTY_LEAF.id =>
+            Effects::reads(&[H::Heap]),
         Kind::NativeLeaf(id) if [otter_vm::native_abi::STUB_COLLECTION_MAP_GET_LEAF.id,
             otter_vm::native_abi::STUB_COLLECTION_MAP_HAS_LEAF.id,
             otter_vm::native_abi::STUB_COLLECTION_SET_HAS_LEAF.id].contains(id) => Effects::reads(&[H::Collections]),

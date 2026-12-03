@@ -2598,6 +2598,18 @@ impl<'a> Builder<'a> {
                 let result = self.add(Kind::TestTypeOf { test }, &[value], Repr::Tagged);
                 self.write(instruction.writes[0], result);
             }
+            Op::HasProperty if !self.exited_for(ExitReason::TypeMismatch) => {
+                let key = self.read(instruction.reads[0]);
+                let key = self.tagged(key);
+                let receiver = self.read(instruction.reads[1]);
+                let receiver = self.tagged(receiver);
+                let result = self.add(
+                    Kind::NativeLeaf(otter_vm::native_abi::STUB_HAS_STRING_PROPERTY_LEAF.id),
+                    &[key, receiver],
+                    Repr::Tagged,
+                );
+                self.write(instruction.writes[0], result);
+            }
             Op::Instanceof => {
                 let value = self.read(instruction.reads[0]);
                 let value = self.tagged(value);

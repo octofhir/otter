@@ -1080,6 +1080,32 @@ pub const TO_BOOLEAN_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: to_boolean_leaf,
 };
 
+/// Noncollecting string membership on ordinary receivers. A miss precedes
+/// coercion or any proxy trap and resumes at the original `in` operation.
+pub const HAS_STRING_PROPERTY_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+    descriptor: crate::native_abi::STUB_HAS_STRING_PROPERTY_LEAF,
+    entry: has_string_property_leaf,
+};
+
+extern "C" fn has_string_property_leaf(
+    heap: *const otter_gc::GcHeap,
+    key: u64,
+    receiver: u64,
+) -> NativeResultPair {
+    let _guard = LeafNoAllocGuard::new(heap);
+    let Some(heap) = heap_ref(heap) else {
+        return NativeResultPair::miss();
+    };
+    crate::object::membership::probe(
+        heap,
+        Value::from_abi_bits(key),
+        Value::from_abi_bits(receiver),
+    )
+    .map_or_else(NativeResultPair::miss, |has| {
+        NativeResultPair::success(Value::boolean(has))
+    })
+}
+
 /// Total classification of a JS value, including callable proxies and HTMLDDA.
 pub const TYPEOF_KIND_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     descriptor: crate::native_abi::STUB_TYPEOF_KIND_LEAF,
@@ -1470,6 +1496,7 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         id if id == STUB_KEYED_NAMED_LOAD_LEAF.id => Some(KEYED_NAMED_LOAD_LEAF),
         id if id == STUB_TO_BOOLEAN_LEAF.id => Some(TO_BOOLEAN_LEAF),
         id if id == STUB_TYPEOF_TEST_LEAF.id => Some(TYPEOF_TEST_LEAF),
+        id if id == HAS_STRING_PROPERTY_LEAF.descriptor.id => Some(HAS_STRING_PROPERTY_LEAF),
         id if id == TYPEOF_KIND_LEAF.descriptor.id => Some(TYPEOF_KIND_LEAF),
         id if id == STUB_NUMBER_REM_LEAF.id => Some(NUMBER_REM_LEAF),
         id if id == STUB_STRING_CHAR_CODE_AT_LEAF.id => Some(STRING_CHAR_CODE_AT_LEAF),

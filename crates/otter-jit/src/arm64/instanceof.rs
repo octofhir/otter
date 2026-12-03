@@ -5,6 +5,9 @@
 //! - [`emit_routine`] — the shared bounded `OrdinaryHasInstance` walk.
 //! - [`emit_cached_receiver`] — the inline proof for one direct receiver shape.
 //!
+//! - A native target's permanent data prototype feeds the same receiver walk.
+//!   Its live callable flags must still permit the ordinary handler.
+//!
 //! # Invariants
 //! - A site's weak cell pairs a default ordinary target with its prototype
 //!   and, after a successful first link, an immutable ordinary receiver
@@ -106,6 +109,8 @@ fn emit_ordinary_has_instance(
     let not_object = ops.new_dynamic_label();
     let proved = ops.new_dynamic_label();
     let validate = ops.new_dynamic_label();
+    let closure_target = ops.new_dynamic_label();
+    let native = view.native_call_layout;
     let symbols_absent = ops.new_dynamic_label();
     let matched = ops.new_dynamic_label();
     if view.cage_base == 0 || layout.prototype_byte == 0 {
@@ -129,6 +134,15 @@ fn emit_ordinary_has_instance(
             ; cbz X(target), =>miss
             ; and XSP(cage), X(target), #0xffff_ffff_0000_0000
             ; ldrb w16, [X(target)]
+            ; cmp w16, u32::from(otter_vm::native_function::NATIVE_FUNCTION_BODY_TYPE_TAG)
+            ; b.ne =>closure_target
+            ; ldrb w16, [X(target), native.flags_byte]
+            ; mov w17, u32::from(native.nondefault_instanceof_flags)
+            ; tst w16, w17 ; b.ne =>miss
+            ; ldr W(prototype), [X(target), native.fixed_instance_prototype_byte]
+            ; cbz W(prototype), =>miss
+            ; add X(prototype), X(cage), X(prototype) ; b =>proved
+            ; =>closure_target
             ; cmp w16, u32::from(otter_vm::closure::JS_CLOSURE_BODY_TYPE_TAG)
             ; b.ne =>miss
             ; ldrb w16, [X(target), named_lookup]

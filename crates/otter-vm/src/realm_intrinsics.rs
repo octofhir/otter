@@ -64,14 +64,7 @@ fn resolve_prototype(
     if let Some(ctor) = value.as_object() {
         object::get(ctor, heap, "prototype").and_then(|v| v.as_object())
     } else if let Some(native) = value.as_native_function() {
-        native
-            .own_property_descriptor(heap, "prototype")
-            .ok()
-            .flatten()
-            .and_then(|d| match d.kind {
-                crate::object::DescriptorKind::Data { value } => value.as_object(),
-                _ => None,
-            })
+        native.capture_instance_prototype(heap)
     } else {
         None
     }

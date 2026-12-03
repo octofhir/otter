@@ -127,6 +127,7 @@ use dictionary::{
 };
 mod field_location;
 pub mod field_type;
+pub(crate) mod membership;
 mod ordinary_set;
 pub(crate) mod plain_record;
 pub(crate) use ordinary_set::DictionaryStringStore;
@@ -3814,7 +3815,7 @@ fn body_offset_of_named_atom(
     shape_body::shape_offset_of_atom(heap, body.shape, atom)
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(super) fn body_offset_of_atom(
     heap: &impl crate::heap_read::HeapRead,
     body: &ObjectBody,

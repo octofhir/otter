@@ -273,6 +273,9 @@ pub struct NativeFunctionBody {
     /// Ordinary own properties installed on native callables, such
     /// as `%Proxy%.revocable`.
     own_properties: JsObject,
+    /// An own, non-writable and non-configurable data prototype captured at
+    /// realm initialization. The ordinary handler still needs live flag checks.
+    fixed_instance_prototype: JsObject,
     /// Override for `[[Prototype]]`. Defaults to `None` so
     /// `Object.getPrototypeOf` falls back to `%Function.prototype%`.
     /// Spec-mandated overrides (e.g. each concrete TypedArray ctor
@@ -305,6 +308,9 @@ pub(crate) fn jit_call_layout() -> crate::jit::JitNativeCallLayout {
             + std::mem::offset_of!(NativeFunctionBody, captures)) as u32,
         own_props_byte: (otter_gc::header::HEADER_SIZE
             + std::mem::offset_of!(NativeFunctionBody, own_properties))
+            as u32,
+        fixed_instance_prototype_byte: (otter_gc::header::HEADER_SIZE
+            + std::mem::offset_of!(NativeFunctionBody, fixed_instance_prototype))
             as u32,
         constructable_flag: NativeCallHeader::CONSTRUCTABLE,
         extensible_flag: NativeCallHeader::EXTENSIBLE,
@@ -633,6 +639,7 @@ impl NativeFunction {
                     name_property: default_name_property(),
                     length_property: default_length_property(),
                     own_properties,
+                    fixed_instance_prototype: JsObject::null(),
                     prototype_override: None,
                     realm_global: None,
                     constructor_layouts: crate::constructor_layout::ConstructorLayout::null(),
@@ -680,6 +687,46 @@ impl NativeFunction {
     #[must_use]
     pub(crate) fn own_properties_bag(&self, heap: &otter_gc::GcHeap) -> JsObject {
         heap.read_payload(self.inner, |body| body.own_properties)
+    }
+
+    /// Read the actual `prototype` data property during intrinsic installation.
+    /// A permanent ordinary prototype remains reachable through its owner.
+    pub(crate) fn capture_instance_prototype(
+        self,
+        heap: &mut otter_gc::GcHeap,
+    ) -> Option<JsObject> {
+        let bag = self.own_properties_bag(heap);
+        if bag.is_null() {
+            return None;
+        }
+        let crate::object::PropertyLookup::Data { value, flags } =
+            crate::object::lookup_own(bag, heap, "prototype")
+        else {
+            return None;
+        };
+        let prototype = value.as_object()?;
+        if !flags.writable()
+            && !flags.configurable()
+            && !crate::object::has_own_well_known_symbol(
+                bag,
+                heap,
+                crate::symbol::WellKnown::HasInstance,
+            )
+        {
+            heap.with_payload(self.inner, |body| body.fixed_instance_prototype = prototype);
+            heap.record_write(self.inner, &prototype);
+        }
+        Some(prototype)
+    }
+
+    /// Return the permanent own prototype under the same default-handler proof
+    /// used by generated code. An override can make the operation observable.
+    pub(crate) fn default_instance_prototype(self, heap: &otter_gc::GcHeap) -> Option<JsObject> {
+        heap.read_payload(self.inner, |body| {
+            (body.call_header.has_default_instance_handler()
+                && !body.fixed_instance_prototype.is_null())
+            .then_some(body.fixed_instance_prototype)
+        })
     }
 
     /// Whether a `[[Prototype]]` override is installed.

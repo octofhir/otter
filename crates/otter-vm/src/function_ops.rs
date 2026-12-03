@@ -1251,6 +1251,12 @@ impl Interpreter {
 
     /// The target's own, non-observable prototype value for a default handler.
     pub(crate) fn fixed_has_instance_prototype(&self, target: &Value) -> Option<Value> {
+        if let Some(prototype) = target
+            .as_native_function()
+            .and_then(|native| native.default_instance_prototype(&self.gc_heap))
+        {
+            return Some(Value::object(prototype));
+        }
         if !self.inherits_default_has_instance(target) {
             return None;
         }

@@ -29,6 +29,8 @@ pub struct JitNativeCallLayout {
     /// Compressed handle of the own-property bag, which carries the
     /// callable's own `[[Prototype]]` once a lookup-start load prepared it.
     pub own_props_byte: u32,
+    /// Traced compressed handle of a permanently fixed own prototype, or zero.
+    pub fixed_instance_prototype_byte: u32,
     /// Flag granting this callable [[Construct]].
     pub constructable_flag: u8,
     /// Flag granting ordinary extension of the native callable's own properties.

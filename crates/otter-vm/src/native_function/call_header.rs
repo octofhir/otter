@@ -75,6 +75,10 @@ impl NativeCallHeader {
     /// generated default-handler proof must consult the full protocol.
     pub(super) const INSTANCE_OVERRIDE: u8 = 1 << 6;
 
+    pub(super) const fn has_default_instance_handler(self) -> bool {
+        self.flags & (Self::PROTOTYPE_OVERRIDE | Self::INSTANCE_OVERRIDE) == 0
+    }
+
     pub(super) fn note_instance_override(&mut self) {
         self.flags |= Self::INSTANCE_OVERRIDE;
     }

@@ -1478,6 +1478,11 @@ runtime_stubs! {
     STUB_TYPEOF_KIND_LEAF = 153 => "typeof_kind_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
+    /// Test a string key on an ordinary property chain without reading its value.
+    STUB_HAS_STRING_PROPERTY_LEAF = 154 => "has_string_property_leaf",
+        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
+        Never, NativePair, Probe;
+
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

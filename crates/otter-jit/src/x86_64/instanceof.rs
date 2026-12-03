@@ -5,6 +5,9 @@
 //! - [`emit_routine`] — the shared bounded `OrdinaryHasInstance` walk.
 //! - [`emit_cached_receiver`] — the inline proof for one direct receiver shape.
 //!
+//! - A native target's permanent data prototype feeds the same receiver walk.
+//!   Its live callable flags must still permit the ordinary handler.
+//!
 //! # Invariants
 //! - A site's weak cell pairs a default ordinary target with its prototype
 //!   and, after a successful first link, an immutable ordinary receiver
@@ -108,6 +111,8 @@ fn emit_ordinary_has_instance(
     let [cage, prototype, cursor, budget] = [0, 7, 8, 9];
     let rare = cursor;
     let layout = view.closure_call_layout;
+    let closure_target = ops.new_dynamic_label();
+    let native = view.native_call_layout;
     let symbols_absent = ops.new_dynamic_label();
     let proved = ops.new_dynamic_label();
     let validate = ops.new_dynamic_label();
@@ -135,6 +140,14 @@ fn emit_ordinary_has_instance(
         emit_cell_guard(ops, target, miss);
         dynasm!(ops ; .arch x64
             ; mov Rd(rare), Rd(target) ; add Rq(rare), Rq(cage)
+            ; cmp BYTE [Rq(rare)], otter_vm::native_function::NATIVE_FUNCTION_BODY_TYPE_TAG as i8
+            ; jne =>closure_target
+            ; test BYTE [Rq(rare) + native.flags_byte as i32], native.nondefault_instanceof_flags as i8
+            ; jnz =>miss
+            ; mov Rd(prototype), [Rq(rare) + native.fixed_instance_prototype_byte as i32]
+            ; test Rd(prototype), Rd(prototype) ; jz =>miss
+            ; add Rq(prototype), Rq(cage) ; jmp =>proved
+            ; =>closure_target
             ; cmp BYTE [Rq(rare)], otter_vm::closure::JS_CLOSURE_BODY_TYPE_TAG as i8 ; jne =>miss
             ; movzx r10d, BYTE [Rq(rare) + otter_vm::closure::CLOSURE_NAMED_LOOKUP_BYTE as i32]
             ; and r10d, !u32::from(otter_vm::closure::CLOSURE_LOOKUP_OWN_PROPS) as i32

@@ -629,13 +629,31 @@ impl Interpreter {
         state: &JsonState,
         out: &mut String,
     ) -> bool {
+        let Some(members) = self.plain_json_members(obj) else {
+            return false;
+        };
+        let heap = &self.gc_heap;
+        if state.stack.len() >= MAX_NESTING_DEPTH
+            || state
+                .stack
+                .iter()
+                .any(|&root| self.json_root_get(root) == Value::object(obj))
+        {
+            return false;
+        }
+        object::plain_record::with_slots(obj, heap, |read| render_record(&members, read, heap, out))
+    }
+
+    /// Resolve member order and the absence of toJSON on the receiver and its
+    /// live Object prototype. No JavaScript runs while these proofs are reused.
+    fn plain_json_members(&mut self, obj: object::JsObject) -> Option<MemberList> {
         let heap = &self.gc_heap;
         let intrinsic = self.realm_intrinsics.object_prototype();
         let Some((layout, parent)) = object::plain_record::layout(obj, heap, intrinsic) else {
-            return false;
+            return None;
         };
         let Some(members) = self.json_member_cache.get(layout) else {
-            return false;
+            return None;
         };
         let parent_id = parent.map_or(object::ShapeId::UNASSIGNED, |p| object::shape_id(p, heap));
         if !self.json_member_cache.hook_free(layout, parent_id) {
@@ -645,45 +663,72 @@ impl Interpreter {
                         || object::get_own_descriptor(proto, heap, "toJSON").is_some()
                 })
             {
-                return false;
+                return None;
             }
             self.json_member_cache.note_hook_free(layout, parent_id);
         }
-        if state.stack.len() >= MAX_NESTING_DEPTH
-            || state
-                .stack
-                .iter()
-                .any(|&root| self.json_root_get(root) == Value::object(obj))
+        Some(members)
+    }
+
+    /// Emit the initial run of ordinary scalar records under a single dense
+    /// array borrow. The general loop continues at the first observable element.
+    fn serialize_record_prefix(
+        &mut self,
+        state: &JsonState,
+        array: crate::JsArray,
+        out: &mut String,
+    ) -> usize {
+        if state.replacer_root.is_some()
+            || state.property_list.is_some()
+            || !state.gap.is_empty()
+            || state.stack.len() >= MAX_NESTING_DEPTH
         {
-            return false;
+            return 0;
         }
-        let mark = out.len();
-        out.push('{');
-        let complete = object::plain_record::with_slots(obj, heap, |read| {
-            let mut emitted = false;
-            for member in members.iter() {
-                let Some(value) = read(member.slot) else {
-                    return false;
+        let Some(first) = crate::array::own_data_element_without_accessors(array, &self.gc_heap, 0)
+            .and_then(|value| value.as_object())
+        else {
+            return 0;
+        };
+        let Some(members) = self.plain_json_members(first) else {
+            return 0;
+        };
+        let heap = &self.gc_heap;
+        let shape = object::keyed_shape(first, heap);
+        crate::array::with_plain_dense_values(array, heap, |values| {
+            let mut count = 0;
+            for value in values {
+                let Some(obj) = value.as_object() else {
+                    break;
                 };
-                let start = out.len();
-                if emitted {
+                if state
+                    .stack
+                    .iter()
+                    .any(|&root| self.json_root_get(root) == value)
+                {
+                    break;
+                }
+                let mark = out.len();
+                if count > 0 {
                     out.push(',');
                 }
-                out.push_str(&member.prefix);
-                match render_json_primitive(value, heap, out) {
-                    Some(true) => emitted = true,
-                    Some(false) => out.truncate(start),
-                    None => return false,
+                if object::plain_record::with_inline_layout(obj, heap, shape, |slots| {
+                    render_record(
+                        &members,
+                        |slot| slots.get(usize::from(slot)).copied(),
+                        heap,
+                        out,
+                    )
+                }) != Some(true)
+                {
+                    out.truncate(mark);
+                    break;
                 }
+                count += 1;
             }
-            true
-        });
-        if complete {
-            out.push('}');
-        } else {
-            out.truncate(mark);
-        }
-        complete
+            count
+        })
+        .unwrap_or(0)
     }
 
     /// §25.5.2.4 SerializeJSONObject(value), appending into `out`.
@@ -839,7 +884,11 @@ impl Interpreter {
             state.indent.push_str(&state.gap);
 
             out.push('[');
-            for index in 0..len {
+            let prefix = self
+                .json_root_get(value_root)
+                .as_array()
+                .map_or(0, |array| self.serialize_record_prefix(state, array, out));
+            for index in prefix..len {
                 if index > 0 {
                     out.push(',');
                 }
@@ -1279,6 +1328,43 @@ pub(super) fn quote_units_into(units: &[u16], out: &mut String) {
         i += 1;
     }
     out.push('"');
+}
+
+/// Render only scalar members. The first object-valued member restores the
+/// original output position before the full algorithm can observe it.
+fn render_record(
+    members: &MemberList,
+    read: impl Fn(u16) -> Option<Value>,
+    heap: &otter_gc::GcHeap,
+    out: &mut String,
+) -> bool {
+    let mark = out.len();
+    out.push('{');
+    let complete = (|| {
+        let mut emitted = false;
+        for member in members.iter() {
+            let Some(value) = read(member.slot) else {
+                return false;
+            };
+            let start = out.len();
+            if emitted {
+                out.push(',');
+            }
+            out.push_str(&member.prefix);
+            match render_json_primitive(value, heap, out) {
+                Some(true) => emitted = true,
+                Some(false) => out.truncate(start),
+                None => return false,
+            }
+        }
+        true
+    })();
+    if complete {
+        out.push('}');
+    } else {
+        out.truncate(mark);
+    }
+    complete
 }
 
 /// Values whose JSON representation is independent of user code and holder.

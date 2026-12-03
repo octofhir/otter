@@ -3,6 +3,7 @@
 //! # Contents
 //! - `layout` admits records with no exotic state and at most the canonical
 //!   object prototype between the receiver and null.
+//! - `with_inline_layout` borrows the inline bank of a repeated layout.
 //! - `with_slots` reads the proved data slots during a noncollecting walk.
 //!
 //! # Invariants
@@ -46,5 +47,22 @@ pub(crate) fn with_slots<R>(
             let slot = usize::from(slot);
             (slot < count).then(|| body.slot_word(slot))
         })
+    })
+}
+
+/// A matching immutable shape fixes the keys, descriptors and prototype. A
+/// sidecar can carry exotic state independently and is checked on every row.
+pub(crate) fn with_inline_layout<R>(
+    obj: JsObject,
+    heap: &GcHeap,
+    shape: super::ShapeHandle,
+    visit: impl FnOnce(&[Value]) -> R,
+) -> Option<R> {
+    heap.read_payload(obj, |body| {
+        if body.shape != shape || !body.exotic.get().is_null() {
+            return None;
+        }
+        let count = body.slot_count();
+        Some(visit(body.inline_values().get(..count)?))
     })
 }

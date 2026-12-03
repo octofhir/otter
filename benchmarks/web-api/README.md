@@ -106,6 +106,12 @@ startup, warmup and response verification.
 Add `--esm` to load the installed package through the module loader in
 Otter, Node and Bun. The portable bundle remains available for system JSC.
 
+To reproduce a longer run on the original flight records, pass
+`--rounds 7 --warmup 3000 --count 18000 --raw "$work/zod-trials.jsonl"`.
+The JSONL contains each command, status and metrics or diagnostic. Otter
+resolves the application and installed packages using its normal module loader.
+
+
 ## Paired flight API and portable controls
 
 On Darwin, install Python packages `h2==4.3.0` and `psutil==7.2.2` in a
@@ -156,3 +162,18 @@ warms up for 600 requests and measures 2,400 more, with a fresh connection
 for each phase. The Python driver checks the status and JSON body of every
 distinct reply against the same oracle used for HTTP/1.1. Startup uses a
 separate request and includes its response validation.
+
+For a reverse-order repeat, pass `--reverse` to `cycle.py` with the same inputs, client count and round count, using a fresh output directory. The metadata records the order selection.
+
+Pass `--catalog "$bench_cache/node_modules/typescript/lib/ja/diagnosticMessages.generated.json"`
+to `cycle.py` for the localized HTTP/1.1 workload. Hono and Fastify serialize
+64 diagnostic messages per page. The first and warmed GETs fetch actual pages.
+The client rotates through twenty selections and checks the status and exact
+UTF-8 response bytes against an independent Python oracle. The catalog
+checksum and the hash of the generated local data module appear in metadata.
+
+The warm interval records server RSS before and after the measured wave. `rssChangeBytesPerRequest` is the signed change in resident bytes divided by completed requests. The process peak appears separately in `rssBytes`.
+
+For a short tuning loop, give `cycle.py` only `--after` and use `--route batch` to compare the current Otter with Bun on the validation route. The same status and response-byte checks run in this mode. Supplying `--before` also measures the baseline and the reference runtimes.
+
+The driver records each failed trial in the raw JSONL, runs the remaining trials, and exits nonzero if any trial failed.

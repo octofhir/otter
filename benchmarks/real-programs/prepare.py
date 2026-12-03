@@ -280,12 +280,14 @@ if __name__ == "__main__":
     selected.add_argument("--semver-lock", type=Path, help="Resolve npm ranges using semver from the cache")
     selected.add_argument("--pako-js-input", type=Path, help="Compress UTF-8 with Pako’s internal codecs on every engine")
     selected.add_argument("--json-response", type=Path, help="Serialize pages of records from a JSON array")
+    selected.add_argument("--json-messages", type=Path,
+                          help="Serialize paginated key/message records from a diagnostic catalog")
     parser.add_argument("--iterations", type=int, help="Measured iterations of a fixed-input throughput run")
     args = parser.parse_args()
     fixed = next(((name, path) for name, path in (
         ("acorn-jquery", args.acorn_input), ("pako-web", args.pako_input),
         ("pako-portable", args.pako_js_input), ("semver-lock", args.semver_lock),
-        ("json-response", args.json_response),
+        ("json-response", args.json_response), ("json-response", args.json_messages),
     ) if path is not None), None)
     if args.iterations is not None and (args.iterations < 1 or fixed is None):
         parser.error("--iterations requires a fixed input and a positive count")
@@ -301,8 +303,15 @@ if __name__ == "__main__":
             library = "var TextEncoder = undefined, TextDecoder = undefined;\n" + library
         if name == "pako-web":
             library += "\nif (typeof TextEncoder !== 'function' || typeof TextDecoder !== 'function') throw Error('Web text codecs unavailable');"
+        input_text = source.decode("utf-8")
+        if args.json_messages is not None:
+            messages = json.loads(input_text)
+            if not isinstance(messages, dict) or not all(isinstance(v, str) for v in messages.values()):
+                parser.error("--json-messages expects a JSON object with string values")
+            input_text = json.dumps([{"key": k, "message": v} for k, v in messages.items()],
+                                    ensure_ascii=False, separators=(",", ":"))
         scripts = {
-            f"{name}.{mode}.cjs": fixed_input_source(case, library, source.decode("utf-8"), cold).encode()
+            f"{name}.{mode}.cjs": fixed_input_source(case, library, input_text, cold).encode()
             for mode, cold in (("throughput", False), ("cold", True))
         }
         lock = dict(source=sha(source), **({package + "Bundle": sha(library.encode())} if package else {}),

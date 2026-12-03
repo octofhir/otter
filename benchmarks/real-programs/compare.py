@@ -11,7 +11,7 @@ from run import PROTOCOL, SUITE, execute
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("script", type=Path, help="Prepared cold, warm or throughput script")
-    parser.add_argument("--before", type=Path, required=True)
+    parser.add_argument("--before", type=Path, help="Also measure this earlier Otter build")
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--bun", default=shutil.which("bun") or "bun")
     parser.add_argument("--jsc", type=Path, help="Also time the standalone JavaScriptCore shell")
@@ -39,11 +39,13 @@ def main():
     count = 1 if cold else case["throughputCount"] if throughput else case["count"]
     expected = (args.expect if throughput or cold else
                 [args.expect[i % len(args.expect)] for i in range(case["warmup"] + count)])
-    engines = {"before": str(args.before.resolve()), "after": str(args.after.resolve()), "bun": args.bun}
+    engines = {"before": str(args.before.resolve())} if args.before else {}
+    engines.update(after=str(args.after.resolve()), bun=args.bun)
     if args.jsc:
         engines["jsc"] = str(args.jsc.resolve())
     if args.node:
         engines["node"] = str(args.node.resolve())
+    failures = 0
     names = list(engines)
     for index in range(args.rounds):
         offset = index % len(names)
@@ -55,13 +57,34 @@ def main():
             if engine in {"before", "after"}:
                 command.extend(["--timeout", "0", "run"])
             command.append(str(args.script.resolve()))
-            result = execute(command, PROTOCOL["warmTimeoutSeconds"], timed=True)
-            data = result["payload"] or {}
-            if (result["exit"] or result["timeout"] or data.get("hashes") != expected
-                    or data.get("count") != count):
-                raise SystemExit(f"{engine}: invalid result or failed execution: {result}")
+            record = dict(round=index + 1, engine=engine, command=command)
+            try:
+                result = execute(command, PROTOCOL["warmTimeoutSeconds"], timed=True)
+                data = result["payload"]
+                if result["timeout"]:
+                    outcome = "timeout"
+                elif result["exit"]:
+                    outcome = "error"
+                elif not isinstance(data, dict) or data.get("hashes") != expected or data.get("count") != count:
+                    outcome = "wrong-result"
+                elif any(result.get(key) is None for key in ("darwinRealMs", "userMs", "sysMs", "rssBytes", "instructions", "readyMs")):
+                    outcome = "missing-metrics"
+                elif any(not isinstance(data.get(key), (int, float)) for key in ("workMs", "validationMs")):
+                    outcome = "missing-metrics"
+                else:
+                    outcome = "ok"
+            except (OSError, ValueError) as error:
+                print(json.dumps(dict(record, status="error", diagnostic=str(error))), flush=True)
+                failures += 1
+                continue
+            if outcome != "ok":
+                print(json.dumps(dict(record, status=outcome, exit=result["exit"],
+                                      diagnostic=result.get("stderr", ""),
+                                      expected=args.expect, observed=data)), flush=True)
+                failures += 1
+                continue
             print(json.dumps(dict(
-                round=index + 1, engine=engine, command=command,
+                record, status="ok",
                 ms=data["workMs"] / count, validationMs=data["validationMs"] / count,
                 readyMs=result["readyMs"], wallSeconds=result["darwinRealMs"] / 1000,
                 cpuSeconds=(result["userMs"] + result["sysMs"]) / 1000,
@@ -69,6 +92,8 @@ def main():
                 expected=args.expect, hashesChecked=len(expected),
             )), flush=True)
 
+    return int(failures != 0)
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

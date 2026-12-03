@@ -98,3 +98,22 @@ python3 benchmarks/real-programs/compare.py "$bench_out/pako-web/pako-web.throug
 
 Pass the same `--iterations 14000` to preparation and comparison for a
 sustained fixed-input run. The driver checks the observed batch size.
+
+The paired `compare.py` driver writes JSONL to stdout. It records failures,
+timeouts and incorrect fingerprints alongside successful rounds and exits
+with a nonzero status if any trial failed. Check the status before aggregating
+times. Use `--reverse` to repeat a close comparison with the opposite engine
+order. The optional `--node` and `--jsc` arguments run the identical input
+under those binaries.
+
+The installed TypeScript package also provides real localized diagnostic
+catalogs. Prepare the same paged JSON workload from a catalog object using
+the following command. Change the locale to `zh-cn` or `de` for the independent
+inputs. The lock records the original catalog bytes and generated programs.
+
+```sh
+python3 benchmarks/real-programs/prepare.py "$bench_cache" /tmp/otter-ja /tmp/otter-ja-lock.json \
+  --json-messages "$bench_cache/node_modules/typescript/lib/ja/diagnosticMessages.generated.json"
+```
+
+Omit `--before` to run a single prepared script against Bun with only the current Otter build. Add `--node` or `--jsc` when needed.

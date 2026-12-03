@@ -237,7 +237,7 @@ def network_error(error):
 
 
 def http_trial(command, cwd, requests, spec, measurement, *, connect=http.client.HTTPConnection,
-               receive=received, cpu_time=None, run_wave=wave):
+               receive=received, cpu_time=None, rss_bytes=None, run_wave=wave):
     with tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdout:
         started = time.perf_counter()
         child = subprocess.Popen(["/usr/bin/time", "-l", *command], cwd=cwd, env=ENV,
@@ -262,7 +262,8 @@ def http_trial(command, cwd, requests, spec, measurement, *, connect=http.client
                 time.sleep(0.002)
 
             if port is not None:
-                first = requests[PROTOCOL["coldRequest"]][0]
+                cold_route = (spec or {}).get("coldRequest", PROTOCOL["coldRequest"])
+                first = requests[cold_route][0]
                 connection = connect(HOST, port, timeout=PROTOCOL["requestTimeoutSeconds"])
                 try:
                     result = receive(connection, first)
@@ -281,11 +282,16 @@ def http_trial(command, cwd, requests, spec, measurement, *, connect=http.client
                     try:
                         warmup = spec["warmup"] if measurement else len(spec.get("requests", [None]))
                         warm = run_wave(port, job_list(spec, requests, warmup), spec["clients"] if measurement else 1, connect, receive)
-                        before = cpu_time(server_pid) if cpu_time else None
+                        start_rss = rss_bytes(server_pid) if measurement and rss_bytes else None
+                        before = cpu_time(server_pid) if measurement and cpu_time else None
                         result = (run_wave(port, job_list(spec, requests, spec["count"], warmup), spec["clients"], connect, receive)
                                   if measurement and warm["status"] == "ok" else warm)
                         if before is not None and result["status"] == "ok":
-                            result["warmCpuUs"] = (cpu_time(server_pid) - before) * 1e6 / spec["count"]
+                            result["warmCpuUs"] = (cpu_time(server_pid) - before) * 1e6 / result["requests"]
+                        if start_rss is not None and result["status"] == "ok":
+                            end_rss = rss_bytes(server_pid)
+                            result.update(warmStartRssBytes=start_rss, warmEndRssBytes=end_rss,
+                                          rssChangeBytesPerRequest=(end_rss - start_rss) / result["requests"])
                     except (OSError, http.client.HTTPException) as error:
                         result = network_error(error)
                     row["result"] = result

@@ -12,6 +12,7 @@ import psutil
 from h2.exceptions import H2Error
 
 import run as web
+from cycle_catalog import prepare_catalog
 from cycle_h2 import Client, multiplex_wave
 
 HERE = Path(__file__).resolve().parent
@@ -61,12 +62,18 @@ def cpu_time(pid):
     return times.user + times.system
 
 
+def rss_bytes(pid):
+    return psutil.Process(pid).memory_info().rss
+
+
 def run(args):
     flights, scripts = prepare(args)
-    if args.steady_http or args.multiplex_h2:
+    if args.steady_http or args.multiplex_h2 or args.catalog or args.route:
         scripts = {}
     node = web.capture("fnm", "exec", "--using=26.14.0", "node", "-p", "process.execPath")
-    engines = {"before": [str(args.before)], "bun": [shutil.which("bun")], "node": [node], "jsc": [str(web.JSC)]}
+    engines = {"bun": [shutil.which("bun")]}
+    if args.before:
+        engines = {"before": [str(args.before)], **engines, "node": [node], "jsc": [str(web.JSC)]}
     if args.after:
         engines["after"] = [str(args.after)]
     otter_engines = {"before", "after"}
@@ -85,15 +92,22 @@ def run(args):
                 "scripts": {str(p): web.sha(p) for p in scripts.values()},
                 "dependencies": json.loads((args.work / "package.json").read_text()),
                 "inputLock": web.sha(args.work / "package-lock.json")}
-    load_size = dict(clients=2, warmup=400, count=1200) if args.steady_http else dict(clients=1, warmup=36, count=120)
+    load_size = dict(clients=2, warmup=400, count=1200) if args.steady_http or args.catalog else dict(clients=1, warmup=36, count=120)
     if args.multiplex_h2:
         load_size = dict(clients=8, warmup=600, count=2400)
         metadata["multiplexClient"] = {"sha256": web.sha(HERE / "multiplex-h2.cjs"), "executable": node}
+    requests, _ = web.fixtures(flights, held_out=args.held_out)
+    if args.catalog:
+        requests = prepare_catalog(args.catalog, args.work)
+        metadata["catalog"] = {"name": args.catalog.name, "sha256": web.sha(args.catalog),
+                               "inputModuleSha256": web.sha(args.work / "catalog-data.json")}
+    metadata["reverse"] = args.reverse
     metadata["load"] = load_size
     metadata["httpFixtures"] = "held-out" if args.held_out else "original"
     metadata["versions"] = {key: web.capture(cmd[0], "--version") for key, cmd in engines.items() if key != "jsc"}
-    metadata["versions"]["jsc"] = web.capture("/usr/libexec/PlistBuddy", "-c", "Print CFBundleVersion",
-                                               str(web.JSC_FRAMEWORK / "Resources/Info.plist"))
+    if "jsc" in engines:
+        metadata["versions"]["jsc"] = web.capture("/usr/libexec/PlistBuddy", "-c", "Print CFBundleVersion",
+                                                  str(web.JSC_FRAMEWORK / "Resources/Info.plist"))
     metadata["versions"]["fnm"] = web.capture("fnm", "--version")
     metadata["inputs"] = {name: web.sha(args.inputs / name) for name in ("flights-10k.json", "seattle-weather.csv")}
     metadata["host"] = web.capture("/usr/sbin/sysctl", "hw.model", "machdep.cpu.brand_string")
@@ -102,7 +116,6 @@ def run(args):
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "metadata.json").write_text(json.dumps(metadata, indent=2))
     (args.out / "oracles.json").write_text(json.dumps({"/".join(k): v for k, v in oracles.items()}))
-    requests, _ = web.fixtures(flights, held_out=args.held_out)
     (args.out / "http-oracles.json").write_text(json.dumps({
         name: [dict(method=req.method, path=req.path, status=req.status, responseSha256=req.response_sha256,
                     canonicalStatusBodySha256=req.expected) for req in group]
@@ -111,12 +124,13 @@ def run(args):
     def run_multiplex_wave(port, jobs, clients, connect, receive):
         return multiplex_wave(node, port, jobs, clients, 30)
 
+    failures = 0
     upstream = web.upstream_server(flights)
     try:
         with (args.out / "raw.jsonl").open("x", buffering=1) as log:
             for rnd in range(args.rounds):
                 for idx, ((case, phase), script) in enumerate(scripts.items()):
-                    for engine in web.rotate(tuple(engines), rnd + idx, rnd >= 5):
+                    for engine in web.rotate(tuple(engines), rnd + idx, args.reverse != (rnd >= 5)):
                         command = engines[engine] + [str(script)]
                         row = real.execute(command, 75, True)
                         payload = row.pop("payload") or {}
@@ -125,9 +139,10 @@ def run(args):
                         if row["status"] == "ok":
                             del row["observed"]
                             row["ms"] = row["readyMs"] if phase == "cold" else payload["workMs"] / payload["count"]
+                        failures += row["status"] != "ok"
                         print(json.dumps(dict(row, case=case, phase=phase, engine=engine, round=rnd + 1)), file=log)
                 servers = product(("hono", "fastify"), ("h1", "h2"), ("mjs", "cjs"))
-                if args.steady_http:
+                if args.steady_http or args.catalog:
                     servers = product(("hono", "fastify"), ("h1",), ("cjs",))
                 if args.multiplex_h2:
                     servers = product(("hono", "fastify"), ("h2",), ("cjs",))
@@ -135,9 +150,16 @@ def run(args):
                 for framework, proto, ext in servers:
                     entry = str(args.work / f"cycle-server.{ext}")
                     routes = ("lookup", "batch") if args.steady_http else ("lookup", "batch", "fanout")
+                    if args.catalog:
+                        entry = str(args.work / "catalog.cjs")
+                        routes = ("catalog",)
                     for idx, route in enumerate(routes):
+                        if args.route and route != args.route:
+                            continue
                         load = dict(id=route, **load_size)
-                        for engine in web.rotate(pool, rnd + idx, rnd >= 5):
+                        if args.catalog:
+                            load["coldRequest"] = route
+                        for engine in web.rotate(pool, rnd + idx, args.reverse != (rnd >= 5)):
                             cmd = engines[engine].copy()
                             if engine in otter_engines:
                                 cmd += ["--timeout", "0", "--allow-net=127.0.0.1", "run"]
@@ -147,29 +169,46 @@ def run(args):
                                 options["run_wave"] = run_multiplex_wave
                             try:
                                 row = web.http_trial(cmd, args.work, requests, load, True,
-                                                     cpu_time=cpu_time, **options)
+                                                     cpu_time=cpu_time, rss_bytes=rss_bytes, **options)
                             except (H2Error, psutil.Error, OSError) as error:
                                 row = dict(result=dict(status="error", error=str(error)))
+                            failures += row["result"]["status"] != "ok"
                             print(json.dumps(dict(row, case=f"{framework}.{ext}.{proto}", phase=route,
                                                   engine=engine, cmd=cmd, round=rnd + 1)), file=log)
     finally:
         upstream.shutdown()
         upstream.server_close()
+    return int(failures != 0)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("before", "work", "generated", "inputs", "out"):
+    for arg in ("work", "generated", "inputs", "out"):
         parser.add_argument("--" + arg, type=lambda p: Path(p).resolve(), required=True)
+    parser.add_argument("--before", type=lambda p: Path(p).resolve(),
+                        help="include the baseline, Node and JSC controls")
+    parser.add_argument("--route", choices=("lookup", "batch", "fanout"),
+                        help="measure one flight route and omit standalone programs")
     parser.add_argument("--after", type=lambda p: Path(p).resolve())
     parser.add_argument("--intermediate", nargs=2, metavar=("LABEL", "BINARY"), action="append", default=[],
                         help="include a separately built Otter to isolate part of a change (repeatable)")
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--reverse", action="store_true",
+                        help="reverse every round's engine order for a paired repeat")
     protocol = parser.add_mutually_exclusive_group()
     protocol.add_argument("--multiplex-h2", action="store_true",
                           help="run the three routes on eight concurrent streams of one HTTP/2 session")
+    protocol.add_argument("--catalog", type=Path,
+                          help="serve 64-message pages from a TypeScript diagnostic catalog over HTTP/1.1")
     protocol.add_argument("--steady-http", action="store_true",
                         help="compare Hono and Fastify HTTP/1.1 GET and POST using two persistent clients")
     parser.add_argument("--held-out", action="store_true",
                         help="use a second set of 20 flight IDs and validate 32 flights per POST")
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if not (args.before or args.after):
+        parser.error("provide --after or --before")
+    if args.route and (args.catalog or (args.steady_http and args.route == "fanout")):
+        parser.error("the selected route is unavailable in this workload")
+    if args.rounds < 1:
+        parser.error("rounds must be positive")
+    raise SystemExit(run(args))

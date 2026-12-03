@@ -395,9 +395,10 @@
       this[R.reader] = null;
       this[R.storedError] = undefined;
       this[R.strategy] = strategy || {};
-      this[R.hwm] = strategy && strategy.highWaterMark !== undefined ? Number(strategy.highWaterMark) : 1;
-      this[R.started] = false;
+      const highWaterMark = strategy == null ? undefined : strategy.highWaterMark;
       const isBytes = source.type === 'bytes';
+      this[R.hwm] = highWaterMark === undefined ? (isBytes ? 0 : 1) : Number(highWaterMark);
+      this[R.started] = false;
       this[R.controller] = isBytes
         ? new ReadableByteStreamController(this)
         : new ReadableStreamDefaultController(this);

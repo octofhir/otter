@@ -229,6 +229,55 @@ async fn fetch_response_body_is_a_readable_stream() -> Result<(), OtterError> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whole_response_reads_observe_lock_and_transport_eof() -> Result<(), OtterError> {
+    let (complete, ok_server) = spawn_one_shot(|_| {
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n3\r\ntwo\r\n0\r\n\r\n"
+            .into()
+    });
+    let (late, late_server) =
+        spawn_one_shot(|_| "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate".into());
+    let (broken, broken_server) =
+        spawn_one_shot(|_| "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nshort".into());
+    let capture = LogCapture::new();
+    let otter = Otter::builder()
+        .with_web_apis()
+        .capabilities(allow_net())
+        .console_sink(capture.clone())
+        .build()?;
+    otter
+        .handle()
+        .run_script(
+            SourceInput::from_javascript(format!(
+                r#"
+            (async () => {{
+                const response = await fetch("{complete}");
+                const stream = response.body;
+                const text = response.text();
+                console.log(stream.locked, response.bodyUsed, await text);
+                const late = await fetch("{late}");
+                const draining = late.text();
+                const locked = late.body;
+                console.log(locked === late.body, locked.locked, await draining, late.body.locked);
+                const truncated = await fetch("{broken}");
+                try {{ await truncated.bytes(); console.log("unexpected EOF"); }}
+                catch (error) {{ console.log(error instanceof TypeError, truncated.bodyUsed, truncated.body.locked); }}
+            }})().catch(e => console.log("unexpected", String(e)));
+        "#
+            )),
+            "<fetch-body-eof>",
+        )
+        .await?;
+    ok_server.join().expect("complete server");
+    broken_server.join().expect("truncated server");
+    late_server.join().expect("lazy stream server");
+    assert_eq!(
+        capture.snapshot(),
+        ["true true onetwo", "true true late true", "true true true"]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fetch_forwards_request_body_on_post() -> Result<(), OtterError> {
     let (url, server) = spawn_one_shot(|request| {
         assert!(

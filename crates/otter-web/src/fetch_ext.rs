@@ -6,7 +6,7 @@
 //! This native gates the request on the `net` capability, drives the HTTP
 //! transport in [`otter_runtime::web_fetch_host`] off-thread through the async
 //! completion protocol, and resolves the promise with the raw response parts
-//! (`[status, statusText, flatHeaders, bodyBytes]`) the shim turns into a
+//! (`[status, statusText, flatHeaders, finalUrl, pull, redirected]`) the shim turns into a
 //! `Response`. Consumed and deleted by the shim so no hidden hook remains.
 //!
 //! # Contents
@@ -49,8 +49,8 @@ impl IntoJs for ChunkResult {
 /// The response head plus its streaming body, marshalled to the
 /// `[status, statusText, flatHeaders, finalUrl, pull, redirected]` array the
 /// `fetch.js` shim mints a `Response` from. `pull` is a native
-/// `() => Promise<Uint8Array|null>` that reads the next body chunk on demand
-/// (natural backpressure).
+/// `(wholeBody: boolean) => Promise<Uint8Array|null>`. Ordinary readers pull
+/// one chunk. An exclusive whole-body consumer drains the transport to EOF.
 struct StreamingHead {
     head: FetchResponseHead,
     body: Arc<ResponseBody>,
@@ -76,22 +76,25 @@ impl IntoJs for StreamingHead {
         let redirected = cx.boolean(head.redirected);
         cx.set_index(array, 5, redirected)?;
 
-        // `pull()` reads the next body chunk as a fresh promise; the
-        // `ReadableStream` calls it once per chunk, so the socket is drained
-        // only as the reader consumes it.
         let pull = cx
             .ctx()
             .native_value(
                 "fetch.pull",
                 Default::default(),
-                move |ctx, _args, _captures| {
+                move |ctx, args, _captures| {
+                    let whole_body = args.get(0).and_then(|arg| arg.as_boolean()) == Some(true);
                     ctx.scope(|scope| {
                         let mut cx = MarshalCx::new(scope);
                         let promise = cx
                             .promise_from_future(|| {
                                 let body = body.clone();
                                 async move {
-                                    body.pull().await.map(ChunkResult).map_err(JsError::Type)
+                                    let bytes = if whole_body {
+                                        body.read_all().await.map(Some)
+                                    } else {
+                                        body.pull().await
+                                    };
+                                    bytes.map(ChunkResult).map_err(JsError::Type)
                                 }
                             })
                             .map_err(|err| err.into_native("fetch"))?;

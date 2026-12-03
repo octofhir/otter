@@ -358,11 +358,107 @@
     }
   }
 
+  // Fetch-created streams aggregate transport chunks for an exclusive reader.
+  const networkSources = new WeakMap();
+  const pendingNetwork = Symbol('networkBody');
+  const networkBodies = new WeakMap();
+
+  // An untouched network body has a single owner. Materialize its byte
+  // stream when it escapes through .body, cloning or a streaming server.
+  // A whole-body consumer owns the transport through EOF. If the stream
+  // escapes afterwards, its reader is already locked to that same drain.
+  class NetworkBody {
+    constructor(pull) {
+      this.pull = pull;
+      this.exposed = null;
+      this.state = 'fresh';
+      this.controller = null;
+      this.error = undefined;
+    }
+
+    async consume() {
+      this.state = 'reading';
+      try {
+        const bytes = await this.pull(true);
+        this.state = 'closed';
+        if (this.controller !== null) this.controller.close();
+        return bytes === null ? new Uint8Array(0) : bytes;
+      } catch (error) {
+        this.state = 'errored';
+        this.error = error;
+        if (this.controller !== null) this.controller.error(error);
+        throw error;
+      } finally {
+        this.pull = null;
+        this.controller = null;
+      }
+    }
+
+    stream() {
+      if (this.state === 'fresh') return networkStream(this.pull);
+      const body = this;
+      const stream = new ReadableStream({
+        type: 'bytes',
+        start(controller) {
+          if (body.state === 'closed') controller.close();
+          else if (body.state === 'errored') controller.error(body.error);
+          else body.controller = controller;
+        },
+      });
+      const reader = stream.getReader();
+      reader.read().catch(() => {});
+      reader.closed.catch(() => {});
+      return stream;
+    }
+  }
+
+  function materializeStream(target) {
+    if (target[kBodyStream] !== pendingNetwork) return target[kBodyStream];
+    const body = networkBodies.get(target);
+    if (body.exposed === null) body.exposed = body.stream();
+    return body.exposed;
+  }
+
+  function networkStream(pull) {
+    const network = {
+      type: 'bytes',
+      started: false,
+      wholeBody: false,
+      async pull(controller) {
+        network.started = true;
+        let chunk;
+        try {
+          chunk = await pull(network.wholeBody);
+        } catch (error) {
+          controller.error(error);
+          return;
+        }
+        if (chunk !== null && chunk.byteLength > 0) controller.enqueue(chunk);
+        if (chunk === null || network.wholeBody) controller.close();
+      },
+    };
+    const stream = new ReadableStream(network);
+    networkSources.set(stream, network);
+    return stream;
+  }
+
+
   async function collectBodyBytes(target) {
     if (target[kBodyText] !== null) return utf8Encode(target[kBodyText]);
     if (target[kBodyBytes] !== null) return target[kBodyBytes];
+    if (target[kBodyStream] === pendingNetwork) {
+      const body = networkBodies.get(target);
+      if (body.exposed === null) return body.consume();
+    }
     if (target[kBodyStream] !== null) {
-      const reader = target[kBodyStream].getReader();
+      const stream = materializeStream(target);
+      const reader = stream.getReader();
+      const network = networkSources.get(stream);
+      if (network !== undefined && !network.started) {
+        network.wholeBody = true;
+        const { done, value } = await reader.read();
+        return done ? new Uint8Array(0) : value;
+      }
       const chunks = [];
       let total = 0;
       for (;;) {
@@ -432,7 +528,7 @@
 
   const bodyMixin = {
     get body() {
-      if (this[kBodyStream] !== null) return this[kBodyStream];
+      if (this[kBodyStream] !== null) return materializeStream(this);
       if (this[kBodyText] === null && this[kBodyBytes] === null) return null;
       // Wrap the buffered body in a one-chunk stream, replacing the buffered
       // slot so `bodyUsed` tracking follows the stream from here on.
@@ -521,7 +617,8 @@
     target[kBodyText] = source[kBodyText];
     target[kBodyBytes] = source[kBodyBytes] === null ? null : source[kBodyBytes].slice();
     if (source[kBodyStream] !== null) {
-      const [a, b] = source[kBodyStream].tee();
+      const [a, b] = materializeStream(source).tee();
+      if (source[kBodyStream] === pendingNetwork) networkBodies.delete(source);
       source[kBodyStream] = a;
       target[kBodyStream] = b;
     } else {
@@ -822,23 +919,8 @@
     initResponse(response, status, statusText, headers, 'basic');
     response[kResponseUrl] = finalUrl;
     response[kResponseRedirected] = redirected;
-    response[kBodyStream] = new ReadableStream({
-      type: 'bytes',
-      async pull(controller) {
-        let chunk;
-        try {
-          chunk = await pull();
-        } catch (error) {
-          controller.error(error);
-          return;
-        }
-        if (chunk === null || chunk === undefined) {
-          controller.close();
-        } else if (chunk.byteLength > 0) {
-          controller.enqueue(chunk);
-        }
-      },
-    });
+    networkBodies.set(response, new NetworkBody(pull));
+    response[kBodyStream] = pendingNetwork;
     return response;
   }
 
@@ -848,7 +930,18 @@
   // failures reject with a TypeError (the native maps them already). An
   // `AbortSignal` — already aborted or aborted mid-flight — cancels the request
   // and rejects with the signal's reason.
+  function toResponse(parts) {
+    return makeResponse(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
+  }
+
   async function fetch(input, init) {
+    // The default request record has no headers, body or signal. A primitive
+    // URL needs no coercion. Transport validation, permission checks and
+    // redirect handling all run in the same native operation as other inputs.
+    if (typeof input === 'string' && (init === undefined || init === null)) {
+      const call = nativeFetch('GET', input, [], null, 'follow');
+      return toResponse(await call.promise);
+    }
     const request = new Request(input, init);
     const signal = request.signal;
     if (signal !== null && signal !== undefined && signal.aborted) {
@@ -860,8 +953,6 @@
     }
     const body = requestBodyBytes(request);
     const call = nativeFetch(request.method, request.url, flatHeaders, body, request.redirect);
-    const toResponse = (parts) =>
-      makeResponse(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
 
     if (signal === null || signal === undefined) {
       return toResponse(await call.promise);
@@ -951,7 +1042,7 @@
         let body = null;
         if (response[kBodyText] !== null) body = response[kBodyText];
         else if (response[kBodyBytes] !== null) body = response[kBodyBytes];
-        else if (response[kBodyStream] !== null) body = response[kBodyStream];
+        else if (response[kBodyStream] !== null) body = materializeStream(response);
         response[kBodyUsed] = true;
         return [response[kStatus], response[kStatusText], flat, body];
       },

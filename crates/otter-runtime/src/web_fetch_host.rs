@@ -185,6 +185,19 @@ pub struct ResponseBody {
 }
 
 impl ResponseBody {
+    /// Consume the remaining decoded body in a single host job. The response is
+    /// moved out of the mutex before awaiting network I/O.
+    pub async fn read_all(&self) -> Result<Vec<u8>, String> {
+        let Some(response) = self.response.lock().await.take() else {
+            return Ok(Vec::new());
+        };
+        response
+            .bytes()
+            .await
+            .map(Vec::from)
+            .map_err(|err| format!("fetch body read failed: {err}"))
+    }
+
     /// Read the next body chunk. `Ok(Some)` is a chunk, `Ok(None)` is
     /// end-of-stream, `Err` is a transport failure. Idempotent once drained.
     pub async fn pull(&self) -> Result<Option<Vec<u8>>, String> {

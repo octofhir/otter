@@ -2674,7 +2674,7 @@ impl Graph {
     pub(super) fn keyed_store_has_ordinary_receiver(&self, node: NodeId) -> bool {
         matches!(
             self.node(self.node(node).inputs[0]).kind,
-            Kind::NewObject { .. } | Kind::NewObjectLiteral { .. } | Kind::NewReceiver(_)
+            Kind::NewObject | Kind::NewObjectLiteral { .. } | Kind::NewReceiver(_)
         )
     }
 

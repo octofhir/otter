@@ -649,12 +649,8 @@ impl Interpreter {
     fn plain_json_members(&mut self, obj: object::JsObject) -> Option<MemberList> {
         let heap = &self.gc_heap;
         let intrinsic = self.realm_intrinsics.object_prototype();
-        let Some((layout, parent)) = object::plain_record::layout(obj, heap, intrinsic) else {
-            return None;
-        };
-        let Some(members) = self.json_member_cache.get(layout) else {
-            return None;
-        };
+        let (layout, parent) = object::plain_record::layout(obj, heap, intrinsic)?;
+        let members = self.json_member_cache.get(layout)?;
         let parent_id = parent.map_or(object::ShapeId::UNASSIGNED, |p| object::shape_id(p, heap));
         if !self.json_member_cache.hook_free(layout, parent_id) {
             if object::get_own_descriptor(obj, heap, "toJSON").is_some()
@@ -1209,16 +1205,15 @@ pub(super) fn quote_json_string_str_into(s: &str, out: &mut String) {
     out.reserve(bytes.len() + 2);
     out.push('"');
     let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b >= 0x20 && b != 0x22 && b != 0x5C {
-            i += 1;
-            continue;
-        }
+    while start < bytes.len() {
+        let i = super::scan::find_first_escape(bytes, start);
         if start < i {
             out.push_str(&s[start..i]);
         }
+        if i == bytes.len() {
+            break;
+        }
+        let b = bytes[i];
         match b {
             0x22 => out.push_str("\\\""),
             0x5C => out.push_str("\\\\"),
@@ -1231,11 +1226,7 @@ pub(super) fn quote_json_string_str_into(s: &str, out: &mut String) {
                 let _ = write!(out, "\\u{b:04x}");
             }
         }
-        i += 1;
-        start = i;
-    }
-    if start < bytes.len() {
-        out.push_str(&s[start..]);
+        start = i + 1;
     }
     out.push('"');
 }
@@ -1249,18 +1240,17 @@ fn quote_latin1_into(bytes: &[u8], out: &mut String) {
     out.reserve(bytes.len() + 2);
     out.push('"');
     let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (0x20..0x80).contains(&b) && b != 0x22 && b != 0x5C {
-            i += 1;
-            continue;
-        }
+    while start < bytes.len() {
+        let i = super::scan::find_latin1_special(bytes, start);
         if start < i {
             // SAFETY: every byte in `bytes[start..i]` is in `0x20..0x80`, i.e.
             // printable ASCII, which is valid UTF-8.
             out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[start..i]) });
         }
+        if i == bytes.len() {
+            break;
+        }
+        let b = bytes[i];
         match b {
             0x22 => out.push_str("\\\""),
             0x5C => out.push_str("\\\\"),
@@ -1275,12 +1265,7 @@ fn quote_latin1_into(bytes: &[u8], out: &mut String) {
             // 0x80..=0xFF: Latin-1 code point == `char` value.
             _ => out.push(b as char),
         }
-        i += 1;
-        start = i;
-    }
-    if start < bytes.len() {
-        // SAFETY: trailing run is all `0x20..0x80` printable ASCII.
-        out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[start..]) });
+        start = i + 1;
     }
     out.push('"');
 }

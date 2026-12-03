@@ -752,7 +752,7 @@ fn trace_builder_stack(stack: &[Builder<'_>], visitor: &mut dyn FnMut(*mut otter
 fn consume_keyword(cursor: &mut Cursor<'_>, keyword: &[u8]) -> Result<(), ParseError> {
     let start = cursor.pos;
     let end = start + keyword.len();
-    if end > cursor.text.as_bytes().len() || &cursor.text.as_bytes()[start..end] != keyword {
+    if end > cursor.text.len() || &cursor.text.as_bytes()[start..end] != keyword {
         return Err(ParseError::at(start, "invalid literal"));
     }
     cursor.pos = end;
@@ -775,7 +775,7 @@ fn read_object_key<'input>(
     // shape transition can use the key without allocating a spelling.
     let key_start = cursor.pos + 1;
     let next = super::scan::find_first_escape_pub(cursor.text.as_bytes(), key_start);
-    if next < cursor.text.as_bytes().len() && cursor.text.as_bytes()[next] == b'"' {
+    if next < cursor.text.len() && cursor.text.as_bytes()[next] == b'"' {
         // Both boundaries follow or precede an ASCII quote in validated UTF-8.
         let text = &cursor.text[key_start..next];
         cursor.pos = next + 1;
@@ -890,7 +890,7 @@ fn read_string(
     // SWAR scan over the input until we hit a special byte or end.
     let next = super::scan::find_first_escape_pub(cursor.text.as_bytes(), cursor.pos);
     cursor.pos = next;
-    if cursor.pos >= cursor.text.as_bytes().len() {
+    if cursor.pos >= cursor.text.len() {
         return Err(ParseError::at(cursor.pos, "unterminated string"));
     }
     let b = cursor.text.as_bytes()[cursor.pos];
@@ -987,7 +987,7 @@ fn read_string_with_escapes(
 
 fn read_hex_escape(cursor: &mut Cursor<'_>) -> Result<u16, ParseError> {
     let start = cursor.pos;
-    if cursor.text.as_bytes().len() < start + 4 {
+    if cursor.text.len() < start + 4 {
         return Err(ParseError::at(start, "incomplete \\u escape"));
     }
     let mut value: u16 = 0;

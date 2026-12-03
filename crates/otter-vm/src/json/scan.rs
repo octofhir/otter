@@ -15,12 +15,13 @@
 //! divides the per-byte cost by ~8 on long ASCII payloads.
 //!
 //! # Contents
-//! - [`find_first_escape`] — public scan helper.
+//! - [`find_first_escape`] scans UTF-8 input. [`find_latin1_special`] also
+//!   stops at a high byte that needs UTF-8 encoding.
 //! - [`find_first_escape_scalar`] — the byte-at-a-time reference
 //!   (kept for benchmarking and as a correctness oracle in tests).
 //!
 //! # Invariants
-//! - The "escape" set is exactly `{ b'"', b'\\', b: b < 0x20 }`.
+//! - For UTF-8 the "escape" set is exactly `{ b'"', b'\\', b: b < 0x20 }`.
 //!   UTF-8 continuation bytes (`0x80..=0xBF`) and lead bytes
 //!   (`0xC0..=0xFF`) are *clean* — neither parser nor serialiser
 //!   needs to look at them, they are forwarded byte-for-byte.
@@ -70,6 +71,17 @@ fn byte_lt_20_mask(x: u64) -> u64 {
 /// loop; best case (long clean ASCII span) is ~5–8× faster.
 #[inline]
 pub(crate) fn find_first_escape(bytes: &[u8], start: usize) -> usize {
+    first_special::<false>(bytes, start)
+}
+
+/// Locate an ASCII escape or the first Latin-1 byte needing UTF-8 encoding.
+#[inline]
+pub(super) fn find_latin1_special(bytes: &[u8], start: usize) -> usize {
+    first_special::<true>(bytes, start)
+}
+
+#[inline]
+fn first_special<const LATIN1: bool>(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
     let len = bytes.len();
     while i + 8 <= len {
@@ -80,7 +92,10 @@ pub(crate) fn find_first_escape(bytes: &[u8], start: usize) -> usize {
             .try_into()
             .expect("8-byte window is exactly 8 bytes");
         let chunk = u64::from_le_bytes(chunk_bytes);
-        let mask = byte_eq_mask(chunk, b'"') | byte_eq_mask(chunk, b'\\') | byte_lt_20_mask(chunk);
+        let mask = byte_eq_mask(chunk, b'"')
+            | byte_eq_mask(chunk, b'\\')
+            | byte_lt_20_mask(chunk)
+            | if LATIN1 { chunk & HIGH } else { 0 };
         if mask != 0 {
             // Lowest-numbered byte in the LE chunk corresponds to
             // `bytes[i]`; trailing_zeros / 8 gives its offset.
@@ -90,7 +105,7 @@ pub(crate) fn find_first_escape(bytes: &[u8], start: usize) -> usize {
     }
     while i < len {
         let b = bytes[i];
-        if b == b'"' || b == b'\\' || b < 0x20 {
+        if b == b'"' || b == b'\\' || b < 0x20 || (LATIN1 && b >= 0x80) {
             return i;
         }
         i += 1;
@@ -182,6 +197,25 @@ mod tests {
         // Several 0xFF bytes spanning the SWAR/tail boundary.
         let bytes = b"\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF";
         assert_eq!(find_first_escape(bytes, 0), bytes.len());
+    }
+
+    #[test]
+    fn latin1_scanner_finds_first_byte_requiring_encoding_at_all_alignments() {
+        for byte in 0..=255 {
+            for offset in 0..24 {
+                let mut bytes = [b'x'; 24];
+                bytes[offset] = byte;
+                for start in 0..=bytes.len() {
+                    let expected = (start..bytes.len())
+                        .find(|&i| {
+                            let b = bytes[i];
+                            !(0x20..0x80).contains(&b) || b == 34 || b == 92
+                        })
+                        .unwrap_or(bytes.len());
+                    assert_eq!(find_latin1_special(&bytes, start), expected);
+                }
+            }
+        }
     }
 
     #[test]

@@ -801,9 +801,13 @@ impl JitCodeRegistry {
     /// Unlink the installed generations whose dependency flags were set since
     /// the last drain. Their active frames leave at their next flag test.
     pub(crate) fn invalidate_fired(&mut self) -> Vec<u32> {
-        if self.fired.swap(0, std::sync::atomic::Ordering::Relaxed) == 0 {
+        use std::sync::atomic::Ordering;
+        if self.fired.load(Ordering::Relaxed) == 0 {
             return Vec::new();
         }
+        // Only the isolate drains this counter. A concurrent fire after the
+        // swap remains visible to the next poll.
+        self.fired.swap(0, Ordering::Relaxed);
         let seeds = self
             .codes
             .iter()

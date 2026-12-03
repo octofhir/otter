@@ -1483,6 +1483,15 @@ runtime_stubs! {
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
+    /// Append a proven Array iterator's dense elements to an internal Array.
+    STUB_SPREAD_DENSE_ALLOC = 155 => "spread_dense_alloc",
+        Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
+        Never, NativePair, Probe;
+    /// Read one present own Array element, across packed and tagged storage.
+    STUB_ITERATOR_DENSE_VALUE_LEAF = 156 => "iterator_dense_value_leaf",
+        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
+        Never, NativePair, Probe;
+
 }
 
 // Descriptor ids are the sole slot authority for bindings and symbol lookup.

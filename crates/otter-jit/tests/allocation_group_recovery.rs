@@ -923,7 +923,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
             std::ptr::read_unaligned(base.add(plan.shape_byte as usize).cast::<u32>()),
             shape
         );
-        for byte in plan.initial_value_bytes {
+        for byte in plan.initial_value_bytes() {
             assert_eq!(
                 std::ptr::read_unaligned(base.add(byte as usize).cast::<u64>()),
                 Value::undefined().to_bits()

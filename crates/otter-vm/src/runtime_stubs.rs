@@ -58,6 +58,8 @@ use crate::native_abi::{
 use crate::{Interpreter, Value, collections};
 use std::cell::UnsafeCell;
 
+mod spread;
+
 /// Two-argument leaf/no-allocation runtime stub ABI.
 ///
 /// The heap pointer is opaque to generated code. It must name the current
@@ -1106,6 +1108,29 @@ extern "C" fn has_string_property_leaf(
     })
 }
 
+/// Read a fast iterator's present own element without committing its cursor.
+pub const ITERATOR_DENSE_VALUE_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+    descriptor: crate::native_abi::STUB_ITERATOR_DENSE_VALUE_LEAF,
+    entry: iterator_dense_value_leaf,
+};
+
+extern "C" fn iterator_dense_value_leaf(
+    heap: *const otter_gc::GcHeap,
+    array: u64,
+    index: u64,
+) -> NativeResultPair {
+    let _guard = LeafNoAllocGuard::new(heap);
+    let (Some(heap), Some(array), Some(index)) = (
+        heap_ref(heap),
+        Value::from_abi_bits(array).as_array(),
+        Value::from_abi_bits(index).as_i32(),
+    ) else {
+        return NativeResultPair::miss();
+    };
+    crate::array::plain_dense_element(array, heap, index as usize)
+        .map_or_else(NativeResultPair::miss, NativeResultPair::success)
+}
+
 /// Total classification of a JS value, including callable proxies and HTMLDDA.
 pub const TYPEOF_KIND_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     descriptor: crate::native_abi::STUB_TYPEOF_KIND_LEAF,
@@ -1496,6 +1521,7 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         id if id == STUB_KEYED_NAMED_LOAD_LEAF.id => Some(KEYED_NAMED_LOAD_LEAF),
         id if id == STUB_TO_BOOLEAN_LEAF.id => Some(TO_BOOLEAN_LEAF),
         id if id == STUB_TYPEOF_TEST_LEAF.id => Some(TYPEOF_TEST_LEAF),
+        id if id == ITERATOR_DENSE_VALUE_LEAF.descriptor.id => Some(ITERATOR_DENSE_VALUE_LEAF),
         id if id == HAS_STRING_PROPERTY_LEAF.descriptor.id => Some(HAS_STRING_PROPERTY_LEAF),
         id if id == TYPEOF_KIND_LEAF.descriptor.id => Some(TYPEOF_KIND_LEAF),
         id if id == STUB_NUMBER_REM_LEAF.id => Some(NUMBER_REM_LEAF),
@@ -1547,6 +1573,10 @@ pub const fn float64_to_word_leaf_stub1_by_id(id: RuntimeStubId) -> Option<Float
 #[must_use]
 pub const fn alloc_value_stub_by_id(id: RuntimeStubId) -> Option<AllocValueStub> {
     match id {
+        id if id == crate::native_abi::STUB_SPREAD_DENSE_ALLOC.id => Some(AllocValueStub {
+            descriptor: crate::native_abi::STUB_SPREAD_DENSE_ALLOC,
+            entry: Some(spread::append),
+        }),
         id if id == STUB_COLLECTION_MAP_SET_ALLOC.id => Some(COLLECTION_MAP_SET_ALLOC),
         id if id == STUB_COLLECTION_SET_ADD_ALLOC.id => Some(COLLECTION_SET_ADD_ALLOC),
         id if id == STUB_COLLECTION_MAP_GET_ALLOC.id => Some(COLLECTION_MAP_GET_ALLOC),

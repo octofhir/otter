@@ -19,7 +19,9 @@
 //!   cold-exit snapshot even when lookup throws.
 //! - Resolved explicit-receiver and forwarded targets use the same bounded
 //!   CodeBlock feedback and invalidate stale caller generations on target growth.
-//! - Spread validation order matches interpreter dispatch.
+//! - Spread validation order matches interpreter dispatch. The call trampoline
+//!   owns the live argument span from entry through completion; property lookup
+//!   roots its receiver and arguments separately until the callee is resolved.
 //! - Elided mapped arguments read live parameter-context slots; after
 //!   materialization,
 //!   forwarding reads the actual arguments object through CreateListFromArrayLike.
@@ -361,7 +363,7 @@ impl Interpreter {
             let rooted: SmallVec<[Value; 8]> = (0..args.len())
                 .map(|index| self.iteration_anchor(base + 1 + index))
                 .collect();
-            self.run_rooted_call_values(stack, context, method, receiver, rooted)
+            self.run_callable_sync_rooted(stack, Some(context), &method, receiver, rooted)
                 .map_err(CommittedValueError::completed_call)
         })();
         self.pop_iteration_anchors_to(base);
@@ -392,7 +394,7 @@ impl Interpreter {
             .jit_to_rust_call_transitions
             .saturating_add(1);
         self.record_resolved_call_feedback(function, call_pc, callee, receiver);
-        self.run_rooted_call_values(stack, context, callee, receiver, args)
+        self.run_callable_sync_rooted(stack, Some(context), &callee, receiver, args)
     }
 
     /// Complete one `new` for a published compiled frame whose site owns no
@@ -446,7 +448,7 @@ impl Interpreter {
             &mut new_target,
             &mut args,
         )?;
-        self.run_rooted_construct_values(stack, context, callee, callee, args, 0)
+        self.run_construct_sync_rooted(stack, context, &callee, callee, args, 0)
     }
 
     /// Final hidden class of an `arguments` object: index keys, `length`,
@@ -860,74 +862,6 @@ impl Interpreter {
         ))
     }
 
-    pub(crate) fn run_rooted_call_values(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        callee: Value,
-        this_value: Value,
-        args: SmallVec<[Value; 8]>,
-    ) -> Result<Value, VmError> {
-        let args_len = args.len();
-        let callee_anchor = self.push_iteration_anchor(callee) - 1;
-        let anchor_base = callee_anchor;
-        let this_anchor = self.push_iteration_anchor(this_value) - 1;
-        let args_start = this_anchor + 1;
-        for value in args {
-            self.push_iteration_anchor(value);
-        }
-        let run = |interp: &mut Self, stack: &mut ActivationStack| {
-            let callee = interp.iteration_anchor(callee_anchor);
-            let this_value = interp.iteration_anchor(this_anchor);
-            let mut rooted_args = SmallVec::with_capacity(args_len);
-            for index in args_start..args_start + args_len {
-                rooted_args.push(interp.iteration_anchor(index));
-            }
-            interp.run_callable_sync_rooted(stack, Some(context), &callee, this_value, rooted_args)
-        };
-        let result = run(self, stack);
-        self.pop_iteration_anchors_to(anchor_base);
-        result
-    }
-
-    fn run_rooted_construct_values(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        callee: Value,
-        new_target: Value,
-        args: SmallVec<[Value; 8]>,
-        super_origin: u64,
-    ) -> Result<Value, VmError> {
-        let args_len = args.len();
-        let callee_anchor = self.push_iteration_anchor(callee) - 1;
-        let anchor_base = callee_anchor;
-        let new_target_anchor = self.push_iteration_anchor(new_target) - 1;
-        let args_start = new_target_anchor + 1;
-        for value in args {
-            self.push_iteration_anchor(value);
-        }
-        let run = |interp: &mut Self, stack: &mut ActivationStack| {
-            let callee = interp.iteration_anchor(callee_anchor);
-            let new_target = interp.iteration_anchor(new_target_anchor);
-            let mut rooted_args = SmallVec::with_capacity(args_len);
-            for index in args_start..args_start + args_len {
-                rooted_args.push(interp.iteration_anchor(index));
-            }
-            interp.run_construct_sync_rooted(
-                stack,
-                context,
-                &callee,
-                new_target,
-                rooted_args,
-                super_origin,
-            )
-        };
-        let result = run(self, stack);
-        self.pop_iteration_anchors_to(anchor_base);
-        result
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn run_call_spread_full_regs(
         &mut self,
@@ -942,7 +876,8 @@ impl Interpreter {
         let callee = *read_register(&stack[frame_index], callee_reg)?;
         let this_value = *read_register(&stack[frame_index], this_reg)?;
         let args = self.spread_arguments(stack, frame_index, args_reg)?;
-        let result = self.run_rooted_call_values(stack, context, callee, this_value, args)?;
+        let result =
+            self.run_callable_sync_rooted(stack, Some(context), &callee, this_value, args)?;
         let frame = &mut stack[frame_index];
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
@@ -983,7 +918,7 @@ impl Interpreter {
             0
         };
         let result =
-            self.run_rooted_construct_values(stack, context, callee, new_target, args, origin)?;
+            self.run_construct_sync_rooted(stack, context, &callee, new_target, args, origin)?;
         let frame = &mut stack[frame_index];
         write_register(frame, dst, result)?;
         frame.advance_pc()?;

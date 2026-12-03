@@ -125,7 +125,7 @@ fn probe(
         match layout {
             EmptyLiteralLayout::Object(plan) => {
                 expected[plan.shape_byte as usize / 8] = u64::from(plan.shape);
-                for byte in plan.initial_value_bytes {
+                for byte in plan.initial_value_bytes() {
                     expected[byte as usize / 8] = VALUE_UNDEFINED;
                 }
             }

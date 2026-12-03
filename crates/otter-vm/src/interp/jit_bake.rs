@@ -1205,6 +1205,9 @@ impl Baker<'_> {
             .collect();
         for (byte_pc, pc, write) in sites {
             let cell = view.code_block.feedback_at(pc as usize);
+            if write && cell.is_some_and(|cell| cell.wide_keyed_receiver()) {
+                view.literal_allocations.growing_stores.insert(byte_pc);
+            }
             if cell.is_some_and(|cell| cell.element_out_of_bounds()) {
                 view.out_of_bounds_element_sites.insert(byte_pc);
             }
@@ -1260,15 +1263,36 @@ impl Baker<'_> {
             };
             view.element_accesses.insert(byte_pc, access);
         }
+        if view.literal_allocations.object.is_some()
+            && !view.literal_allocations.growing_stores.is_empty()
+            && let Some(head) = self.env.object_prototype.and_then(|prototype| {
+                crate::object::cached_instance_root(prototype, &self.env.heap)
+            })
+        {
+            // Reuse a live ordinary layout of this realm. Baking never creates
+            // a hidden class and a hint adds at most one default bank of slots.
+            let base = crate::object::DEFAULT_INLINE_CAPACITY;
+            view.literal_allocations.growing_object =
+                (base + 1..=2 * base).rev().find_map(|capacity| {
+                    let root = crate::object::shape_body::root_for_layout(
+                        head,
+                        capacity,
+                        crate::object::ShapeState::ORDINARY,
+                    )?;
+                    self.bake_shape(root).map(|shape| {
+                        jit::JitEmptyObjectAllocationPlan::with_capacity(shape, capacity)
+                    })
+                });
+        }
     }
 
     /// The realm's Array iteration proof cells, for a function that opens or
-    /// closes a synchronous iterator record while the proof holds.
+    /// closes a synchronous iterator record, or appends an iterable to an array.
     fn bake_array_iteration(&mut self, view: &mut jit::JitCompileSnapshot) {
         let iterates = view.instructions.iter().any(|instr| {
             matches!(
                 instr.op(&view.code_block),
-                Op::GetIterator | Op::IteratorClose | Op::IteratorCloseThrow
+                Op::GetIterator | Op::IteratorClose | Op::IteratorCloseThrow | Op::SpreadAppend
             )
         });
         if !iterates {

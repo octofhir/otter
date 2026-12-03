@@ -109,13 +109,13 @@ pub(super) fn emit_initialize_empty(
     dynasm!(ops ; .arch aarch64 ; str x16, [X(candidate)]);
     match layout {
         EmptyLiteralLayout::Object(plan) => {
-            for byte in (8..plan.initial_value_bytes[0]).step_by(8) {
+            for byte in (8..plan.first_value_byte).step_by(8) {
                 dynasm!(ops ; .arch aarch64 ; str xzr, [X(candidate), byte]);
             }
             emit_load_u64(ops, 16, u64::from(plan.shape));
             dynasm!(ops ; .arch aarch64 ; str w16, [X(candidate), plan.shape_byte]);
             emit_load_u64(ops, 16, VALUE_UNDEFINED);
-            for byte in plan.initial_value_bytes {
+            for byte in plan.initial_value_bytes() {
                 dynasm!(ops ; .arch aarch64 ; str x16, [X(candidate), byte]);
             }
         }

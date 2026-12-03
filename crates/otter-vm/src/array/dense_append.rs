@@ -52,6 +52,9 @@ pub(crate) fn append_plain_dense(
     }) else {
         return Ok(false);
     };
+    if count == 0 {
+        return Ok(true);
+    }
     let start = len(dst, heap);
     let target_len = start.saturating_add(count);
     // This is precisely the reservation owner's growth condition. Keep only

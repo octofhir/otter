@@ -91,6 +91,7 @@ const NON_NUMERIC: u8 = ARITH_STRING | ARITH_BIGINT | ARITH_OTHER;
 // Indexed out-of-bounds uses a spare bit in the arithmetic word so the
 // dense feedback record stays four bytes while the family domain grows.
 const ELEMENT_OUT_OF_BOUNDS_SEEN: u8 = 1 << 5;
+const WIDE_KEYED_RECEIVER_SEEN: u8 = 1 << 6;
 const ARITH_WIDEN_FLOAT: u8 = 1 << 7;
 
 const ELEMENT_UNSEEN: u8 = 0;
@@ -1019,6 +1020,12 @@ impl InstructionFeedback {
         self.arith.load(Ordering::Relaxed) & ELEMENT_OUT_OF_BOUNDS_SEEN != 0
     }
 
+    /// A computed store saw an ordinary object with more than the default
+    /// number of inline fields. This is a sizing hint, never a shape proof.
+    pub(crate) fn wide_keyed_receiver(&self) -> bool {
+        self.arith.load(Ordering::Relaxed) & WIDE_KEYED_RECEIVER_SEEN != 0
+    }
+
     /// Element receiver family consumed by a compile snapshot.
     #[must_use]
     pub fn element_family(&self) -> crate::jit::JitElementFamily {
@@ -1054,7 +1061,7 @@ impl InstructionFeedback {
         if bits & ARITH_WIDEN_FLOAT != 0 {
             ARITH_INT32 | ARITH_FLOAT64
         } else {
-            bits & !(ARITH_WIDEN_FLOAT | ELEMENT_OUT_OF_BOUNDS_SEEN)
+            bits & !(ARITH_WIDEN_FLOAT | ELEMENT_OUT_OF_BOUNDS_SEEN | WIDE_KEYED_RECEIVER_SEEN)
         }
     }
 }
@@ -1313,6 +1320,17 @@ impl<'a> InstructionFeedbackRecorder<'a> {
     #[inline]
     pub(crate) fn element_out_of_bounds(self) -> bool {
         self.cell.element_out_of_bounds()
+    }
+
+    /// Remember one overflowing record builder without growing the feedback cell.
+    pub(crate) fn observe_keyed_receiver_width(self, wide: impl FnOnce() -> bool) {
+        let bits = self.cell.arith.load(Ordering::Relaxed);
+        if bits & WIDE_KEYED_RECEIVER_SEEN == 0 && wide() {
+            self.cell
+                .arith
+                .store(bits | WIDE_KEYED_RECEIVER_SEEN, Ordering::Relaxed);
+            self.note_transition(true);
+        }
     }
 
     /// Record an indexed access past its receiver's dense elements and

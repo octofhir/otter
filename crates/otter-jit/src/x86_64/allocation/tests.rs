@@ -241,7 +241,7 @@ fn execute(
             Layout::Empty(EmptyLiteralLayout::Object(plan)) => {
                 expected[0] = plan.header_word;
                 put32(&mut expected, plan.shape_byte, plan.shape);
-                for byte in plan.initial_value_bytes {
+                for byte in plan.initial_value_bytes() {
                     expected[byte as usize / 8] = VALUE_UNDEFINED;
                 }
             }

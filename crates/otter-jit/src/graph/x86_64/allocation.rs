@@ -84,7 +84,7 @@ impl Codegen<'_> {
         debug_assert!(!allocation.gp_temps.contains(&destination));
         let (layout, stub) = match self.graph.node(node).kind {
             Kind::NewObject => (
-                plans.object.map(EmptyLiteralLayout::Object),
+                crate::graph::allocation_groups::empty_object(self.view_of(node), self.graph, node),
                 abi::STUB_JIT_NEW_OBJECT,
             ),
             Kind::NewNullPrototypeObject => (

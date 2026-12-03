@@ -513,7 +513,7 @@ fn fixed_groups_initialize_every_cell_before_one_publication_and_account_once() 
                 match layout {
                     EmptyLiteralLayout::Object(p) => {
                         cell[p.shape_byte as usize / 8] = u64::from(p.shape);
-                        for byte in p.initial_value_bytes {
+                        for byte in p.initial_value_bytes() {
                             cell[byte as usize / 8] = Value::UNDEFINED.to_bits();
                         }
                     }

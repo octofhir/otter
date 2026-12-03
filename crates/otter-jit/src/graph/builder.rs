@@ -2619,6 +2619,15 @@ impl<'a> Builder<'a> {
                 self.write(instruction.writes[0], result);
             }
             Op::GetIterator => self.visit_get_iterator(instruction),
+            Op::SpreadAppend => self.visit_spread_append(instruction),
+            Op::CallSpread => self.visit_call_spread(instruction),
+            Op::ArrayPush => {
+                let array = self.read(instruction.reads[0]);
+                let value = self.read(instruction.reads[1]);
+                let array = self.tagged(array);
+                let value = self.tagged(value);
+                self.add(Kind::ArrayPush(None), &[array, value], Repr::Tagged);
+            }
             Op::IteratorNext => self.visit_iterator_next(instruction),
             Op::LoadElement => self.visit_load_element(instruction),
             Op::LoadArgumentsLength => self.visit_arguments_length(instruction),
@@ -4585,13 +4594,31 @@ impl<'a> Builder<'a> {
     /// several.
     fn try_accessor_call(&mut self, instruction: &Instruction, value: Option<u16>) -> bool {
         let byte_pc = instruction.byte_pc;
-        if self.exited_for(ExitReason::ShapeGuard) || self.exited_for(ExitReason::IdentityGuard) {
+        if self.exited_for(ExitReason::IdentityGuard) {
             return false;
         }
         let view: &'a JitCompileSnapshot = self.view;
         let Some(methods) = view.method_targets.get(&byte_pc) else {
             return false;
         };
+        // One source load can alternate between an own data slot and a
+        // prototype getter. Dispatch the getter by receiver shape and leave
+        // every other receiver to the original cached lookup on that edge.
+        let mixed_load = value.is_none()
+            && super::feedback::named_load_programs(view, byte_pc, None).is_some()
+            && graph_method_targets(methods)
+                .any(|(_, method, _)| method.guard.accessor_byte.is_some())
+            && graph_method_targets(methods)
+                .all(|(_, method, _)| method.guard.accessor_byte.is_some());
+        if mixed_load {
+            let receiver = self.read(instruction.reads[0]);
+            let receiver = self.tagged(receiver);
+            self.emit_polymorphic_method_call(instruction, receiver, &[], methods, false);
+            return true;
+        }
+        if self.exited_for(ExitReason::ShapeGuard) {
+            return false;
+        }
         let Some((target, method, target_callee)) = single_method_target(methods) else {
             // A getter several receiver classes reach: each class's arm
             // calls (or splices) the getter its guard proves.
@@ -5533,7 +5560,8 @@ impl<'a> Builder<'a> {
     /// receiver's shape selects one arm per target, which reads that
     /// target's guarded method and runs it inline (when `splice` admits it)
     /// or calls it directly; a receiver of no listed shape leaves optimized
-    /// code. The arms meet with the call's result in its register. A getter
+    /// code. A named getter load can instead finish its ordinary lookup.
+    /// The arms meet with the result in its register. A getter
     /// read through a named load is called, never spliced: its frame resumes
     /// only through a call instruction.
     fn emit_polymorphic_method_call(
@@ -5552,6 +5580,8 @@ impl<'a> Builder<'a> {
         if let Some([shape]) = remaining.as_deref() {
             if let Some(target) = targets.find(|(_, method, _)| method.guard.recv_shape == *shape) {
                 self.emit_method_target(instruction, receiver, arguments, target, true, splice);
+            } else if instruction.op == Op::LoadProperty {
+                self.visit_named_load(instruction);
             } else {
                 self.deopt(DeoptReason::WrongShape);
             }
@@ -5606,7 +5636,16 @@ impl<'a> Builder<'a> {
             self.frame[usize::from(destination)] = before;
         }
         if self.current.is_some() {
-            self.deopt(DeoptReason::WrongShape);
+            if instruction.op == Op::LoadProperty {
+                self.visit_named_load(instruction);
+                if let Some(end) = self.current {
+                    let value = self.frame[usize::from(destination)];
+                    arms.push((end, value, std::mem::take(&mut self.known)));
+                    self.terminate(Kind::Jump(join), &[]);
+                }
+            } else {
+                self.deopt(DeoptReason::WrongShape);
+            }
         }
         if arms.is_empty() {
             // Every arm left: nothing reaches the join.

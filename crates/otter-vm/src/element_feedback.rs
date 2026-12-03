@@ -39,6 +39,15 @@ impl Interpreter {
             return;
         }
         feedback.record_element_family(self.element_family_of(receiver));
+        if matches!(op, Op::StoreElement | Op::StoreElementStrict)
+            && let Some(object) = receiver.as_object()
+        {
+            feedback.observe_keyed_receiver_width(|| {
+                self.gc_heap.read_payload(object, |body| {
+                    body.slot_count() >= crate::object::DEFAULT_INLINE_CAPACITY
+                })
+            });
+        }
         self.record_element_bounds_feedback(feedback, op, receiver, key);
     }
 

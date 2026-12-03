@@ -41,6 +41,10 @@ pub struct JitLiteralAllocationPlans {
     pub group_allowed: bool,
     /// Rooted intrinsic ordinary-object shape; absent before VM preparation.
     pub object: Option<JitEmptyObjectAllocationPlan>,
+    /// Existing wider source-realm root for hot computed record builders.
+    pub growing_object: Option<JitEmptyObjectAllocationPlan>,
+    /// Byte PCs of computed stores observed on records beyond inline capacity.
+    pub growing_stores: rustc_hash::FxHashSet<u32>,
     /// Rooted empty `null`-prototype shape, prepared for a body that sets an
     /// object literal's prototype; absent otherwise.
     pub null_object: Option<JitEmptyObjectAllocationPlan>,
@@ -391,17 +395,21 @@ pub struct JitEmptyObjectAllocationPlan {
     pub cell_bytes: u32,
     /// Complete young/extensible/size header; capacity belongs to the shape.
     pub header_word: u64,
-    /// Header-relative offsets of the four initialized spare Value words.
-    pub initial_value_bytes: [u32; 4],
+    /// Header-relative start of the contiguous inline Value bank.
+    pub first_value_byte: u32,
+    /// Number of Value words initialized before publishing this cell.
+    inline_capacity: u32,
 }
 
 impl JitEmptyObjectAllocationPlan {
     /// Compute the VM's empty-object geometry for a prepared rooted shape.
     #[must_use]
     pub fn new(shape: u32) -> Self {
-        let capacity = crate::object::DEFAULT_INLINE_CAPACITY;
-        const { assert!(crate::object::DEFAULT_INLINE_CAPACITY == 4) };
-        const { assert!(crate::object::object_cell_bytes(4) <= u32::MAX as usize) };
+        Self::with_capacity(shape, crate::object::DEFAULT_INLINE_CAPACITY)
+    }
+
+    pub(crate) fn with_capacity(shape: u32, capacity: usize) -> Self {
+        debug_assert!(capacity <= 2 * crate::object::DEFAULT_INLINE_CAPACITY);
         let layout = crate::object::FieldLayout::current();
         let cell_bytes = layout.cell_bytes(capacity) as u32;
         Self {
@@ -410,10 +418,14 @@ impl JitEmptyObjectAllocationPlan {
                 as u32,
             cell_bytes,
             header_word: ordinary_object_header_word(cell_bytes),
-            initial_value_bytes: std::array::from_fn(|index| {
-                layout.inline_byte(crate::object::FieldLocation::inline(index as u32))
-            }),
+            first_value_byte: layout.inline_byte(crate::object::FieldLocation::inline(0)),
+            inline_capacity: capacity as u32,
         }
+    }
+
+    /// Byte offsets of all GC-visible inline slots in this allocation.
+    pub fn initial_value_bytes(self) -> impl Iterator<Item = u32> {
+        (0..self.inline_capacity).map(move |i| self.first_value_byte + i * 8)
     }
 }
 

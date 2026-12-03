@@ -145,6 +145,8 @@ impl Interpreter {
     }
 
     /// Select a generation for assembly to enter after this Rust entry returns.
+    /// The trampoline supplies the defining context from its published frame.
+    /// Each tier resolver admits only its exact current entry generation.
     pub(crate) fn prepare_compiled_entry(
         &mut self,
         stack: &mut ActivationStack,
@@ -156,22 +158,15 @@ impl Interpreter {
             return Ok(None);
         }
         let fid = frame.function_id;
-        let owner = context
-            .for_function(fid)
-            .map_err(|_| VmError::InvalidOperand)?;
-        let context = &*owner;
         let code = self
             .resolve_optimized_code_for_fid(context, fid)
-            .or_else(|| self.resolve_jit_code(stack, context, top));
+            .or_else(|| self.resolve_jit_code_for_fid(context, fid));
         let Some(code) = code else {
             return Ok(None);
         };
         let Some(entry) = code.entry_addr().filter(|entry| *entry != 0) else {
             return Ok(None);
         };
-        if !self.jit_code_registry.is_current_for_entry(code.as_ref()) {
-            return Ok(None);
-        }
         let kind = code.native_frame_kind();
         let frame = &mut stack[top];
         if !frame.enter_compiled(kind) {
@@ -201,10 +196,6 @@ impl Interpreter {
     ) -> Result<Option<Value>, VmError> {
         let top = stack.len().checked_sub(1).ok_or(VmError::InvalidOperand)?;
         let fid = stack[top].function_id;
-        let owner = context
-            .for_function(fid)
-            .map_err(|_| VmError::InvalidOperand)?;
-        let context = &*owner;
         let optimized = stack[top].header.kind == native_abi::NativeFrameKind::Optimizing;
         let exited_code_object_id = u64::from(stack[top].code_object_id);
         let pc = stack[top].pc;
@@ -884,25 +875,6 @@ impl Interpreter {
         self.discard_invalidated_jit_state(&affected);
     }
 
-    /// Resolve installed compiled code for the bytecode frame at `top_idx`,
-    /// compiling once actual source work funds its cost. Returns `None` when the frame is
-    /// ineligible (not a fresh ordinary bytecode entry), still cold, or known to
-    /// be outside the compilable subset.
-    pub(crate) fn resolve_jit_code(
-        &mut self,
-        stack: &ActivationStack,
-        context: &ExecutionContext,
-        top_idx: usize,
-    ) -> Option<std::sync::Arc<dyn jit::JitFunctionCode>> {
-        // Only fresh, ordinary bytecode frames: at entry (pc == 0), not async,
-        // not a generator body.
-        let frame = &stack[top_idx];
-        if frame.pc != 0 || self.frame_has_suspension_owner(frame) {
-            return None;
-        }
-        self.resolve_jit_code_for_fid(context, frame.function_id)
-    }
-
     /// Run the promotion policy for a function whose generation the call
     /// trampoline found past its absolute source-work target.
     ///
@@ -913,17 +885,14 @@ impl Interpreter {
     /// recompiling; a cached outcome suppresses further requests from this
     /// generation, and any other decision names an absolute source-work target.
     pub(crate) fn promote_entered_function(&mut self, context: &ExecutionContext, fid: u32) {
-        let Ok(owner) = context.for_function(fid) else {
-            return;
-        };
-        let _ = self.resolve_optimized_code_for_fid(&owner, fid);
+        let _ = self.resolve_optimized_code_for_fid(context, fid);
         // A compilation in flight publishes its body through the same cell
         // once it is installed, which happens at a tier decision. Code that
         // never loops reaches one only here, so this generation asks again
         // after a few more entries.
         if !self.jit_optimized_code.contains_key(&fid)
             && self.jit_compile_queue.is_pending(fid)
-            && let Some(function) = owner.exec_function(fid)
+            && let Some(function) = context.exec_function(fid)
         {
             let poll = crate::tier_policy::PENDING_INSTALL_POLL_ENTRIES
                 .saturating_mul(function.instruction_count().max(1).into());
@@ -941,7 +910,7 @@ impl Interpreter {
                 == Some(&self.code_space.feedback_epoch(fid))
         {
             self.jit_code_registry.suppress_generated_tiering(fid);
-        } else if let Some(function) = owner.exec_function(fid) {
+        } else if let Some(function) = context.exec_function(fid) {
             let decision = self.optimizing_tier_policy.decide(
                 function,
                 crate::tier_policy::CostedTier::Optimizing,

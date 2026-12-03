@@ -2655,6 +2655,8 @@ impl StateValues {
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Node>,
     pub(crate) allocation_groups: Vec<super::allocation_groups::Group>,
+    /// Fresh ordinary allocations reaching a computed store with wide records.
+    pub(crate) growing_objects: rustc_hash::FxHashSet<NodeId>,
     pub(crate) blocks: Vec<Block>,
     pub(crate) frame_states: Vec<FrameState>,
     constants: rustc_hash::FxHashMap<(u8, u64), NodeId>,

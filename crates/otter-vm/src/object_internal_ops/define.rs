@@ -24,6 +24,53 @@ use crate::{
 use smallvec::SmallVec;
 
 impl Interpreter {
+    /// Evaluate and define a descriptor for either Object or Reflect. The caller
+    /// has checked the target's type. Its identity, the attributes and a computed
+    /// Symbol key stay live across coercion, getters and proxy traps.
+    pub(crate) fn define_property_from_arguments(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        args: crate::ValueWindow<'_>,
+    ) -> Result<Option<Value>, CommittedValueError> {
+        self.with_handle_scope(|vm, scope| {
+            let target = vm.scoped_value(scope, *args.first().expect("checked object target"));
+            let attributes =
+                vm.scoped_value(scope, args.get(2).copied().unwrap_or(Value::undefined()));
+            let mut key = vm.evaluate_to_property_key(
+                stack,
+                context,
+                args.get(1).unwrap_or(&Value::undefined()),
+            )?;
+            let symbol = match &key {
+                VmPropertyKey::Symbol(symbol) => {
+                    Some(vm.scoped_value(scope, Value::symbol(*symbol)))
+                }
+                _ => None,
+            };
+            let descriptor = vm.evaluate_to_property_descriptor(
+                stack,
+                Some(context),
+                &vm.escape_scoped(attributes),
+            )?;
+            if let Some(symbol) = symbol {
+                key = VmPropertyKey::Symbol(
+                    vm.escape_scoped(symbol)
+                        .as_symbol(&vm.gc_heap)
+                        .expect("rooted Symbol key"),
+                );
+            }
+            let accepted = vm.define_own_property_value(
+                stack,
+                context,
+                &vm.escape_scoped(target),
+                &key,
+                descriptor,
+            )?;
+            Ok(accepted.then(|| vm.escape_scoped(target)))
+        })
+    }
+
     /// Run an allocating step (typically a lazy expando-bag ensure) with the
     /// descriptor's payload values parked on the iteration-anchor stack, and
     /// hand back the step's result together with the relocated descriptor.

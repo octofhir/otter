@@ -95,19 +95,12 @@ pub fn call(
         // §28.1.4 Reflect.defineProperty(target, propertyKey, attributes)
         // <https://tc39.es/ecma262/#sec-reflect.defineproperty>
         M::DefineProperty => {
-            // Step 1 type check runs before key coercion (observable
-            // order), but the key coercion can run user code and move
-            // the heap — re-read the target from the rooted argument
-            // slot afterwards so the local copy is never stale.
             expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let key = coerce_property_key(interp, stack, context, args.get(1))?;
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let attributes = args.get(2).cloned().unwrap_or(Value::undefined());
-            let descriptor =
-                interp.evaluate_to_property_descriptor(stack, Some(context), &attributes)?;
-            let ok = interp.define_own_property_value(stack, context, &target, &key, descriptor)?;
-            Ok(Value::boolean(ok))
+            Ok(Value::boolean(
+                interp
+                    .define_property_from_arguments(stack, context, args)?
+                    .is_some(),
+            ))
         }
         // §28.1.5 Reflect.deleteProperty(target, propertyKey)
         // <https://tc39.es/ecma262/#sec-reflect.deleteproperty>

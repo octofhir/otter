@@ -16,6 +16,7 @@
 //!
 //! # Contents
 //! - [`find_first_escape`] locates JSON escapes in UTF-8 and Latin-1 byte spans.
+//! - [`find_utf16_escape`] also recognizes surrogate code units in wide strings.
 //! - [`find_first_escape_scalar`] — the byte-at-a-time reference
 //!   (kept for benchmarking and as a correctness oracle in tests).
 //!
@@ -96,6 +97,31 @@ pub(crate) fn find_first_escape(bytes: &[u8], start: usize) -> usize {
         i += 1;
     }
     len
+}
+
+/// Locate the next UTF-16 code unit requiring an escape or surrogate-pair check.
+#[inline]
+pub(super) fn find_utf16_escape(units: &[u16]) -> usize {
+    #[inline]
+    fn special(unit: u16) -> bool {
+        (unit < 0x20) | (unit == 0x22) | (unit == 0x5c) | ((unit & 0xf800) == 0xd800)
+    }
+    let (groups, tail) = units.as_chunks::<8>();
+    for (index, group) in groups.iter().enumerate() {
+        // A bitwise reduction lets LLVM compare eight independent lanes.
+        if group
+            .iter()
+            .copied()
+            .fold(false, |any, unit| any | special(unit))
+        {
+            return index * 8 + group.iter().position(|&unit| special(unit)).unwrap();
+        }
+    }
+    groups.len() * 8
+        + tail
+            .iter()
+            .position(|&unit| special(unit))
+            .unwrap_or(tail.len())
 }
 
 /// Byte-at-a-time reference scanner, retained for benchmarks and
@@ -188,6 +214,22 @@ mod tests {
     fn respects_start_offset() {
         let bytes = b"\"hello\"";
         assert_eq!(find_first_escape(bytes, 1), 6);
+    }
+
+    #[test]
+    fn finds_utf16_escapes_in_each_lane_and_tail() {
+        // The length covers two vector groups and a scalar tail. The initial
+        // wide value is ordinary text throughout the surrogate boundary.
+        let mut units = [0x4e00; 19];
+        for (offset, value) in (0..units.len()).cycle().zip(0..=u16::MAX) {
+            units[offset] = value;
+            let expected = match value {
+                0..=31 | 34 | 92 | 0xd800..=0xdfff => offset,
+                _ => units.len(),
+            };
+            assert_eq!(find_utf16_escape(&units), expected);
+            units[offset] = 0x4e00;
+        }
     }
 
     #[test]

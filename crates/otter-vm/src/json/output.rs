@@ -212,24 +212,20 @@ pub(super) fn quote_units(units: &[u16], out: &mut impl TextSink) {
     let mut start = 0;
     let mut i = 0;
     while i < units.len() {
-        let unit = units[i];
-        match unit {
-            0xd800..=0xdbff
-                if units
-                    .get(i + 1)
-                    .is_some_and(|u| (0xdc00..=0xdfff).contains(u)) =>
-            {
-                i += 2;
-                continue;
-            }
-            0..=0x1f | 0x22 | 0x5c | 0xd800..=0xdfff => {
-                out.push_units(&units[start..i]);
-                escape(unit, out);
-                start = i + 1;
-            }
-            _ => {}
+        i += super::scan::find_utf16_escape(&units[i..]);
+        let Some(&unit) = units.get(i) else { break };
+        if (0xd800..=0xdbff).contains(&unit)
+            && units
+                .get(i + 1)
+                .is_some_and(|u| (0xdc00..=0xdfff).contains(u))
+        {
+            i += 2;
+            continue;
         }
+        out.push_units(&units[start..i]);
+        escape(unit, out);
         i += 1;
+        start = i;
     }
     out.push_units(&units[start..]);
     out.push_str("\"");

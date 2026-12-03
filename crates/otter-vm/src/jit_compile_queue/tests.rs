@@ -64,6 +64,7 @@ fn request(
     let root = Arc::new(CalleeIdentityCell::holding(Value::undefined()));
     let weak = Arc::downgrade(&root);
     let pending = PendingCompile {
+        captured: Default::default(),
         function_id: snapshot.code_block.id,
         osr_pc: None,
         tier: crate::jit_debug::JitDebugTier::Optimizing,

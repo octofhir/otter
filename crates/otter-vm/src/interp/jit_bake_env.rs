@@ -33,7 +33,7 @@ pub(crate) struct BakeEnv {
     pub(crate) read_right: std::sync::Arc<otter_gc::read_right::HeapReadRight>,
     /// The captured handles below, held where the collector rewrites them;
     /// [`Self::refresh`] reads them back.
-    held: Box<[std::sync::Arc<crate::jit_roots::CalleeIdentityCell>]>,
+    pub(crate) held: std::sync::Arc<[crate::jit_roots::CalleeIdentityCell]>,
     pub(crate) string_prototype: Option<JsObject>,
     pub(crate) number_prototype: Option<JsObject>,
     pub(crate) map_prototype: Option<JsObject>,
@@ -105,7 +105,7 @@ impl BakeEnv {
             shared: std::sync::Arc::clone(&vm.compile_shared),
             heap: crate::heap_read::HeapView::of(&vm.gc_heap),
             read_right: vm.gc_heap.read_right(),
-            held: Box::new([]),
+            held: Default::default(),
             string_prototype: vm.realm_intrinsics.string_prototype(),
             number_prototype: vm.realm_intrinsics.number_prototype(),
             map_prototype: vm.realm_intrinsics.map_prototype(),
@@ -140,19 +140,9 @@ impl BakeEnv {
         };
         env.held = env
             .handles()
-            .into_iter()
-            .map(|value| std::sync::Arc::new(crate::jit_roots::CalleeIdentityCell::holding(value)))
-            .collect();
+            .map(crate::jit_roots::CalleeIdentityCell::holding)
+            .into();
         env
-    }
-
-    /// The roots that keep the captured handles alive and current.
-    pub(crate) fn held_roots(
-        &self,
-    ) -> impl Iterator<Item = crate::jit_roots::CompilationRoot> + '_ {
-        self.held.iter().map(|cell| {
-            crate::jit_roots::CompilationRoot::CalleeIdentity(std::sync::Arc::clone(cell))
-        })
     }
 
     /// Every captured heap handle as a value, in [`Self::held`] order.

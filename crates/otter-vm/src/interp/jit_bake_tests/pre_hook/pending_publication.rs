@@ -101,6 +101,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
     products.publish(Box::new([]), InstallTasks::default(), Vec::new(), sources);
     let cancellation = JitCompileCancellation::default();
     let pending = PendingCompile {
+        captured: Default::default(),
         function_id: snapshot.code_block.id,
         osr_pc: None,
         tier: JitDebugTier::Template,

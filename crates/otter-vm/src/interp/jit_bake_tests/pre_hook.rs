@@ -116,14 +116,12 @@ fn job(
     checkpoint: Option<Checkpoint>,
 ) -> (BakeJob, PendingCompile) {
     let env = crate::interp::jit_bake_env::BakeEnv::capture(vm);
-    let mut roots: Vec<_> = env.held_roots().collect();
-    if let Some(root) = root {
-        roots.push(CompilationRoot::CalleeIdentity(root));
-    }
+    let roots = root.map(CompilationRoot::CalleeIdentity);
     let products = Arc::new(BakeProducts::holding(roots));
     let cancellation = JitCompileCancellation::default();
     let fid = context.function_base();
     let pending = PendingCompile {
+        captured: Arc::clone(&env.held),
         function_id: fid,
         osr_pc: None,
         tier,
@@ -183,16 +181,24 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
         for id in 1..=3 {
             // Only the pending CompilationRoot registers this cell with GC.
             // Keeping an Arc here permits observation, but does not trace it.
-            let root = vm.with_handle_scope(|vm, scope| {
+            vm.gc_heap.set_gc_stress(0, false);
+            let (root, captured_global) = vm.with_handle_scope(|vm, scope| {
                 let marker = vm.scoped_value(scope, Value::number_i32(id as i32 + 731));
                 let done = vm.scoped_value(scope, Value::boolean(true));
                 let object = vm
                     .scoped_iterator_result(scope, marker, done)
                     .expect("young marked root");
-                Arc::new(CalleeIdentityCell::holding(vm.escape_scoped(object)))
+                // A distinct young realm handle is reachable only through the
+                // contiguous capture after the active realm is restored.
+                let global = vm.scoped_object_bare(scope).unwrap();
+                (
+                    Arc::new(CalleeIdentityCell::holding(vm.escape_scoped(object))),
+                    vm.escape_scoped(global).as_object().unwrap(),
+                )
             });
             let before = root.held().as_object().unwrap().offset();
             let cycles = vm.gc_heap.gc_stats().minor_gc_cycles;
+            let original_global = std::mem::replace(&mut vm.global_this, captured_global);
             let (acquired, reader) = mpsc::channel();
             let (bake, pending) = job(
                 &vm,
@@ -205,6 +211,9 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
                     wait_for_yield: true,
                 }),
             );
+            vm.global_this = original_global;
+            let capture = Arc::clone(&pending.captured);
+            assert_eq!(capture[0].held().as_object(), Some(captured_global));
             assert!(
                 vm.jit_compile_queue
                     .submit(
@@ -224,6 +233,9 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
                     .expect("allocation requests the minor pause");
             });
             assert_eq!(vm.gc_heap.gc_stats().minor_gc_cycles, cycles + 1);
+            let rewritten = capture[0].held().as_object().expect("captured object");
+            assert_ne!(rewritten.offset(), captured_global.offset());
+            assert_eq!(crate::object::get(rewritten, &vm.gc_heap, "absent"), None);
             assert_ne!(
                 root.held().as_object().unwrap().offset(),
                 before,

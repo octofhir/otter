@@ -23,10 +23,9 @@
 //!   read right, which every collection pause excludes; the request it then
 //!   compiles holds no GC handle: the snapshot names hidden classes, cells
 //!   and literals by addresses of non-moving allocations. The isolate traces
-//!   the products of every pending compilation (the bake's captured handles
-//!   from the start, its roots once published), so those allocations live
-//!   until the result is installed (the installed code then takes the roots
-//!   over) or dropped.
+//!   each pending compilation's packed realm inputs and its published roots
+//!   until acknowledgement. Installed code takes only the roots named by
+//!   its snapshot.
 //! - A function has at most one compilation in flight.
 //! - Results are installed only on the isolate thread. Installed code makes no
 //!   assumption its snapshot could have outlived: every speculation is guarded
@@ -74,6 +73,9 @@ pub(crate) struct PendingCompile {
     pub(crate) tier: crate::jit_debug::JitDebugTier,
     /// The exact body the snapshot is taken from.
     pub(crate) function: Arc<crate::executable::CodeBlock>,
+    /// Packed strong handles from the source realm, shared with the bake until ACK.
+    /// These input cells never appear in installed code.
+    pub(crate) captured: Arc<[crate::jit_roots::CalleeIdentityCell]>,
     /// The roots, install tasks, events and source leases the bake leaves.
     pub(crate) products: Arc<BakeProducts>,
     /// The same stop token carried by the queued or active request.
@@ -130,7 +132,7 @@ pub(crate) struct BakeProducts(Mutex<BakeOutput>);
 /// [`BakeProducts`]' contents.
 #[derive(Default)]
 pub(crate) struct BakeOutput {
-    /// Every allocation the snapshot names, and the bake's captured handles.
+    /// Every allocation named by the emitted compilation snapshot.
     pub(crate) roots: Vec<CompilationRoot>,
     pub(crate) install: crate::interp::jit_bake::InstallTasks,
     pub(crate) events: Vec<crate::jit_debug::JitDebugEvent>,
@@ -152,6 +154,7 @@ impl BakeProducts {
     }
 
     /// Products holding `roots` from the start.
+    #[cfg(test)]
     pub(crate) fn holding(roots: impl IntoIterator<Item = CompilationRoot>) -> Self {
         Self(Mutex::new(BakeOutput {
             roots: roots.into_iter().collect(),
@@ -395,6 +398,9 @@ impl OptimizingCompileQueue {
     /// Visit the roots of every compilation in flight.
     pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
         for pending in self.pending.values() {
+            for cell in &*pending.captured {
+                cell.trace(visitor);
+            }
             pending.products.trace(visitor);
         }
     }

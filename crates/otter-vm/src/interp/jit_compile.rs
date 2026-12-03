@@ -145,9 +145,7 @@ impl Interpreter {
         let mut env = super::jit_bake_env::BakeEnv::capture(self);
         env.defer_inline_bodies = !function.source_work().inline_calls_funded();
         env.entry_bail_count = self.jit_entry_bail_counts.get(&fid).copied().unwrap_or(0);
-        let products = std::sync::Arc::new(crate::jit_compile_queue::BakeProducts::holding(
-            env.held_roots(),
-        ));
+        let products = std::sync::Arc::new(crate::jit_compile_queue::BakeProducts::default());
         let debug = self.jit_debug.request();
         let artifact_identity = debug
             .artifacts_enabled()
@@ -175,6 +173,7 @@ impl Interpreter {
         });
         let cancellation = crate::JitCompileCancellation::default();
         let pending = crate::jit_compile_queue::PendingCompile {
+            captured: std::sync::Arc::clone(&env.held),
             function_id: fid,
             osr_pc,
             tier: jit_debug::JitDebugTier::Optimizing,
@@ -639,9 +638,7 @@ impl Interpreter {
         };
         let mut env = super::jit_bake_env::BakeEnv::capture(self);
         env.entry_bail_count = self.jit_entry_bail_counts.get(&fid).copied().unwrap_or(0);
-        let products = std::sync::Arc::new(crate::jit_compile_queue::BakeProducts::holding(
-            env.held_roots(),
-        ));
+        let products = std::sync::Arc::new(crate::jit_compile_queue::BakeProducts::default());
         let debug = self.jit_debug.request();
         let artifact_identity = debug
             .artifacts_enabled()
@@ -667,6 +664,7 @@ impl Interpreter {
         });
         let cancellation = crate::JitCompileCancellation::default();
         let pending = crate::jit_compile_queue::PendingCompile {
+            captured: std::sync::Arc::clone(&env.held),
             function_id: fid,
             osr_pc,
             tier: jit_debug::JitDebugTier::Template,

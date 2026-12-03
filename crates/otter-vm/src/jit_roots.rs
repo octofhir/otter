@@ -117,7 +117,7 @@ impl CalleeIdentityCell {
         crate::Value::from_bits(self.value.load(Ordering::Relaxed))
     }
 
-    fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
         if self.strong && crate::value::tag::is_cell_bits(self.value.load(Ordering::Relaxed)) {
             visitor(self.value.as_ptr().cast());
         }

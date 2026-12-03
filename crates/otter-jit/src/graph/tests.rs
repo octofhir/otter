@@ -1206,6 +1206,9 @@ fn listed(kind: &super::ir::Kind) {
         | K::Return
         | K::Deopt(_)
         | K::CheckStableShapes(_)
+        | K::TypeOfCode
+        | K::TypeOfName
+        | K::CheckArrayIteration(_)
         | K::CheckDependencies => {}
     }
 }

@@ -207,6 +207,15 @@ impl Interpreter {
         context: Option<&ExecutionContext>,
         attributes: &Value,
     ) -> Result<object::PartialPropertyDescriptor, CommittedValueError> {
+        if let Some(obj) = attributes.as_object()
+            && let Some(descriptor) = self.descriptor_inputs.read(
+                obj,
+                &self.gc_heap,
+                self.realm_intrinsics.object_prototype(),
+            )
+        {
+            return Ok(descriptor);
+        }
         // Step 1 — `Type(Obj) is not Object → throw TypeError`. We
         // gate via the broader "type Object" check that includes
         // proxies / exotic value kinds.

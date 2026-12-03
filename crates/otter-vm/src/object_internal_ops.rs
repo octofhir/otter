@@ -59,6 +59,7 @@ use crate::{
 
 mod array_define;
 mod define;
+pub(crate) mod descriptor_input;
 mod descriptors;
 mod for_in;
 mod get;

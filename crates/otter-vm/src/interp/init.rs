@@ -194,6 +194,7 @@ impl Interpreter {
             object_layout_cache: crate::object_layout_cache::ObjectLayoutCache::default(),
             json_stringify_capacity_hint: 0,
             json_member_cache: Default::default(),
+            descriptor_inputs: Default::default(),
             external_memory_adjustment: None,
             array_index_accessor_protector: false,
             array_buffer_detach_protector: false,

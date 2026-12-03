@@ -920,6 +920,7 @@ pub struct Interpreter {
     json_stringify_capacity_hint: usize,
     /// Bounded scalar key/slot plans for repeated JSON records.
     json_member_cache: json::MemberCache,
+    descriptor_inputs: object_internal_ops::descriptor_input::DescriptorInputs,
     /// Cumulative host-reported memory retained outside GC cells. The RAII
     /// token is declared before `gc_heap` so Rust drops it first, while its
     /// owning heap is still live.

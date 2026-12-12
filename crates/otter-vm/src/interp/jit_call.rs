@@ -714,7 +714,7 @@ impl Interpreter {
     /// Every exit records source history and learning. Only a still-current
     /// exact generation charges exit policy; a leased invalid old body cannot
     /// retire its replacement. New source widening instead retires that source
-    /// and its actual splices, independently of the old outer generation.
+    /// independently of the old outer generation. Splices keep their guards.
     pub(crate) fn note_jit_optimized_bail_at(
         &mut self,
         context: &ExecutionContext,
@@ -765,8 +765,8 @@ impl Interpreter {
         if !current {
             // A genuinely new source representation can stale current narrow
             // code even when this physical activation has already retired.
-            // Retire the changed source and canonical splices of that source;
-            // newer unrelated outer bodies retain their entry destinations.
+            // Only retire the changed source. An inlined copy retrains if
+            // its own guard fails.
             if parameters_widened {
                 self.begin_jit_retraining(context, fid);
             }
@@ -2474,16 +2474,22 @@ mod tests {
         .unwrap();
         let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
         vm.jit_code_registry
-            .register(
+            .install_compiled(
                 11,
                 selective_code(11, 0, native_abi::NativeFrameKind::Optimizing, &[], &[]),
+                context.exec_function(0).unwrap(),
+                None,
+                Box::new([]),
             )
             .unwrap();
         vm.jit_code_registry.invalidate_function(0);
         vm.jit_code_registry
-            .register(
+            .install_compiled(
                 12,
                 selective_code(12, 0, native_abi::NativeFrameKind::Optimizing, &[], &[]),
+                context.exec_function(0).unwrap(),
+                None,
+                Box::new([]),
             )
             .unwrap();
         let exit = SideExit::new(
@@ -2521,20 +2527,22 @@ mod tests {
         )
         .unwrap();
         let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
-        for (id, fid, splices) in [(11, 99, &[0][..]), (12, 0, &[][..])] {
-            vm.jit_code_registry
-                .register(
-                    id,
-                    selective_code(
-                        id,
-                        fid,
-                        native_abi::NativeFrameKind::Optimizing,
-                        splices,
-                        &[],
-                    ),
-                )
-                .unwrap();
-        }
+        vm.jit_code_registry
+            .register(
+                11,
+                selective_code(11, 99, native_abi::NativeFrameKind::Optimizing, &[0], &[]),
+            )
+            .unwrap();
+        // Retirement selects the installed optimizing slot of the source.
+        vm.jit_code_registry
+            .install_compiled(
+                12,
+                selective_code(12, 0, native_abi::NativeFrameKind::Optimizing, &[], &[]),
+                context.exec_function(0).unwrap(),
+                None,
+                Box::new([]),
+            )
+            .unwrap();
         vm.jit_code_registry.invalidate_function(99);
         // The newer outer calls source 0 through its stable cell; another
         // installed caller really contains source 0's old narrow body.

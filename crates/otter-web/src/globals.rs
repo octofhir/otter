@@ -54,6 +54,7 @@ fn install(runtime: &mut RuntimeExtensionContext<'_>) -> Result<(), OtterError> 
     runtime.install_native_global("__otterEncodeUtf8", 1, crate::text_encoder::encode)?;
     runtime.install_native_global("__otterEncodeIntoUtf8", 2, crate::text_encoder::encode_into)?;
     runtime.install_native_global("__otterStreamCodec", 3, stream_codec)?;
+    runtime.install_native_global("__otterDecodeUtf8", 2, crate::text_encoding::decode_utf8)?;
     // The VM offers every `"use asm"` function to this hook before running
     // its body.
     runtime.install_native_global("__otterAsmLink", 5, crate::wasm::asm::link_native)?;

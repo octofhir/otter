@@ -17,16 +17,23 @@
 //!   records install their data properties in input order.
 //! - Unescaped keys borrow their spelling from the input until the object
 //!   is materialized. Escaped keys own their decoded spelling.
-//! - Parsed arrays use the ordinary dense storage constructor. Reviver source
+//! - Numeric rows use the ordinary dense constructor directly. Mixed rows
+//!   transfer their numeric prefix to the traced builder before reading children.
+//! - One cleared buffer can be reused by sibling arrays. Reviver source
 //!   spans belong to the separate primitive-token tree.
-//! - Recursion-free. Object / array bodies live on a Rust stack of
+//! - The value parser iterates over a heap-backed stack of
 //!   builder frames capped at [`super::MAX_NESTING_DEPTH`] levels.
 //! - Strict spec: trailing commas, comments, single quotes, leading
 //!   `+`, leading zeros, NaN / Infinity / undefined / hex literals
 //!   — all rejected.
-//! - Short decimals round once from an exact significand and power of ten.
+//! - Short integers stay integral except for negative zero. Short decimals
+//!   round once from an exact significand and power of ten.
 //! - Numeric overflow falls back to `f64::INFINITY` per IEEE-754
 //!   round-toward-infinity.
+//!
+//! # See also
+//! - [`crate::array::from_values_with_roots`] constructs dense arrays.
+//! - [`super::record`] resolves ordinary object layouts.
 
 mod flat;
 
@@ -72,16 +79,10 @@ impl ParseError {
 enum Builder<'input> {
     Array {
         elements: Vec<Value>,
-        // `true` once we've emitted at least one element so the
-        // separator state machine knows whether to demand a `,`.
-        has_member: bool,
     },
     Object {
         entries: Vec<(Cow<'input, str>, Value)>,
-        // The most recently parsed key, awaiting its value. `None`
-        // before the next key starts.
-        pending_key: Option<Cow<'input, str>>,
-        has_member: bool,
+        pending_key: Cow<'input, str>,
     },
 }
 
@@ -347,8 +348,8 @@ fn decode_json_string(raw: &str) -> String {
 }
 
 /// Strict `JSON.parse` over `text`, with no caller-owned GC roots.
-/// Objects come back with a null prototype; the native entry point
-/// applies [`install_object_prototype`] afterwards.
+/// Objects come back with a null prototype. The native entry point supplies
+/// the realm prototype to [`parse_with_roots`] during construction.
 pub fn parse(text: &str, gc_heap: &mut otter_gc::GcHeap) -> Result<Value, ParseError> {
     let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
     parse_with_roots(text, gc_heap, &mut external_visit, None)
@@ -428,314 +429,296 @@ impl Cursor<'_> {
     }
 }
 
-/// Drive the iterative parser. The input is a single value
-/// (primitive or compound); compound builders live on `stack`.
+/// Descend until a value is complete, then fold it into its parent. Closing
+/// several containers in succession needs no recursive calls or sentinel values.
 fn read_value(
     cursor: &mut Cursor<'_>,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &std::cell::Cell<Value>,
 ) -> Result<Value, ParseError> {
-    let mut stack = Vec::with_capacity(8);
-    let result = read_step(cursor, &mut stack, gc_heap, external_visit, object_proto)?;
-    let mut current = result;
-    while stack.last().is_some() {
+    let mut stack = Vec::new();
+    let mut spare = Vec::new();
+    'read: loop {
+        let b = cursor
+            .peek()
+            .ok_or_else(|| ParseError::at(cursor.pos, "unexpected end of input"))?;
+        let mut value = match b {
+            b'{' | b'[' => {
+                cursor.pos += 1;
+                if stack.len() >= MAX_NESTING_DEPTH {
+                    return Err(ParseError::at(cursor.pos, "JSON nesting too deep"));
+                }
+                cursor.skip_ws();
+                if b == b'[' {
+                    let mut elements = std::mem::take(&mut spare);
+                    if cursor.peek() == Some(b']') {
+                        cursor.pos += 1;
+                    } else if !read_numeric_prefix(cursor, &mut elements)? {
+                        stack.push(Builder::Array { elements });
+                        continue 'read;
+                    }
+                    finish_array(elements, &mut spare, &stack, gc_heap, external_visit)?
+                } else if let Some(record) = flat::try_record(cursor, gc_heap) {
+                    record
+                } else if cursor.peek() == Some(b'}') {
+                    cursor.pos += 1;
+                    finish_object(
+                        Vec::new(),
+                        &stack,
+                        cursor,
+                        gc_heap,
+                        external_visit,
+                        object_proto,
+                    )?
+                } else {
+                    let key = read_key_and_colon(cursor, gc_heap, &stack, external_visit)?;
+                    stack.push(Builder::Object {
+                        entries: Vec::new(),
+                        pending_key: key,
+                    });
+                    continue 'read;
+                }
+            }
+            b'"' => Value::string(read_string(cursor, gc_heap, &stack, external_visit)?),
+            b't' => {
+                consume_keyword(cursor, b"true")?;
+                Value::boolean(true)
+            }
+            b'f' => {
+                consume_keyword(cursor, b"false")?;
+                Value::boolean(false)
+            }
+            b'n' => {
+                consume_keyword(cursor, b"null")?;
+                Value::null()
+            }
+            b'-' | b'0'..=b'9' => Value::number(read_number(cursor)?),
+            other => {
+                return Err(ParseError::at(
+                    cursor.pos,
+                    format!("unexpected byte 0x{other:02x}"),
+                ));
+            }
+        };
+
+        while let Some(frame) = stack.last_mut() {
+            cursor.skip_ws();
+            match frame {
+                Builder::Array { elements } => {
+                    elements.push(value);
+                    if !end_container(cursor, b']', "array")? {
+                        continue 'read;
+                    }
+                }
+                Builder::Object {
+                    entries,
+                    pending_key,
+                } => {
+                    entries.push((std::mem::take(pending_key), value));
+                    if !end_container(cursor, b'}', "object")? {
+                        let key = read_key_and_colon(cursor, gc_heap, &stack, external_visit)?;
+                        let Some(Builder::Object { pending_key, .. }) = stack.last_mut() else {
+                            unreachable!()
+                        };
+                        *pending_key = key;
+                        continue 'read;
+                    }
+                }
+            }
+            value = match stack.pop().expect("completed container") {
+                Builder::Array { elements } => {
+                    finish_array(elements, &mut spare, &stack, gc_heap, external_visit)?
+                }
+                Builder::Object { entries, .. } => finish_object(
+                    entries,
+                    &stack,
+                    cursor,
+                    gc_heap,
+                    external_visit,
+                    object_proto,
+                )?,
+            };
+        }
+        return Ok(value);
+    }
+}
+
+/// Consume numbers without pushing a frame for each numeric row. At the first
+/// other token the caller transfers the prefix to a traced array builder.
+fn read_numeric_prefix(
+    cursor: &mut Cursor<'_>,
+    elements: &mut Vec<Value>,
+) -> Result<bool, ParseError> {
+    while matches!(cursor.peek(), Some(b'-' | b'0'..=b'9')) {
+        elements.push(Value::number(read_number(cursor)?));
         cursor.skip_ws();
-        current = continue_container(
-            cursor,
-            &mut stack,
-            current,
-            gc_heap,
-            external_visit,
-            object_proto,
-        )?;
+        if end_container(cursor, b']', "array")? {
+            return Ok(true);
+        }
     }
-    Ok(current)
+    Ok(false)
 }
 
-/// Read one value. If it's a primitive, return immediately. If
-/// it's a container, push a builder frame and return a sentinel
-/// `Undefined` — the driver picks up from `continue_container`.
-fn read_step<'input>(
-    cursor: &mut Cursor<'input>,
-    stack: &mut Vec<Builder<'input>>,
-    gc_heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
-    object_proto: &std::cell::Cell<Value>,
-) -> Result<Value, ParseError> {
-    cursor.skip_ws();
-    let b = cursor
-        .peek()
-        .ok_or_else(|| ParseError::at(cursor.pos, "unexpected end of input"))?;
-    match b {
-        b'{' => {
+/// Consume the closing delimiter or advance to the next member.
+fn end_container(cursor: &mut Cursor<'_>, close: u8, name: &str) -> Result<bool, ParseError> {
+    match cursor.peek() {
+        Some(b',') => {
             cursor.pos += 1;
-            if stack.len() >= MAX_NESTING_DEPTH {
-                return Err(ParseError::at(cursor.pos, "JSON nesting too deep"));
-            }
-            if let Some(record) = flat::try_record(cursor, gc_heap) {
-                return Ok(record);
-            }
-            stack.push(Builder::Object {
-                entries: Vec::new(),
-                pending_key: None,
-                has_member: false,
-            });
-            // Object body might be empty: handle `{}` directly.
             cursor.skip_ws();
-            if cursor.peek() == Some(b'}') {
-                cursor.pos += 1;
-                let frame = stack.pop().expect("just pushed");
-                return finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto);
+            if cursor.peek() == Some(close) {
+                return Err(ParseError::at(cursor.pos, "trailing comma"));
             }
-            // Otherwise read the first key.
-            let key = read_object_key(cursor, gc_heap, stack.as_slice(), external_visit)?;
-            if let Some(Builder::Object { pending_key, .. }) = stack.last_mut() {
-                *pending_key = Some(key);
-            }
-            cursor.skip_ws();
-            cursor.expect(b':', "':' after object key")?;
-            cursor.skip_ws();
-            // Recurse into the value.
-            read_step(cursor, stack, gc_heap, external_visit, object_proto)
+            Ok(false)
         }
-        b'[' => {
+        Some(b) if b == close => {
             cursor.pos += 1;
-            if stack.len() >= MAX_NESTING_DEPTH {
-                return Err(ParseError::at(cursor.pos, "JSON nesting too deep"));
-            }
-            stack.push(Builder::Array {
-                elements: Vec::new(),
-                has_member: false,
-            });
-            cursor.skip_ws();
-            if cursor.peek() == Some(b']') {
-                cursor.pos += 1;
-                let frame = stack.pop().expect("just pushed");
-                return finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto);
-            }
-            read_step(cursor, stack, gc_heap, external_visit, object_proto)
+            Ok(true)
         }
-        b'"' => Ok(Value::string(read_string(
-            cursor,
-            gc_heap,
-            stack.as_slice(),
-            external_visit,
-        )?)),
-        b't' => {
-            consume_keyword(cursor, b"true")?;
-            Ok(Value::boolean(true))
-        }
-        b'f' => {
-            consume_keyword(cursor, b"false")?;
-            Ok(Value::boolean(false))
-        }
-        b'n' => {
-            consume_keyword(cursor, b"null")?;
-            Ok(Value::null())
-        }
-        b'-' | b'0'..=b'9' => Ok(Value::number(read_number(cursor)?)),
-        other => Err(ParseError::at(
+        Some(other) => Err(ParseError::at(
             cursor.pos,
-            format!("unexpected byte 0x{other:02x}"),
+            format!(
+                "expected ',' or '{}', found 0x{other:02x}",
+                char::from(close)
+            ),
         )),
+        None => Err(ParseError::at(cursor.pos, format!("unterminated {name}"))),
     }
 }
 
-/// After completing one value inside a compound, decide whether
-/// we close the container or read the next member.
-fn continue_container<'input>(
+fn read_key_and_colon<'input>(
     cursor: &mut Cursor<'input>,
-    stack: &mut Vec<Builder<'input>>,
-    just_read: Value,
+    heap: &mut otter_gc::GcHeap,
+    stack: &[Builder<'_>],
+    external_visit: &mut RootSlotVisitor<'_>,
+) -> Result<Cow<'input, str>, ParseError> {
+    let key = read_object_key(cursor, heap, stack, external_visit)?;
+    cursor.skip_ws();
+    cursor.expect(b':', "':' after object key")?;
+    cursor.skip_ws();
+    Ok(key)
+}
+
+fn finish_array(
+    mut elements: Vec<Value>,
+    spare: &mut Vec<Value>,
+    stack: &[Builder<'_>],
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
-    object_proto: &std::cell::Cell<Value>,
 ) -> Result<Value, ParseError> {
-    let frame = stack.last_mut().expect("non-empty stack");
-    match frame {
-        Builder::Array {
-            elements,
-            has_member,
-            ..
-        } => {
-            elements.push(just_read);
-            *has_member = true;
-            cursor.skip_ws();
-            match cursor.peek() {
-                Some(b',') => {
-                    cursor.pos += 1;
-                    cursor.skip_ws();
-                    if matches!(cursor.peek(), Some(b']')) {
-                        return Err(ParseError::at(cursor.pos, "trailing comma"));
-                    }
-                    read_step(cursor, stack, gc_heap, external_visit, object_proto)
-                }
-                Some(b']') => {
-                    cursor.pos += 1;
-                    let frame = stack.pop().expect("just had it");
-                    finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto)
-                }
-                Some(other) => Err(ParseError::at(
-                    cursor.pos,
-                    format!("expected ',' or ']', found 0x{other:02x}"),
-                )),
-                None => Err(ParseError::at(cursor.pos, "unterminated array")),
-            }
-        }
-        Builder::Object {
-            entries,
-            pending_key,
-            has_member,
-        } => {
-            let key = pending_key
-                .take()
-                .expect("pending key set before reading value");
-            entries.push((key, just_read));
-            *has_member = true;
-            cursor.skip_ws();
-            match cursor.peek() {
-                Some(b',') => {
-                    cursor.pos += 1;
-                    cursor.skip_ws();
-                    if matches!(cursor.peek(), Some(b'}')) {
-                        return Err(ParseError::at(cursor.pos, "trailing comma"));
-                    }
-                    let key = read_object_key(cursor, gc_heap, stack.as_slice(), external_visit)?;
-                    if let Some(Builder::Object { pending_key, .. }) = stack.last_mut() {
-                        *pending_key = Some(key);
-                    }
-                    cursor.skip_ws();
-                    cursor.expect(b':', "':' after object key")?;
-                    cursor.skip_ws();
-                    read_step(cursor, stack, gc_heap, external_visit, object_proto)
-                }
-                Some(b'}') => {
-                    cursor.pos += 1;
-                    let frame = stack.pop().expect("just had it");
-                    finish_builder(frame, stack, cursor, gc_heap, external_visit, object_proto)
-                }
-                Some(other) => Err(ParseError::at(
-                    cursor.pos,
-                    format!("expected ',' or '}}', found 0x{other:02x}"),
-                )),
-                None => Err(ParseError::at(cursor.pos, "unterminated object")),
-            }
-        }
+    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+        external_visit(visitor);
+        trace_builder_stack(stack, visitor);
+    };
+    let array = crate::array::from_values_with_roots(
+        gc_heap,
+        &mut elements,
+        otter_gc::SitePlacement::Young(0),
+        &mut roots,
+    )?;
+    // Retain at most one small row between siblings. Clear every GC value
+    // before reuse so the spare allocation never needs tracing.
+    if elements.capacity() <= 1024 && elements.capacity() > spare.capacity() {
+        elements.clear();
+        *spare = elements;
     }
+    Ok(Value::array(array))
 }
 
-fn finish_builder<'input>(
-    builder: Builder<'input>,
+fn finish_object<'input>(
+    entries: Vec<(Cow<'input, str>, Value)>,
     stack: &[Builder<'_>],
     cursor: &mut Cursor<'input>,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &std::cell::Cell<Value>,
 ) -> Result<Value, ParseError> {
-    match builder {
-        Builder::Array { mut elements, .. } => {
-            let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                external_visit(visitor);
-                trace_builder_stack(stack, visitor);
-            };
-            Ok(Value::array(crate::array::from_values_with_roots(
-                gc_heap,
-                &mut elements,
-                otter_gc::SitePlacement::Young(0),
-                &mut roots,
-            )?))
+    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+        external_visit(visitor);
+        trace_builder_stack(stack, visitor);
+        for (_, value) in &entries {
+            value.trace_value_slots(visitor);
         }
-        Builder::Object { entries, .. } => {
-            let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                external_visit(visitor);
-                trace_builder_stack(stack, visitor);
-                for (_, value) in &entries {
+    };
+    if let Some(value) = super::record::materialize(
+        gc_heap,
+        object_proto.get(),
+        &entries,
+        &mut cursor.last_layout,
+        &mut cursor.record_transitions,
+        &mut roots,
+    )? {
+        return Ok(value);
+    }
+    // The dictionary preserves duplicate-key updates and their first
+    // insertion order. The realm prototype is fixed at allocation.
+    let root = crate::object::root_for_prototype(
+        gc_heap,
+        object_proto.get().as_object(),
+        crate::object::ShapeState::ORDINARY,
+        &mut roots,
+    )?;
+    let mut obj = crate::object::alloc_object_with_roots(
+        gc_heap,
+        crate::object::shape_body::dictionary_of(root),
+        &mut roots,
+    )?;
+    // Filling each property can grow the value slab — an allocation
+    // that may collect. The object being
+    // filled, the values not yet installed, and the enclosing builder
+    // stack live only in Rust locals, so root them in place for the
+    // duration (the object's `Gc` handle is `repr(transparent)` over its
+    // compressed offset, so the collector rewrites `obj` through the slot
+    // it is traced by — the same in-place rooting the interpreter frame
+    // registers use across an allocating opcode).
+    struct ObjectBuildRoots<'input> {
+        obj: *mut crate::object::JsObject,
+        entries: *const [(Cow<'input, str>, Value)],
+        stack: *const [Builder<'input>],
+    }
+    impl otter_gc::ExtraRootSource for ObjectBuildRoots<'_> {
+        fn visit_extra_roots(
+            &self,
+            _roots: otter_gc::RootSet,
+            visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
+        ) {
+            // SAFETY: the source outlives its registration (popped below),
+            // and only the STW collector reads it, while the mutator is
+            // paused inside an allocation.
+            unsafe {
+                visitor(self.obj.cast::<otter_gc::raw::RawGc>());
+                for (_, value) in &*self.entries {
                     value.trace_value_slots(visitor);
                 }
-            };
-            if let Some(value) = super::record::materialize(
-                gc_heap,
-                object_proto.get(),
-                &entries,
-                &mut cursor.last_layout,
-                &mut cursor.record_transitions,
-                &mut roots,
-            )? {
-                return Ok(value);
+                trace_builder_stack(&*self.stack, visitor);
             }
-            // The dictionary preserves duplicate-key updates and their first
-            // insertion order. The realm prototype is fixed at allocation.
-            let root = crate::object::root_for_prototype(
-                gc_heap,
-                object_proto.get().as_object(),
-                crate::object::ShapeState::ORDINARY,
-                &mut roots,
-            )?;
-            let mut obj = crate::object::alloc_object_with_roots(
-                gc_heap,
-                crate::object::shape_body::dictionary_of(root),
-                &mut roots,
-            )?;
-            // Filling each property can grow the value slab — an allocation
-            // that may collect. The object being
-            // filled, the values not yet installed, and the enclosing builder
-            // stack live only in Rust locals, so root them in place for the
-            // duration (the object's `Gc` handle is `repr(transparent)` over its
-            // compressed offset, so the collector rewrites `obj` through the slot
-            // it is traced by — the same in-place rooting the interpreter frame
-            // registers use across an allocating opcode).
-            struct ObjectBuildRoots<'input> {
-                obj: *mut crate::object::JsObject,
-                entries: *const [(Cow<'input, str>, Value)],
-                stack: *const [Builder<'input>],
-            }
-            impl otter_gc::ExtraRootSource for ObjectBuildRoots<'_> {
-                fn visit_extra_roots(
-                    &self,
-                    _roots: otter_gc::RootSet,
-                    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-                ) {
-                    // SAFETY: the source outlives its registration (popped below),
-                    // and only the STW collector reads it, while the mutator is
-                    // paused inside an allocation.
-                    unsafe {
-                        visitor(self.obj.cast::<otter_gc::raw::RawGc>());
-                        for (_, value) in &*self.entries {
-                            value.trace_value_slots(visitor);
-                        }
-                        trace_builder_stack(&*self.stack, visitor);
-                    }
-                }
-            }
-            let build_roots = ObjectBuildRoots {
-                obj: &mut obj,
-                entries: entries.as_slice(),
-                stack,
-            };
-            let _build_roots_guard =
-                gc_heap.register_extra_roots(otter_gc::ExtraRoots::new(&build_roots));
-            for (k, v) in &entries {
-                let accepted = crate::object::define_own_property_in_place(
-                    &mut obj,
-                    gc_heap,
-                    k,
-                    crate::object::PropertyDescriptor::data(*v, true, true, true),
-                )?;
-                assert!(
-                    accepted,
-                    "a fresh extensible JSON object accepts complete data fields"
-                );
-            }
-            Ok(Value::object(obj))
         }
     }
+    let build_roots = ObjectBuildRoots {
+        obj: &mut obj,
+        entries: entries.as_slice(),
+        stack,
+    };
+    let _build_roots_guard = gc_heap.register_extra_roots(otter_gc::ExtraRoots::new(&build_roots));
+    for (k, v) in &entries {
+        let accepted = crate::object::define_own_property_in_place(
+            &mut obj,
+            gc_heap,
+            k,
+            crate::object::PropertyDescriptor::data(*v, true, true, true),
+        )?;
+        assert!(
+            accepted,
+            "a fresh extensible JSON object accepts complete data fields"
+        );
+    }
+    Ok(Value::object(obj))
 }
 
 fn trace_builder_stack(stack: &[Builder<'_>], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
     for builder in stack {
         match builder {
-            Builder::Array { elements, .. } => {
+            Builder::Array { elements } => {
                 for value in elements {
                     value.trace_value_slots(visitor);
                 }
@@ -858,6 +841,18 @@ fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
     // JSON Number, including negative zero. Longer decimals and exponents
     // use the full correctly rounded conversion.
     if !has_exponent && integer_digits + fraction_digits <= 15 {
+        // The digit bound also proves the wrapping accumulator did not
+        // overflow. Preserve -0 on the floating-point path.
+        if fraction_digits == 0 && !(negative && magnitude == 0) {
+            let signed = if negative {
+                -(magnitude as i64)
+            } else {
+                magnitude as i64
+            };
+            if let Ok(integer) = i32::try_from(signed) {
+                return Ok(NumberValue::from_i32(integer));
+            }
+        }
         const POW10: [f64; 16] = [
             1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
         ];
@@ -1087,6 +1082,39 @@ mod tests {
         assert_eq!(
             crate::array::get(arr, &gc_heap, 2).display_string(&gc_heap),
             "3"
+        );
+    }
+
+    #[test]
+    fn numeric_rows_switch_to_mixed_values_without_reparsing() {
+        let mut heap = crate::object::fixture_heap();
+        let text = r#"[[1, 2 ],[],[-0,1.5e2,{"x":[3,4]},"a",true,null],[5]]"#;
+        let value = parse(text, &mut heap).unwrap();
+        assert_eq!(
+            super::super::stringify(&value, &mut heap).unwrap().unwrap(),
+            r#"[[1,2],[],[0,150,{"x":[3,4]},"a",true,null],[5]]"#
+        );
+        for (text, expected) in [
+            ("[1, ]", 4),
+            ("[1 2]", 3),
+            ("[1,02]", 4),
+            ("[1e]", 3),
+            ("[1", 2),
+            ("[1,{} 2]", 6),
+        ] {
+            assert!(
+                matches!(parse(text, &mut heap), Err(ParseError::Syntax { position, .. }) if position == expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_row_obeys_the_container_depth_limit() {
+        let nested = |depth| format!("{}1,2{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(parse_str(&nested(MAX_NESTING_DEPTH)).is_ok());
+        assert!(
+            matches!(parse_str(&nested(MAX_NESTING_DEPTH+1)), Err(ParseError::Syntax { position, .. }) if position == MAX_NESTING_DEPTH+1)
         );
     }
 

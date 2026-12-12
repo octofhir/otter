@@ -6,8 +6,9 @@
 //!
 //! # Invariants
 //! The common trampoline owns storage on the native stack. A descriptor never
-//! owns, reallocates, or releases its slots. Its initialized extent remains
-//! stable until execution returns through the trampoline.
+//! owns, reallocates, or releases its slots. Generated entries may publish only their initialized formals.
+//! Interpreter recovery initializes the remaining suffix before extending the
+//! descriptor. The reserved storage stays at the same address.
 //!
 //! # See also
 //! - [`crate::native_abi::call_trampoline`]

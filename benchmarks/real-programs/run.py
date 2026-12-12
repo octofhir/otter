@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import selectors
@@ -33,6 +34,25 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def global_script(path, sources, main):
+    """Pack unmodified shell scripts into one self-contained CommonJS entry."""
+    source = """(function (files, main) {
+  if (typeof print === "undefined") globalThis.print = text => console.log(text);
+  const run = typeof require === "function"
+    ? require("node:vm").runInThisContext
+    : source => loadString(source);
+  globalThis.read = filename => {
+    if (!Object.hasOwn(files, filename)) throw new Error("Missing script: " + filename);
+    return files[filename];
+  };
+  globalThis.load = filename => run(globalThis.read(filename), {filename});
+  globalThis.load(main);
+})(""" + json.dumps(sources) + ", " + json.dumps(main) + ");\n"
+    if not path.exists() or path.read_text() != source:
+        path.write_text(source)
+    return path
+
+
 def capture(command, *args):
     return subprocess.check_output([command, *args], text=True, env=ENV).strip()
 
@@ -46,14 +66,20 @@ def ambient_cpu():
                if Path(path).name in {"java", "rustc", "cargo", "clang", "clang++", "ld", "swift-frontend"})
 
 
-def execute(command, seconds, timed):
+def execute(command, seconds, timed, *, stdin=None, cwd=None):
     before_cpu = ambient_cpu() if timed else None
     ready = None
     stdout = b""
+    # Installed command-line tools produce arbitrary (sometimes multi-MiB)
+    # output. Fingerprint the complete byte stream without interpreting it
+    # as a benchmark protocol or retaining a second copy of the output.
+    digest = hashlib.sha256() if stdin is not None else None
+    output_size = 0
     with tempfile.TemporaryFile() as stderr, selectors.DefaultSelector() as selector:
         started = time.perf_counter()
         argv = ["/usr/bin/time", "-l", *command] if timed else command
-        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr, env=ENV, start_new_session=True) as child:
+        with subprocess.Popen(argv, stdin=stdin, cwd=cwd, stdout=subprocess.PIPE,
+                              stderr=stderr, env=ENV, start_new_session=True) as child:
             selector.register(child.stdout, selectors.EVENT_READ)
             timeout = False
             try:
@@ -65,6 +91,10 @@ def execute(command, seconds, timed):
                         chunk = os.read(key.fd, 65536)
                         if not chunk:
                             selector.unregister(key.fileobj)
+                            continue
+                        if digest is not None:
+                            digest.update(chunk)
+                            output_size += len(chunk)
                             continue
                         stdout += chunk
                         if ready is None and re.search(rb"(?m)^BENCH .*\n", stdout):
@@ -94,6 +124,8 @@ def execute(command, seconds, timed):
         elif not re.match(r"^\s*\d+\s+(average |page |swaps|block |messages |signals |.*context switches)", line):
             other.append(line)
     output = stdout.decode("utf-8", errors="replace")
+    if digest is not None:
+        stats.update(stdoutBytes=output_size, stdoutSha256=digest.hexdigest())
     matches = [line[6:] for line in output.splitlines() if line.startswith("BENCH ")]
     payload = json.loads(matches[0]) if len(matches) == 1 else None
     return dict(exit=child.returncode, timeout=timeout, readyMs=ready, wallMs=wall,
@@ -111,12 +143,23 @@ def cli_outputs(path):
     return pairs
 
 
-def status(row, expected):
+def status(row, expected, count):
     if row["timeout"]:
         return "timeout"
     if row["exit"] != 0:
         return "error"
-    return "ok" if row["observed"] == expected else "wrong-result"
+    if row["observed"] != expected:
+        return "wrong-result"
+    if count is not None:
+        payload = row["payload"]
+        if payload.get("count") != count:
+            return "wrong-count"
+        work = payload.get("workMs")
+        if not isinstance(work, (int, float)) or not math.isfinite(work) or work <= 0:
+            return "invalid-timing"
+    if any((row.get(key) or 0) <= 0 for key in ("footprintBytes", "rssBytes", "instructions")):
+        return "missing-counter"
+    return "ok"
 
 
 def current_data(args, commands):
@@ -131,6 +174,9 @@ def current_data(args, commands):
         "node26": dict(versions=json.loads(capture(commands["node26"][0], "-p", "JSON.stringify(process.versions)")),
                        fnm=capture(fnm, "--version"), sha256=sha(Path(commands["node26"][0]))),
     }
+    if args.before:
+        versions["before"] = dict(version=capture(commands["before"][0], "--version"),
+                                  sha256=sha(args.before))
     return dict(versions=versions, commands=commands, dateUtc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 os=capture("/usr/bin/sw_vers").splitlines(), machine=capture("/usr/sbin/sysctl",
                     "hw.model", "hw.memsize", "hw.ncpu", "machdep.cpu.brand_string").splitlines(),
@@ -151,43 +197,35 @@ def main(args):
             raise SystemExit(f"Input lock mismatch for {name}")
 
     node = capture(shutil.which("fnm"), "exec", "--using=" + args.node, "node", "-p", "process.execPath")
-    commands = {"otter": [str(args.otter), "--timeout", "0", "run"],
+    commands = {"otter": [str(args.otter)],
                 "jsc": [str(JSC)], "node26": [node], "bun": [shutil.which("bun")]}
+    orders = ORDERS
+    if args.before:
+        commands["before"] = [str(args.before)]
+        # Each binary occupies each position once during the five initial rounds.
+        names = tuple(commands)
+        orders = tuple(names[i:] + names[:i] for i in range(len(names)))
     tsc = args.cache / "node_modules/typescript/lib/tsc.js"
     project = args.generated / "project/tsconfig.json"
-    pkg_dir = args.cache / "node_modules/typescript"
     cli_root = args.generated / "cli-outputs"
     cli_root.mkdir(exist_ok=True)
 
+    controls = {}
+    for name in lock["scripts"]:
+        if name.startswith("octane-"):
+            script = args.generated / (name + ".cjs")
+            controls[name] = global_script(args.out / script.name,
+                                           {script.name: script.read_text()}, script.name)
+
     def js_command(case, mode, engine):
-        script = args.generated / f"{case['id']}.{mode}.cjs"
-        extra = []
-        if case["id"].startswith("octane-") and engine in {"node26", "bun"}:
-            extra = [str(args.generated / "global-shell.cjs")]
-        if case["id"] == "octane-pdfjs" and engine == "otter" and not args.preliminary_adapters:
-            # Octane's PDF.js reads and writes the shell global through top-level this.
-            prefix = script.with_name("octane-script-mode.js")
-            if not prefix.is_file():
-                prefix.write_bytes(b"")
-            shell_script = script.with_suffix(".js")
-            if not shell_script.is_file() or sha(shell_script) != sha(script):
-                shell_script.write_bytes(script.read_bytes())
-            extra = [str(prefix)]
-            script = shell_script
-        return [*commands[engine], *extra, str(script)]
+        name = f"{case['id']}.{mode}"
+        script = controls.get(name, args.generated / (name + ".cjs"))
+        return [*commands[engine], str(script)]
 
     def cli_command(engine, out):
         if engine == "jsc":
             return [str(JSC), str(tsc), "--", "--project", str(project), "--outDir", str(out), "--pretty", "false"]
-        command = commands[engine]
-        if engine == "otter":
-            readable = [args.generated / "project", pkg_dir]
-            if not args.preliminary_adapters:
-                readable.append(out)
-            command = [str(args.otter), "--timeout", "0",
-                       "--allow-read=" + ",".join(map(str, readable)),
-                       "--allow-write=" + str(out), "run"]
-        return [*command, str(tsc), "--project", str(project), "--outDir", str(out), "--pretty", "false"]
+        return [*commands[engine], str(tsc), "--project", str(project), "--outDir", str(out), "--pretty", "false"]
 
     def verify_reference(command):
         row = execute(command, 75, False)
@@ -220,7 +258,9 @@ def main(args):
         metadata.write_text(json.dumps(current_data(args, commands), indent=2) + "\n")
     else:
         old = json.loads(metadata.read_text())
-        if old["commands"] != commands or old["versions"]["otter"]["sha256"] != sha(args.otter):
+        if old["commands"] != commands or any(
+                old["versions"][engine]["sha256"] != sha(Path(command[0]))
+                for engine, command in commands.items()):
             raise SystemExit("Cannot append rounds with different runtimes")
 
     raw = args.out / "raw.jsonl"
@@ -250,7 +290,7 @@ def main(args):
                 expected = values[:1] if name == "json-live" else values
         row.update(case=name, phase=mode, section=section, round=round_no,
                    engine=engine, order=list(order), command=command)
-        row["status"] = status(row, expected)
+        row["status"] = status(row, expected, case["count"] if mode == "warm" else None)
         if row["status"] == "ok":
             if mode == "warm":
                 row["unitMs"] = row["payload"]["workMs"] / row["payload"]["count"]
@@ -277,7 +317,7 @@ def main(args):
             if (i + j) % 2:
                 modes = tuple(reversed(modes))
             for mode in modes:
-                order = ORDERS[(i + j) % len(ORDERS)]
+                order = orders[(i + j) % len(orders)]
                 for engine in order:
                     trial(case, mode, i + 1, order, engine, section)
 
@@ -296,7 +336,7 @@ def main(args):
                         if name != "otter" and len(others) == base_rounds)
             if close:
                 for i in range(PROTOCOL["reverseRounds"]):
-                    order = tuple(reversed(ORDERS[(base_rounds - 1 - i + j) % len(ORDERS)]))
+                    order = tuple(reversed(orders[(base_rounds - 1 - i + j) % len(orders)]))
                     for engine in order:
                         trial(case, mode, base_rounds + 1 + i, order, engine, section)
 
@@ -304,6 +344,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--otter", type=Path, required=True)
+    parser.add_argument("--before", type=Path, help="Include a second Otter build in every round.")
     parser.add_argument("--otter-rev", required=True)
     parser.add_argument("--node", default="26.14.0")
     parser.add_argument("--cache", type=Path, required=True)
@@ -312,9 +353,9 @@ if __name__ == "__main__":
     parser.add_argument("--sections", default="main,controls,cli")
     parser.add_argument("--case", action="append", help="Run only the named scenario. Can be repeated.")
     parser.add_argument("--oracle-only", action="store_true")
-    parser.add_argument("--preliminary-adapters", action="store_true",
-                        help="Reproduce initial PDF CommonJS and CLI permissions observations.")
     options = parser.parse_args()
+    if options.before:
+        options.before = options.before.resolve()
     for name in ("otter", "cache", "generated", "out"):
         setattr(options, name, getattr(options, name).resolve())
     main(options)

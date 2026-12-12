@@ -226,7 +226,7 @@ impl<'a> SitePlan<'a> {
                         graph,
                         slots,
                         state,
-                        &allocation.node(node).lazy,
+                        allocation.lazy_locations(node),
                     );
                     debug_assert!(virtual_objects.is_empty());
                     frames.into_vec()

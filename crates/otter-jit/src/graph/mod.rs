@@ -30,6 +30,8 @@
 //! - `dependency_checks` — stability and field-summary proofs become code
 //!   dependencies with one flag test per effect region.
 //! - `typed_compare_loop` — bounded byte comparison and accumulation packets.
+//! - `typed_zero_loop` and `affine_loop` — counted steps bounded by the poll.
+//! - `word_phi` — carry low bits alongside an observable unsigned Number.
 //! - `regexp_captures` — nonescaping exec results reduced to UTF-16 lengths.
 //! - `shifted_int` — select shifted operands without standalone values.
 //! - [`regalloc`] — live intervals, canonical homes and register assignment.
@@ -68,6 +70,7 @@
 //! - [`crate::template`] — the baseline tier whose operations generic nodes
 //!   reuse.
 
+mod affine_loop;
 mod allocation_groups;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod arm64;
@@ -90,6 +93,7 @@ mod division;
 pub(crate) mod dominators;
 mod dump;
 pub(crate) mod effects;
+mod element_alias;
 pub(crate) mod emission;
 pub(crate) mod escape;
 mod exact_integer_arithmetic;
@@ -130,6 +134,8 @@ pub(crate) mod truncation;
 mod typed_compare_loop;
 mod typed_copy_loop;
 mod typed_views;
+mod typed_zero_loop;
+mod word_phi;
 mod write_barriers;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_64;
@@ -143,8 +149,8 @@ use crate::{CompiledCode, Unsupported};
 /// Bounded inline prototype traversal before committed runtime completion.
 pub(crate) const INSTANCEOF_CHAIN_BOUND: u32 = 32;
 
-/// Graph nodes past which a body's code exceeds the ±32 KiB reach of the
-/// near form's `tbz`/`tbnz` exits even at about forty bytes a node.
+/// Estimate the ±32 KiB reach of near `tbz`/`tbnz` exits at about forty
+/// bytes per scheduled operation. Relocation remains the definitive check.
 #[cfg(target_arch = "aarch64")]
 const FAR_BODY_NODES: usize = 800;
 
@@ -243,11 +249,7 @@ pub(crate) fn compile(
     check_cancellation(cancellation)?;
     // An untagged loop phi whose back edge carried only its own retagged
     // value merges one entry value; drop it before liveness sees it.
-    builder::remove_trivial_phis(&mut built.graph, &built.layout);
-    for header in &mut built.loop_headers {
-        let phis = &built.graph.block(header.block).phis;
-        header.phis.retain(|(_, phi)| phis.contains(phi));
-    }
+    builder::remove_trivial_phis(&mut built.graph, &built.layout, &mut built.loop_headers);
     check_cancellation(cancellation)?;
     let zero_insensitive = truncation::zero_insensitive(&built.graph, &built.layout);
     check_cancellation(cancellation)?;
@@ -259,7 +261,12 @@ pub(crate) fn compile(
     );
     check_cancellation(cancellation)?;
     truncation::wrap_truncated_arithmetic(&mut built.graph, &built.layout);
-    exact_integer_arithmetic::lower(&mut built.graph, &built.layout, built.osr_entry);
+    exact_integer_arithmetic::lower(
+        &mut built.graph,
+        &built.layout,
+        &mut built.loop_headers,
+        built.osr_entry,
+    );
     check_cancellation(cancellation)?;
     licm::hoist_invariants(
         &mut built.graph,
@@ -280,8 +287,18 @@ pub(crate) fn compile(
     // A forwarded store leaves its value's conversions to fold again.
     escape::fold_conversions(&mut built.graph, &built.layout);
     check_cancellation(cancellation)?;
-    fold::fold(&mut built.graph, &mut built.layout, &mut built.loop_headers);
+    fold::fold(
+        &mut built.graph,
+        &mut built.layout,
+        &mut built.loop_headers,
+        |graph, node| {
+            let source = metadata::source_view(view, &built.inline_views, graph, node);
+            string_values::short_literal(&graph.node(node).kind, source)
+                .is_some_and(|literal| literal.as_bytes().is_empty())
+        },
+    );
     check_cancellation(cancellation)?;
+    word_phi::carry(&mut built.graph, &built.layout);
     branch_fold::fold_branch_negations(&mut built.graph);
     check_cancellation(cancellation)?;
     branch_thread::thread_boolean_phis(&mut built.graph, &mut built.layout);
@@ -386,7 +403,12 @@ pub(crate) fn compile(
     // Loop preheaders and late edge splits can leave their old header values
     // forwarding one incoming definition. Collapse them before physical edge
     // copies or eager frame-state homes are assigned.
-    builder::remove_trivial_phis(&mut built.graph, &built.layout);
+    builder::remove_trivial_phis(&mut built.graph, &built.layout, &mut built.loop_headers);
+    // An invariant limit can still be a forwarding header phi until the
+    // OSR and normal edges have been merged into one preheader.
+    typed_zero_loop::batch(&mut built.graph, &built.loop_headers);
+    affine_loop::batch(&mut built.graph, &built.loop_headers);
+    loop_element_ranges::prove_branch_offsets(&mut built.graph, &built.layout);
     shifted_int::select(&mut built.graph, &built.layout);
     #[cfg(target_arch = "aarch64")]
     let registers = registers::AARCH64;
@@ -420,16 +442,24 @@ pub(crate) fn compile(
         )
         .map_err(CompileFailure::from)
     };
-    // A body of this many nodes surely outgrows a `tbz`'s ±32 KiB at the
-    // fewest bytes a node takes, so it starts in the far form rather than
-    // emitting the near one only to have it refused.
+    // Dead definitions stay in the arena to preserve SSA ids. Only count
+    // scheduled operations, and avoid a second walk on small graphs.
     #[cfg(target_arch = "aarch64")]
-    let surely_far = built.graph.nodes.len() > FAR_BODY_NODES;
+    let prefer_far = built.graph.nodes.len() > FAR_BODY_NODES
+        && built
+            .layout
+            .iter()
+            .map(|&id| {
+                let block = built.graph.block(id);
+                block.body.len() + block.phis.len() + 1
+            })
+            .sum::<usize>()
+            > FAR_BODY_NODES;
     #[cfg(target_arch = "aarch64")]
-    let mut emission = match emit(surely_far) {
+    let mut emission = match emit(prefer_far) {
         Err(CompileFailure::Unsupported(Unsupported::Backend(
             crate::BackendFailure::Relocation,
-        ))) if !surely_far => emit(true),
+        ))) if !prefer_far => emit(true),
         result => result,
     }?;
     #[cfg(target_arch = "x86_64")]
@@ -491,14 +521,8 @@ fn deopt_runtime(
     let mut descriptors = Vec::with_capacity(exits.len());
     for site in exits {
         let node = built.graph.node(site.node);
-        let state_id = if site.lazy { node.lazy } else { node.eager }
-            .expect("an exit site has its frame state");
-        let node_allocation = allocation.node(site.node);
-        let locations: &[regalloc::Location] = if site.lazy {
-            &node_allocation.lazy
-        } else {
-            &node_allocation.eager
-        };
+        let state_id = node.eager.expect("an exit site has its frame state");
+        let locations = allocation.eager_locations(site.node);
         let index = match last_recipe {
             Some((previous_state, previous_locations, index))
                 if state_id == previous_state && locations == previous_locations =>

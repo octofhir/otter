@@ -367,7 +367,7 @@ fn graph_indexed_memory_executes_every_current_representation() {
         }
         dynasm!(cg.ops ; .arch x64 ; ret);
         for exit in &cg.exits {
-            let label = exit.label;
+            let label = exit.label.expect("memory guard has a branch target");
             dynasm!(cg.ops ; .arch x64 ; =>label ; ud2);
         }
         let buffer = cg.ops.finalize().unwrap();
@@ -498,7 +498,7 @@ fn graph_numeric_holes_use_the_indexed_bitmap_word() {
     assert!(cg.emit_guard(guard).unwrap());
     dynasm!(cg.ops ; .arch x64 ; mov eax, 1 ; ret);
     for exit in &cg.exits {
-        let label = exit.label;
+        let label = exit.label.expect("memory guard has a branch target");
         dynasm!(cg.ops ; .arch x64 ; =>label ; xor eax, eax ; ret);
     }
     let buffer = cg.ops.finalize().unwrap();
@@ -546,7 +546,7 @@ fn graph_bare_function_guard_populates_the_current_identity_cell() {
         deferred(&mut cg);
     }
     for exit in &cg.exits {
-        let label = exit.label;
+        let label = exit.label.expect("memory guard has a branch target");
         dynasm!(cg.ops ; .arch x64 ; =>label ; xor eax, eax ; ret);
     }
     let buffer = cg.ops.finalize().unwrap();

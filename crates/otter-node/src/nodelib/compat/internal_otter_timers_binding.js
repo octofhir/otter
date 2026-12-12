@@ -57,13 +57,11 @@ let armedRefed = true;
 let checkArmed = null;
 let checkRefed = true;
 
-// A monotonic clock in whole milliseconds. Node's lists only ever compare and
-// subtract these, so what matters is that it never goes backwards — which the
-// wall clock does not promise. `performance.now()` is that clock, read
-// natively without a BigInt round trip.
-const { now: performanceNow } = performance;
+// The timer lists compare elapsed milliseconds. Capture the native monotonic
+// process clock so a Node-only embedder can load timers without Web APIs.
+const { uptime } = process;
 function getLibuvNow() {
-  return Math.floor(performanceNow.call(performance));
+  return Math.floor(uptime() * 1000);
 }
 
 // Arm the one timer standing for the next expiry, `msecs` from now.

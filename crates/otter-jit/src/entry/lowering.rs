@@ -885,7 +885,6 @@ impl BaselinePlan {
                 | Op::ArrayPush
                 | Op::SpreadAppend
                 | Op::ForInKeys
-                | Op::CopyDataProperties
                 | Op::StarReexport
                 | Op::ImportMetaResolve
                 | Op::NewWeakRef
@@ -1088,7 +1087,7 @@ impl BaselinePlan {
                     function: const_index(operands, 1)?,
                     context: reg(operands, 2)?,
                 }),
-                Op::DefineDataProperty | Op::DefineOwnProperty => {
+                Op::DefineDataProperty | Op::DefineOwnProperty | Op::CopyDataProperties => {
                     let (first, second, third) = reg3(operands)?;
                     LoweredOperands::Triple(TripleOperands {
                         first,

@@ -1,7 +1,7 @@
 //! x86-64 pure native leaf emission from canonical Graph homes.
 //!
 //! # Contents
-//! - The shared System V/Microsoft heap/value/value C call and relocation.
+//! - System V/Microsoft calls with heap or isolate context and relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
 //! - Isolate leaves keep committed calls and rooted probes out of the hit path.
 //! - Radix-ten parsing over sequential Latin-1 bytes, rejecting impossible
@@ -121,7 +121,7 @@ impl Codegen<'_> {
         node: NodeId,
         id: abi::RuntimeStubId,
     ) -> Result<(), Unsupported> {
-        let stub = super::super::native_leaf::entry(id)?;
+        let (descriptor, address) = super::super::native_leaf::probe_target(id)?;
         let inputs = self.loc(node).inputs.clone();
         if inputs.len() != 2
             || inputs
@@ -135,17 +135,17 @@ impl Codegen<'_> {
         }
         self.emit_move(inputs[0], Location::Gp(6));
         self.emit_move(inputs[1], Location::Gp(2));
-        dynasm!(self.ops ; .arch x64
-            ; mov rdi,[r15+crate::entry::THREAD_OFFSET as i32]
-            ; mov rdi,[rdi+crate::entry::VM_THREAD_GC_HEAP_OFFSET as i32]
-        );
+        dynasm!(self.ops ; .arch x64 ; mov rdi,[r15+crate::entry::THREAD_OFFSET as i32]);
+        if descriptor.signature == abi::RuntimeStubSignature::LeafValue2 {
+            dynasm!(self.ops ; .arch x64 ; mov rdi,[rdi+crate::entry::VM_THREAD_GC_HEAP_OFFSET as i32]);
+        }
         crate::x86_64::values::emit_load_runtime_stub(
             &mut self.ops,
             &mut self.relocations,
-            stub.entry_addr() as u64,
-            stub.descriptor,
+            address,
+            descriptor,
         );
-        crate::x86_64::call_abi::emit_runtime_call(&mut self.ops, stub.descriptor);
+        crate::x86_64::call_abi::emit_runtime_call(&mut self.ops, descriptor);
         let done = self.ops.new_dynamic_label();
         let miss = self.eager_exit(node, DeoptReason::WrongType);
         let fatal = self.fatal;

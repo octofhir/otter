@@ -302,7 +302,7 @@ impl State {
         let state = self.clone();
         io.spawn(async move {
             let result = state
-                .client_session(host, port, id, tls, &route, stop, &mut pending)
+                .client_session((host, port), id, tls, &route, stop, &mut pending)
                 .await;
             state
                 .clients
@@ -338,8 +338,7 @@ impl State {
 
     async fn client_session(
         self: &Arc<Self>,
-        host: String,
-        port: u16,
+        (host, port): (String, u16),
         id: u32,
         tls: Option<TlsConnector>,
         route: &Route,

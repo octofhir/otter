@@ -56,7 +56,7 @@ impl Codegen<'_> {
         &mut self,
         node: NodeId,
         code_point: bool,
-        string_proved: bool,
+        guard: crate::graph::ir::StringIndexGuard,
     ) -> Result<(), crate::Unsupported> {
         let [string, key] = crate::graph::frame::probe_operands(
             self.graph,
@@ -77,7 +77,7 @@ impl Codegen<'_> {
         let slow = self.ops.new_dynamic_label();
         let done = self.ops.new_dynamic_label();
         let read_result = if code_point { base } else { destination };
-        self.emit_string_char_code_at([receiver, index, base], read_result, slow, string_proved);
+        self.emit_string_char_code_at([receiver, index, base], read_result, slow, guard);
         if code_point {
             dynasm!(self.ops ; .arch aarch64
                 ; and w16, W(base), #0xfc00 ; mov w17, #0xd800

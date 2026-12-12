@@ -359,7 +359,7 @@ impl Interpreter {
         }
         // A canonical integer key's name is its decimal spelling: the
         // isolate's integer-key cache answers its atom without formatting.
-        if let Some(index) = key.as_i32().filter(|index| *index >= 0) {
+        if let Some(index) = key.as_i32() {
             let atom =
                 crate::isolate_names::IsolateNames::of_mut(&mut self.gc_heap).index_atom(index)?;
             let name = crate::isolate_names::names(&self.gc_heap)
@@ -374,7 +374,7 @@ impl Interpreter {
 
     /// The named bag an Array keeps its own properties in, with the atom of
     /// a keyed access's name key, when the key is one the bag can own: a
-    /// symbol, or an interned string that is neither an index nor `length`.
+    /// symbol, a negative Int32, or an interned non-index name other than `length`.
     pub(crate) fn array_bag_name_key(
         &mut self,
         receiver: Value,
@@ -386,6 +386,11 @@ impl Interpreter {
         Option<crate::symbol::SymbolHandle>,
     )> {
         let bag = crate::array::expando_object(receiver.as_array()?, &self.gc_heap)?;
+        // A dense index can never be an expando. Avoid looking up its name
+        // even on an array that also has named properties.
+        if key.as_i32().is_some_and(|index| index >= 0) {
+            return None;
+        }
         let (atom, name, symbol) = self.keyed_property_atom(key)?;
         if let Some(name) = name.as_deref()
             && (name == "length" || object::array_index_property_name(name).is_some())
@@ -395,12 +400,8 @@ impl Interpreter {
         Some((bag, atom, name, symbol))
     }
 
-    /// A runtime spelling as an atomized key: shape and dictionary walks
-    /// compare its interned id instead of string contents. A spelling
-    /// nothing has interned carries [`crate::property_atom::AtomId::NONE`],
-    /// which no own string key has.
     /// The atomized key of the Int32 property key `index`, spelled in
-    /// `digits`. A nonnegative index finds its atom through the isolate's
+    /// `digits`. Both signs find their atom through the isolate's
     /// integer-key cache and leaves it there for generated keyed accesses.
     pub(crate) fn index_atomized_key<'a>(
         &mut self,
@@ -408,13 +409,9 @@ impl Interpreter {
         digits: &'a mut itoa::Buffer,
     ) -> crate::property_atom::AtomizedPropertyKey<'a> {
         let name: &'a str = digits.format(index);
-        let atom = if index >= 0 {
-            crate::isolate_names::IsolateNames::of_mut(&mut self.gc_heap)
-                .index_atom(index)
-                .unwrap_or(crate::property_atom::AtomId::NONE)
-        } else {
-            crate::isolate_names::names(&self.gc_heap).lookup(name)
-        };
+        let atom = crate::isolate_names::IsolateNames::of_mut(&mut self.gc_heap)
+            .index_atom(index)
+            .unwrap_or(crate::property_atom::AtomId::NONE);
         crate::property_atom::AtomizedPropertyKey::new(
             crate::property_atom::PropertyAtom::new(atom),
             name,

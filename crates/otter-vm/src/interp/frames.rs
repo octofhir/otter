@@ -239,18 +239,22 @@ impl Interpreter {
     /// a deopt clears the logical code id and OSR can replace it again while
     /// the original machine return address is still live. A pending classified
     /// target is published before receiver preparation can reenter.
-    pub(crate) fn retire_unreferenced_jit_code(&mut self) -> usize {
-        if !self.jit_code_registry.has_invalid_generations() {
-            return 0;
-        }
-        let active: smallvec::SmallVec<[u32; 16]> = self
-            .jit_native_frames()
+    pub(super) fn active_jit_functions(&self) -> smallvec::SmallVec<[u32; 16]> {
+        self.jit_native_frames()
             .map(|frame| {
                 // SAFETY: the mutator is stopped in this walk, and the frame
                 // retains its physical function identity until unpublication.
                 unsafe { (*frame).header.function_id }
             })
-            .collect();
+            .collect()
+    }
+
+    /// Release invalid generations after their final physical activation.
+    pub(crate) fn retire_unreferenced_jit_code(&mut self) -> usize {
+        if !self.jit_code_registry.has_invalid_generations() {
+            return 0;
+        }
+        let active = self.active_jit_functions();
         self.jit_code_registry.retire_unreferenced(&active)
     }
 

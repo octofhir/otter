@@ -133,18 +133,53 @@ impl<'a> Codegen<'a> {
                     BranchKind::Float64(condition) => {
                         let a = Self::fp(allocation.inputs[0]);
                         let b = Self::fp(allocation.inputs[1]);
-                        dynasm!(self.ops ; .arch x64 ; ucomisd Rx(a), Rx(b));
-                        self.emit_branch_condition(condition, true, true_label);
+                        // UCOMISD sets CF and ZF on unordered. Orient ordered
+                        // comparisons as above/above-equal so NaN always fails.
+                        if matches!(condition, Condition::Less | Condition::LessEqual) {
+                            dynasm!(self.ops ; .arch x64 ; ucomisd Rx(b), Rx(a));
+                        } else {
+                            dynasm!(self.ops ; .arch x64 ; ucomisd Rx(a), Rx(b));
+                        }
+                        let fallthrough = next == Some(if_true);
+                        let target = if fallthrough { false_label } else { true_label };
+                        match condition {
+                            Condition::Less | Condition::Greater if fallthrough => {
+                                dynasm!(self.ops ; .arch x64 ; jbe =>target)
+                            }
+                            Condition::Less | Condition::Greater => {
+                                dynasm!(self.ops ; .arch x64 ; ja =>target)
+                            }
+                            Condition::LessEqual | Condition::GreaterEqual if fallthrough => {
+                                dynasm!(self.ops ; .arch x64 ; jb =>target)
+                            }
+                            Condition::LessEqual | Condition::GreaterEqual => {
+                                dynasm!(self.ops ; .arch x64 ; jae =>target)
+                            }
+                            Condition::Equal | Condition::NotEqual => self.emit_branch_condition(
+                                if fallthrough {
+                                    condition.negate()
+                                } else {
+                                    condition
+                                },
+                                true,
+                                target,
+                            ),
+                        }
+                        if fallthrough {
+                            return Ok(());
+                        }
                     }
                     BranchKind::Float64Truthy => {
                         // Zero compares equal and NaN unordered: both falsy.
                         let a = Self::fp(allocation.inputs[0]);
                         dynasm!(self.ops ; .arch x64
                             ; xorpd xmm15, xmm15
-                            ; ucomisd Rx(a), xmm15
-                            ; jp =>false_label
-                            ; je =>false_label
-                            ; jmp =>true_label);
+                            ; ucomisd Rx(a), xmm15);
+                        if next == Some(if_true) {
+                            dynasm!(self.ops ; .arch x64 ; je =>false_label);
+                            return Ok(());
+                        }
+                        dynasm!(self.ops ; .arch x64 ; jne =>true_label);
                     }
                     // An equality whose true successor follows leaves for
                     // the false one on inequality.

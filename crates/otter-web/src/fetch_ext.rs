@@ -82,7 +82,7 @@ impl IntoJs for StreamingHead {
                 "fetch.pull",
                 Default::default(),
                 move |ctx, args, _captures| {
-                    let whole_body = args.get(0).and_then(|arg| arg.as_boolean()) == Some(true);
+                    let whole_body = args.first().and_then(|arg| arg.as_boolean()) == Some(true);
                     ctx.scope(|scope| {
                         let mut cx = MarshalCx::new(scope);
                         let promise = cx

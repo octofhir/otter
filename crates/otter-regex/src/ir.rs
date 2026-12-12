@@ -579,7 +579,9 @@ fn first_set_from(
                             out.union_with(cps);
                         }
                     }
-                    // `.` (any) — uncharacterizable start.
+                    // A full class still requires a unit when min > 0. Keep
+                    // the filter that skips an attempt at the subject end.
+                    RepeatAtom::Any { dot_all: true } => out = CodePointSet::new().negate(),
                     _ => return None,
                 }
                 if *min == 0 {
@@ -1137,6 +1139,16 @@ impl Emitter {
                 negate,
                 ignore_case,
             } if set.strings.is_empty() => {
+                // Both [\s\S] and [^] match every code point, including
+                // line terminators and lone surrogates, under any case mode.
+                let matches_all = if *negate {
+                    set.code_points.is_empty()
+                } else {
+                    set.code_points.is_full()
+                };
+                if matches_all {
+                    return Some(RepeatAtom::Any { dot_all: true });
+                }
                 let class = self.intern_class(set.clone());
                 Some(RepeatAtom::Class {
                     class,

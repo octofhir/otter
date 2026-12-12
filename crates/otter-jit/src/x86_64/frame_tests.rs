@@ -486,8 +486,9 @@ fn lazy_called_entries_publish_only_initialized_roots_and_preserve_rbx() {
                 } else {
                     Vec::new()
                 };
-                initialized.resize(4, Value::UNDEFINED);
-                assert_eq!(observation.register_count, 4);
+                let extent = if deopt { 4 } else { 3 };
+                initialized.resize(extent, Value::UNDEFINED);
+                assert_eq!(usize::from(observation.register_count), extent);
                 assert_ne!(observation.register_base, 0);
                 assert_eq!(observation.registers, initialized);
             } else {
@@ -609,7 +610,7 @@ fn deferred_called_entries_publish_only_when_their_record_is_observed() {
                     assert_eq!(observation.actuals, actuals);
                     if argc < 3 {
                         let mut initialized = actuals.clone();
-                        initialized.resize(4, Value::UNDEFINED);
+                        initialized.resize(3, Value::UNDEFINED);
                         assert_eq!(observation.registers, initialized);
                     } else {
                         assert_eq!(observation.register_count, 0);

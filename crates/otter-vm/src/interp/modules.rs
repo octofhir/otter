@@ -436,24 +436,25 @@ impl Interpreter {
         name: &str,
     ) -> Result<Option<Value>, VmError> {
         if let Some(table) = self.module_resolved_exports.get(module_url) {
-            let Some((defmod, binding)) = table.get(name).cloned() else {
+            let Some((defmod, binding)) = table.get(name) else {
                 return Ok(None);
             };
             if binding == "*namespace*" {
+                let defmod = std::sync::Arc::clone(defmod);
                 return Ok(self
                     .get_or_create_module_namespace(&defmod)?
                     .map(Value::object));
             }
             if binding == "*deferred-namespace*" {
                 return self
-                    .get_or_create_deferred_namespace(defmod)
+                    .get_or_create_deferred_namespace(std::sync::Arc::clone(defmod))
                     .map(|namespace| Some(Value::object(namespace)));
             }
-            let Some(env) = self.module_environments.get(&defmod).copied() else {
+            let Some(env) = self.module_environments.get(defmod).copied() else {
                 return Ok(None);
             };
             return Ok(Some(
-                crate::object::get(env, &self.gc_heap, &binding).unwrap_or_else(Value::hole),
+                crate::object::get(env, &self.gc_heap, binding).unwrap_or_else(Value::hole),
             ));
         }
         let Some(env) = self.module_environments.get(module_url).copied() else {

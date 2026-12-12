@@ -1474,21 +1474,26 @@ runtime_stubs! {
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
-    /// Classify an operand by its ECMAScript typeof kind, including host cells.
-    STUB_TYPEOF_KIND_LEAF = 153 => "typeof_kind_leaf",
-        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
-        Never, NativePair, Probe;
-    /// Test a string key on an ordinary property chain without reading its value.
-    STUB_HAS_STRING_PROPERTY_LEAF = 154 => "has_string_property_leaf",
+    /// Numeric operands of the original two-argument Math.imul.
+    STUB_MATH_IMUL_LEAF = 153 => "math_imul_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
+    /// Classify an operand by its ECMAScript typeof kind, including host cells.
+    STUB_TYPEOF_KIND_LEAF = 154 => "typeof_kind_leaf",
+        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
+        Never, NativePair, Probe;
+    /// Probe an Array index or a string key on an ordinary property chain.
+    STUB_HAS_PROPERTY_LEAF = 155 => "has_property_leaf",
+        LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::none(),
+        Never, NativePair, Probe;
+
     /// Append a proven Array iterator's dense elements to an internal Array.
-    STUB_SPREAD_DENSE_ALLOC = 155 => "spread_dense_alloc",
+    STUB_SPREAD_DENSE_ALLOC = 156 => "spread_dense_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
     /// Read one present own Array element, across packed and tagged storage.
-    STUB_ITERATOR_DENSE_VALUE_LEAF = 156 => "iterator_dense_value_leaf",
+    STUB_ITERATOR_DENSE_VALUE_LEAF = 157 => "iterator_dense_value_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 

@@ -20,12 +20,13 @@
 //!   counters.
 //! - Constant indices are resolved through the executing frame's owning
 //!   function so linked sibling chunks never read an ambient constant pool.
+//! - Named import reads borrow the exporting URL and name from that chunk.
 //! - A top-level-await module parks only its own evaluation gate;
 //!   siblings keep evaluating (§16.2.1.5 never awaits a dependency).
 //! - Static namespace imports must already be present in the linked module
 //!   namespace table.
-//! - `import.meta` is a null-prototype object whose receiver and URL remain in
-//!   one handle scope until the allocating string/property build is complete.
+//! - Link and evaluation share one host-created `import.meta` per record.
+//!   Both the environment and metadata are read after any collecting hoist.
 //! - Dynamic import writes a Promise for catchable failures. Structural/control
 //!   failures and failed exception materialization return their original Result;
 //!   async module reactions never invent an undefined rejection value.
@@ -132,14 +133,12 @@ impl Interpreter {
         let function_id = stack[frame_index].function_id;
         let url = context
             .string_constant_str_for_function(function_id, url_idx)
-            .ok_or(VmError::InvalidOperand)?
-            .to_string();
+            .ok_or(VmError::InvalidOperand)?;
         let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?
-            .to_string();
+            .string_constant_str(name_idx)
+            .ok_or(VmError::InvalidOperand)?;
         let value = self
-            .resolve_module_binding(&url, &name)?
+            .resolve_module_binding(url, name)?
             .unwrap_or_else(Value::undefined);
         if value.is_hole() {
             return Err(self.err_this_uninit(
@@ -601,11 +600,7 @@ impl Interpreter {
         // `evaluate_module` (defensive — cells must exist before the
         // body binds against them).
         self.run_module_hoist_phase(stack, context, url_arc)?;
-        let meta = self.build_import_meta(url)?;
-        // Read the environment AFTER every allocation above: the registry
-        // entry is a traced root the collector forwards, while a bare copy
-        // taken earlier would go stale the moment `build_import_meta` (or a
-        // nested hoist) triggers a scavenge.
+        let meta = self.module_import_meta(url)?;
         let Some(env) = self.module_environments.get(url_arc).copied() else {
             return Ok(());
         };
@@ -657,10 +652,7 @@ impl Interpreter {
         if !self.module_environments.contains_key(url_arc) {
             return Ok(());
         }
-        let meta = self.build_import_meta(url)?;
-        // Environment read AFTER the import.meta allocation — see
-        // `run_module_body_sync` for why a pre-allocation copy is a
-        // use-after-move under a moving young generation.
+        let meta = self.module_import_meta(url)?;
         let Some(env) = self.module_environments.get(url_arc).copied() else {
             return Ok(());
         };
@@ -686,9 +678,7 @@ impl Interpreter {
             return Ok(());
         }
         self.run_module_hoist_phase(stack, context, url_arc)?;
-        let meta = self.build_import_meta(url)?;
-        // Environment read AFTER the hoist + import.meta allocations — a
-        // pre-allocation copy is a use-after-move under a moving young gen.
+        let meta = self.module_import_meta(url)?;
         let Some(env) = self.module_environments.get(url_arc).copied() else {
             self.async_module_execution_fulfilled(stack, context, url_arc)?;
             return Ok(());
@@ -1199,19 +1189,12 @@ impl Interpreter {
         outcome
     }
 
-    /// Build a module's `import.meta` object with its `url` property.
-    fn build_import_meta(&mut self, url: &str) -> Result<Value, VmError> {
-        let url = strip_inline_module_marker(url);
-        self.with_handle_scope(|interp, scope| {
-            // `import.meta` is created with a null prototype. Keep its shell in
-            // the canonical handle arena before allocating the URL string:
-            // under a moving collection the arena slot is rewritten, and the
-            // property write resolves the current receiver from that slot.
-            let meta = interp.scoped_object_bare(scope)?;
-            let url = interp.scoped_string(scope, url)?;
-            interp.scoped_set(scope, meta, "url", url)?;
-            Ok(interp.escape_scoped(meta))
-        })
+    /// Read the same rooted object for every phase of this module.
+    fn module_import_meta(&self, url: &str) -> Result<Value, VmError> {
+        self.module_record(url)
+            .and_then(|record| record.import_meta)
+            .map(Value::object)
+            .ok_or(VmError::InvalidOperand)
     }
 
     /// Deferred namespace object for `target_url`, created on first use

@@ -417,40 +417,8 @@
     throw new TypeError('The provided value is not of type ArrayBuffer or ArrayBufferView');
   }
 
-  function decodeUtf8(bytes, fatal) {
-    let out = '';
-    let i = 0;
-    const n = bytes.length;
-    while (i < n) {
-      const b0 = bytes[i++];
-      if (b0 < 0x80) { out += String.fromCharCode(b0); continue; }
-      let cp, extra, min;
-      if ((b0 & 0xE0) === 0xC0) { cp = b0 & 0x1F; extra = 1; min = 0x80; }
-      else if ((b0 & 0xF0) === 0xE0) { cp = b0 & 0x0F; extra = 2; min = 0x800; }
-      else if ((b0 & 0xF8) === 0xF0) { cp = b0 & 0x07; extra = 3; min = 0x10000; }
-      else { if (fatal) throw new TypeError('The encoded data was not valid'); out += '�'; continue; }
-      let ok = true;
-      for (let k = 0; k < extra; k++) {
-        if (i >= n) { ok = false; break; }
-        const b = bytes[i];
-        if ((b & 0xC0) !== 0x80) { ok = false; break; }
-        cp = (cp << 6) | (b & 0x3F);
-        i++;
-      }
-      if (!ok || cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-        if (fatal) throw new TypeError('The encoded data was not valid');
-        out += '�';
-        continue;
-      }
-      if (cp > 0xFFFF) {
-        cp -= 0x10000;
-        out += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
-      } else {
-        out += String.fromCharCode(cp);
-      }
-    }
-    return out;
-  }
+  const decodeUtf8 = global.__otterDecodeUtf8;
+  delete global.__otterDecodeUtf8;
 
   function decodeCp1252(bytes) {
     let out = '';

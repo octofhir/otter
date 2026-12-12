@@ -435,20 +435,8 @@ mod tests {
     #[test]
     fn absent_and_zero_timeout_remain_distinct() {
         let inherited = CliExecutionConfig {
-            timeout: None,
-            trace_target: None,
-            jit_events_target: None,
-            jit_artifacts_target: None,
             jit_selection: JitSelection::InterpreterOnly,
-            warning_options: WarningOptions::default(),
-            process_title: None,
-            expose_gc: false,
-            gc_trace: false,
-            perf_map: false,
-            expose_internals: false,
-            stack_size: None,
-            flag_spellings: Vec::new(),
-            node_options: Vec::new(),
+            ..CliExecutionConfig::default()
         };
         let disabled = CliExecutionConfig {
             timeout: Some(Duration::ZERO),
@@ -461,20 +449,9 @@ mod tests {
     fn trace_target_is_owned() {
         let mut target = String::from("trace.log");
         let config = CliExecutionConfig {
-            timeout: None,
             trace_target: Some(target.clone()),
-            jit_events_target: None,
-            jit_artifacts_target: None,
             jit_selection: JitSelection::InterpreterOnly,
-            warning_options: WarningOptions::default(),
-            process_title: None,
-            expose_gc: false,
-            gc_trace: false,
-            perf_map: false,
-            expose_internals: false,
-            stack_size: None,
-            flag_spellings: Vec::new(),
-            node_options: Vec::new(),
+            ..CliExecutionConfig::default()
         };
         target.clear();
         assert_eq!(config.trace_target.as_deref(), Some("trace.log"));
@@ -491,20 +468,9 @@ mod tests {
 
         let mut target = String::from("jit-events.json");
         let config = CliExecutionConfig {
-            timeout: None,
-            trace_target: None,
             jit_events_target: Some(target.clone()),
-            jit_artifacts_target: None,
             jit_selection: JitSelection::Template,
-            warning_options: WarningOptions::default(),
-            process_title: None,
-            expose_gc: false,
-            gc_trace: false,
-            perf_map: false,
-            expose_internals: false,
-            stack_size: None,
-            flag_spellings: Vec::new(),
-            node_options: Vec::new(),
+            ..CliExecutionConfig::default()
         };
         target.clear();
         assert!(config.jit_events_enabled());
@@ -512,20 +478,9 @@ mod tests {
         assert_eq!(config.jit_debug_request(), JitDebugRequest::events());
 
         let artifacts = CliExecutionConfig {
-            timeout: None,
-            trace_target: None,
-            jit_events_target: None,
             jit_artifacts_target: Some("jit-artifacts".to_string()),
             jit_selection: JitSelection::Template,
-            warning_options: WarningOptions::default(),
-            process_title: None,
-            expose_gc: false,
-            gc_trace: false,
-            perf_map: false,
-            expose_internals: false,
-            stack_size: None,
-            flag_spellings: Vec::new(),
-            node_options: Vec::new(),
+            ..CliExecutionConfig::default()
         };
         assert!(artifacts.jit_artifacts_enabled());
         assert!(!artifacts.jit_events_enabled());

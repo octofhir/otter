@@ -232,3 +232,170 @@ fn a_field_store_answers_the_next_reads_of_the_same_field() {
         "an int32 read takes the int32 the store tagged"
     );
 }
+
+#[test]
+fn bounds_keep_the_strongest_dominating_check_for_one_length() {
+    let mut b = Builder::new(1);
+    let len = b.node(0, Kind::InitialRegister(0), &[], Repr::Word);
+    let other = b.node(0, Kind::InitialRegister(1), &[], Repr::Word);
+    let mut checks = Vec::new();
+    for (index, length) in [
+        (3, len),
+        (0, len),
+        (-1, len),
+        (4, len),
+        (2, other),
+        (3, len),
+    ] {
+        let input = b.graph.add_node(Kind::ConstInt32(index), &[], Repr::Int32);
+        checks.push(b.node(0, Kind::CheckBounds, &[input, length], Repr::None));
+    }
+    b.control(0, Kind::Return, &[len]);
+    assert_eq!(eliminate(&mut b.graph, &b.blocks, None), 2);
+    assert_eq!(
+        b.body(0),
+        &[len, other, checks[0], checks[2], checks[3], checks[4]]
+    );
+}
+
+#[test]
+fn element_forwarding_requires_lossless_storage_and_no_alias_write() {
+    use JitElementRepr as E;
+    for (element, repr, lossless) in [
+        (E::PackedInt32, Repr::Int32, true),
+        (E::Int32, Repr::Int32, true),
+        (E::Float64, Repr::Float64, true),
+        (E::Float32, Repr::Float64, false),
+        (E::Uint32, Repr::Int32, false),
+        (E::Int16, Repr::Int32, false),
+        (E::Uint8Clamped, Repr::Int32, false),
+        (E::Boxed, Repr::Tagged, true),
+    ] {
+        let mut b = Builder::new(1);
+        let base = b.node(0, Kind::InitialRegister(0), &[], Repr::Word);
+        let alias = b.node(0, Kind::InitialRegister(1), &[], Repr::Word);
+        let index = b.node(0, Kind::InitialRegister(2), &[], Repr::Int32);
+        let value = b.node(0, Kind::InitialRegister(3), &[], repr);
+        let load = if element == E::Boxed {
+            Kind::LoadPresentElement { exact_int32: false }
+        } else {
+            Kind::LoadElement(element)
+        };
+        b.node(
+            0,
+            Kind::StoreElement(element),
+            &[base, index, value],
+            Repr::None,
+        );
+        let first = b.node(0, load.clone(), &[base, index], repr);
+        b.node(
+            0,
+            Kind::StoreElement(element),
+            &[alias, index, value],
+            Repr::None,
+        );
+        let second = b.node(0, load, &[base, index], repr);
+        b.control(0, Kind::Return, &[first]);
+        eliminate(&mut b.graph, &b.blocks, None);
+        assert_eq!(!b.body(0).contains(&first), lossless, "{element:?}");
+        assert!(b.body(0).contains(&second));
+        let ret = b.graph.block(b.blocks[0]).control.unwrap();
+        assert_eq!(
+            b.graph.node(ret).inputs[0],
+            if lossless { value } else { first }
+        );
+    }
+}
+
+#[test]
+fn present_read_proves_own_slot_until_a_clobber() {
+    let mut b = Builder::new(1);
+    let base = b.node(0, Kind::InitialRegister(0), &[], Repr::Word);
+    let index = b.node(0, Kind::InitialRegister(1), &[], Repr::Int32);
+    let alias = b.node(0, Kind::InitialRegister(2), &[], Repr::Word);
+    let value = b.node(
+        0,
+        Kind::LoadPresentElement { exact_int32: false },
+        &[base, index],
+        Repr::Tagged,
+    );
+    let redundant = b.node(0, Kind::CheckElementPresent, &[base, index], Repr::None);
+    b.node(
+        0,
+        Kind::StoreElement(JitElementRepr::Boxed),
+        &[alias, index, value],
+        Repr::None,
+    );
+    let required = b.node(0, Kind::CheckElementPresent, &[base, index], Repr::None);
+    b.control(0, Kind::Return, &[value]);
+    assert_eq!(eliminate(&mut b.graph, &b.blocks, None), 1);
+    assert!(!b.body(0).contains(&redundant));
+    assert!(b.body(0).contains(&required));
+}
+
+#[test]
+fn disjoint_constant_slots_require_one_base_and_one_storage_width() {
+    use JitElementRepr as E;
+    for (same, repr, offset, reuse) in [
+        (true, E::Uint8, Some(2), true),
+        (true, E::Uint8, Some(1), false),
+        (true, E::Uint8, Some(65), false),
+        (true, E::Uint8, None, false),
+        (false, E::Uint8, Some(2), false),
+        (true, E::Int16, Some(0), false),
+    ] {
+        let mut b = Builder::new(1);
+        let base = b.node(0, Kind::InitialRegister(0), &[], Repr::Word);
+        let alias = if same {
+            base
+        } else {
+            b.node(0, Kind::InitialRegister(1), &[], Repr::Word)
+        };
+        let slot = b.graph.constant(Kind::ConstInt32(1));
+        let target = match offset {
+            None => b.node(0, Kind::InitialRegister(2), &[], Repr::Int32),
+            Some(n) => b.graph.constant(Kind::ConstInt32(n)),
+        };
+        let load = Kind::LoadElement(E::Uint8);
+        let first = b.node(0, load.clone(), &[base, slot], Repr::Int32);
+        b.node(
+            0,
+            Kind::StoreElement(repr),
+            &[alias, target, first],
+            Repr::None,
+        );
+        let after = b.node(0, load, &[base, slot], Repr::Int32);
+        b.control(0, Kind::Return, &[after]);
+        eliminate(&mut b.graph, &b.blocks, None);
+        assert_eq!(!b.body(0).contains(&after), reuse);
+    }
+}
+
+#[test]
+fn live_read_words_undo_a_clobber_before_the_sibling_is_visited() {
+    let mut b = Builder::new(3);
+    let base = b.node(0, Kind::InitialRegister(0), &[], Repr::Word);
+    let first = (0..135)
+        .map(|i| b.node(0, Kind::LoadContextSlot(i * 8), &[base], Repr::Tagged))
+        .collect::<Vec<_>>();
+    b.branch(0, base, 1, 2);
+    b.predecessors(1, &[0]);
+    b.predecessors(2, &[0]);
+    for i in 0..135 {
+        b.node(
+            1,
+            Kind::StoreContextSlot(i * 8),
+            &[base, first[0]],
+            Repr::None,
+        );
+    }
+    b.control(1, Kind::Return, &[first[1]]);
+    let reads = (0..135)
+        .map(|i| b.node(2, Kind::LoadContextSlot(i * 8), &[base], Repr::Tagged))
+        .collect::<Vec<_>>();
+    b.control(2, Kind::Return, &[reads[134]]);
+    assert_eq!(eliminate(&mut b.graph, &b.blocks, None), 135);
+    assert!(b.body(2).is_empty());
+    let ret = b.graph.block(b.blocks[2]).control.unwrap();
+    assert_eq!(b.graph.node(ret).inputs[0], first[134]);
+}

@@ -33,6 +33,9 @@
 //!   `require.cache`. Its values are live module records, never export
 //!   snapshots. Every hit, including a circular back-edge, reads the record's
 //!   current `module.exports`.
+//! - The entry's id is `.`. Its filename remains the absolute cache key.
+//!   Each file's `require` captures its defining record for `module.parent`
+//!   and exposes the entry record through `require.main`.
 //! - A record is inserted with `loaded = false` before evaluation. Every
 //!   abrupt completion removes that partial record before propagating the
 //!   original error, so a later `require` retries installation.
@@ -77,7 +80,7 @@ use otter_vm::ValueWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use otter_vm::{Attr, Local, NativeCtx, NativeScope, Value, object};
+use otter_vm::{Attr, Local, NativeCtx, NativeScope, Value};
 
 use crate::{
     CapabilitySet, CommonJsAddonLoader, HostedModule, RuntimeNativeError as NativeError,
@@ -89,6 +92,8 @@ use crate::{
 /// loader, and the resolver.
 #[derive(Debug)]
 pub(crate) struct CjsConfig {
+    /// Whether this host opts into Node module semantics, including import.meta.
+    pub(crate) node_enabled: bool,
     pub(crate) capabilities: CapabilitySet,
     pub(crate) hosted: Vec<HostedModule>,
     pub(crate) runtime_task_spawner: Option<RuntimeTaskSpawner>,
@@ -471,12 +476,13 @@ fn module_not_found(
 
 /// Build a per-module `require` native function bound to its referrer.
 ///
-/// The shared cache and the referrer ride the function's traced captures
+/// The shared cache, parent record and referrer ride the traced captures
 /// ([`referrer_captures`]) and the config is the runtime's [`CommonJsHost`],
 /// so the callable holds no Rust state and a startup image can carry it.
 fn make_require<'scope>(
     scope: &mut NativeScope<'scope, '_>,
     cache: Local<'_>,
+    owner: Local<'_>,
     referrer: &CjsReferrer,
     from_builtin: bool,
 ) -> Result<Local<'scope>, NativeError> {
@@ -484,10 +490,17 @@ fn make_require<'scope>(
     let require = scope.native_with_captures(
         "require",
         1,
-        &[cache, dir, file, chain, builtin],
+        &[cache, owner, dir, file, chain, builtin],
         require_call,
     )?;
     scope.define(require, "cache", cache, Attr::data().to_flags())?;
+    if !from_builtin {
+        let main = match scope.global("process") {
+            Some(process) if scope.is_object(process) => scope.get(process, "mainModule")?,
+            _ => scope.undefined(),
+        };
+        scope.define(require, "main", main, Attr::data().to_flags())?;
+    }
     let resolve = scope.native_with_captures(
         "resolve",
         1,
@@ -567,10 +580,6 @@ fn require_call(
     args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let cache = captures
-        .first()
-        .and_then(|value| value.as_object())
-        .ok_or_else(|| runtime_type_error("require", "missing require cache"))?;
     let spec = crate::runtime_arg_to_string(args, 0, ctx.heap());
     if spec.is_empty() {
         return Err(runtime_type_error(
@@ -579,8 +588,8 @@ fn require_call(
         ));
     }
     let cfg = commonjs_config(ctx, "require")?;
-    let (referrer, from_builtin) = read_referrer(ctx, captures, 1);
-    cjs_load(ctx, &cfg, cache, &referrer, &spec, from_builtin)
+    let (referrer, from_builtin) = read_referrer(ctx, captures, 2);
+    cjs_load(ctx, &cfg, captures, &referrer, &spec, from_builtin)
 }
 
 /// `require.resolve` for one referrer.
@@ -681,30 +690,44 @@ fn cached_exports<'scope>(
 struct ModuleRecord<'scope> {
     module: Local<'scope>,
     exports: Local<'scope>,
-    id: Local<'scope>,
+    filename: Local<'scope>,
+    dirname: Local<'scope>,
 }
 
-/// Allocate and publish a partial module record. Publication is deliberately
-/// the final fallible operation so every later error belongs to the rollback
-/// transaction in `load_resolved_scoped`.
-fn begin_module_record<'scope>(
+/// Build the initial module record. A synthetic `createRequire` parent
+/// uses the same identity fields without entering the file cache.
+fn module_record<'scope>(
     scope: &mut NativeScope<'scope, '_>,
-    cache: Local<'_>,
     resolution: &CjsResolution,
+    parent: Local<'_>,
+    is_entry: bool,
 ) -> Result<ModuleRecord<'scope>, NativeError> {
     let exports = scope.object()?;
     let module = scope.object()?;
     scope.set(module, "exports", exports)?;
-    let id = scope.string(&resolution.filename)?;
+    let filename = scope.string(&resolution.filename)?;
+    let id = if is_entry {
+        scope.string(".")?
+    } else {
+        filename
+    };
     scope.set(module, "id", id)?;
-    scope.set(module, "filename", id)?;
+    scope.set(module, "filename", filename)?;
+    let dirname = if matches!(resolution.target, CjsTarget::File(_)) {
+        let dirname = scope.string(&resolution.dir.to_string_lossy())?;
+        scope.set(module, "path", dirname)?;
+        scope.set(module, "parent", parent)?;
+        dirname
+    } else {
+        scope.undefined()
+    };
     let loaded = scope.boolean(false);
     scope.set(module, "loaded", loaded)?;
-    scope.set(cache, &resolution.key, module)?;
     Ok(ModuleRecord {
         module,
         exports,
-        id,
+        filename,
+        dirname,
     })
 }
 
@@ -735,17 +758,33 @@ fn load_resolved_scoped<'scope>(
     cfg: &Arc<CjsConfig>,
     cache: Local<'_>,
     resolution: &CjsResolution,
+    parent: Local<'_>,
     entry_source: Option<&str>,
 ) -> Result<Local<'scope>, NativeError> {
     if let Some(exports) = cached_exports(scope, cache, &resolution.key)? {
         return Ok(exports);
     }
 
-    let record = begin_module_record(scope, cache, resolution)?;
+    let record = module_record(scope, resolution, parent, entry_source.is_some())?;
+    scope.set(cache, &resolution.key, record.module)?;
+    let mut entry_process = None;
     let result = (|| {
+        if entry_source.is_some()
+            && let Some(process) = scope.global("process")
+            && scope.is_object(process)
+        {
+            scope.define(
+                process,
+                "mainModule",
+                record.module,
+                Attr::data().to_flags(),
+            )?;
+            entry_process = Some(process);
+        }
         let require = make_require(
             scope,
             cache,
+            record.module,
             &resolution.referrer(),
             matches!(resolution.target, CjsTarget::Hosted(_)),
         )?;
@@ -816,10 +855,7 @@ fn load_resolved_scoped<'scope>(
                 }
                 let authorized_path;
                 let path = if entry_source.is_none() {
-                    authorized_path = cfg
-                        .resolver
-                        .commonjs_module_read_path(path)
-                        .ok_or_else(denied)?;
+                    authorized_path = cfg.resolver.module_read_path(path).ok_or_else(denied)?;
                     authorized_path.as_ref()
                 } else {
                     path.as_path()
@@ -845,12 +881,21 @@ fn load_resolved_scoped<'scope>(
                             format!("{}: {}", resolution.filename, err.message),
                         )
                     })?;
-                    let dirname = scope.string(&resolution.dir.to_string_lossy())?;
-                    let wrapper = scope.commonjs_wrapper(&resolution.filename, &source)?;
+                    let wrapper = scope.commonjs_wrapper(
+                        &resolution.filename,
+                        &source,
+                        otter_bytecode::SourceKind::JavaScript,
+                    )?;
                     scope.call(
                         wrapper,
                         record.exports,
-                        &[record.exports, require, record.module, record.id, dirname],
+                        &[
+                            record.exports,
+                            require,
+                            record.module,
+                            record.filename,
+                            record.dirname,
+                        ],
                     )?;
                     return finish_evaluated_module(scope, record.module);
                 }
@@ -866,12 +911,23 @@ fn load_resolved_scoped<'scope>(
                     })?;
                     &owned_source
                 };
-                let dirname = scope.string(&resolution.dir.to_string_lossy())?;
-                let wrapper = scope.commonjs_wrapper(&resolution.filename, source)?;
+                let kind = match otter_syntax::detect_file_source_kind(path) {
+                    Some(otter_syntax::SourceKind::TypeScript) => {
+                        otter_bytecode::SourceKind::TypeScript
+                    }
+                    _ => otter_bytecode::SourceKind::JavaScript,
+                };
+                let wrapper = scope.commonjs_wrapper(&resolution.filename, source, kind)?;
                 scope.call(
                     wrapper,
                     record.exports,
-                    &[record.exports, require, record.module, record.id, dirname],
+                    &[
+                        record.exports,
+                        require,
+                        record.module,
+                        record.filename,
+                        record.dirname,
+                    ],
                 )?;
                 finish_evaluated_module(scope, record.module)
             }
@@ -882,6 +938,9 @@ fn load_resolved_scoped<'scope>(
         Ok(exports) => Ok(exports),
         Err(error) => {
             let _ = scope.delete_if_same(cache, &resolution.key, record.module);
+            if let Some(process) = entry_process {
+                let _ = scope.delete_if_same(process, "mainModule", record.module);
+            }
             Err(error)
         }
     }
@@ -892,7 +951,7 @@ fn load_resolved_scoped<'scope>(
 fn cjs_load(
     ctx: &mut NativeCtx<'_>,
     cfg: &Arc<CjsConfig>,
-    cache: object::JsObject,
+    captures: ValueWindow<'_>,
     referrer: &CjsReferrer,
     spec: &str,
     from_builtin: bool,
@@ -911,8 +970,14 @@ fn cjs_load(
         report_watch_dependency(ctx, &path);
     }
     ctx.scope(|mut scope| {
-        let cache = scope.value(Value::object(cache));
-        let exports = load_resolved_scoped(&mut scope, cfg, cache, &resolution, None)?;
+        // Reporting can run JavaScript and move either captured object.
+        // Read the live capture slots only after it returns.
+        let [cache, parent, ..] = &*captures else {
+            return Err(runtime_type_error("require", "missing module captures"));
+        };
+        let cache = scope.value(*cache);
+        let parent = scope.value(*parent);
+        let exports = load_resolved_scoped(&mut scope, cfg, cache, &resolution, parent, None)?;
         Ok(scope.finish(exports))
     })
 }
@@ -988,7 +1053,8 @@ fn load_builtin<'scope>(
         parent: None,
     };
     let cache = canonical_cache(scope)?;
-    load_resolved_scoped(scope, cfg, cache, &resolution, None)
+    let parent = scope.undefined();
+    load_resolved_scoped(scope, cfg, cache, &resolution, parent, None)
 }
 
 /// `module.createRequire(filename)`: the `require` a user module at
@@ -1008,20 +1074,18 @@ pub fn create_require(
 ) -> Result<Value, NativeError> {
     commonjs_config(ctx, "createRequire")?;
     let filename = crate::runtime_arg_to_string(args, 0, ctx.heap());
-    let path = PathBuf::from(&filename);
-    let referrer = CjsReferrer {
-        dir: path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-        file: Some(path),
-        chain: Some(Arc::new(RequireChain {
-            filename,
-            parent: None,
-        })),
-    };
+    let resolution = CjsResolution::file(PathBuf::from(filename), None);
     ctx.scope(|mut scope| {
         let cache = canonical_cache(&mut scope)?;
-        let require = make_require(&mut scope, cache, &referrer, false)?;
+        let parent = scope.undefined();
+        let record = module_record(&mut scope, &resolution, parent, false)?;
+        let require = make_require(
+            &mut scope,
+            cache,
+            record.module,
+            &resolution.referrer(),
+            false,
+        )?;
         Ok(scope.finish(require))
     })
 }
@@ -1071,7 +1135,9 @@ pub(crate) fn cjs_instantiate_file(
     }
     ctx.scope(|mut scope| {
         let cache = canonical_cache(&mut scope)?;
-        let exports = load_resolved_scoped(&mut scope, cfg, cache, &resolution, Some(source))?;
+        let parent = scope.null();
+        let exports =
+            load_resolved_scoped(&mut scope, cfg, cache, &resolution, parent, Some(source))?;
         Ok(scope.finish(exports))
     })
 }

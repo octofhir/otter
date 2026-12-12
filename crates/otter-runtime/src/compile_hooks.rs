@@ -75,7 +75,7 @@ pub(super) fn standard_eval_hook(
             if let Some(unit) = options.embedded {
                 return embedded_commonjs_module(unit, compile_hook.as_deref());
             }
-            if options.commonjs_file && compile_hook.is_none() {
+            if options.commonjs_file.is_some() && compile_hook.is_none() {
                 return commonjs_file_module(source, &options);
             }
             // §16.1.6 ScriptEvaluation — host-requested script
@@ -144,7 +144,7 @@ pub(super) fn commonjs_file_module(
     let cache = compile_cache::CompileCache::user_default();
     let key = cache
         .as_ref()
-        .map(|_| compile_cache::cache_key(source, SourceKind::JavaScript, "<commonjs>"));
+        .map(|_| compile_cache::cache_key(source, eval_source_kind(options), "<commonjs>"));
     if let (Some(cache), Some(key)) = (&cache, &key)
         && let Some(verified) = cache.load(key, source)
     {
@@ -166,14 +166,14 @@ fn compile_eval_with_options(
     options: &EvalCompileOptions,
 ) -> Result<otter_bytecode::BytecodeModule, otter_compiler::CompileError> {
     let specifier = source_url_comment(input.text()).unwrap_or("<eval>");
-    let policy = if options.commonjs_file {
+    let policy = if options.commonjs_file.is_some() {
         compile_cache::COMMONJS_FUNCTIONS
     } else {
         LAZY_FUNCTIONS
     };
     otter_compiler::compile_eval_source(
         input,
-        SourceKind::JavaScript,
+        eval_source_kind(options),
         specifier,
         options.force_strict,
         options.forbid_var_arguments,
@@ -185,6 +185,14 @@ fn compile_eval_with_options(
         options.dynamic_parameters_end,
         policy,
     )
+}
+
+fn eval_source_kind(options: &EvalCompileOptions) -> SourceKind {
+    if options.commonjs_file == Some(otter_bytecode::SourceKind::TypeScript) {
+        SourceKind::TypeScript
+    } else {
+        SourceKind::JavaScript
+    }
 }
 
 /// The name eval-goal code gives itself with a `//# sourceURL=` comment (or

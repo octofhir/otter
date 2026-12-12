@@ -13,6 +13,8 @@
 //! - Wall-clock durations are diagnostics and never enter policy.
 //! - Feedback changes restart the stable work origin; wakeup targets name that
 //!   origin plus required work, preserving already observed work.
+//! - Pressure eviction preserves feedback and attempt history. A replacement
+//!   has to earn its compile cost with new work after the sweep.
 //! - Retraining requires one complete fresh interpreted activation or loop
 //!   iteration of its exact generation. Re-optimization then waits for a full
 //!   stable work window after the deopt's feedback change, earned in any
@@ -198,6 +200,9 @@ struct FunctionTierState {
     work: Option<Arc<SourceWork>>,
     last_feedback_epoch: Option<u32>,
     stable_work_origin: u64,
+    /// Source work and entries at the last pressure eviction. Unlike a
+    /// feedback change this also discounts prior Template call credit.
+    template_origin: (u64, u64),
     observed_feedback_change: bool,
     compile_attempts: [u64; 2],
     /// Exact resource demand learned only from a compiled mapping's refused
@@ -322,6 +327,20 @@ impl TierPolicy {
         }
     }
 
+    /// Do not repurchase evicted bodies on the very next call using the
+    /// same lifetime work. In particular, discarding a dormant fallback
+    /// leaves its Graph entry installed and the source counters untouched.
+    pub(crate) fn note_pressure_eviction(&mut self, affected: &[u32]) {
+        for fid in affected {
+            if let Some(state) = self.functions.get_mut(fid)
+                && let Some(work) = &state.work
+            {
+                state.stable_work_origin = work.total();
+                state.template_origin = (state.stable_work_origin, work.entries());
+            }
+        }
+    }
+
     pub(crate) fn evict_functions(&mut self, evicted: impl Fn(u32) -> bool) {
         self.retraining_functions -= self
             .functions
@@ -375,14 +394,18 @@ impl TierPolicy {
             }
         }
         let origin = match tier {
-            CostedTier::Template => 0,
+            CostedTier::Template => state.template_origin.0,
             CostedTier::Optimizing => state.stable_work_origin,
         };
         // An interpreted entry costs the interpreter as much as a run of
         // opcodes: a function called often for a few opcodes each time earns
         // its baseline body by its calls as well as its work.
         let entry_work = match tier {
-            CostedTier::Template => function.source_work().entries().saturating_mul(ENTRY_WORK),
+            CostedTier::Template => function
+                .source_work()
+                .entries()
+                .saturating_sub(state.template_origin.1)
+                .saturating_mul(ENTRY_WORK),
             CostedTier::Optimizing => 0,
         };
         let mut decision = TierWorkModel::calibrated().decide(TierWorkInput {
@@ -580,6 +603,51 @@ mod tests {
                 .checked_add(changed.required_work)
         );
     }
+    #[test]
+    fn pressure_replacement_only_spends_new_work() {
+        let function = CodeBlock::jit_test_stub(7, 0, 1, &[], &[]);
+        let mut policy = TierPolicy::default();
+        policy.observe_template_generation(&function);
+        let work = function.source_work();
+        work.charge(1_000_000);
+        for _ in 0..200 {
+            work.note_entry();
+        }
+        let tiers = [CostedTier::Template, CostedTier::Optimizing];
+        for tier in tiers {
+            assert!(
+                policy
+                    .decide(&function, tier, JIT_CODE_RESOURCE_LIMIT_BYTES)
+                    .should_compile()
+            );
+            policy.record_compile_attempt(7, tier);
+        }
+        policy.note_pressure_eviction(&[7]);
+        for tier in tiers {
+            let new = policy.decide(&function, tier, JIT_CODE_RESOURCE_LIMIT_BYTES);
+            assert_eq!(new.observed_work, 0);
+            assert!(!new.should_compile());
+            assert_eq!(new.work_target, Some(work.total() + new.required_work));
+            assert_eq!(policy.compile_attempts(7, tier), 1);
+        }
+        function.bump_feedback_epoch();
+        work.note_entry();
+        let credit = policy.decide(
+            &function,
+            CostedTier::Template,
+            JIT_CODE_RESOURCE_LIMIT_BYTES,
+        );
+        assert_eq!(credit.observed_work, ENTRY_WORK);
+        work.charge(1_000_000);
+        for tier in tiers {
+            assert!(
+                policy
+                    .decide(&function, tier, JIT_CODE_RESOURCE_LIMIT_BYTES)
+                    .should_compile()
+            );
+        }
+    }
+
     #[test]
     fn source_work_resource_requirement_is_exact_epoch_scoped_and_headroom_reversible() {
         let function = CodeBlock::jit_test_stub(7, 0, 1, &[], &[]);

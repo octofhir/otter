@@ -35,8 +35,12 @@
 //! - A search owns its matcher buffers; a host that passes a
 //!   [`MatchScratch`] in gets it back from [`Matches::into_scratch`], so
 //!   sharing a [`Regex`] never serializes matching.
+//! - A repeat scan belongs to one immutable subject and program. No scan
+//!   results survive in host-provided scratch.
 //! - [`Matches::next_slots`] preserves the last success before another
 //!   attempt can overwrite the current capture bank.
+//! - A capture-free choice of whole byte literals can answer a one-byte search
+//!   by spelling. Its first matching branch ordinal preserves the step budget.
 //! - A complete literal scan writes its two result slots directly, without
 //!   matcher buffers or native compilation. Sticky failures charge the same
 //!   candidate attempt as the backtracker; unanchored scans charge only hits.
@@ -56,7 +60,10 @@ use crate::exec::native::{self, NativeCode, NativeTier, Outcome, State, Window};
 use crate::flags::Flags;
 use crate::program::{Program, RequiredLiteral};
 
+mod anchored_literals;
 mod literal;
+
+use anchored_literals::AnchoredLiterals;
 
 #[cfg(test)]
 mod literal_tests;
@@ -69,6 +76,7 @@ mod literal_tests;
 #[derive(Debug, Clone)]
 pub struct Regex {
     program: Program,
+    anchored_literals: Option<Box<AnchoredLiterals>>,
     flags: Flags,
     native: NativeTier,
     /// Some capture group has a name.
@@ -270,6 +278,7 @@ impl Regex {
         let program = crate::ir::lower(parsed, flags);
         let named = program.names.iter().any(|name| !name.is_empty());
         Ok(Self {
+            anchored_literals: AnchoredLiterals::from_program(&program),
             program,
             flags,
             native: NativeTier::default(),
@@ -403,9 +412,18 @@ impl Regex {
         if let Some(buffers) = scratch.0.as_mut() {
             buffers.last = LastSlots::None;
         }
-        if let Some(literal) = self.complete_literal() {
-            let (found, steps) =
-                self.literal_range(literal, text, start, anchored, step_limit == 0);
+        let direct = if let Some((hit, steps)) =
+            U::as_latin1(text).and_then(|bytes| self.test_whole_latin1(bytes, start))
+        {
+            if steps > step_limit {
+                return (Err(ExecError::StepLimitExceeded), step_limit + 1);
+            }
+            Some((Ok(hit.then_some([0, text.len() as u64])), steps))
+        } else {
+            self.complete_literal()
+                .map(|literal| self.literal_range(literal, text, start, anchored, step_limit == 0))
+        };
+        if let Some((found, steps)) = direct {
             return (
                 found.map(|range| {
                     let Some(range) = range else { return false };
@@ -417,6 +435,30 @@ impl Regex {
                 steps,
             );
         }
+        self.search_first_matcher(text, start, anchored, step_limit, scratch)
+    }
+
+    /// Decide a capture-free alternation anchored to the entire Latin-1
+    /// subject, without matcher scratch. A hit covers exactly `0..text.len()`.
+    /// The second word is the exact work charge. Other patterns return `None`.
+    #[inline]
+    pub fn test_whole_latin1(&self, text: &[u8], start: usize) -> Option<(bool, u64)> {
+        let set = self.anchored_literals.as_ref()?;
+        Some(if start == 0 {
+            set.lookup(text)
+        } else {
+            (false, 0)
+        })
+    }
+
+    fn search_first_matcher<U: Unit>(
+        &self,
+        text: &[U],
+        start: usize,
+        anchored: bool,
+        step_limit: u64,
+        scratch: &mut MatchScratch,
+    ) -> (Result<bool, ExecError>, u64) {
         let execution = self.native_execution::<U>();
         if let Execution::Native(code) = execution
             && let Some(found) =
@@ -1002,6 +1044,7 @@ impl<U: Unit> Matches<'_, '_, U> {
         let unicode = program.unicode;
         let input = Input::new(self.text, unicode);
         let mut pos = self.next_start;
+        let mut repeat = backtrack::RepeatScan::default();
         // Resolve the scan strategy once per call rather than re-testing it at
         // every candidate position.
         let scan = if self.anchored {
@@ -1100,15 +1143,19 @@ impl<U: Unit> Matches<'_, '_, U> {
                             [a, b, c] => memchr::memchr3(a, b, c, rest),
                             _ => unreachable!("a prefilter holds one to three bytes"),
                         };
-                        // No further candidate: like the loop below, stop at
-                        // the end, never moving back from past it.
-                        pos = found.map_or(pos.max(self.text.len()), |offset| pos + offset);
+                        pos = found.map_or(self.text.len(), |offset| pos + offset);
                     } else {
                         // Non-Unicode: a code unit is a code point, so the scan is a
                         // tight single-step loop with no surrogate decode.
                         while pos < self.text.len() && !pf.cp_may_start(self.text[pos].into()) {
                             pos += 1;
                         }
+                    }
+                    // All paths admitted by this filter must consume a unit.
+                    // An attempt at the end could only waste a budget step.
+                    if pos >= self.text.len() {
+                        self.done = true;
+                        return None;
                     }
                 }
             }
@@ -1125,6 +1172,7 @@ impl<U: Unit> Matches<'_, '_, U> {
                     step_limit: remaining,
                 },
                 &mut self.scratch.interpreter,
+                &mut repeat,
             );
             self.steps_executed = self.steps_executed.saturating_add(steps);
             match attempt {

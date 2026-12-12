@@ -5,6 +5,7 @@
 //! - Numeric hole bitmaps and the array-index protector's undefined result,
 //!   also for a plain Array's hole or index past its elements.
 //! - SSE2 ToUint8Clamp with explicit ties-to-even rounding.
+//! - Scalar tails and unaligned 64-byte clears of fixed integer views.
 //!
 //! # Invariants
 //! - Bounds and storage guards, or an element-or-undefined read's own count
@@ -139,10 +140,55 @@ impl Codegen<'_> {
                 self.emit_store_element(element, Self::gp(input(0)), Self::gp(input(1)), input(2))?
             }
             Kind::CopyUint8Step { within } => self.emit_copy_uint8_step(node, within),
+            Kind::ClearTypedStep { shift, descending } => {
+                self.emit_clear_typed_step(node, shift, descending)
+            }
             Kind::Uint8EqualSumStep => self.emit_uint8_equal_sum(node),
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn emit_clear_typed_step(&mut self, node: NodeId, shift: u8, descending: bool) {
+        let assigned = self.allocation.node(node);
+        let gp = |n: usize| Self::gp(assigned.inputs[n]);
+        let (base, index, fuel) = (gp(0), gp(1), gp(2));
+        let result = Self::gp(assigned.result.expect("cleared element count"));
+        let lanes = 64i32 >> shift;
+        let scalar = self.ops.new_dynamic_label();
+        let done = self.ops.new_dynamic_label();
+        dynasm!(self.ops ; .arch x64 ; mov r10d, Rd(index));
+        match shift {
+            0 => dynasm!(self.ops ; .arch x64 ; lea r11, [Rq(base) + r10]),
+            1 => dynasm!(self.ops ; .arch x64 ; lea r11, [Rq(base) + r10 * 2]),
+            2 => dynasm!(self.ops ; .arch x64 ; lea r11, [Rq(base) + r10 * 4]),
+            _ => unreachable!("integer view width"),
+        }
+        dynasm!(self.ops ; .arch x64 ; cmp Rq(fuel), lanes ; jl =>scalar);
+        if descending {
+            dynasm!(self.ops ; .arch x64
+                ; cmp r10d, lanes - 1 ; jb =>scalar
+                ; sub r11, 64i32 - (1 << shift));
+        } else {
+            let (length, limit) = (gp(3), gp(4));
+            dynasm!(self.ops ; .arch x64
+                ; add r10d, lanes
+                ; cmp Rd(limit), r10d ; jb =>scalar
+                ; cmp Rq(length), r10 ; jb =>scalar);
+        }
+        dynasm!(self.ops ; .arch x64
+            ; pxor xmm15, xmm15
+            ; movdqu [r11], xmm15 ; movdqu [r11 + 16], xmm15
+            ; movdqu [r11 + 32], xmm15 ; movdqu [r11 + 48], xmm15
+            ; mov Rd(result), lanes ; jmp =>done
+            ; =>scalar);
+        match shift {
+            0 => dynasm!(self.ops ; .arch x64 ; mov BYTE [r11], 0),
+            1 => dynasm!(self.ops ; .arch x64 ; mov WORD [r11], 0),
+            2 => dynasm!(self.ops ; .arch x64 ; mov DWORD [r11], 0),
+            _ => unreachable!("integer view width"),
+        }
+        dynasm!(self.ops ; .arch x64 ; mov Rd(result), 1 ; =>done);
     }
 
     /// Carry is the selected hole bit; BT avoids an implicit RCX shift clobber.

@@ -4,6 +4,7 @@
 //! - [`LabRegisters`] names declared probe and initialization temporaries.
 //! - [`EmptyLiteralLayout`] selects one VM-prepared shell layout.
 //! - [`AllocationValue`] reads an explicit input from a constant, register or canonical tagged home.
+//! - [`LiteralNumbers`] classifies array constants before emitting any tests.
 //! - [`ConcatPlacement`] places the string one native concatenation creates.
 //!
 //! # Invariants
@@ -44,6 +45,36 @@ pub(crate) enum AllocationValue {
     Constant(u64),
     /// An operand register outside the allocation recipe's temporary set.
     Register(u8),
+}
+
+/// Storage possibilities after inspecting the constant inputs. A dynamic
+/// value may still require tagged storage. A known double rules out Int32
+/// even when all the dynamic values turn out to be integers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralNumbers {
+    Tagged,
+    DoubleOrTagged,
+    Any,
+}
+
+impl LiteralNumbers {
+    pub(crate) fn classify(inputs: &[AllocationValue]) -> Self {
+        use otter_vm::value::tag::{NUMBER_TAG, VALUE_HOLE};
+        let mut class = Self::Any;
+        for input in inputs {
+            if let AllocationValue::Constant(bits) = *input {
+                if bits == VALUE_HOLE {
+                    continue;
+                }
+                match bits & NUMBER_TAG {
+                    0 => return Self::Tagged,
+                    NUMBER_TAG => {}
+                    _ => class = Self::DoubleOrTagged,
+                }
+            }
+        }
+        class
+    }
 }
 
 #[cfg(test)]

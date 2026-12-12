@@ -4,7 +4,7 @@
 //! the VM compiler/runtime path while retaining their caller's roots.
 //!
 //! # Contents
-//! - Indirect eval execution and writeback.
+//! - Indirect eval and host Script execution on the active stack.
 //! - `Function` argument coercion and a single source with an explicit parameter boundary.
 //! - [`EmbeddedCommonJs`] / [`CommonJsBody`] — the two origins of a CommonJS
 //!   wrapper: a file body wrapped and compiled now, or a builtin compiled at
@@ -173,7 +173,7 @@ impl Interpreter {
                     super_call_allowed,
                     dynamic_parameters_end: None,
                     embedded: None,
-                    commonjs_file: false,
+                    commonjs_file: None,
                 },
                 ctx_reg,
                 in_class_field_initializer,
@@ -261,8 +261,8 @@ impl Interpreter {
 
     /// Execute `source` as an ECMAScript *Script* in the current
     /// realm (§16.1.6 ScriptEvaluation) — the host API behind
-    /// `$262.evalScript`. Differs from indirect eval only in GDI
-    /// semantics: global var bindings are non-configurable.
+    /// `$262.evalScript`. Native bindings already on a runtime turn use
+    /// [`crate::NativeCtx::run_host_script`] to retain their caller stack.
     ///
     /// # Errors
     /// - [`VmError::SyntaxError`] when parsing / compilation fail.
@@ -272,16 +272,22 @@ impl Interpreter {
             crate::NativeCallInfo::default_call(),
             None,
             |ctx| {
-                ctx.with_turn_parts(|interp, stack| {
-                    interp.run_eval(
-                        stack,
-                        source,
-                        EvalCompileOptions {
-                            script_goal: true,
-                            ..Default::default()
-                        },
-                    )
-                })
+                ctx.with_turn_parts(|interp, stack| interp.run_host_script_on_stack(stack, source))
+            },
+        )
+    }
+
+    pub(crate) fn run_host_script_on_stack(
+        &mut self,
+        stack: &mut ActivationStack,
+        source: &Value,
+    ) -> Result<Value, VmError> {
+        self.run_eval(
+            stack,
+            source,
+            EvalCompileOptions {
+                script_goal: true,
+                ..Default::default()
             },
         )
     }
@@ -306,7 +312,7 @@ impl Interpreter {
             return Ok(*value);
         };
         let source = crate::eval_source::encode_string(s, &self.gc_heap);
-        if is_native_syntax_hint(&source) {
+        if !options.script_goal && is_native_syntax_hint(&source) {
             return Ok(Value::undefined());
         }
         let source = match otter_resource::SharedSource::try_admit(&self.resource_account, source) {
@@ -460,10 +466,10 @@ impl Interpreter {
         // header is a prologue on line 1, not part of the module text.
         let prologue = otter_bytecode::commonjs::WRAPPER_PREFIX.len() as u32;
         let (compiled, sources) = match body {
-            CommonJsBody::File(body) => {
-                let source = otter_bytecode::commonjs::wrapper_source(body);
+            CommonJsBody::File { source, kind } => {
+                let source = otter_bytecode::commonjs::wrapper_source(source);
                 let options = EvalCompileOptions {
-                    commonjs_file: true,
+                    commonjs_file: Some(kind),
                     ..EvalCompileOptions::default()
                 };
                 let compiled =
@@ -713,7 +719,12 @@ pub struct EmbeddedCommonJs {
 #[derive(Debug, Clone, Copy)]
 pub enum CommonJsBody<'a> {
     /// A module body read at run time, wrapped and compiled now.
-    File(&'a str),
+    File {
+        /// File text before the wrapper is added.
+        source: &'a str,
+        /// Language of the file text.
+        kind: otter_bytecode::SourceKind,
+    },
     /// A builtin compiled when the product was built.
     Embedded(&'static EmbeddedCommonJs),
 }

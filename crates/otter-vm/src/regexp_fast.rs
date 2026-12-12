@@ -32,6 +32,8 @@
 //!   non-negative int32: reading and writing it can then run no user code.
 //! - Fast bodies are observably the spec algorithms for such a receiver,
 //!   including `lastIndex` writes and the legacy RegExp statics.
+//! - Whole-subject literal tests know their only capture range from the
+//!   input length. They can commit directly without a scratch capture bank.
 //! - Replacement string borrows end before callbacks or VM allocation.
 //!
 //! # See also
@@ -416,6 +418,22 @@ pub(crate) fn exec_leaf<const TEST: bool, const CAPTURE_LENGTHS: bool>(
         if start > units.len() {
             regexp.set_last_index(heap, 0);
             return Some(missed);
+        }
+        if TEST
+            && let crate::string::CodeUnits::Latin1(bytes) = units
+            && let Some((hit, steps)) = regex.test_whole_latin1(bytes, start)
+        {
+            let end = bytes.len();
+            interp.charge_regex_backtrack_steps(steps).ok()?;
+            if tracks_last_index {
+                regexp.set_last_index(&interp.gc_heap, if hit { end as u32 } else { 0 });
+            }
+            if hit && state.legacy_features_enabled {
+                interp
+                    .regexp_legacy
+                    .record_match(input, 0..end, std::iter::empty());
+            }
+            return Some(Value::boolean(hit));
         }
         let scratch = interp.regex_scratch.get_mut();
         let (result, steps) = match units {

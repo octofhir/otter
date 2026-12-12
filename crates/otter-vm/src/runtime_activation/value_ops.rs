@@ -838,7 +838,7 @@ mod tests {
         let context = element_context();
         let mut vm = Interpreter::new().expect("fixture interpreter bootstrap");
         let array =
-            crate::array::from_elements_old_for_fixture(&mut vm.gc_heap, [Value::number_f64(4.0)])
+            crate::array::from_elements_old_for_fixture(&mut vm.gc_heap, [Value::number_f64(4.25)])
                 .expect("packed array fixture");
         let receiver = Value::array(array);
         let key = Value::number_i32(0);
@@ -869,7 +869,7 @@ mod tests {
                 call.load_element_value(receiver, key)
                     .expect("value load")
                     .as_f64(),
-                Some(4.0)
+                Some(4.25)
             );
             call.store_element_value(receiver, key, Value::number_f64(9.5))
                 .expect("value store");

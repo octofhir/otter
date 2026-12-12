@@ -158,7 +158,7 @@ fn actual_emission_records_one_group_probe_and_exact_first_source_eager_recovery
         .collect();
     assert!(!exits.is_empty(), "actual admission has eager status exits");
     for (index, site) in exits {
-        assert!(!site.lazy);
+        assert!(site.label.is_some());
         assert!(
             compiled
                 .deopt

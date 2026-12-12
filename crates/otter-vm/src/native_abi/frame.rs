@@ -307,9 +307,9 @@ pub struct Frame {
     /// interpreter-owned record. Stubs resolve the frame's safepoints and
     /// inline recipes through it.
     pub code_object_id: u32,
-    /// Interpreter register window: `header.register_count` initialized
-    /// tagged slots, or empty for an optimizing frame whose values live in
-    /// its safepoint root homes.
+    /// The initialized register prefix, of length `header.register_count`.
+    /// An optimizing entry may expose only its formals or no registers.
+    /// Other live values are in safepoint homes until interpreter recovery.
     pub registers: RegisterWindow,
     /// Boxed `this` value.
     pub this_value: Value,

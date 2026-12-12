@@ -486,6 +486,9 @@ impl RealmState {
             visitor(pointer);
         }
         for record in self.module_records.values() {
+            if let Some(meta) = &record.import_meta {
+                meta.trace_gc_roots(visitor);
+            }
             if let Some(value) = &record.evaluation_error {
                 value.trace_value_slots(visitor);
             }
@@ -679,6 +682,12 @@ pub struct JitRuntimeStats {
     pub receiver_alloc_canonical: u64,
     /// Generated receiver allocation exits that deoptimized the construct.
     pub receiver_alloc_deopts: u64,
+    /// Current generated code budget charge including permanent entry cells.
+    pub retained_code_bytes: u64,
+    /// Functions that lost at least one generation during a pressure sweep.
+    pub pressure_evicted_functions: u64,
+    /// Physical payload bytes released during pressure sweeps.
+    pub pressure_reclaimed_bytes: u64,
 }
 
 /// Per-isolate code-chunk reclamation telemetry.
@@ -1754,10 +1763,9 @@ pub struct EvalCompileOptions {
     /// verifying it, or with its own configured compiler's output for the
     /// same text; `None` compiles afresh.
     pub embedded: Option<&'static EmbeddedCommonJs>,
-    /// The source is the CommonJS wrapper of a file module. Its compile
-    /// depends only on that text, so the host may answer with a compile it
-    /// kept from an earlier run.
-    pub commonjs_file: bool,
+    /// Language of a CommonJS file wrapper. The host may reuse a compile
+    /// of the same text in that language.
+    pub commonjs_file: Option<otter_bytecode::SourceKind>,
 }
 
 /// Where an error's captured stack points, resolved against the source the

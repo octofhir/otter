@@ -211,8 +211,15 @@ fn execute(
             let slab = p.shell.cell_bytes as usize / 8;
             let holes = values.iter().filter(|bits| **bits == VALUE_HOLE).count();
             let storage = otter_vm::jit::JitArrayStorage::current();
+            let integers = values
+                .iter()
+                .all(|&bits| bits == VALUE_HOLE || Value::from_bits(bits).is_int32());
             let kind = u32::from(if !numeric {
                 storage.tagged_kind
+            } else if integers && holes == 0 {
+                storage.packed_int32_kind
+            } else if integers {
+                storage.holey_int32_kind
             } else if holes == 0 {
                 storage.numeric.packed_kind
             } else {
@@ -251,6 +258,8 @@ fn execute(
                     bits
                 } else if bits == VALUE_HOLE {
                     0
+                } else if integers {
+                    u64::from(bits as u32)
                 } else {
                     Value::from_bits(bits)
                         .as_number()
@@ -283,6 +292,7 @@ fn literal_native_fit_miss_bulk_homes_and_numeric_holes_initialize_exactly() {
     let object_values = (0..64)
         .map(|index| Value::number_i32(index).to_bits())
         .collect::<Vec<_>>();
+    let integers = [i32::MIN, 0, 17, -3, i32::MAX].map(|n| Value::number_i32(n).to_bits());
     let numeric = vec![
         Value::number_i32(-17).to_bits(),
         Value::number_f64(-0.0).to_bits(),
@@ -293,6 +303,13 @@ fn literal_native_fit_miss_bulk_homes_and_numeric_holes_initialize_exactly() {
     let mut holes = (0..240)
         .map(|index| Value::number_i32(index).to_bits())
         .collect::<Vec<_>>();
+    // The harness places even operands in stack slots and odd operands in
+    // constants. Only a dynamic input requires double storage here.
+    let runtime_double = [
+        Value::number_f64(0.5).to_bits(),
+        VALUE_HOLE,
+        Value::number_i32(-1).to_bits(),
+    ];
     for index in [0, 63, 64, 127, 239] {
         holes[index] = VALUE_HOLE;
     }
@@ -321,12 +338,20 @@ fn literal_native_fit_miss_bulk_homes_and_numeric_holes_initialize_exactly() {
         for (layout, values) in [
             (Layout::Object(object.clone()), object_values.as_slice()),
             (
+                Layout::Array(JitArrayLiteralAllocationPlan::new(integers.len()).unwrap()),
+                integers.as_slice(),
+            ),
+            (
                 Layout::Array(JitArrayLiteralAllocationPlan::new(numeric.len()).unwrap()),
                 numeric.as_slice(),
             ),
             (
                 Layout::Array(JitArrayLiteralAllocationPlan::new(holes.len()).unwrap()),
                 holes.as_slice(),
+            ),
+            (
+                Layout::Array(JitArrayLiteralAllocationPlan::new(runtime_double.len()).unwrap()),
+                runtime_double.as_slice(),
             ),
             (
                 Layout::Array(JitArrayLiteralAllocationPlan::new(tagged.len()).unwrap()),

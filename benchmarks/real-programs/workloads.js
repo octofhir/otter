@@ -1,5 +1,9 @@
 // Each factory receives a browser-compatible library and immutable input bytes.
 const workloads = {
+  "json-parse"(_, input) {
+    return () => JSON.parse(input);
+  },
+
   "ts-zod"(ts, files) {
     const {config} = files;
     const options = ts.convertCompilerOptionsFromJson(config.compilerOptions, "/").options;

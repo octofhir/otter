@@ -26,7 +26,7 @@
 //!   [`super::shape_keys::SHAPE_KEYS_MIN`] keys, the parent chain below.
 //! - [`shape_keys_ordered`] — parent-chain reader.
 //! - [`note_left`] / [`is_stable`] — monotone membership-stability tracking.
-//! - [`set_watchers`] / [`watchers`] — the code subscriptions a writer of
+//! - [`add_watcher`] / [`set_watchers`] / [`watchers`] — code subscriptions a writer of
 //!   either monotone fact fires (see [`crate::code_dependencies`]).
 //! - `field_owner` / `field_type_snapshot` — defining-slot summary ownership.
 //!
@@ -738,6 +738,15 @@ pub(crate) fn note_left(shape: ShapeHandle) {
             }
         }
     }
+}
+
+/// Only the mutator changes subscriptions. Extending a list needs just the
+/// incoming fact's bit, even when thousands of generations share a shape.
+pub(crate) fn add_watcher(shape: ShapeHandle, fact: ShapeFact, list: *const ShapeWatchers) {
+    let body = body_of(shape);
+    body.watchers.store(list.cast_mut(), Ordering::Relaxed);
+    let bits = body.watched.load(Ordering::Relaxed);
+    body.watched.store(bits | fact as u8, Ordering::Relaxed);
 }
 
 /// Publish `shape`'s subscriptions: their kinds and their list.

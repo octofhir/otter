@@ -46,7 +46,7 @@ pub enum JitBuiltinReduction {
     Leaf,
     /// A leaf whose final argument can be omitted and is then `undefined`.
     OptionalArgumentLeaf,
-    /// The `Math` method on float64 operands; `min` / `max` of any
+    /// Numeric Math reduction. `imul` multiplies truncated int32 operands; `min` / `max` of any
     /// non-zero count fold pairwise.
     Math(MathMethod),
     /// §7.2.11 SameValue of the two arguments (`Object.is`).
@@ -236,6 +236,8 @@ const JIT_LEAF_BUILTINS: &[JitLeafBuiltin] = {
             .reducing(JitBuiltinReduction::Math(MathMethod::Trunc)),
         argument_leaf(crate::math::native_atan2, abi::STUB_MATH_ATAN2_LEAF.id, 2)
             .reducing(JitBuiltinReduction::Math(MathMethod::Atan2)),
+        argument_leaf(crate::math::native_imul, abi::STUB_MATH_IMUL_LEAF.id, 2)
+            .reducing(JitBuiltinReduction::Math(MathMethod::Imul)),
         argument_leaf(crate::math::native_pow, abi::STUB_MATH_POW_LEAF.id, 2)
             .reducing(JitBuiltinReduction::Math(MathMethod::Pow)),
         argument_leaf(

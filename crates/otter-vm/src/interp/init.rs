@@ -1510,10 +1510,13 @@ impl Interpreter {
         self.jit_hook.is_some()
     }
 
-    /// Return aggregate baseline-JIT runtime counters.
+    /// Return aggregate native-tier counters and current code budget usage.
     #[must_use]
     pub fn jit_runtime_stats(&self) -> JitRuntimeStats {
-        self.jit_runtime_stats
+        JitRuntimeStats {
+            retained_code_bytes: self.jit_code_registry.retained_generated_bytes(),
+            ..self.jit_runtime_stats
+        }
     }
 
     /// Return the current collection method IC summary.

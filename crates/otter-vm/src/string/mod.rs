@@ -58,6 +58,7 @@ pub mod intrinsic;
 pub mod number_strings;
 pub mod ops;
 pub mod prototype;
+mod search;
 pub mod statics;
 
 use otter_gc::{GcHeap, OutOfMemory};
@@ -810,26 +811,16 @@ impl JsString {
         if from > last_start {
             return Ok(None);
         }
-        if let Some(result) = try_with_two_latin1(self, needle, heap, |h_bytes, n_bytes| {
-            latin1_index_of(
-                h_bytes,
-                n_bytes,
-                from as usize,
-                last_start as usize,
-                interrupt,
-            )
-        }) {
-            return result;
-        }
-        let haystack = gc_body::to_utf16_vec(heap, self.handle);
-        let needle_units = gc_body::to_utf16_vec(heap, needle.handle);
-        utf16_index_of(
-            &haystack,
-            &needle_units,
-            from as usize,
-            last_start as usize,
-            interrupt,
-        )
+        self.with_code_units(heap, |subject| {
+            needle.with_code_units(heap, |needle| {
+                search::find::<false>(
+                    subject,
+                    needle,
+                    from as usize..last_start as usize + 1,
+                    interrupt,
+                )
+            })
+        })
     }
 
     /// Find the **last** occurrence of `needle` at or before
@@ -853,14 +844,11 @@ impl JsString {
         }
         let max_start = h_len - n_len;
         let last_start = position.min(max_start);
-        if let Some(result) = try_with_two_latin1(self, needle, heap, |h_bytes, n_bytes| {
-            latin1_last_index_of(h_bytes, n_bytes, last_start as usize, interrupt)
-        }) {
-            return result;
-        }
-        let haystack = gc_body::to_utf16_vec(heap, self.handle);
-        let needle_units = gc_body::to_utf16_vec(heap, needle.handle);
-        utf16_last_index_of(&haystack, &needle_units, last_start as usize, interrupt)
+        self.with_code_units(heap, |subject| {
+            needle.with_code_units(heap, |needle| {
+                search::find::<true>(subject, needle, 0..last_start as usize + 1, interrupt)
+            })
+        })
     }
 
     /// `true` when this string starts with `prefix` at offset `from`.
@@ -924,158 +912,6 @@ where
 /// flag. Matches the foundation plan's "every 4096 iterations" rule
 /// for native loops.
 pub const INDEX_OF_INTERRUPT_BUDGET: u32 = 4096;
-
-/// Latin-1 index_of fast path: SWAR scan for the needle's first
-/// byte, then verify the candidate via slice equality.
-fn latin1_index_of(
-    haystack: &[u8],
-    needle: &[u8],
-    from: usize,
-    last_start: usize,
-    interrupt: Option<&crate::InterruptFlag>,
-) -> Result<Option<u32>, Interrupted> {
-    debug_assert!(!needle.is_empty());
-    debug_assert!(last_start < haystack.len());
-    debug_assert!(last_start + needle.len() <= haystack.len());
-    let first = needle[0];
-    let n_len = needle.len();
-    let mut search_start = from;
-    let mut steps: u32 = 0;
-    while search_start <= last_start {
-        let Some(rel) = crate::swar::find_byte(&haystack[search_start..=last_start], first, 0)
-        else {
-            return Ok(None);
-        };
-        let i = search_start + rel;
-        if haystack[i..i + n_len] == *needle {
-            return Ok(Some(i as u32));
-        }
-        steps = steps.saturating_add(rel as u32 + 1);
-        if steps >= INDEX_OF_INTERRUPT_BUDGET {
-            if let Some(flag) = interrupt
-                && flag.is_set()
-            {
-                return Err(Interrupted);
-            }
-            steps = 0;
-        }
-        search_start = i + 1;
-    }
-    Ok(None)
-}
-
-/// Latin-1 last_index_of fast path: SWAR rfind for the needle's
-/// first byte, then verify the candidate via slice equality.
-fn latin1_last_index_of(
-    haystack: &[u8],
-    needle: &[u8],
-    last_start: usize,
-    interrupt: Option<&crate::InterruptFlag>,
-) -> Result<Option<u32>, Interrupted> {
-    debug_assert!(!needle.is_empty());
-    debug_assert!(last_start + needle.len() <= haystack.len());
-    let first = needle[0];
-    let n_len = needle.len();
-    let mut search_end = last_start + 1;
-    let mut steps: u32 = 0;
-    while search_end > 0 {
-        let Some(i) = crate::swar::rfind_byte(&haystack[..search_end], first) else {
-            return Ok(None);
-        };
-        if haystack[i..i + n_len] == *needle {
-            return Ok(Some(i as u32));
-        }
-        steps = steps.saturating_add((search_end - i) as u32);
-        if steps >= INDEX_OF_INTERRUPT_BUDGET {
-            if let Some(flag) = interrupt
-                && flag.is_set()
-            {
-                return Err(Interrupted);
-            }
-            steps = 0;
-        }
-        if i == 0 {
-            return Ok(None);
-        }
-        search_end = i;
-    }
-    Ok(None)
-}
-
-/// UTF-16 last_index_of with SWAR-assisted reverse candidate scan.
-fn utf16_last_index_of(
-    haystack: &[u16],
-    needle: &[u16],
-    last_start: usize,
-    interrupt: Option<&crate::InterruptFlag>,
-) -> Result<Option<u32>, Interrupted> {
-    debug_assert!(!needle.is_empty());
-    debug_assert!(last_start + needle.len() <= haystack.len());
-    let first = needle[0];
-    let n_len = needle.len();
-    let mut search_end = last_start + 1;
-    let mut steps: u32 = 0;
-    while search_end > 0 {
-        let Some(i) = crate::swar::rfind_u16(&haystack[..search_end], first) else {
-            return Ok(None);
-        };
-        if haystack[i..i + n_len] == *needle {
-            return Ok(Some(i as u32));
-        }
-        steps = steps.saturating_add((search_end - i) as u32);
-        if steps >= INDEX_OF_INTERRUPT_BUDGET {
-            if let Some(flag) = interrupt
-                && flag.is_set()
-            {
-                return Err(Interrupted);
-            }
-            steps = 0;
-        }
-        if i == 0 {
-            return Ok(None);
-        }
-        search_end = i;
-    }
-    Ok(None)
-}
-
-/// UTF-16 index_of with SWAR-assisted candidate scan.
-fn utf16_index_of(
-    haystack: &[u16],
-    needle: &[u16],
-    from: usize,
-    last_start: usize,
-    interrupt: Option<&crate::InterruptFlag>,
-) -> Result<Option<u32>, Interrupted> {
-    debug_assert!(!needle.is_empty());
-    debug_assert!(last_start < haystack.len());
-    debug_assert!(last_start + needle.len() <= haystack.len());
-    let first = needle[0];
-    let n_len = needle.len();
-    let mut search_start = from;
-    let mut steps: u32 = 0;
-    while search_start <= last_start {
-        let Some(rel) = crate::swar::find_u16(&haystack[search_start..=last_start], first, 0)
-        else {
-            return Ok(None);
-        };
-        let i = search_start + rel;
-        if haystack[i..i + n_len] == *needle {
-            return Ok(Some(i as u32));
-        }
-        steps = steps.saturating_add(rel as u32 + 1);
-        if steps >= INDEX_OF_INTERRUPT_BUDGET {
-            if let Some(flag) = interrupt
-                && flag.is_set()
-            {
-                return Err(Interrupted);
-            }
-            steps = 0;
-        }
-        search_start = i + 1;
-    }
-    Ok(None)
-}
 
 /// Sentinel returned by [`JsString::index_of`] when the runtime
 /// interrupt flag was observed. Carries no payload — callers

@@ -31,9 +31,8 @@
 //!   The record's return address is the link register saved at `[x29 + 8]`. Nothing allocates or reenters
 //!   before publication. A lazy-window entry publishes a record without a
 //!   window and points `x19` at its actual span when every formal is present.
-//!   Underarity initializes and publishes the reserved window before any
-//!   allocating helper; an exit that rebuilds an unpublished interpreter
-//!   frame also publishes the reserved window.
+//!   Underarity publishes only the initialized formal prefix. An interpreter
+//!   exit extends that prefix (or an empty window) to the full register count.
 //! - A nonobserving Graph body may leave its reserved record unpublished.
 //!   Only input words and the transferred caller anchor exist in that extent;
 //!   bit one of the return word marks it. A cold boundary initializes and
@@ -544,28 +543,32 @@ pub(crate) fn emit_publish_deferred_frame(
     );
 }
 
-/// Publish the register window of a record whose entry left it
-/// unpublished: the slots reserved just below the record, all `undefined`,
-/// become the record's window in `x19`. A record with a window keeps it.
-/// Runs where no live value is in a register; clobbers `x16` and `x17`.
+/// Complete the interpreter window at an exit. A partial formal prefix is
+/// already rooted and may have been relocated. Preserve it and initialize
+/// only the unexposed suffix. Tier entries retain their interpreter window.
+/// No helper or safepoint intervenes. Clobbers only x16, x17 and the window
+/// register x19, which ends at the full window base.
 pub(crate) fn emit_publish_lazy_window(ops: &mut Assembler, register_count: u16, pairs: u8) {
     let published = ops.new_dynamic_label();
-    dynasm!(ops
-        ; .arch aarch64
-        ; ldr x16, [x21, NATIVE_FRAME_REGISTER_BASE_OFFSET]
-        ; cbnz x16, =>published
-    );
-    emit_window_base(ops, register_count, pairs);
-    emit_load_u64(ops, 16, VALUE_UNDEFINED);
-    for index in 0..u32::from(register_count) {
-        let offset = index * 8;
-        if offset <= 32760 {
-            dynasm!(ops ; .arch aarch64 ; str x16, [x19, offset]);
-        } else {
-            emit_load_u64(ops, 17, u64::from(offset));
-            dynasm!(ops ; .arch aarch64 ; str x16, [x19, x17]);
-        }
+    if register_count == 0 {
+        dynasm!(ops ; .arch aarch64
+            ; ldr x16, [x21, NATIVE_FRAME_REGISTER_BASE_OFFSET]
+            ; cbnz x16, =>published);
+    } else {
+        dynasm!(ops ; .arch aarch64
+            ; ldr x17, [x21, abi::NATIVE_FRAME_REGISTER_EXTENT_OFFSET]);
+        emit_load_u64(ops, 16, u64::from(register_count));
+        dynasm!(ops ; .arch aarch64 ; cmp x17, x16 ; b.hs =>published);
+        emit_window_base(ops, register_count, pairs);
+        dynasm!(ops ; .arch aarch64 ; add x19, x19, x17, lsl 3);
+        emit_load_u64(ops, 16, u64::from(register_count));
+        dynasm!(ops ; .arch aarch64 ; sub x17, x16, x17);
+        emit_load_u64(ops, 16, VALUE_UNDEFINED);
+        let fill = ops.new_dynamic_label();
+        dynasm!(ops ; .arch aarch64 ; =>fill ; str x16, [x19], 8
+            ; subs x17, x17, 1 ; b.ne =>fill);
     }
+    emit_window_base(ops, register_count, pairs);
     emit_load_u64(ops, 16, u64::from(register_count));
     dynasm!(ops
         ; .arch aarch64
@@ -720,9 +723,9 @@ pub(crate) fn emit_call_entry_cold(
         dynasm!(ops ; .arch aarch64 ; =>missing);
         emit_publish_deferred_frame(ops, relocations, shape, spill);
         emit_window_base(ops, shape.register_count, spill.saved_pairs);
-        emit_fill_underarity_window(ops, u32::from(shape.register_count));
-        emit_load_u64(ops, 16, u64::from(shape.register_count));
-        // Publish every initialized register before receiver conversion or
+        emit_fill_underarity_window(ops, u32::from(shape.param_count));
+        emit_load_u64(ops, 16, u64::from(shape.param_count));
+        // Publish the initialized formals before receiver conversion or
         // constructor allocation can collect. Adequate-actual Graph entries
         // retain the zero-window fast path and read the rooted actual span.
         dynasm!(ops

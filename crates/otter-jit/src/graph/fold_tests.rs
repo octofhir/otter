@@ -30,6 +30,36 @@ fn control(graph: &mut Graph, block: BlockId, kind: Kind, inputs: &[NodeId]) {
 }
 
 #[test]
+fn narrowing_after_exact_widening_keeps_the_int32_input() {
+    for kind in [Kind::CheckedFloat64ToInt32, Kind::TruncateFloat64ToInt32] {
+        let mut graph = Graph::default();
+        let block = graph.new_block();
+        let word = place(
+            &mut graph,
+            block,
+            Kind::InitialRegister(0),
+            &[],
+            Repr::Int32,
+        );
+        let wide = place(
+            &mut graph,
+            block,
+            Kind::Int32ToFloat64,
+            &[word],
+            Repr::Float64,
+        );
+        let narrow = place(&mut graph, block, kind, &[wide], Repr::Int32);
+        control(&mut graph, block, Kind::Return, &[narrow]);
+        assert_eq!(
+            fold(&mut graph, &mut vec![block], &mut vec![], |_, _| false),
+            1
+        );
+        let ret = graph.block(block).control.unwrap();
+        assert_eq!(graph.node(ret).inputs.as_slice(), [word]);
+    }
+}
+
+#[test]
 fn fold_float64_units_preserves_signed_zero_and_raw_inputs() {
     let mut graph = Graph::default();
     let block = graph.new_block();
@@ -73,7 +103,10 @@ fn fold_float64_units_preserves_signed_zero_and_raw_inputs() {
     );
     control(&mut graph, block, Kind::Return, &[result]);
 
-    assert_eq!(fold(&mut graph, &mut vec![block], &mut vec![]), 2);
+    assert_eq!(
+        fold(&mut graph, &mut vec![block], &mut vec![], |_, _| false),
+        2
+    );
     assert_eq!(graph.block(block).body, [raw, rounded, result]);
     assert_eq!(graph.node(result).inputs.as_slice(), [rounded, minus_zero]);
 }
@@ -113,7 +146,7 @@ fn a_constant_compare_branch_jumps_and_drops_its_dead_arm() {
     graph.block_mut(b[3]).predecessors = vec![b[1], b[2]];
     let mut layout = b.clone();
     let mut headers = Vec::new();
-    assert_eq!(fold(&mut graph, &mut layout, &mut headers), 2);
+    assert_eq!(fold(&mut graph, &mut layout, &mut headers, |_, _| false), 2);
     assert_eq!(layout, [b[0], b[2], b[3]], "the true arm is dead");
     let jump = graph.block(b[0]).control.unwrap();
     assert_eq!(graph.node(jump).kind, Kind::Jump(b[2]));
@@ -165,7 +198,7 @@ fn a_loop_whose_back_edge_is_dead_is_no_loop() {
         exit_reasons: Default::default(),
     }];
     let mut layout = b.clone();
-    assert_eq!(fold(&mut graph, &mut layout, &mut headers), 1);
+    assert_eq!(fold(&mut graph, &mut layout, &mut headers, |_, _| false), 1);
     assert_eq!(layout, [b[0], b[1], b[3]]);
     assert!(headers.is_empty());
     assert!(!graph.block(b[1]).is_loop);
@@ -202,7 +235,7 @@ fn a_branch_below_one_edge_of_the_same_test_takes_that_edge() {
     graph.block_mut(b[7]).predecessors = vec![b[5]];
     let mut layout = b.clone();
     let mut headers = Vec::new();
-    assert_eq!(fold(&mut graph, &mut layout, &mut headers), 2);
+    assert_eq!(fold(&mut graph, &mut layout, &mut headers, |_, _| false), 2);
     let jump = |graph: &Graph, block: BlockId| {
         graph.node(graph.block(block).control.unwrap()).kind.clone()
     };
@@ -244,7 +277,10 @@ fn number_box_cannot_select_an_undefined_default() {
     );
     control(&mut graph, block, Kind::Return, &[result]);
 
-    assert_eq!(fold(&mut graph, &mut vec![block], &mut vec![]), 1);
+    assert_eq!(
+        fold(&mut graph, &mut vec![block], &mut vec![], |_, _| false),
+        1
+    );
     assert_eq!(
         graph
             .node(graph.block(block).control.unwrap())
@@ -253,4 +289,86 @@ fn number_box_cannot_select_an_undefined_default() {
         [number]
     );
     assert!(!graph.block(block).body.contains(&result));
+}
+
+#[test]
+fn integer_identities_keep_unsigned_exits_and_checked_products() {
+    let mut graph = Graph::default();
+    let block = graph.new_block();
+    let word = place(
+        &mut graph,
+        block,
+        Kind::InitialRegister(0),
+        &[],
+        Repr::Int32,
+    );
+    let zero = graph.constant(Kind::ConstInt32(0));
+    let one = graph.constant(Kind::ConstInt32(1));
+    let full = graph.constant(Kind::ConstInt32(-1));
+    let shift = graph.constant(Kind::ConstInt32(-32));
+    let mut v = word;
+    for (op, c) in [
+        (Kind::Int32BitAnd, full),
+        (Kind::Int32AddWrapping, zero),
+        (Kind::Int32MulWrapping, one),
+        (Kind::Int32BitXor, zero),
+        (Kind::Int32BitOr, zero),
+    ] {
+        v = place(&mut graph, block, op, &[c, v], Repr::Int32);
+    }
+    let signed = place(
+        &mut graph,
+        block,
+        Kind::Int32ShiftRight,
+        &[v, shift],
+        Repr::Int32,
+    );
+    let unsigned = place(
+        &mut graph,
+        block,
+        Kind::Int32ShiftRightLogical,
+        &[signed, shift],
+        Repr::Int32,
+    );
+    let checked = place(
+        &mut graph,
+        block,
+        Kind::Int32Mul,
+        &[unsigned, zero],
+        Repr::Int32,
+    );
+    control(&mut graph, block, Kind::Return, &[checked]);
+    fold(&mut graph, &mut vec![block], &mut vec![], |_, _| false);
+    assert_eq!(graph.block(block).body, [word, unsigned, checked]);
+    assert_eq!(graph.node(unsigned).inputs[..], [word, shift]);
+}
+
+#[test]
+fn constant_products_wrap_before_unsigned_widening() {
+    let mut graph = Graph::default();
+    let block = graph.new_block();
+    let max = graph.constant(Kind::ConstInt32(i32::MAX));
+    let two = graph.constant(Kind::ConstInt32(2));
+    let product = place(
+        &mut graph,
+        block,
+        Kind::Int32MulWrapping,
+        &[max, two],
+        Repr::Int32,
+    );
+    let count = graph.constant(Kind::ConstInt32(32));
+    let wide = place(
+        &mut graph,
+        block,
+        Kind::Uint32ShiftRightToFloat64,
+        &[product, count],
+        Repr::Float64,
+    );
+    control(&mut graph, block, Kind::Return, &[wide]);
+    fold(&mut graph, &mut vec![block], &mut vec![], |_, _| false);
+    let result = graph.node(graph.block(block).control.unwrap()).inputs[0];
+    assert_eq!(
+        graph.node(result).kind,
+        Kind::ConstFloat64(4294967294f64.to_bits())
+    );
 }

@@ -4,7 +4,8 @@
 //! Module and file entry points, CommonJS routing, linking and evaluation.
 //!
 //! # Invariants
-//! Module linking and evaluation use the session-owned module graph.
+//! Module linking and evaluation use the session-owned module graph. Only
+//! direct entry execution supplies a main URL to the module record registry.
 //!
 //! # See also
 //! - [`crate::Runtime`] owns the isolate session.
@@ -279,7 +280,7 @@ impl Runtime {
         }
         let instantiate_started = timings.is_some().then(std::time::Instant::now);
         self.module_records
-            .allocate_for_module_inits(&mut self.interp, &context, &self.commonjs)
+            .allocate_for_module_inits(&mut self.interp, &context, &self.commonjs, Some(&entry_url))
             .map_err(|error| hosted_completion::into_runtime(&mut self.interp, error))?;
         // Only real registered environments precede export-table publication.
         self.register_resolved_exports(&linked.metadata);
@@ -508,9 +509,9 @@ impl Runtime {
 
     /// How [`Self::run_file`] runs a source that is not an explicit module.
     ///
-    /// The CommonJS wrapper compiles its body as JavaScript (through the
-    /// eval/`new Function` path), so only JavaScript-kind sources route
-    /// there; TypeScript CommonJS (`.cts`) runs as a script. CommonJS handles
+    /// The CommonJS wrapper compiles explicit CommonJS TypeScript files
+    /// under the TypeScript grammar. Other script-shaped TypeScript keeps
+    /// the classic script path. For JavaScript, CommonJS handles
     /// every script-shaped source: only a source that actually parses as a
     /// module takes the ESM path. A source that does not parse under the
     /// module grammar is CommonJS, since its body runs inside the wrapper
@@ -526,7 +527,9 @@ impl Runtime {
         let commonjs_kind = matches!(
             source.kind,
             SourceKind::JavaScript | SourceKind::JavaScriptJsx
-        );
+        ) || (source.kind == SourceKind::TypeScript
+            && (package_type == Some(module_loader::LoaderPackageType::CommonJs)
+                || source_path_has_script_extension(path)));
         if !(self.config.commonjs_enabled && commonjs_kind) {
             return Ok(CommonJsRouting::Script);
         }

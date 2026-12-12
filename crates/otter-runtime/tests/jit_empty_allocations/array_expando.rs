@@ -7,6 +7,7 @@
 //!
 //! # Invariants
 //! - A tagged bag owns the field and its barrier; eager state keeps the array.
+//! - The writer forwards its stored RHS to the immediately following read.
 //! - A cold forwarding branch retains each subject's own entry.
 //! - A descriptor miss resumes the source operation once with its original RHS.
 //! - Full collection verifies retained roots; minor edges have separate VM tests.
@@ -66,10 +67,30 @@ fn probe(extra_realm: bool) {
                         .contents(),
                 )
                 .unwrap();
-                ir.contains("LoadArrayExpando(")
-                    && ir.contains("LoadOwnField(")
-                    && (function != "expandoWrite"
-                        || (ir.contains("StoreOwnField") && ir.contains("WriteBarrier")))
+                let nodes = ir_nodes(ir);
+                let node = |prefix: &str| {
+                    nodes
+                        .iter()
+                        .find(|(_, body)| body.starts_with(prefix))
+                        .map(|(&id, _)| id)
+                };
+                let Some(bag) = node("LoadArrayExpando(") else {
+                    return false;
+                };
+                let uses = |prefix: &str, inputs: &[u32]| {
+                    nodes
+                        .values()
+                        .any(|body| body.starts_with(prefix) && ir_inputs(body) == inputs)
+                };
+                if function == "expandoRead" {
+                    return uses("LoadOwnField {", &[bag]);
+                }
+                // Store-to-load forwarding removes the read. Check the actual
+                // bag and RHS so a context write barrier cannot satisfy this.
+                let rhs = node("InitialRegister(1)").expect("writer value argument");
+                uses("StoreOwnField {", &[bag, rhs])
+                    && uses("WriteBarrier [", &[bag, rhs])
+                    && uses("Return [", &[rhs])
             }),
             "own tagged bag field lowering for {function}"
         );

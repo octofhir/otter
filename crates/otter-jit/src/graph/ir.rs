@@ -377,6 +377,15 @@ pub(crate) struct TypedViewLayout {
     pub(crate) length: u32,
 }
 
+/// Checks still required before indexing an immutable String.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StringIndexGuard {
+    TypeAndBounds,
+    Bounds,
+    /// The signed index compares below this very string's length.
+    NonNegative,
+}
+
 /// Every graph operation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Kind {
@@ -527,6 +536,18 @@ pub(crate) enum Kind {
     /// Low 32 bits of a product. Exact signed arithmetic uses this form
     /// when the range and zero-sign proof also hold.
     Int32MulWrapping,
+    /// Number of unit iterations that can update an Int32 accumulator
+    /// at once. Inputs are index, exclusive limit, poll fuel, step and
+    /// accumulator. One always preserves the original scalar checks.
+    Int32LoopStep {
+        descending: bool,
+        subtract: bool,
+    },
+    /// AArch64 accumulator ± product, modulo 2^32. Inputs are the
+    /// accumulator followed by the two factors.
+    Int32MultiplyAccumulate {
+        subtract: bool,
+    },
     /// Multiply that deopts on overflow only: every use identifies a `-0`
     /// product with `0`.
     Int32MulIdentifyZeros,
@@ -550,6 +571,9 @@ pub(crate) enum Kind {
     Int32ShiftRight,
     /// Logical shift right whose result must fit int32; deopts otherwise.
     Int32ShiftRightLogical,
+    /// Low word of a logical shift. A truncating consumer observes the
+    /// high bit as a sign bit, so a zero count cannot overflow.
+    Int32ShiftRightLogicalWrapping,
     /// Logical shift right of int32 operands as a Float64: the unsigned
     /// result needs no check.
     Uint32ShiftRightToFloat64,
@@ -757,8 +781,7 @@ pub(crate) enum Kind {
     /// the collecting string probe. Other receivers or indices exit eagerly.
     StringCharCodeAt {
         code_point: bool,
-        /// The rooted receiver already has a dominating String proof.
-        string_proved: bool,
+        guard: StringIndexGuard,
     },
     /// The `length` of the primitive string input0 as an int32. Eager deopt
     /// unless input0 is a string.
@@ -977,6 +1000,14 @@ pub(crate) enum Kind {
     /// `Uint8Clamped`, which also takes a double), a double into a floating
     /// element.
     StoreElement(JitElementRepr),
+    /// Clear one integer element or 64 bytes on a checked fixed local view.
+    /// Inputs are the base, first checked index and fuel. Ascending loops
+    /// also supply the length and exclusive Int32 limit. The returned
+    /// element count advances both the induction and poll countdown.
+    ClearTypedStep {
+        shift: u8,
+        descending: bool,
+    },
     /// Forward copy of one or sixteen bytes. The first four inputs hold
     /// both checked bases and lengths, or (within one view) the base, length,
     /// source index and destination index. The remaining inputs carry the loop
@@ -1261,6 +1292,9 @@ pub(crate) enum InputPolicy {
     /// A constant stays one, for the instruction to encode; any other value
     /// is in a register.
     RegisterOrConstant,
+    /// Only nonnegative Int32 constants up to this inclusive limit may
+    /// stay immediate. A zero limit permits just the zero register.
+    RegisterOrUnsigned(u16),
     /// This general register.
     FixedGp(u8),
     /// Encode a constant directly; otherwise use this general register.
@@ -1375,6 +1409,8 @@ impl Kind {
             | Self::Int32AddWrapping
             | Self::Int32SubWrapping
             | Self::Int32MulWrapping
+            | Self::Int32LoopStep { .. }
+            | Self::Int32MultiplyAccumulate { .. }
             | Self::ArrayCharCodeSpan
             | Self::Uint8EqualSumStep
             | Self::DenseInt32ReadMode
@@ -1387,6 +1423,7 @@ impl Kind {
             | Self::Int32BitNot
             | Self::Int32ShiftLeft
             | Self::Int32ShiftRight
+            | Self::Int32ShiftRightLogicalWrapping
             | Self::Uint32ShiftRightToFloat64
             | Self::Int32Compare(_)
             | Self::Float64Add
@@ -1625,6 +1662,7 @@ impl Kind {
             | Self::StoreDoubleOwnField { .. }
             | Self::StoreContextSlot(_)
             | Self::StoreElement(_)
+            | Self::ClearTypedStep { .. }
             | Self::CopyUint8Step { .. }
             | Self::WriteBarrier
             | Self::ElementWriteBarrier
@@ -1845,6 +1883,9 @@ impl Kind {
         target: &super::registers::RegisterContract,
     ) -> Constraints {
         use InputPolicy::{Any, FixedGp, FixedGpOrConstant, Register, RegisterOrConstant};
+        let index = target
+            .element_index_limit
+            .map_or(Register, InputPolicy::RegisterOrUnsigned);
         let registers =
             |count: usize| -> SmallVec<[InputPolicy; 4]> { (0..count).map(|_| Register).collect() };
         let simple = |inputs: usize, result: ResultPolicy| Constraints {
@@ -2003,6 +2044,8 @@ impl Kind {
             | Self::LoadGlobalThis
             | Self::LoadWindow(_) => simple(0, ResultPolicy::Register),
             Self::Int32WithShift { .. } => simple(2, ResultPolicy::Register),
+            Self::Int32MultiplyAccumulate { .. } => simple(3, ResultPolicy::Register),
+            Self::Int32LoopStep { .. } => simple(5, ResultPolicy::Register),
             // The right operand may be a constant, encoded in the
             // instruction when it fits.
             Self::Int32Add
@@ -2019,27 +2062,16 @@ impl Kind {
                 fp_temps: 0,
                 fixed_gp_clobbers: SmallVec::new(),
             },
-            Self::Int32ShiftLeft | Self::Int32ShiftRight | Self::Int32ShiftRightLogical => {
-                Constraints {
-                    inputs: smallvec::smallvec![
-                        Register,
-                        target
-                            .variable_shift_count
-                            .map_or(RegisterOrConstant, FixedGpOrConstant)
-                    ],
-                    result: ResultPolicy::Register,
-                    gp_temps: 0,
-                    fp_temps: 0,
-                    fixed_gp_clobbers: SmallVec::new(),
-                }
-            }
-            Self::Uint32ShiftRightToFloat64 => Constraints {
-                // ARM consumes a register even for a constant count.
+            Self::Int32ShiftLeft
+            | Self::Int32ShiftRight
+            | Self::Int32ShiftRightLogical
+            | Self::Int32ShiftRightLogicalWrapping
+            | Self::Uint32ShiftRightToFloat64 => Constraints {
                 inputs: smallvec::smallvec![
                     Register,
                     target
                         .variable_shift_count
-                        .map_or(Register, FixedGpOrConstant)
+                        .map_or(RegisterOrConstant, FixedGpOrConstant)
                 ],
                 result: ResultPolicy::Register,
                 gp_temps: 0,
@@ -2053,19 +2085,41 @@ impl Kind {
             | Self::Float64Sub
             | Self::Float64Mul
             | Self::Float64Div
-            | Self::Float64Compare(_)
-            | Self::LoadElement(_)
+            | Self::Float64Compare(_) => simple(2, ResultPolicy::Register),
+            Self::LoadElement(_)
             | Self::LoadPresentElement { .. }
-            | Self::LoadElementUint32ToFloat64 => simple(2, ResultPolicy::Register),
+            | Self::LoadElementUint32ToFloat64 => Constraints {
+                inputs: smallvec::smallvec![Register, index],
+                ..simple(0, ResultPolicy::Register)
+            },
             Self::LoadElementOrUndefined => simple(3, ResultPolicy::Register),
             Self::LoadHoleyNumericElement { .. } => simple(2, ResultPolicy::Register),
-            Self::CheckBounds | Self::CheckElementPresent | Self::CheckHoleyElementPresent(_) => {
-                simple(2, ResultPolicy::None)
-            }
+            Self::CheckBounds => Constraints {
+                inputs: smallvec::smallvec![index, Register],
+                ..simple(0, ResultPolicy::None)
+            },
+            Self::CheckElementPresent => Constraints {
+                inputs: smallvec::smallvec![Register, index],
+                ..simple(0, ResultPolicy::None)
+            },
+            Self::CheckHoleyElementPresent(_) => simple(2, ResultPolicy::None),
             Self::CheckLoopTripCount { .. } => simple(2, ResultPolicy::Register),
             Self::CheckLoopIndexRange { .. } => simple(3, ResultPolicy::None),
-            Self::StoreElement(_) | Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
+            Self::StoreElement(_) => Constraints {
+                inputs: smallvec::smallvec![
+                    Register,
+                    index,
+                    target
+                        .element_index_limit
+                        .map_or(Register, |_| InputPolicy::RegisterOrUnsigned(0))
+                ],
+                ..simple(0, ResultPolicy::None)
+            },
+            Self::ElementWriteBarrier => simple(3, ResultPolicy::None),
             Self::CopyUint8Step { .. } => simple(8, ResultPolicy::Register),
+            Self::ClearTypedStep { descending, .. } => {
+                simple(if *descending { 3 } else { 5 }, ResultPolicy::Register)
+            }
             Self::Uint8EqualSumStep => Constraints {
                 fp_temps: 3,
                 ..simple(8, ResultPolicy::Register)

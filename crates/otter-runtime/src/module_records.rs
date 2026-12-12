@@ -11,6 +11,7 @@
 //!   runtime isolate.
 //! - [`RuntimeModuleRecord`] — one allocated record.
 //! - [`RuntimeModuleRecordState`] — spec-aligned lifecycle states.
+//! - Host metadata for the script entry and its static and dynamic imports.
 //!
 //! # Invariants
 //! - Each realm owns an independent module map. Repeated entry graphs in one
@@ -20,7 +21,7 @@
 //!   Evaluated|Errored`. The transition methods enforce that ordering;
 //!   skipping a phase or going backwards is a programmer bug.
 //! - The VM module-env registry is the sole owner/root of allocated
-//!   environments. Runtime records retain the owning [`ExecutionContext`] for
+//!   environments and metadata. Runtime records retain the owning [`ExecutionContext`] for
 //!   their initializer id, but never retain raw VM handles.
 //! - Native namespace preparation runs in the importing graph's context, which
 //!   enumerating a CommonJS-backed builtin's exports needs. Embedded CommonJS
@@ -46,6 +47,37 @@
 
 use otter_vm::{ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeError};
 use std::collections::BTreeMap;
+
+/// One metadata object for the module's entire lifetime, including hoisted
+/// closures. The local loader keys files by their native canonical path
+/// prefixed with `file://`. Serialize that path as a URL for Node while
+/// keeping filename and dirname in native path form.
+fn import_meta<'s>(
+    scope: &mut otter_vm::NativeScope<'s, '_>,
+    key: &str,
+    node_main: Option<bool>,
+) -> Result<otter_vm::Local<'s>, NativeError> {
+    let meta = scope.bare_object()?;
+    let url = otter_vm::strip_inline_module_marker(key);
+    let file = node_main
+        .and_then(|_| url.strip_prefix("file://"))
+        .map(std::path::Path::new)
+        .filter(|path| path.is_absolute());
+    let href = file.and_then(|path| url::Url::from_file_path(path).ok());
+    let value = scope.string(href.as_ref().map_or(url, url::Url::as_str))?;
+    scope.set(meta, "url", value)?;
+    if let Some(main) = node_main {
+        let value = scope.boolean(main);
+        scope.set(meta, "main", value)?;
+    }
+    if let Some(path) = file {
+        let filename = scope.string(&path.to_string_lossy())?;
+        scope.set(meta, "filename", filename)?;
+        let dirname = scope.string(&path.parent().unwrap_or(path).to_string_lossy())?;
+        scope.set(meta, "dirname", dirname)?;
+    }
+    Ok(meta)
+}
 
 /// Lifecycle phases per ECMA-262 §16.2 Cyclic Module Records.
 ///
@@ -130,6 +162,7 @@ impl RuntimeModuleRecords {
         interp: &mut Interpreter,
         context: &ExecutionContext,
         commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
+        entry: Option<&str>,
     ) -> Result<(), NativeError> {
         let realm_id = interp.active_host_realm_id();
         let records = self.realms.entry(realm_id).or_default();
@@ -186,7 +219,11 @@ impl RuntimeModuleRecords {
                         } else {
                             scope.bare_object()?
                         };
-                        scope.register_module_env(init.url.as_str(), env)?;
+                        let main = commonjs
+                            .node_enabled
+                            .then_some(entry == Some(init.url.as_str()));
+                        let meta = import_meta(&mut scope, &init.url, main)?;
+                        scope.register_module_env(init.url.as_str(), env, meta)?;
                         // The graph load + linker pipeline has already done
                         // resolve + compile + linking by the time we get here.
                         records.insert(

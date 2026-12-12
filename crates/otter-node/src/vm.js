@@ -1,10 +1,11 @@
 'use strict';
-// node:vm — a best-effort, in-realm sandbox. True realm isolation needs engine
-// support (a separate global object + completion-value eval); this shim runs
-// code inside a `with`-scoped Proxy so the sandbox's own properties seed the
-// run scope and undeclared assignments land back on the sandbox. JS intrinsics
+// runInThisContext executes a Script in the current global environment.
+// The sandboxed methods still use a `with`-scoped Proxy. Reads see sandbox
+// properties and undeclared assignments land back on the sandbox. JS intrinsics
 // (Object, Array, JSON, ...) fall through to the host realm; Node host globals
 // (process, Buffer, require, ...) are hidden so a bare context looks like one.
+
+const { runInThisContext: runScript } = require('internal/otter/natives');
 
 // Host globals a fresh vm context must NOT inherit (it has JS intrinsics but
 // not the Node environment).
@@ -88,8 +89,7 @@ function runInContext(code, context, _options) {
 }
 
 function runInThisContext(code, _options) {
-  // Indirect eval — runs in the host global scope.
-  return (0, eval)(String(code)); // eslint-disable-line no-eval
+  return runScript(String(code));
 }
 
 function compileFunction(code, params = [], _options) {

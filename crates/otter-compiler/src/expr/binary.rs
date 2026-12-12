@@ -37,7 +37,7 @@ const fn immediate_variant(op: Op) -> Option<Op> {
 /// not a compile-time integer in `i32` range. `-0` is rejected: as a right
 /// operand of `+`/`-` it is indistinguishable from `0`, but excluding it keeps
 /// the fold from having to reason about signed zero.
-fn integer_immediate(expr: &Expression<'_>) -> Option<i32> {
+pub(crate) fn integer_immediate(expr: &Expression<'_>) -> Option<i32> {
     match expr {
         Expression::ParenthesizedExpression(p) => integer_immediate(&p.expression),
         Expression::NumericLiteral(lit) => i32_from_f64(lit.value),

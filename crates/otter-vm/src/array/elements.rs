@@ -32,10 +32,11 @@
 //!   move a GC edge updates the interval; generated primitive stores need not.
 //! - A private slab at the end of the active young buffer can grow in place.
 //!   Copying growth and relocation republish the owning array's cached base.
-//! - A shared slab is a literal site's immutable boilerplate in old space,
+//! - A shared slab is a literal site's boilerplate in old space,
 //!   holding only old cells and immediates, and may back many arrays. Every
 //!   mutator asserts it is private; an array copies a shared slab out before
-//!   its first write.
+//!   its first write. Only two sampling bytes change on a shared slab,
+//!   never its representation, data words or bitmap.
 //!
 //! # See also
 //! - [`crate::array::ArrayBody`]
@@ -44,6 +45,7 @@
 use crate::Value;
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::SlotVisitor;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(test)]
 mod remembered_tests;
@@ -166,7 +168,9 @@ pub(crate) struct ElementSlabBody {
     kind: DenseElementKind,
     /// Nonzero for a literal site's shared, immutable boilerplate slab.
     shared: u8,
-    reserved: [u8; 2],
+    // Bounded interpreter/runtime sample, kept outside the immutable data.
+    sampled_shells: AtomicU8,
+    sampled_copies: AtomicU8,
     /// Conservative interval of writes not yet proven free of young edges.
     /// Empty is represented by `dirty_start >= dirty_end`. Keeping indices,
     /// rather than slot addresses, also makes copied heap images self-contained.
@@ -225,7 +229,8 @@ impl ElementSlabBody {
             hole_count: 0,
             kind,
             shared: 0,
-            reserved: [0; 2],
+            sampled_shells: AtomicU8::new(0),
+            sampled_copies: AtomicU8::new(0),
             dirty_start: u32::MAX,
             dirty_end: 0,
         }
@@ -1302,13 +1307,58 @@ pub(crate) fn alloc_shared_slab(
     }
 }
 
+// At most 64 bytes of numeric payload. Sample two shells and stop if
+// either remains shared when the third is created. Allocation is the sole
+// writer. A concurrent bake can observe either policy because both preserve
+// the same element layout, contents and independent array identity.
+const COPY_SAMPLE: u8 = 2;
+
+impl ElementSlabBody {
+    fn sampleable(&self) -> bool {
+        self.shared != 0
+            && self.len <= 8
+            && matches!(
+                self.kind,
+                DenseElementKind::PackedInt32 | DenseElementKind::PackedDouble
+            )
+    }
+
+    pub(super) fn note_private_copy(&self) {
+        let shells = self.sampled_shells.load(Ordering::Relaxed);
+        let copies = self.sampled_copies.load(Ordering::Relaxed);
+        if shells <= COPY_SAMPLE && copies < shells {
+            self.sampled_copies.store(copies + 1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn sample_shell(&self) -> bool {
+        if !self.sampleable() {
+            return false;
+        }
+        if self.prefers_private() {
+            return true;
+        }
+        let shells = self.sampled_shells.load(Ordering::Relaxed);
+        if shells <= COPY_SAMPLE {
+            self.sampled_shells.store(shells + 1, Ordering::Relaxed);
+        }
+        false
+    }
+
+    pub(crate) fn prefers_private(&self) -> bool {
+        self.sampled_copies.load(Ordering::Relaxed) == COPY_SAMPLE && self.sampleable()
+    }
+}
+
 /// A private copy of the shared slab `source`, with its kind, holes and live
 /// prefix and exactly that much capacity: young when the nursery has room,
-/// else old. Never collects, so the caller's handles stay valid.
+/// else old for a required copy. A speculative copy can miss without
+/// consuming old space. Neither path collects.
 pub(crate) fn copy_private_no_collect(
     heap: &mut otter_gc::GcHeap,
     source: ElementSlabHandle,
-) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
+    required: bool,
+) -> Result<Option<ElementSlabHandle>, otter_gc::OutOfMemory> {
     let source = body_of(source).expect("shared slab");
     // SAFETY: the shared slab is old and immutable; nothing collects below.
     let (len, kind, hole_count) =
@@ -1334,8 +1384,11 @@ pub(crate) fn copy_private_no_collect(
     let fresh = || ElementSlabBody::new(len, kind);
     let trailing = ElementSlabBody::trailing_bytes(len, kind);
     match heap.try_alloc_trailing_no_collect_or_return(fresh(), trailing, copy) {
-        Ok(slab) => Ok(slab),
-        Err(_) => heap.alloc_old_trailing_no_collect(fresh(), trailing, copy),
+        Ok(slab) => Ok(Some(slab)),
+        Err(_) if required => heap
+            .alloc_old_trailing_no_collect(fresh(), trailing, copy)
+            .map(Some),
+        Err(_) => Ok(None),
     }
 }
 
@@ -1343,6 +1396,34 @@ pub(crate) fn copy_private_no_collect(
 mod tests {
     use super::*;
     use crate::Interpreter;
+
+    #[test]
+    fn eager_copies_need_two_observed_writes_to_a_small_packed_literal() {
+        use DenseElementKind::*;
+        for (kind, len, eligible) in [
+            (PackedInt32, 1, true),
+            (PackedDouble, 8, true),
+            (PackedInt32, 9, false),
+            (HoleyDouble, 3, false),
+            (Tagged, 3, false),
+        ] {
+            for copies in 0..=2 {
+                let mut slab = ElementSlabBody::new(len, kind);
+                slab.len = len as u32;
+                slab.shared = 1;
+                for i in 0..2 {
+                    assert!(!slab.sample_shell());
+                    if i < copies {
+                        slab.note_private_copy();
+                    }
+                }
+                for _ in 0..300 {
+                    assert_eq!(slab.sample_shell(), eligible && copies == 2);
+                    slab.note_private_copy();
+                }
+            }
+        }
+    }
 
     #[test]
     fn holes_do_not_alias_nan_or_negative_zero() {

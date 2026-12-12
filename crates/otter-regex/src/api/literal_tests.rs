@@ -273,3 +273,51 @@ fn retained_scratch_keeps_literal_and_matcher_results_separate() {
         Some(0..1)
     );
 }
+
+#[test]
+fn anchored_literal_alternatives_preserve_branch_order_and_budget() {
+    let pattern = "^(?:one|on|one|é|last)$";
+    let regex = Regex::compile_str(pattern, Flags::default()).unwrap();
+    assert!(regex.anchored_literals.is_some());
+    for text in ["", "one", "on", "only", "last", "one\n", "none", "é"] {
+        let units: Vec<_> = text.encode_utf16().collect();
+        agree(&regex, &units);
+        agree(
+            &regex,
+            &units.iter().map(|&unit| unit as u8).collect::<Vec<_>>(),
+        );
+    }
+    for other in [
+        "one|on",
+        "^(one|on)$",
+        "^(?:one|on)",
+        "^(?:one|o.)$",
+        "^(?:|on)$",
+        "(?m:^(?:one|on)$)",
+        "^(?i:one|on)$",
+    ] {
+        assert!(
+            Regex::compile_str(other, Flags::default())
+                .unwrap()
+                .anchored_literals
+                .is_none(),
+            "{other}"
+        );
+    }
+}
+
+#[test]
+fn boundary_dispatch_keeps_colliding_words_and_the_first_duplicate() {
+    let regex = Regex::compile_str("^(?:abcz|acbz|azz|abcz|éé|a)$", Flags::default()).unwrap();
+    for word in [
+        b"abcz".as_slice(),
+        b"acbz",
+        b"abbz",
+        b"zzz",
+        b"a",
+        b"",
+        &[0xe9, 0xe9],
+    ] {
+        agree(&regex, word);
+    }
+}

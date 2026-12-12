@@ -263,7 +263,7 @@ fn bootstrap_cache_hit_restores_cold_compile_frame_spans() {
         .iter()
         .find(|(_, spans)| !spans.is_empty())
         .expect("compiled bootstrap has spans");
-    let pc = spans[0].pc;
+    let pc = spans.iter().next().expect("nonempty span table").pc;
     let cold_span = cold
         .resolve_frame_span(&specifier, function_id, pc)
         .expect("cold frame span");

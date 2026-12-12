@@ -120,6 +120,7 @@ pub(crate) use descriptor_core::validate_descriptor_partial;
 mod descriptor_install;
 mod descriptor_mutation;
 mod dictionary;
+pub(crate) use dictionary::dictionary_has_enumerable_string_keys;
 pub use dictionary::{DICT_KEYS_BODY_TYPE_TAG, DictionaryLayout};
 use dictionary::{
     DictKeysBody, DictKeysHandle, body_of as dict_keys_body_of,

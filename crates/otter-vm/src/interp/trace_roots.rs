@@ -1,7 +1,7 @@
 //! GC root enumeration surface for interpreter-owned state.
 //!
 //! # Contents
-//! `*_for_trace` iterators over module envs/namespaces, global lexicals,
+//! `*_for_trace` iterators over module envs, metadata, namespaces, global lexicals,
 //! function expando props, iterator prototypes, and the iteration-anchor
 //! stack.
 //!
@@ -54,12 +54,13 @@ impl Interpreter {
         }
     }
 
-    /// Iterator over every `module_env` object in the per-run
-    /// module-environment registry. Used by the GC root
-    /// walker (task 75) — values are `JsObject`s holding
-    /// live module bindings.
+    /// Module bindings and their per-record `import.meta` objects.
     pub fn module_environments_for_trace(&self) -> impl Iterator<Item = &JsObject> {
-        self.module_environments.values()
+        self.module_environments.values().chain(
+            self.module_records
+                .values()
+                .filter_map(|record| record.import_meta.as_ref()),
+        )
     }
 
     /// Iterator over cached host-installed builtin module namespaces

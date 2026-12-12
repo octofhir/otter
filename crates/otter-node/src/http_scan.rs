@@ -3,9 +3,8 @@
 //! The `http_parser` binding (`nodelib/compat/internal_http_parser.js`)
 //! keeps llhttp's JavaScript-visible contract; this module is its scanner for
 //! the part every message has: the request or status line and the header
-//! block. One call reads the buffered bytes once and answers with the whole
-//! head, where the binding used to cut, decode and match every line in
-//! JavaScript.
+//! block. A complete head carries the raw header array used by the binding's
+//! headers-complete callback, preserving wire order and duplicate names.
 //!
 //! # Contents
 //! - [`http_scan_cjs_value`] — the `__httpscan` module: `scanHead(stash,
@@ -22,7 +21,7 @@
 //!   whitespace `String.prototype.trim` removes in that range.
 //! - The result is one of: a number, the blank-line bytes skipped while the
 //!   head is incomplete; `[consumed, major, minor, methodOrStatus,
-//!   urlOrReason, name0, value0, …]` for a complete head; or `[code, reason,
+//!   urlOrReason, [name0, value0, …]]` for a complete head; or `[code, reason,
 //!   offset, begun]` for a failure at byte `offset`, `begun` telling whether
 //!   the start line already parsed.
 //!
@@ -179,7 +178,7 @@ fn scan_head(ctx: &mut NativeCtx<'_>, args: &ValueWindow<'_>) -> Result<Value, N
                 text,
                 headers,
             } => {
-                let array = scope.array(5 + headers.len())?;
+                let array = scope.array(6)?;
                 for (index, value) in [
                     consumed as f64,
                     f64::from(major),
@@ -194,10 +193,12 @@ fn scan_head(ctx: &mut NativeCtx<'_>, args: &ValueWindow<'_>) -> Result<Value, N
                 }
                 let text = scope.string(&text)?;
                 scope.set_index(array, 4, text)?;
+                let raw_headers = scope.array(headers.len())?;
                 for (index, header) in headers.iter().enumerate() {
                     let header = scope.string(header)?;
-                    scope.set_index(array, 5 + index, header)?;
+                    scope.set_index(raw_headers, index, header)?;
                 }
+                scope.set_index(array, 5, raw_headers)?;
                 array
             }
         };

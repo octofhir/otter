@@ -169,7 +169,7 @@ fn splices_narrow_wide_runs_and_keep_wide_ones() {
     let spliced = crate::string::gc_body::splice_string_body(
         &mut heap,
         &mut sources,
-        SpliceRuns::Repeat(&[1..2]),
+        SpliceRuns::Repeat(std::slice::from_ref(&(1..2))),
         &mut |_| {},
     )
     .unwrap();

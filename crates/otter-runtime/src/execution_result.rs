@@ -419,6 +419,12 @@ pub struct RuntimeExecutionStats {
     pub jit_compile_attempts: u64,
     /// Successfully installed native code generations across tiers.
     pub jit_code_generations: u64,
+    /// Current generated code charge including metadata and entry cells.
+    pub jit_retained_code_bytes: u64,
+    /// Functions unlinked during code budget sweeps.
+    pub jit_pressure_evicted_functions: u64,
+    /// Physical payload bytes released during those sweeps.
+    pub jit_pressure_reclaimed_bytes: u64,
     /// Loop-OSR threshold attempts.
     pub jit_osr_attempts: u64,
     /// JIT property/method/element/global/context runtime stub calls.

@@ -523,21 +523,30 @@ fn avalanche_map_hash(mut hash: u64) -> u64 {
 /// Symbols use a linear scan. The physical index is valid until the next
 /// structural mutation; live iterators keep insertion numbers instead.
 fn map_find_entry(body: &MapBody, key: &MapKey, heap: &otter_gc::GcHeap) -> Option<usize> {
-    if let Some(table) = table::body_of(body.table) {
-        // SAFETY: the handle names a live table payload no borrow reaches.
-        unsafe { (*table).refresh_chains() };
-    }
-    let entries = body.entries();
+    let table = table::body_of(body.table)?;
+    // SAFETY: the map keeps its private table live. No other borrow reaches
+    // the table while its bucket chains are refreshed.
+    let table = unsafe { &mut *table };
+    table.refresh_chains();
+    let entries = table.entries();
     let Some(hash) = map_key_hash(key) else {
         return entries.iter().position(|e| e.key_matches(key, heap));
     };
-    let table = table::body_of(body.table)?;
-    // SAFETY: the handle names a live table payload.
-    let mut current = unsafe { (*table).bucket_head(hash) };
+    let mut current = table.bucket_head(hash);
     while current != table::EMPTY {
         let index = current as usize;
         let entry = entries.get(index)?;
-        if entry.key_matches(key, heap) {
+        let matches = match key {
+            // Address hashes are rebuilt from the traced key after movement.
+            MapKey::ObjectValue(key) => entry.key == *key,
+            _ if entry.hash != hash => false,
+            MapKey::String(key, _) => entry
+                .key
+                .as_string(heap)
+                .is_some_and(|stored| stored.equals(*key, heap)),
+            _ => entry.key_matches(key, heap),
+        };
+        if matches {
             return Some(index);
         }
         current = entry.next;
@@ -1021,34 +1030,9 @@ pub fn set_has(set: JsSet, heap: &otter_gc::GcHeap, value: &Value) -> bool {
 pub fn set_add(
     mut set: JsSet,
     heap: &mut otter_gc::GcHeap,
-    mut value: Value,
+    value: Value,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    if set_is_readonly(set, heap) {
-        return Ok(());
-    }
-    let lookup_key = MapKey::from_value(&value, heap);
-    let needs_insert = heap.read_payload(set, |body| {
-        set_find_entry(body, &lookup_key, heap).is_none()
-    });
-    if needs_insert {
-        let target_len = heap.read_payload(set, |body| body.entries().len().saturating_add(1));
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            value.trace_value_slot_mut(visitor);
-        };
-        reserve_set_for_target_len_with_roots(&mut set, heap, target_len, &mut reserve_roots)?;
-    }
-
-    let k = MapKey::from_value(&value, heap);
-    let exists = heap.read_payload(set, |body| set_find_entry(body, &k, heap).is_some());
-    if !exists {
-        heap.with_payload(set, |body| {
-            if let Some(table) = body.table_mut() {
-                table.push(SetEntry::live(k, value));
-            }
-        });
-        record_set_write(heap, set, &value);
-    }
-    Ok(())
+    set_add_with_roots(&mut set, heap, value, &mut |_| {})
 }
 
 /// `Set.prototype.add` for stack-visible VM construction paths.
@@ -1062,28 +1046,29 @@ pub(crate) fn set_add_with_roots(
         return Ok(());
     }
     let lookup_key = MapKey::from_value(&value, heap);
-    let needs_insert = heap.read_payload(*set, |body| {
-        set_find_entry(body, &lookup_key, heap).is_none()
+    let (existing, target_len) = heap.read_payload(*set, |body| {
+        (
+            set_find_entry(body, &lookup_key, heap),
+            body.entries().len().saturating_add(1),
+        )
     });
-    if needs_insert {
-        let target_len = heap.read_payload(*set, |body| body.entries().len().saturating_add(1));
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            value.trace_value_slot_mut(visitor);
-        };
-        reserve_set_for_target_len_with_roots(set, heap, target_len, &mut reserve_roots)?;
+    if existing.is_some() {
+        return Ok(());
     }
 
+    let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        external_visit(visitor);
+        value.trace_value_slot_mut(visitor);
+    };
+    reserve_set_for_target_len_with_roots(set, heap, target_len, &mut reserve_roots)?;
+
     let k = MapKey::from_value(&value, heap);
-    let exists = heap.read_payload(*set, |body| set_find_entry(body, &k, heap).is_some());
-    if !exists {
-        heap.with_payload(*set, |body| {
-            if let Some(table) = body.table_mut() {
-                table.push(SetEntry::live(k, value));
-            }
-        });
-        record_set_write(heap, *set, &value);
-    }
+    heap.with_payload(*set, |body| {
+        let table = body.table_mut().expect("reserved Set table");
+        table.refresh_chains();
+        table.push(SetEntry::live(k, value));
+    });
+    record_set_write(heap, *set, &value);
     Ok(())
 }
 

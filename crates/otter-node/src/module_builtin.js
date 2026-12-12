@@ -35,7 +35,6 @@ function createRequire(filename) {
   const proxy = from.endsWith('/') ? path.join(from, 'noop.js') : path.resolve(from);
   const fn = requireAt(proxy);
   fn.extensions = Module._extensions;
-  fn.main = undefined;
   return fn;
 }
 

@@ -106,20 +106,9 @@ class HTTPParser {
   _resetMessage() {
     // 'line' → 'headers' → one of the body states → back to 'line'.
     this._state = 'line';
-    this._rawHeaders = [];
-    this._versionMajor = 0;
-    this._versionMinor = 0;
-    this._method = -1;
-    this._urlValue = '';
-    this._statusCode = 0;
-    this._statusMessage = '';
     this._upgradeFlag = false;
-    this._keepAlive = false;
-    this._contentLength = -1;
-    this._chunked = false;
     this._remaining = 0;
-    this._skipBody = false;
-    this._trailerLines = [];
+    this._trailerLines = null;
   }
 
   initialize(type, _resource, maxHeaderSize, _lenientFlags, connectionsList) {
@@ -277,6 +266,7 @@ class HTTPParser {
   _step() {
     const state = this._state;
     if (state === 'line') {
+      if (this._stash.length === 0) return 'wait';
       // The start line and the whole header block in one native pass.
       const scanned = scanHead(this._stash, this._type, this._maxHeaderSize,
                                this.maxHeaderPairs);
@@ -301,22 +291,11 @@ class HTTPParser {
         return parseError(scanned[0], scanned[1]);
       }
       if (this._messageStart === 0) this._messageStart = Date.now();
-      this._versionMajor = scanned[1];
-      this._versionMinor = scanned[2];
-      if (this._type === HTTPParser.RESPONSE) {
-        this._statusCode = scanned[3];
-        this._statusMessage = scanned[4];
-      } else {
-        this._method = scanned[3];
-        this._urlValue = scanned[4];
-      }
-      const raw = this._rawHeaders;
-      for (let i = 5; i < scanned.length; i++) raw.push(scanned[i]);
       this._stash = this._stash.subarray(scanned[0]);
       this._state = 'headers';
       const onBegin = this[kOnMessageBegin];
       if (typeof onBegin === 'function') onBegin.call(this);
-      return this._headersComplete();
+      return this._headersComplete(scanned);
     }
     if (state === 'body-length') {
       if (this._stash.length === 0) return 'wait';
@@ -383,7 +362,7 @@ class HTTPParser {
       const line = this._stash.subarray(0, idx).toString('latin1');
       this._stash = this._stash.subarray(idx + 2);
       if (line.length === 0) {
-        if (this._trailerLines.length > 0) {
+        if (this._trailerLines !== null) {
           const onHeaders = this[kOnHeaders];
           if (typeof onHeaders === 'function') {
             onHeaders.call(this, this._trailerLines, '');
@@ -393,15 +372,20 @@ class HTTPParser {
       }
       const colon = line.indexOf(':');
       if (colon > 0) {
-        this._trailerLines.push(line.slice(0, colon), line.slice(colon + 1).trim());
+        (this._trailerLines ??= []).push(line.slice(0, colon), line.slice(colon + 1).trim());
       }
       return 'more';
     }
     return 'wait';
   }
 
-  _headersComplete() {
-    const raw = this._rawHeaders;
+  _headersComplete(head) {
+    const major = head[1];
+    const minor = head[2];
+    const selector = head[3];
+    const isResponse = this._type === HTTPParser.RESPONSE;
+    const statusCode = isResponse ? selector : 0;
+    const raw = head[5];
     let connection = '';
     let upgradeHeader = false;
     let contentLength = -1;
@@ -446,58 +430,55 @@ class HTTPParser {
     if (transferEncoding && (contentLength !== -1 || chunkedNotLast)) {
       return parseError('HPE_INVALID_TRANSFER_ENCODING', 'Invalid transfer encoding');
     }
-    const versionOnePlus = this._versionMajor === 1 && this._versionMinor >= 1;
-    let keepAlive = versionOnePlus || this._versionMajor > 1;
-    if (/(?:^|\W)close(?:$|\W)/.test(connection)) keepAlive = false;
-    else if (/(?:^|\W)keep-alive(?:$|\W)/.test(connection)) keepAlive = true;
+    let keepAlive = major > 1 || (major === 1 && minor >= 1);
+    if (connection) {
+      if (/(?:^|\W)close(?:$|\W)/.test(connection)) keepAlive = false;
+      else if (/(?:^|\W)keep-alive(?:$|\W)/.test(connection)) keepAlive = true;
+    }
     const isConnect = this._type === HTTPParser.REQUEST &&
-      allMethods[this._method] === 'CONNECT';
+      allMethods[selector] === 'CONNECT';
     const upgrade = isConnect ||
       (upgradeHeader && /(?:^|\W)upgrade(?:$|\W)/.test(connection)) ||
-      this._statusCode === 101;
+      statusCode === 101;
     this._headersDone = true;
     this._upgradeFlag = upgrade;
-    this._chunked = chunked;
-    this._contentLength = contentLength;
 
-    const isResponse = this._type === HTTPParser.RESPONSE;
     if (isResponse && !chunked && contentLength === -1 &&
-        this._statusCode !== 204 && this._statusCode !== 304 &&
-        !(this._statusCode >= 100 && this._statusCode < 200)) {
+        statusCode !== 204 && statusCode !== 304 &&
+        !(statusCode >= 100 && statusCode < 200)) {
       keepAlive = false;
     }
-    this._keepAlive = keepAlive;
 
     const cb = this[kOnHeadersComplete];
     let ret = 0;
     if (typeof cb === 'function') {
       ret = cb.call(
         this,
-        this._versionMajor,
-        this._versionMinor,
+        major,
+        minor,
         raw,
-        isResponse ? undefined : this._method,
-        this._urlValue,
-        isResponse ? this._statusCode : undefined,
-        isResponse ? this._statusMessage : undefined,
+        isResponse ? undefined : selector,
+        isResponse ? '' : head[4],
+        isResponse ? statusCode : undefined,
+        isResponse ? head[4] : undefined,
         upgrade,
         keepAlive,
       ) | 0;
     }
     // An upgrade request still carries its declared body (llhttp parses it
     // and only then reports the upgrade index); CONNECT never has one.
-    this._skipBody = ret === 1 || ret === 2 || isConnect;
+    const skipBody = ret === 1 || ret === 2 || isConnect;
     // A request whose Transfer-Encoding names no `chunked` coding has no
     // defined body framing; the message errors here, so the request object
     // exists and sees no body.
-    if (transferEncoding && !chunked && !this._skipBody &&
+    if (transferEncoding && !chunked && !skipBody &&
         this._type === HTTPParser.REQUEST && contentLength === -1) {
       return parseError('HPE_INVALID_TRANSFER_ENCODING', 'Invalid transfer encoding');
     }
     const bodyless = isResponse &&
-      (this._statusCode === 204 || this._statusCode === 304 ||
-       (this._statusCode >= 100 && this._statusCode < 200));
-    if (this._skipBody || bodyless) {
+      (statusCode === 204 || statusCode === 304 ||
+       (statusCode >= 100 && statusCode < 200));
+    if (skipBody || bodyless) {
       return this._messageComplete();
     }
     if (chunked) {

@@ -13,6 +13,8 @@
 //!   itself and the collector may relocate it.
 //! - A phi's input is read at the end of the predecessor it comes from; a
 //!   frame state's values are read by its node.
+//! - A block entry excludes all local definitions, including loop phis.
+//!   Their incoming operands are transferred by the edge's own assignment.
 //!
 //! # See also
 //! - [`super::regalloc`] — derives exact liveness at a node to preserve
@@ -197,11 +199,23 @@ impl Liveness {
     /// Whether `value` is read after `node` before its next definition, via
     /// a local read or an outgoing edge of `block`.
     pub(crate) fn is_live_after(&self, block: BlockId, node: NodeId, value: NodeId) -> bool {
+        self.live_after_position(block, self.positions.node(node), value)
+    }
+
+    /// Incoming values are the live values after the phi definitions
+    /// minus the phis themselves. Reuse the live-out set and sorted reads
+    /// instead of retaining another bit matrix for all blocks.
+    pub(super) fn is_live_in(&self, block: BlockId, value: NodeId) -> bool {
+        let range = self.positions.block(block);
+        !range.contains(&self.positions.node(value))
+            && self.live_after_position(block, range.start, value)
+    }
+
+    fn live_after_position(&self, block: BlockId, at: u32, value: NodeId) -> bool {
         let slot = self.index[value.0 as usize];
         if slot == NONE {
             return false;
         }
-        let at = self.positions.node(node);
         let end = self.positions.block(block).end;
         debug_assert!(self.positions.block(block).contains(&at));
         let definition = self.positions.node(value);

@@ -173,7 +173,7 @@ pub(super) fn evaluate_dynamic_linked_module_on(
         .link_evictable_module(linked.module, sources)
         .map_err(|error| DynLoadError::Fatal(OtterError::from(error)))?;
     records
-        .allocate_for_module_inits(interp, &context, commonjs)
+        .allocate_for_module_inits(interp, &context, commonjs, None)
         .map_err(|error| hosted_completion::into_dynamic(interp, error))?;
     for metadata in &linked.metadata {
         if metadata.source_url.is_empty() || metadata.resolved_exports.is_empty() {

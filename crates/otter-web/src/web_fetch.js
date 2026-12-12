@@ -54,19 +54,8 @@
   const kHeaderList = Symbol('headerList');
   const kGuard = Symbol('headersGuard');
 
-  function isValidHeaderName(name) {
-    if (name.length === 0) return false;
-    for (let i = 0; i < name.length; i++) {
-      const c = name.charCodeAt(i);
-      const ok =
-        c === 0x21 || (c >= 0x23 && c <= 0x27) || c === 0x2a || c === 0x2b ||
-        c === 0x2d || c === 0x2e || (c >= 0x30 && c <= 0x39) ||
-        (c >= 0x41 && c <= 0x5a) || c === 0x5e || c === 0x5f || c === 0x60 ||
-        (c >= 0x61 && c <= 0x7a) || c === 0x7c || c === 0x7e;
-      if (!ok) return false;
-    }
-    return true;
-  }
+  const findInvalidHeaderName = RegExp.prototype.exec.bind(/[^!#$%&'*+.^_\x60|~0-9A-Za-z-]/);
+  const findInvalidHeaderValue = RegExp.prototype.exec.bind(/[\x00\r\n]/);
 
   function normalizeHeaderValue(value) {
     // Strip leading/trailing HTTP whitespace (tab, LF, CR, space).
@@ -82,19 +71,11 @@
       if (c === 0x09 || c === 0x0a || c === 0x0d || c === 0x20) end--;
       else break;
     }
-    return value.slice(start, end);
-  }
-
-  function isValidHeaderValue(value) {
-    for (let i = 0; i < value.length; i++) {
-      const c = value.charCodeAt(i);
-      if (c === 0x00 || c === 0x0a || c === 0x0d) return false;
-    }
-    return true;
+    return start === 0 && end === value.length ? value : value.slice(start, end);
   }
 
   function headersCheckName(op, name) {
-    if (!isValidHeaderName(name)) {
+    if (name.length === 0 || findInvalidHeaderName(name) !== null) {
       throw new TypeError(`Headers.${op}: invalid header name "${name}"`);
     }
   }
@@ -103,7 +84,7 @@
     const name = String(rawName).toLowerCase();
     const value = normalizeHeaderValue(String(rawValue));
     headersCheckName('append', name);
-    if (!isValidHeaderValue(value)) {
+    if (findInvalidHeaderValue(value) !== null) {
       throw new TypeError(`Headers.append: invalid header value for "${name}"`);
     }
     if (headers[kGuard] === 'immutable') {
@@ -112,12 +93,18 @@
     headers[kHeaderList].push([name, value]);
   }
 
+  function copyHeaderList(headers, source) {
+    const list = headers[kHeaderList];
+    for (let i = 0; i < source.length; i++) {
+      const pair = source[i];
+      list.push([pair[0], pair[1]]);
+    }
+  }
+
   function fillHeaders(headers, init) {
     if (init == null) return;
     if (init instanceof Headers) {
-      for (const pair of init[kHeaderList]) {
-        headers[kHeaderList].push([pair[0], pair[1]]);
-      }
+      copyHeaderList(headers, init[kHeaderList]);
       return;
     }
     if (Array.isArray(init) || typeof init[Symbol.iterator] === 'function') {
@@ -169,11 +156,15 @@
     get(name) {
       name = String(name).toLowerCase();
       headersCheckName('get', name);
-      const values = [];
-      for (const pair of this[kHeaderList]) {
-        if (pair[0] === name) values.push(pair[1]);
+      const list = this[kHeaderList];
+      let value = null;
+      for (let i = 0; i < list.length; i++) {
+        const pair = list[i];
+        if (pair[0] === name) {
+          value = value === null ? pair[1] : value + ', ' + pair[1];
+        }
       }
-      return values.length === 0 ? null : values.join(', ');
+      return value;
     }
 
     getSetCookie() {
@@ -187,14 +178,18 @@
     has(name) {
       name = String(name).toLowerCase();
       headersCheckName('has', name);
-      return this[kHeaderList].some((pair) => pair[0] === name);
+      const list = this[kHeaderList];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i][0] === name) return true;
+      }
+      return false;
     }
 
     set(name, value) {
       name = String(name).toLowerCase();
       value = normalizeHeaderValue(String(value));
       headersCheckName('set', name);
-      if (!isValidHeaderValue(value)) {
+      if (findInvalidHeaderValue(value) !== null) {
         throw new TypeError(`Headers.set: invalid header value for "${name}"`);
       }
       if (this[kGuard] === 'immutable') {
@@ -217,7 +212,16 @@
       }
     }
 
-    *entries() { yield* sortedCombinedEntries(this); }
+    *entries() {
+      const list = this[kHeaderList];
+      if (list.length === 0) return;
+      if (list.length === 1) {
+        yield [list[0][0], list[0][1]];
+        return;
+      }
+      const entries = sortedCombinedEntries(this);
+      for (let i = 0; i < entries.length; i++) yield entries[i];
+    }
     *keys() { for (const pair of sortedCombinedEntries(this)) yield pair[0]; }
     *values() { for (const pair of sortedCombinedEntries(this)) yield pair[1]; }
     [Symbol.iterator]() { return this.entries(); }
@@ -227,9 +231,15 @@
   // Combined, name-sorted snapshot per Fetch § 5.1 "sort and combine".
   // `set-cookie` values stay as separate entries, per spec.
   function sortedCombinedEntries(headers) {
+    const list = headers[kHeaderList];
+    if (list.length === 0) return [];
+    if (list.length === 1) {
+      const pair = list[0];
+      return [[pair[0], pair[1]]];
+    }
     const combined = new Map();
     const cookies = [];
-    for (const [name, value] of headers[kHeaderList]) {
+    for (const [name, value] of list) {
       if (name === 'set-cookie') {
         cookies.push(value);
       } else if (combined.has(name)) {
@@ -286,7 +296,7 @@
       return 'application/x-www-form-urlencoded;charset=UTF-8';
     }
     if (body instanceof Uint8Array) {
-      target[kBodyBytes] = body.slice();
+      target[kBodyBytes] = new Uint8Array(body);
       return null;
     }
     if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) {
@@ -358,7 +368,8 @@
     }
   }
 
-  // Fetch-created streams aggregate transport chunks for an exclusive reader.
+  // Only a fetch-created byte source can aggregate its transport reads. Tee
+  // branches and user streams retain their original pull and error behavior.
   const networkSources = new WeakMap();
   const pendingNetwork = Symbol('networkBody');
   const networkBodies = new WeakMap();
@@ -443,45 +454,75 @@
   }
 
 
-  async function collectBodyBytes(target) {
+  // Drain through the reader even for one chunk: EOF and errors still come
+  // from the source. Only a multi-chunk stream needs a list and a merge.
+  async function collectStream(stream, asText = false) {
+    const reader = stream.getReader();
+    const network = networkSources.get(stream);
+    if (network !== undefined && !network.started) {
+      // The reader already owns the lock. Its first read disturbs the stream,
+      // receives newly owned bytes and observes the transport's final error.
+      network.wholeBody = true;
+      const { done, value } = await reader.read();
+      const bytes = done ? new Uint8Array(0) : value;
+      return asText ? utf8Decode(bytes) : bytes;
+    }
+    let first = null;
+    let chunks = null;
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : utf8Encode(String(value));
+      if (first === null) {
+        first = chunk;
+      } else {
+        if (chunks === null) chunks = [first];
+        chunks.push(chunk);
+      }
+      total += chunk.byteLength;
+    }
+    if (first === null) return asText ? '' : new Uint8Array(0);
+    if (chunks === null && total > 0 && first.byteLength === total) {
+      // Decode while we still own this drain step. Binary results receive a
+      // snapshot because the source may retain and mutate its chunk.
+      return asText ? utf8Decode(first) : new Uint8Array(first);
+    }
+    const out = new Uint8Array(total);
+    if (chunks === null) {
+      out.set(first);
+      return asText ? utf8Decode(out) : out;
+    }
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return asText ? utf8Decode(out) : out;
+  }
+
+  function collectBodyBytes(target) {
     if (target[kBodyText] !== null) return utf8Encode(target[kBodyText]);
-    if (target[kBodyBytes] !== null) return target[kBodyBytes];
+    if (target[kBodyBytes] !== null) return new Uint8Array(target[kBodyBytes]);
     if (target[kBodyStream] === pendingNetwork) {
       const body = networkBodies.get(target);
       if (body.exposed === null) return body.consume();
     }
     if (target[kBodyStream] !== null) {
-      const stream = materializeStream(target);
-      const reader = stream.getReader();
-      const network = networkSources.get(stream);
-      if (network !== undefined && !network.started) {
-        network.wholeBody = true;
-        const { done, value } = await reader.read();
-        return done ? new Uint8Array(0) : value;
-      }
-      const chunks = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = value instanceof Uint8Array ? value : utf8Encode(String(value));
-        chunks.push(chunk);
-        total += chunk.byteLength;
-      }
-      const out = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        out.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      return out;
+      return collectStream(materializeStream(target));
     }
     return new Uint8Array(0);
   }
 
-  async function collectBodyText(target) {
+  function collectBodyText(target) {
     if (target[kBodyText] !== null) return target[kBodyText];
-    return utf8Decode(await collectBodyBytes(target));
+    if (target[kBodyBytes] !== null) return utf8Decode(target[kBodyBytes]);
+    if (target[kBodyStream] === pendingNetwork) {
+      const body = networkBodies.get(target);
+      if (body.exposed === null) return body.consume().then(utf8Decode);
+    }
+    if (target[kBodyStream] !== null) return collectStream(materializeStream(target), true);
+    return '';
   }
 
   function parseUrlEncodedForm(text) {
@@ -557,13 +598,12 @@
 
     async arrayBuffer() {
       markBodyUsed(this, 'arrayBuffer');
-      const bytes = await collectBodyBytes(this);
-      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return (await collectBodyBytes(this)).buffer;
     },
 
     async bytes() {
       markBodyUsed(this, 'bytes');
-      return (await collectBodyBytes(this)).slice();
+      return collectBodyBytes(this);
     },
 
     async blob() {
@@ -607,9 +647,7 @@
   // Copy the raw (uncombined) header list into a fresh Headers.
   function cloneHeaders(source) {
     const headers = new Headers();
-    for (const pair of source[kHeaderList]) {
-      headers[kHeaderList].push([pair[0], pair[1]]);
-    }
+    copyHeaderList(headers, source[kHeaderList]);
     return headers;
   }
 
@@ -686,13 +724,14 @@
           value: requestUrlString(input),
           enumerable: false,
         });
-        headers = new Headers();
       }
 
       if (options.method !== undefined) method = normalizeMethod(options.method);
       if (options.headers !== undefined) {
         headers = new Headers();
         fillHeaders(headers, options.headers);
+      } else if (headers === null) {
+        headers = new Headers();
       }
       if (options.signal !== undefined && options.signal !== null) {
         signal = options.signal;
@@ -1046,25 +1085,7 @@
         response[kBodyUsed] = true;
         return [response[kStatus], response[kStatusText], flat, body];
       },
-      async collectStream(stream) {
-        const reader = stream.getReader();
-        const chunks = [];
-        let total = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = value instanceof Uint8Array ? value : utf8Encode(String(value));
-          chunks.push(chunk);
-          total += chunk.byteLength;
-        }
-        const out = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-          out.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return out;
-      },
+      collectStream,
     }),
     writable: false,
     enumerable: false,

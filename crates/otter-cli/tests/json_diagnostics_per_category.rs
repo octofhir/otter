@@ -1,22 +1,16 @@
 //! `otter --json <file>` per-category diagnostic parity coverage.
 //!
-//! Each fixture trips a diagnostic in a different runtime category. The CLI
-//! is invoked with `--json`, stdout/stderr is
-//! parsed via `serde_json`, and we assert the typed wire shape:
+//! # Contents
+//! - Parse, resolution and runtime errors on direct file launches.
+//! - Permission errors on sandboxed network imports.
 //!
-//! - the error envelope's `kind` tag names the expected
-//!   [`otter_runtime::OtterError`] variant,
-//! - the embedded diagnostic (when present) carries a
-//!   [`otter_runtime::DiagnosticCode`] from the closed set
-//!   matching the expected category.
+//! # Invariants
+//! The CLI exits nonzero and writes a JSON error envelope to stderr. A
+//! local wire mirror checks the error kind and diagnostic category without
+//! reconstructing the source handles retained by `OtterError`.
 //!
-//! `OtterError` is serialize-only: its frames may retain admitted source
-//! handles, so decoding belongs to the source-accounting boundary. The test
-//! reads the wire format through a local mirror of the fields it checks.
-//!
-//! Errors print to stderr, not stdout — `--json` is the
-//! machine-readable channel even for failures, so the CLI flushes
-//! the envelope to stderr and exits non-zero.
+//! # See also
+//! - [`otter_runtime::DiagnosticCode`] defines the diagnostic categories.
 
 use std::process::Command;
 
@@ -43,12 +37,17 @@ struct WireDiagnostic {
 }
 
 fn run_with_json(source: &str, file_name: &str) -> (i32, Envelope) {
+    run_with_json_flags(source, file_name, &[])
+}
+
+fn run_with_json_flags(source: &str, file_name: &str, flags: &[&str]) -> (i32, Envelope) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(file_name);
     std::fs::write(&path, source).expect("write fixture");
 
     let output = Command::new(env!("CARGO_BIN_EXE_otter"))
         .arg("--json")
+        .args(flags)
         .arg(&path)
         .output()
         .expect("spawn otter");
@@ -124,14 +123,12 @@ fn runtime_category_json_envelope() {
 
 #[test]
 fn permission_category_json_envelope() {
-    // Net capability denied: HTTPS dynamic import triggers
-    // MODULE_CAPABILITY_DENIED. The default capability set
-    // denies `net`, so a static-resolved https import surfaces
-    // through `map_graph_error` as a Compile-side capability
-    // diagnostic.
-    let (status, env) = run_with_json(
-        "import * as ns from \"https://example.com/x.ts\";\nconsole.log(ns);\n",
+    // The sandbox rejects this static import during graph resolution,
+    // before fetching the module.
+    let (status, env) = run_with_json_flags(
+        "import * as ns from \"https://127.0.0.1:1/x.ts\";\nconsole.log(ns);\n",
         "entry.ts",
+        &["--sandbox"],
     );
     assert_ne!(status, 0);
     assert_compile_category(env, DiagnosticCategory::Permission);

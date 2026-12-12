@@ -421,13 +421,13 @@ fn native_leaf_calls_home_eager_only_gp_fp_and_cfg_live_values_on_both_targets()
                 .all(|slot| matches!(slot, Location::TaggedSlot(_)))
         );
         assert!(
-            assigned
-                .eager
+            allocation
+                .eager_locations(leaf)
                 .iter()
                 .all(|slot| matches!(slot, Location::TaggedSlot(_) | Location::UntaggedSlot(_)))
         );
         assert!(
-            assigned.eager_spills.is_empty(),
+            allocation.eager_spills(leaf).is_empty(),
             "no clobbered-register recovery after C entry"
         );
         assert!(
@@ -555,7 +555,7 @@ fn nested_native_leaf_has_its_own_descriptor_source_and_complete_miss_recipe() {
         .emission
         .exits
         .iter()
-        .position(|exit| exit.node == id && !exit.lazy)
+        .position(|exit| exit.node == id && exit.label.is_some())
         .unwrap();
     let descriptor = &compiled.deopt.exits[exit];
     let recipe = compiled.deopt.table.lookup(descriptor.state).unwrap();

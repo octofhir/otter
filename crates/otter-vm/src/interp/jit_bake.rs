@@ -861,7 +861,9 @@ impl Baker<'_> {
                     let slab = context
                         .array_boilerplate_for_function(fid, constant)
                         .and_then(|(key, _)| self.env.array_boilerplate(key));
-                    if let Some(plan) = slab.and_then(jit::JitBoilerplateArrayAllocationPlan::new) {
+                    if let Some(plan) = slab.and_then(|slab| {
+                        jit::JitBoilerplateArrayAllocationPlan::new(slab, &self.env.heap)
+                    }) {
                         view.literal_allocations.boilerplates.insert(
                             u32::try_from(pc)
                                 .map_err(|_| JitDebugPreHookExit::InvalidLiteralOperands)?,

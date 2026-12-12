@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Direct file shorthand and explicit `run` file execution.
+//! - CommonJS entry identity, nested parents and source paths passed as data.
 //! - Package script execution through the runtime path.
 //! - Workspace package bin execution through the runtime path.
 //!
@@ -65,6 +66,170 @@ if (process.argv[2] !== "alpha") fail();
         .output()
         .expect("run otter run");
     assert_success(explicit);
+}
+
+#[test]
+fn shorthand_loads_esm_and_commonjs_javascript_and_typescript() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"private":true,"scripts":{"dev":"otter entry.cts"}}"#,
+    )
+    .expect("write root package");
+    for (name, source) in [
+        ("dep.mjs", "export const value = 42;"),
+        ("dep.cjs", "module.exports = 42;"),
+        (
+            "dep.cts",
+            "const value: number = 42; module.exports = value;",
+        ),
+        (
+            "entry.mjs",
+            "import { value } from './dep.mjs'; console.log(value, process.argv[2]);",
+        ),
+        (
+            "entry.cjs",
+            "const value = require('./dep.cjs'); console.log(value, process.argv[2]);",
+        ),
+        (
+            "entry.mts",
+            "import { value } from './dep.mjs'; const n: number = value; console.log(n, process.argv[2]);",
+        ),
+        (
+            "entry.cts",
+            "const value: number = require('./dep.cts'); console.log(value, process.argv[2]);",
+        ),
+        (
+            "mixed.mjs",
+            "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); console.log(require('./dep.cjs'), process.argv[2]);",
+        ),
+    ] {
+        std::fs::write(root.join(name), source).expect("write file");
+    }
+    for (dir, package_type, source) in [
+        (
+            "esm",
+            "module",
+            "import { value } from '../dep.mjs'; console.log(value, process.argv[2]);",
+        ),
+        (
+            "cjs",
+            "commonjs",
+            "const value = require('../dep.cjs'); console.log(value, process.argv[2]);",
+        ),
+    ] {
+        let dir = root.join(dir);
+        std::fs::create_dir(&dir).expect("mkdir project");
+        std::fs::write(
+            dir.join("package.json"),
+            format!(r#"{{"type":"{package_type}"}}"#),
+        )
+        .expect("write package");
+        std::fs::write(dir.join("entry.js"), source).expect("write entry");
+    }
+    for file in [
+        "entry.mjs",
+        "entry.cjs",
+        "entry.mts",
+        "entry.cts",
+        "mixed.mjs",
+        "esm/entry.js",
+        "cjs/entry.js",
+    ] {
+        let output = otter_command(&root)
+            .arg(file)
+            .arg("alpha")
+            .output()
+            .expect("run direct entry");
+        assert_success(output.clone());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "42 alpha",
+            "{file}"
+        );
+    }
+    let output = otter_command(&root)
+        .args(["dev", "alpha"])
+        .output()
+        .expect("run package script");
+    assert_success(output.clone());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42 alpha");
+}
+
+#[test]
+fn commonjs_entry_and_its_children_share_the_main_record() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    std::fs::write(root.join("package.json"), r#"{"type":"commonjs"}"#).unwrap();
+    std::fs::write(
+        root.join("app.js"),
+        r#"
+        if (require.main === module) {
+            if (module.id !== "." || module.parent !== null || module.loaded)
+                throw new Error("entry identity");
+            if (process.mainModule !== module || require.cache[__filename] !== module ||
+                module.filename !== __filename || module.path !== __dirname ||
+                process.argv[1] !== __filename)
+                throw new Error("entry filename");
+            const { createRequire } = require("node:module");
+            const local = createRequire(__filename);
+            if (local.main !== module) throw new Error("createRequire main");
+            const child = require("./child.cjs");
+            if (child.parent !== module || !child.loaded || child !== local("./child.cjs"))
+                throw new Error("first parent");
+            console.log(JSON.stringify(process.argv.slice(2)));
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("child.cjs"),
+        r#"
+        if (require.main === module || require.main !== module.parent ||
+            module.id !== __filename || module.filename !== __filename ||
+            require("./app.js") !== require.main.exports)
+            throw new Error("child identity");
+        if (require("./grandchild.cjs") !== module) throw new Error("grandchild parent");
+        module.exports = module;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("grandchild.cjs"),
+        r#"
+        if (module.parent.parent !== require.main) throw new Error("grandchild main");
+        module.exports = module.parent;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("input.js"),
+        "throw new Error('data file executed');",
+    )
+    .unwrap();
+    let direct = otter_command(root)
+        .args([
+            "./app.js",
+            "input.js",
+            "--mode",
+            "two words",
+            "--",
+            "--help",
+        ])
+        .output()
+        .expect("direct CommonJS invocation");
+    assert_success(direct.clone());
+    assert_eq!(
+        String::from_utf8_lossy(&direct.stdout).trim(),
+        r#"["input.js","--mode","two words","--","--help"]"#
+    );
+    let run = otter_command(root)
+        .args(["run", "app.js", "alpha"])
+        .output()
+        .expect("explicit CommonJS invocation");
+    assert_success(run.clone());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), r#"["alpha"]"#);
 }
 
 #[test]

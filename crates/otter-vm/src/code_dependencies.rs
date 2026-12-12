@@ -24,8 +24,8 @@
 //! # Invariants
 //! - Only the mutator subscribes, unsubscribes and fires, and generated code
 //!   reads its flag on the mutator: a plain load sees every preceding fire.
-//! - A shape's watch bits cover the kinds of its listed subscriptions, so a
-//!   writer whose bits are clear has nothing to visit.
+//! - A shape's watch bits cover the kinds of its listed subscriptions. Append
+//!   adds one bit. Deletion updates the mask in the same pass as compaction.
 //! - A subscribed generation roots its shapes until it retires and
 //!   unsubscribes before that root goes, so a shape with a list is live.
 //! - A flag never clears. Firing drops the fired subscriptions from the list;
@@ -133,12 +133,6 @@ impl std::fmt::Debug for ShapeWatchers {
     }
 }
 
-impl ShapeWatchers {
-    fn bits(entries: &[(ShapeFact, Arc<DependencyFlag>)]) -> u8 {
-        entries.iter().fold(0, |bits, (fact, _)| bits | *fact as u8)
-    }
-}
-
 /// The isolate's subscription lists by shape handle.
 #[derive(Debug, Default)]
 pub(crate) struct ShapeSubscriptions {
@@ -156,9 +150,8 @@ impl ShapeSubscriptions {
         let list: &ShapeWatchers = self.lists.entry(shape.offset()).or_default();
         let mut entries = list.entries.take();
         entries.push((fact, Arc::clone(flag)));
-        let bits = ShapeWatchers::bits(&entries);
         list.entries.set(entries);
-        shape_body::set_watchers(shape, bits, std::ptr::from_ref(list));
+        shape_body::add_watcher(shape, fact, std::ptr::from_ref(list));
     }
 
     /// Drop every subscription of `flag` to the live, rooted `shape`, and
@@ -168,8 +161,14 @@ impl ShapeSubscriptions {
             return;
         };
         let mut entries = list.entries.take();
-        entries.retain(|(_, subscriber)| !Arc::ptr_eq(subscriber, flag));
-        let bits = ShapeWatchers::bits(&entries);
+        let mut bits = 0;
+        entries.retain(|(fact, subscriber)| {
+            if Arc::ptr_eq(subscriber, flag) {
+                return false;
+            }
+            bits |= *fact as u8;
+            true
+        });
         if entries.is_empty() {
             self.lists.remove(&shape.offset());
             shape_body::set_watchers(shape, 0, std::ptr::null());
@@ -192,15 +191,16 @@ pub(crate) fn fire(shape: ShapeHandle, fact: ShapeFact) {
     // live shape; only the mutator, which is running this writer, touches it.
     let list = unsafe { &*list };
     let mut entries = list.entries.take();
+    let mut bits = 0;
     entries.retain(|(subscribed, flag)| {
         if *subscribed == fact {
             flag.set();
             false
         } else {
+            bits |= *subscribed as u8;
             true
         }
     });
-    let bits = ShapeWatchers::bits(&entries);
     list.entries.set(entries);
     shape_body::set_watch_bits(shape, bits);
 }

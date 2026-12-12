@@ -134,13 +134,13 @@ pub(super) fn private_slices(
                     }
                     if matches!(
                         use_node.kind,
-                        Kind::StorePackedAppend { .. } | Kind::CheckPackedAppendEntry
+                        Kind::StorePackedAppend | Kind::CheckPackedAppendEntry
                     ) && aliases.contains(&use_node.inputs[0])
                         && !use_node.inputs[1..]
                             .iter()
                             .any(|value| aliases.contains(value))
                     {
-                        packed |= matches!(use_node.kind, Kind::StorePackedAppend { .. });
+                        packed |= matches!(use_node.kind, Kind::StorePackedAppend);
                         return false;
                     }
                     true

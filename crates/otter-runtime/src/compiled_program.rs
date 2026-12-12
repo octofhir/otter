@@ -123,7 +123,11 @@ impl Runtime {
         let wrapped = otter_bytecode::commonjs::wrapper_source(&source.text);
         let mut module = otter_compiler::compile_eval_source(
             otter_compiler::CompileSource::Borrowed(&wrapped),
-            otter_syntax::SourceKind::JavaScript,
+            if source.kind == otter_syntax::SourceKind::TypeScript {
+                otter_syntax::SourceKind::TypeScript
+            } else {
+                otter_syntax::SourceKind::JavaScript
+            },
             "<eval>",
             false,
             false,

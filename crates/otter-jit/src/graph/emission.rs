@@ -48,13 +48,74 @@ impl BooleanSink {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Eager reconstruction requested by a branch or by a continuation.
+/// A continuation calls the materializer with an index directly. It needs
+/// the descriptor and its roots, but no branch label or native exit stub.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct ExitSite {
-    pub(crate) label: DynamicLabel,
+    pub(crate) label: Option<DynamicLabel>,
     pub(crate) node: NodeId,
-    pub(crate) lazy: bool,
     pub(crate) reason: ExitReason,
     pub(crate) action: ExitAction,
+}
+
+impl ExitSite {
+    /// Guards of one operation are emitted together. Search only that
+    /// operation's suffix so emitting many distinct nodes stays linear.
+    /// Deferred emission can start a new group in a different branch island.
+    pub(crate) fn branch(
+        sites: &mut Vec<Self>,
+        node: NodeId,
+        reason: ExitReason,
+        action: ExitAction,
+        make_label: impl FnOnce() -> DynamicLabel,
+    ) -> DynamicLabel {
+        if let Some(label) = sites
+            .iter()
+            .rev()
+            .take_while(|s| s.node == node)
+            .find_map(|s| {
+                (s.reason == reason && s.action == action)
+                    .then_some(s.label)
+                    .flatten()
+            })
+        {
+            return label;
+        }
+        let label = make_label();
+        sites.push(Self {
+            label: Some(label),
+            node,
+            reason,
+            action,
+        });
+        label
+    }
+
+    pub(crate) fn materialize(
+        sites: &mut Vec<Self>,
+        node: NodeId,
+        reason: ExitReason,
+        action: ExitAction,
+    ) -> u32 {
+        if let Some((index, _)) = sites
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, s)| s.node == node)
+            .find(|(_, s)| s.reason == reason && s.action == action)
+        {
+            return index as u32;
+        }
+        let index = sites.len() as u32;
+        sites.push(Self {
+            label: None,
+            node,
+            reason,
+            action,
+        });
+        index
+    }
 }
 
 /// The exact Double conversion of a tagged input, emitted out of the
@@ -106,22 +167,24 @@ pub(crate) fn edge_moves(allocation: &Allocation, from: BlockId, to: BlockId) ->
     moves
 }
 
-/// Bounded empty-block forwarding with no value or phi assignment bypass.
-pub(crate) fn forwarded(graph: &Graph, allocation: &Allocation, mut block: BlockId) -> BlockId {
+/// Return a terminal block, or keep the starting label on cycles and long
+/// chains. A partial answer could refer to another label omitted by layout.
+pub(crate) fn forwarded(graph: &Graph, allocation: &Allocation, start: BlockId) -> BlockId {
+    let mut block = start;
     for _ in 0..8 {
         let data = graph.block(block);
         let Some(Kind::Jump(target)) = data.control.map(|id| &graph.node(id).kind) else {
-            break;
+            return block;
         };
         if !data.phis.is_empty()
             || !data.body.is_empty()
             || !edge_moves(allocation, block, *target).is_empty()
         {
-            break;
+            return block;
         }
         block = *target;
     }
-    block
+    start
 }
 
 /// Boolean producers that answer straight into their block's truthiness

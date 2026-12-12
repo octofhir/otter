@@ -439,6 +439,68 @@ fn headers_normalize_combine_and_iterate() {
 }
 
 #[test]
+fn headers_validate_tokens_and_return_independent_iteration_pairs() {
+    let mut runtime = Runtime::builder().with_web_apis().build().unwrap();
+    let result = eval_string(
+        &mut runtime,
+        r#"
+        const headers = new Headers([["X-!#$%&'*+.^_\x60|~", " \tvalue \t"]]);
+        const [[name, value]] = headers;
+        const [pair] = headers;
+        pair[1] = "changed";
+        const rejects = (name, value) => {
+          try { headers.set(name, value); } catch (error) { return error instanceof TypeError; }
+          return false;
+        };
+        [value, headers.get(name), rejects("", ""), rejects("x:y", ""),
+          rejects("x", "a\x00b"), rejects("x", "a\nb")].join("|")
+        "#,
+    );
+    assert_eq!(result, "value|value|true|true|true|true");
+}
+
+#[test]
+fn fetch_body_handles_one_chunk_split_utf8_and_source_errors() {
+    let mut runtime = Runtime::builder().with_web_apis().build().unwrap();
+    eval_string(
+        &mut runtime,
+        r#"
+        var out = "pending";
+        const data = new TextEncoder().encode("A—B");
+        const stream = (...chunks) => new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          }
+        });
+        async function consume() {
+          const one = new Response(stream(data));
+          const a = await one.text();
+          const b = await new Response(stream(data.subarray(0, 2), data.subarray(2))).text();
+          const snapshot = await new Response(stream(data.subarray(1))).arrayBuffer();
+          const copy = await new Response(stream(data)).bytes();
+          data.fill(0);
+          const reason = new Error("read failed");
+          let calls = 0;
+          const failing = new Response(new ReadableStream({
+            pull(controller) {
+              if (++calls === 1) controller.enqueue(Uint8Array.of(65));
+              else controller.error(reason);
+            }
+          }));
+          let propagated = false;
+          try { await failing.text(); } catch (error) { propagated = error === reason; }
+          const decoder = new TextDecoder();
+          out = [a, b, decoder.decode(snapshot), decoder.decode(copy), one.bodyUsed, propagated].join("|");
+        }
+        consume().catch(error => { out = error.name + ": " + error.message; });
+        out
+        "#,
+    );
+    assert_eq!(eval_string(&mut runtime, "out"), "A—B|A—B|—B|A—B|true|true");
+}
+
+#[test]
 fn request_parses_standard_init_and_reads_body() {
     let mut runtime = Runtime::builder().with_web_apis().build().unwrap();
     let result = eval_string(
@@ -1490,4 +1552,30 @@ fn text_decoder_streams_a_character_split_across_chunks() {
         "#,
     );
     assert_eq!(result, "true,true,true");
+}
+
+#[test]
+fn text_decoder_utf8_uses_the_view_range_and_handles_invalid_bytes() {
+    let mut runtime = Runtime::builder().with_web_apis().build().unwrap();
+    let result = eval_string(
+        &mut runtime,
+        r#"
+        const bytes = Uint8Array.of(0x41, 0xEF, 0xBB, 0xBF, 0xC3, 0xA9, 0x42);
+        const view = new DataView(bytes.buffer, 1, 5);
+        const invalid = Uint8Array.of(0xC0, 0xAF, 0xE2, 0x80, 0x41);
+        const decoder = new TextDecoder();
+        const fatal = new TextDecoder("utf-8", { fatal: true });
+        let error;
+        try { fatal.decode(invalid); } catch (caught) { error = caught.name; }
+        [
+          decoder.decode(view) === "é",
+          new TextDecoder("utf-8", { ignoreBOM: true }).decode(view) === "\uFEFFé",
+          decoder.decode(invalid) === "\uFFFD\uFFFD\uFFFDA",
+          error === "TypeError" && fatal.decode(bytes.subarray(4, 6)) === "é",
+          decoder.decode() === "",
+          !("__otterDecodeUtf8" in globalThis),
+        ].join(",")
+        "#,
+    );
+    assert_eq!(result, "true,true,true,true,true,true");
 }

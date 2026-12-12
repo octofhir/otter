@@ -30,7 +30,8 @@
 //!   area, then the window and the spill area (lowest, at `rsp`), and
 //!   publishes only initialized roots. The record's return address is the
 //!   one saved at `[rbp + 8]`. Adequate actual-only entries leave the window absent;
-//!   underarity initializes and publishes it before any collecting helper.
+//!   underarity publishes only initialized formals before a collecting helper.
+//!   Interpreter recovery completes the remaining register suffix.
 //!   A deferred record initially contains only incoming values and its caller
 //!   return anchor. It joins the chain before any allocating or reentrant step;
 //!   a hit executes and returns with the caller remaining published throughout.
@@ -212,29 +213,33 @@ fn emit_fill_window(ops: &mut Assembler, shape: EntryShape) {
         }
     }
     if params != 0 {
-        let copy = ops.new_dynamic_label();
-        let fill = ops.new_dynamic_label();
-        dynasm!(ops
-            ; .arch x64
-            ; jmp =>filled
-            ; =>missing
-            ; xor r10d, r10d
-            ; test r8d, r8d
-            ; jz =>fill
-            ; =>copy
-            ; mov r11, [rbp + r10 * 8 + 16]
-            ; mov [r13 + r10 * 8], r11
-            ; inc r10d
-            ; cmp r10d, r8d
-            ; jb =>copy
-            ; =>fill
-            ; mov QWORD [r13 + r10 * 8], VALUE_UNDEFINED as i32
-            ; inc r10d
-            ; cmp r10d, i32::from(shape.register_count)
-            ; jb =>fill
-            ; =>filled
-        );
+        dynasm!(ops ; .arch x64 ; jmp =>filled ; =>missing);
+        emit_fill_underarity_window(ops, shape.register_count);
+        dynasm!(ops ; .arch x64 ; =>filled);
     }
+}
+
+/// Copies exactly argc supplied words and pads to the initialized extent.
+/// The caller proved argc < extent, so the fill always writes at least once.
+fn emit_fill_underarity_window(ops: &mut Assembler, extent: u16) {
+    let copy = ops.new_dynamic_label();
+    let fill = ops.new_dynamic_label();
+    dynasm!(ops ; .arch x64
+        ; xor r10d, r10d
+        ; test r8d, r8d
+        ; jz =>fill
+        ; =>copy
+        ; mov r11, [rbp + r10 * 8 + 16]
+        ; mov [r13 + r10 * 8], r11
+        ; inc r10d
+        ; cmp r10d, r8d
+        ; jb =>copy
+        ; =>fill
+        ; mov QWORD [r13 + r10 * 8], VALUE_UNDEFINED as i32
+        ; inc r10d
+        ; cmp r10d, i32::from(extent)
+        ; jb =>fill
+    );
 }
 
 /// Emit the internal JavaScript entry with initialized roots and exact actuals.
@@ -482,14 +487,18 @@ fn emit_take_construct_request(ops: &mut Assembler) {
 pub(crate) fn emit_publish_lazy_window(ops: &mut Assembler, register_count: u16) {
     let published = ops.new_dynamic_label();
     let window = i32::from(register_count) * 8;
-    dynasm!(ops
-        ; .arch x64
-        ; cmp QWORD [r14 + NATIVE_FRAME_REGISTER_BASE_OFFSET as i32], 0
-        ; jne =>published
-        ; lea r13, [r14 - ((window + 15) & !15)]
-    );
-    for index in 0..i32::from(register_count) {
-        dynasm!(ops ; .arch x64 ; mov QWORD [r13 + index * 8], VALUE_UNDEFINED as i32);
+    if register_count == 0 {
+        dynasm!(ops ; .arch x64
+            ; cmp QWORD [r14 + NATIVE_FRAME_REGISTER_BASE_OFFSET as i32], 0
+            ; jne =>published ; lea r13, [r14 - ((window + 15) & !15)]);
+    } else {
+        let fill = ops.new_dynamic_label();
+        dynasm!(ops ; .arch x64
+            ; mov r10, [r14 + abi::NATIVE_FRAME_REGISTER_EXTENT_OFFSET as i32]
+            ; cmp r10, i32::from(register_count) ; jae =>published
+            ; lea r13, [r14 - ((window + 15) & !15)]
+            ; =>fill ; mov QWORD [r13 + r10 * 8], VALUE_UNDEFINED as i32
+            ; inc r10 ; cmp r10, i32::from(register_count) ; jb =>fill);
     }
     emit_window_publication(ops, register_count);
     dynasm!(ops ; .arch x64 ; =>published);
@@ -600,8 +609,8 @@ pub(crate) fn emit_call_entry_cold(
         dynasm!(ops ; .arch x64 ; =>underarity);
         emit_publish_deferred_frame(ops, relocations, shape, spill);
         dynasm!(ops ; .arch x64 ; lea r13, [r14 - window]);
-        emit_fill_window(ops, shape);
-        emit_window_publication(ops, shape.register_count);
+        emit_fill_underarity_window(ops, shape.param_count);
+        emit_window_publication(ops, shape.param_count);
         dynasm!(ops ; .arch x64 ; jmp =>back);
     }
     // [[Construct]] of a base constructor: owe constructor completion and

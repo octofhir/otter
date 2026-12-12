@@ -15,6 +15,10 @@
 //! - [`main`] — argument parsing + dispatch.
 //!
 //! # Invariants
+//! - Only explicit `run` can consume multiple source files. Direct file
+//!   invocation gives every following argument to the program unchanged.
+//! - Only local run targets without permission flags receive the CLI's
+//!   trusted host permissions. FFI continues to require an explicit grant.
 //! - Every fallible path returns [`otter_runtime::OtterError`] and
 //!   the binary translates it through `OtterError::exit_code`.
 //! - JSON outputs (`--json`, `--dump-bytecode=json`, error payloads)
@@ -72,9 +76,10 @@ use execution_config::CliExecutionConfig;
 use output::{stderr, stderrln, stdout, stdoutln};
 use watch::WatchArgs;
 
-/// Otter — JS/TS engine (foundation phase).
+/// Otter — JavaScript and TypeScript runtime.
 #[derive(Debug, Parser)]
-#[command(name = "otter", version, about, long_about = None)]
+#[command(name = "otter", version, about, long_about = None,
+    after_help = "Local files, scripts and installed tools run with filesystem, network, environment and subprocess access. Use --sandbox to deny host access or --allow-* to grant selected capabilities. Native addons require --allow-ffi and read access.")]
 struct Cli {
     /// Subcommand. When omitted and a positional argument is
     /// provided, the binary executes `otter run <file>` shorthand.
@@ -423,14 +428,8 @@ struct TestRunnerFlags {
     watch: bool,
 }
 
-/// Deno-style permission flags.
-///
-/// Each `--allow-*` flag accepts an optional comma-separated list of
-/// patterns; passing the flag without a value enables the
-/// permission unconditionally (`AllowAll`). Each `--deny-*` flag
-/// always takes patterns (deny is a *narrowing* operation — Deno's
-/// model). `--allow-all` short-circuits to grant everything; useful
-/// for development.
+/// Explicit permission flags replace the local launch defaults. A scoped
+/// command starts with the runtime's empty grant and names its own reach.
 #[derive(Debug, Clone, Default, Args)]
 struct PermissionFlags {
     /// `--allow-read[=<paths>]` — read filesystem.
@@ -517,9 +516,10 @@ struct PermissionFlags {
     #[arg(long = "deny-ffi", value_name = "libs", global = true)]
     deny_ffi: Option<String>,
 
-    /// `--allow-all` — grant every capability unconditionally
-    /// (development only).
-    #[arg(long = "allow-all", global = true)]
+    /// `--allow-all` — grant all capabilities including native code.
+    #[arg(long = "allow-all", global = true, conflicts_with_all = [
+        "deny_read", "deny_write", "deny_net", "deny_env", "deny_run", "deny_ffi"
+    ])]
     allow_all: bool,
 
     /// `--sandbox` — deny every capability. Use when running
@@ -549,8 +549,9 @@ impl PermissionFlags {
         .any(Option::is_some)
     }
 
-    /// Build a deny-by-default [`CapabilitySet`] and apply CLI overrides on top.
-    fn into_capabilities(self) -> CapabilitySet {
+    /// A trusted local launch is a CLI decision. Embedders, package downloads,
+    /// inline snippets, tests and diagnostics keep the runtime defaults.
+    fn into_capabilities(self, local_launch: bool) -> CapabilitySet {
         if self.allow_all {
             return CapabilitySet::allow_all();
         }
@@ -560,10 +561,20 @@ impl PermissionFlags {
         // A run that says nothing about what it may do takes what the process
         // that started it granted. Anything said here is said instead of that,
         // not on top of it: a command line naming its own reach means it.
-        if !self.names_any_permission()
-            && let Some(inherited) = CapabilitySet::from_inherited_grant()
-        {
-            return inherited;
+        if !self.names_any_permission() {
+            if let Some(inherited) = CapabilitySet::from_inherited_grant() {
+                return inherited;
+            }
+            if local_launch {
+                return CapabilitySet {
+                    read: Permission::AllowAll,
+                    write: Permission::AllowAll,
+                    net: Permission::AllowAll,
+                    env: Permission::AllowAll,
+                    run: Permission::AllowAll,
+                    ffi: Permission::Deny,
+                };
+            }
         }
         let mut caps = CapabilitySet::default();
         apply_path_override(
@@ -983,11 +994,24 @@ struct TestArgs {
 /// written as, and the argument list is otherwise untouched — everything after
 /// the script is the script's own.
 fn clustered_switches(args: impl Iterator<Item = String>) -> Vec<String> {
-    args.map(|arg| match arg.as_str() {
-        "-pe" | "-ep" => "-p".to_string(),
-        _ => arg,
-    })
-    .collect()
+    let mut args: Vec<_> = args.collect();
+    // Only parse a prefix for the rare clustered spelling. Let clap decide
+    // which words belong to preceding options and which start script argv.
+    if let Some((index, _)) = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take_while(|(_, word)| word.as_str() != "--")
+        .find(|(_, word)| matches!(word.as_str(), "-pe" | "-ep"))
+        && let Ok(prefix) = Cli::try_parse_from(&args[..index])
+        && prefix.command.is_none()
+        && prefix.args.is_empty()
+        && prefix.eval_source.is_none()
+        && prefix.print_source.is_none()
+    {
+        args[index].replace_range(1.., "p");
+    }
+    args
 }
 
 // Host IO (HTTP server, fetch, timers, child processes) runs on one event
@@ -1051,7 +1075,12 @@ async fn run_cli(cli: Cli, startup_timer: CliStartupTimer) -> ExitCode {
     execution.set_node_options(node_option_switches(&cli, is_test_command));
     let json = cli.json;
     let dump_mode = cli.dump_bytecode.clone();
-    let caps = cli.perms.clone().into_capabilities();
+    let local_launch = dump_mode.is_none()
+        && cli.eval_source.is_none()
+        && cli.print_source.is_none()
+        && (matches!(cli.command, Some(Command::Run(_)))
+            || (cli.command.is_none() && !test_mode && !cli.args.is_empty()));
+    let caps = cli.perms.clone().into_capabilities(local_launch);
     execution.project_module_loading = !cli.perms.sandbox && !caps.read.is_allow_all();
     let execution = execution;
     startup_timer.mark("build_capabilities");
@@ -1095,6 +1124,7 @@ async fn run_cli(cli: Cli, startup_timer: CliStartupTimer) -> ExitCode {
         (Some(Command::Run(args)), _) => {
             run_target(
                 args,
+                FileInvocation::Run,
                 json,
                 dump_mode.as_deref(),
                 &caps,
@@ -1109,7 +1139,7 @@ async fn run_cli(cli: Cli, startup_timer: CliStartupTimer) -> ExitCode {
         (Some(Command::Outdated(args)), _) => run_pm_outdated(args, json).await,
         (Some(Command::ApproveBuilds(args)), _) => run_pm_approve_builds(args, json).await,
         (Some(Command::Doctor(args)), _) => run_pm_doctor(args, json).await,
-        (Some(Command::Watch(args)), _) => watch::run_watch(args),
+        (Some(Command::Watch(args)), _) => watch::run_watch(args, &cli.perms),
         (Some(Command::Dlx(args)), _) => {
             run_dlx(args, json, &caps, &execution, &startup_timer).await
         }
@@ -1159,6 +1189,7 @@ async fn run_cli(cli: Cli, startup_timer: CliStartupTimer) -> ExitCode {
                     max_heap_bytes: None,
                     args: forwarded_args,
                 },
+                FileInvocation::Direct,
                 json,
                 dump_mode.as_deref(),
                 &caps,
@@ -1289,10 +1320,7 @@ async fn run_file_with_cwd(
     // detection is AST-based (see `Otter::run_file` for the
     // shared helper used in the embedder Layer-A path).
     //
-    let mut loader = cli_loader_config_for_entry(path);
-    if execution.project_module_loading {
-        loader.project_module_root = project_modules::root_for_entry(path, process_cwd);
-    }
+    let loader = cli_run_loader(path, process_cwd, execution);
     let mut builder = cli_otter_builder(caps, execution)
         .process_argv(process_argv_for_file(path, args))
         .module_loader(loader)
@@ -1728,8 +1756,15 @@ enum RunTarget {
     Bin(otter_pm::PackageBin),
 }
 
+#[derive(Clone, Copy)]
+enum FileInvocation {
+    Direct,
+    Run,
+}
+
 async fn run_target(
     args: RunArgs,
+    invocation: FileInvocation,
     json: bool,
     dump_mode: Option<&str>,
     caps: &CapabilitySet,
@@ -1737,8 +1772,17 @@ async fn run_target(
     startup_timer: &CliStartupTimer,
 ) -> Result<ExitCode, OtterError> {
     let project_root = std::env::current_dir().map_err(|err| pm_config_error(err.to_string()))?;
-    verify_project_dependencies(&project_root).await?;
-    let target_args = args.args.clone();
+    // Automatic installation can write files, use the network and run
+    // lifecycle scripts outside the VM. Never start it for a restricted run.
+    if caps.read.is_allow_all()
+        && caps.write.is_allow_all()
+        && caps.net.is_allow_all()
+        && caps.env.is_allow_all()
+        && caps.run.is_allow_all()
+    {
+        verify_project_dependencies(&project_root).await?;
+    }
+    let target_args = &args.args;
     let max_heap_bytes = args.max_heap_bytes;
     let cpu_profile = args.cpu_prof.then(|| CpuProfileOptions {
         dir: args.cpu_prof_dir.clone(),
@@ -1747,7 +1791,15 @@ async fn run_target(
     });
     match resolve_run_target(&project_root, &args).await? {
         RunTarget::File(path) => {
-            let sequence = resolve_script_file_sequence(&project_root, path, &target_args).await?;
+            let sequence = match invocation {
+                FileInvocation::Direct => ScriptFileSequence {
+                    paths: vec![entry_path(path)],
+                    args: args.args,
+                },
+                FileInvocation::Run => {
+                    resolve_script_file_sequence(&project_root, path, target_args).await?
+                }
+            };
             if sequence.paths.len() > 1 {
                 if dump_mode.is_some() {
                     return Err(pm_config_error(
@@ -1798,7 +1850,7 @@ async fn run_target(
             run_package_script(
                 &project_root,
                 &command,
-                &target_args,
+                target_args,
                 json,
                 caps,
                 execution,
@@ -1810,7 +1862,7 @@ async fn run_target(
         RunTarget::Bin(bin) => {
             run_file(
                 &bin.path,
-                &target_args,
+                target_args,
                 json,
                 dump_mode,
                 caps,
@@ -1886,6 +1938,23 @@ async fn verify_project_dependencies(project_root: &Path) -> Result<(), OtterErr
     Ok(())
 }
 
+/// Resolve dot components in the absolute command-line path. Keep symlinks
+/// in argv[1]; the module loader resolves the real filename separately.
+fn entry_path(path: PathBuf) -> PathBuf {
+    if !path.is_absolute() {
+        return path;
+    }
+    let mut resolved = PathBuf::with_capacity(path.as_os_str().len());
+    for component in path.components() {
+        if component == std::path::Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(component);
+        }
+    }
+    resolved
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ScriptFileSequence {
     paths: Vec<PathBuf>,
@@ -1957,7 +2026,7 @@ async fn run_script_file_sequence(
     let first = &paths[0];
     let mut builder = cli_otter_builder(caps, execution)
         .process_argv(process_argv_for_file_sequence(paths, args))
-        .module_loader(cli_loader_config_for_entry(first));
+        .module_loader(cli_run_loader(first, process_cwd, execution));
     if let Some(bytes) = max_heap_bytes {
         builder = builder.max_heap_bytes(bytes);
     }
@@ -2362,11 +2431,14 @@ async fn run_eval(
             .unwrap_or_else(|| "otter".to_string()),
     );
     argv.extend(extra_args.iter().cloned());
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut loader = otter_runtime::module_loader::LoaderConfig::new(cwd.clone());
+    loader.restrict_file_imports = true;
     let otter = cli_otter_builder(caps, execution)
         .process_argv(argv)
+        .module_loader(loader)
         .build()?;
     startup_timer.mark("runtime_build");
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // `--input-type=module` reads the snippet as an ES module, so it may
     // `import` and `await` at its top level. It has no file, and resolves
     // against the working directory as though it sat in one.
@@ -2524,6 +2596,19 @@ fn project_env_files() -> Vec<(String, String)> {
 /// The loader an entry runs with: requests without a referrer resolve from
 /// the entry's directory, and packages resolve through the `node_modules`
 /// tree on disk.
+fn cli_run_loader(
+    path: &Path,
+    process_cwd: Option<&Path>,
+    execution: &CliExecutionConfig,
+) -> otter_runtime::module_loader::LoaderConfig {
+    let mut loader = cli_loader_config_for_entry(path);
+    loader.restrict_file_imports = true;
+    if execution.project_module_loading {
+        loader.project_module_root = project_modules::root_for_entry(path, process_cwd);
+    }
+    loader
+}
+
 fn cli_loader_config_for_entry(path: &Path) -> otter_runtime::module_loader::LoaderConfig {
     let base_dir = path
         .parent()
@@ -4795,46 +4880,8 @@ export let value = inner;
 
     #[tokio::test]
     async fn fixture_project_covers_development_loop_resolution() {
-        let fixture = workspace_root()
-            .join("tests")
-            .join("fixtures")
-            .join("pkg")
-            .join("development-loop");
-        // `node_modules` is gitignored, so copy the committed fixture
-        // into a scratch root and materialize the installed registry
-        // package there — the test stays hermetic and runs identically
-        // on a fresh checkout.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("development-loop");
-        copy_fixture_tree(&fixture, &root);
-        let tool = root.join("node_modules/fixture-tool");
-        write_fixture(
-            &tool.join("package.json"),
-            r#"{
-  "name": "fixture-tool",
-  "version": "1.0.0",
-  "type": "module",
-  "main": "index.js",
-  "exports": {
-    ".": {
-      "otter": "./otter.js",
-      "default": "./index.js"
-    }
-  },
-  "bin": {
-    "fixture-tool": "./bin.js"
-  }
-}
-"#,
-        );
-        write_fixture(&tool.join("bin.js"), "undefined;\n");
-        write_fixture(
-            &tool.join("index.js"),
-            "export const installedValue = 20;\n",
-        );
-        write_fixture(&tool.join("otter.js"), "export const installedValue = 2;\n");
-        write_fixture(&root.join("node_modules/.bin/fixture-tool"), "undefined;\n");
-        link_installed(&root, "workspace-lib", "packages/workspace-lib");
+        // Use the same installed package and workspace link as the CLI test.
+        let root = workspace_root().join("tests/fixtures/pkg/development-loop");
         let entry = root.join("entry.ts");
 
         assert_eq!(
@@ -5037,22 +5084,6 @@ export let value = inner;
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(Path::new("..").join(target), &link).unwrap();
-    }
-
-    /// Recursively copy a committed fixture directory into a scratch
-    /// root so a test can materialize gitignored state (e.g.
-    /// `node_modules`) without touching the repository tree.
-    fn copy_fixture_tree(src: &Path, dst: &Path) {
-        std::fs::create_dir_all(dst).unwrap();
-        for entry in std::fs::read_dir(src).unwrap() {
-            let entry = entry.unwrap();
-            let target = dst.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_fixture_tree(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).unwrap();
-            }
-        }
     }
 
     fn write_fixture(path: &Path, text: &str) {

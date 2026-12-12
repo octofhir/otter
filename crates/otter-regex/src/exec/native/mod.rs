@@ -19,6 +19,8 @@
 //!   starts in the same order, the same backtrack frames pushed and popped in
 //!   the same order, and one step per popped frame (an attempt's entry
 //!   included), so a step budget ends both at exactly the same point.
+//! - A first-set window excludes the terminal position. A nullable program
+//!   has no first-set filter and can still attempt an empty final match.
 //! - Only programs the emitter covers compile: code-unit mode (no `u`/`v`)
 //!   without lookaround. Every other program stays on the interpreter.
 //! - Inlined unit tests use the interpreter's predicates. A dense Latin-1
@@ -320,13 +322,12 @@ pub(crate) fn first_set_window<U: Unit>(
     filter: &crate::program::Prefilter,
 ) -> Option<Window> {
     let len = text.len();
-    if pos > len {
+    if pos >= len {
         return None;
     }
-    let (start, end) = if let Some(unit) = filter.single() {
-        // A single-unit scan never tries the subject's end.
+    let start = if let Some(unit) = filter.single() {
         let offset = U::position(&text[pos..], U::narrow(unit)?)?;
-        (pos + offset, len - 1)
+        pos + offset
     } else if let (Some(bytes), Some(few)) = (U::as_latin1(text), filter.few_latin1()) {
         let rest = &bytes[pos..];
         let offset = match *few {
@@ -335,13 +336,13 @@ pub(crate) fn first_set_window<U: Unit>(
             [a, b, c] => memchr::memchr3(a, b, c, rest),
             _ => unreachable!("a first-set fast filter holds one to three bytes"),
         };
-        (offset.map_or(len, |offset| pos + offset), len)
+        pos + offset?
     } else {
-        (pos, len)
+        pos
     };
     Some(Window {
         start,
-        end,
+        end: len - 1,
         filter: true,
     })
 }

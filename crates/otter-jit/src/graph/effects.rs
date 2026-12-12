@@ -304,7 +304,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::LoadBackedgeFuel | Kind::StoreBackedgeFuel => Effects::default(),
         Kind::NativeLeaf(id) if *id == otter_vm::native_abi::STUB_ITERATOR_DENSE_VALUE_LEAF.id =>
             Effects::reads(&[H::Heap]),
-        Kind::NativeLeaf(id) if *id == otter_vm::native_abi::STUB_HAS_STRING_PROPERTY_LEAF.id =>
+        Kind::NativeLeaf(id) if *id == otter_vm::native_abi::STUB_HAS_PROPERTY_LEAF.id =>
             Effects::reads(&[H::Heap]),
         Kind::NativeLeaf(id) if [otter_vm::native_abi::STUB_COLLECTION_MAP_GET_LEAF.id,
             otter_vm::native_abi::STUB_COLLECTION_MAP_HAS_LEAF.id,
@@ -336,6 +336,8 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::Int32WithShift { .. }
         | Kind::Int32Mul
         | Kind::Int32MulWrapping
+        | Kind::Int32LoopStep { .. }
+        | Kind::Int32MultiplyAccumulate { .. }
         | Kind::Int32MulIdentifyZeros
         | Kind::Int32Div
         | Kind::Int32Mod
@@ -348,6 +350,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         | Kind::Int32ShiftLeft
         | Kind::Int32ShiftRight
         | Kind::Int32ShiftRightLogical
+        | Kind::Int32ShiftRightLogicalWrapping
         | Kind::Uint32ShiftRightToFloat64
         | Kind::Int32Compare(_)
         | Kind::Float64Add
@@ -531,6 +534,7 @@ fn heap_effects(kind: &Kind) -> Effects {
         Kind::StoreBodySlot(_) => Effects::writes(&[H::MapWords], &[H::BodySlots]),
         Kind::StoreElement(_) => Effects::writes(&[], &[H::Elements]),
         Kind::CopyUint8Step { .. } => Effects::writes(&[H::Elements], &[H::Elements]),
+        Kind::ClearTypedStep { .. } => Effects::writes(&[], &[H::Elements]),
         Kind::Uint8EqualSumStep => Effects::reads(&[H::Elements, H::ElementStorage]),
         // The receiver's proof reads its map word; the operation reads and
         // writes its storage and lengths, and an append may grow the

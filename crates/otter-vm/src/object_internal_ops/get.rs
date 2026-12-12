@@ -18,6 +18,8 @@
 //!   the original receiver; bag storage never supplies a prototype or receiver.
 //! - Ordinary shapes answer own slots without touching host or String-wrapper
 //!   state. Host namespaces and String wrappers carry the opaque lookup bit.
+//!   A confirmed ordinary own string property answers `in` without rooting
+//!   operands or walking the prototype chain.
 //! - Proxy Has retains its target and property key before trap lookup; false
 //!   results validate the captured target after reentry or revocation.
 //!
@@ -1309,6 +1311,34 @@ impl Interpreter {
             return object::get(obj, &self.gc_heap, "prototype").unwrap_or_else(Value::null);
         }
         Value::null()
+    }
+
+    /// An ordinary own hit answers `key in obj`, including accessors whose
+    /// getters are immaterial to [[HasProperty]]. The caller handles misses
+    /// and opaque receivers through the full property protocol.
+    pub(crate) fn has_ordinary_own_string_property(
+        &mut self,
+        obj: crate::JsObject,
+        key: crate::JsString,
+    ) -> bool {
+        if object::state(obj, &self.gc_heap).is_opaque() {
+            return false;
+        }
+        let Some(atom) = self.string_key_atom(key) else {
+            return false;
+        };
+        let names = crate::isolate_names::names(&self.gc_heap);
+        let Some(spelling) = names.spelling(atom) else {
+            return false;
+        };
+        let key = VmPropertyKey::Atom(crate::property_atom::AtomizedPropertyKey::new(
+            crate::property_atom::PropertyAtom::new(atom),
+            spelling,
+        ));
+        !matches!(
+            self.lookup_own_vm_property_key(obj, &key),
+            object::PropertyLookup::Absent
+        )
     }
 
     pub(crate) fn ordinary_has_property_value(

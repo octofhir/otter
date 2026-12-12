@@ -8,6 +8,7 @@
 //! # Contents
 //! - Leaf/no-allocation collection probes for `Map.get`, `Map.has`, and
 //!   `Set.has`.
+//! - Isolate-aware property membership on arrays and ordinary objects.
 //! - Guarded boxed-value leaves for numeric bootstrap natives, including the
 //!   primitive `parseInt` decimal parsing and int32 identity.
 //! - Unboxed binary64 math and scalar-conversion leaves for typed numeric
@@ -45,15 +46,15 @@ use crate::native_abi::{
     STUB_COPY_CONTEXT_ALLOC, STUB_CREATE_CONTEXT_ALLOC, STUB_INSTANCEOF_LEAF,
     STUB_JIT_MAKE_CLOSURE, STUB_JIT_MAKE_FN, STUB_KEYED_NAMED_LOAD_LEAF, STUB_MATH_ABS_LEAF,
     STUB_MATH_ATAN_LEAF, STUB_MATH_ATAN2_LEAF, STUB_MATH_CEIL_LEAF, STUB_MATH_COS_LEAF,
-    STUB_MATH_EXP_LEAF, STUB_MATH_FLOOR_LEAF, STUB_MATH_LOG_LEAF, STUB_MATH_MAX_LEAF,
-    STUB_MATH_MIN_LEAF, STUB_MATH_POW_LEAF, STUB_MATH_ROUND_LEAF, STUB_MATH_SIN_LEAF,
-    STUB_MATH_SQRT_LEAF, STUB_MATH_TAN_LEAF, STUB_MATH_TRUNC_LEAF, STUB_NUMBER_POW_F64_LEAF,
-    STUB_NUMBER_REM_F64_LEAF, STUB_NUMBER_REM_LEAF, STUB_NUMBER_TO_INT32_F64_LEAF,
-    STUB_PARSE_INT_LEAF, STUB_REST_ARRAY_ALLOC, STUB_STRICT_EQ_LEAF, STUB_STRING_CHAR_CODE_AT_LEAF,
-    STUB_STRING_CODE_POINT_AT_LEAF, STUB_STRING_CONCAT_ALLOC, STUB_STRING_ENDS_WITH_LEAF,
-    STUB_STRING_INCLUDES_LEAF, STUB_STRING_INDEX_OF_LEAF, STUB_STRING_KEY_ATOM_LEAF,
-    STUB_STRING_STARTS_WITH_LEAF, STUB_TO_BOOLEAN_LEAF, STUB_TYPEOF_TEST_LEAF, SafepointId,
-    SafepointRecord, validate_stub_descriptor,
+    STUB_MATH_EXP_LEAF, STUB_MATH_FLOOR_LEAF, STUB_MATH_IMUL_LEAF, STUB_MATH_LOG_LEAF,
+    STUB_MATH_MAX_LEAF, STUB_MATH_MIN_LEAF, STUB_MATH_POW_LEAF, STUB_MATH_ROUND_LEAF,
+    STUB_MATH_SIN_LEAF, STUB_MATH_SQRT_LEAF, STUB_MATH_TAN_LEAF, STUB_MATH_TRUNC_LEAF,
+    STUB_NUMBER_POW_F64_LEAF, STUB_NUMBER_REM_F64_LEAF, STUB_NUMBER_REM_LEAF,
+    STUB_NUMBER_TO_INT32_F64_LEAF, STUB_PARSE_INT_LEAF, STUB_REST_ARRAY_ALLOC, STUB_STRICT_EQ_LEAF,
+    STUB_STRING_CHAR_CODE_AT_LEAF, STUB_STRING_CODE_POINT_AT_LEAF, STUB_STRING_CONCAT_ALLOC,
+    STUB_STRING_ENDS_WITH_LEAF, STUB_STRING_INCLUDES_LEAF, STUB_STRING_INDEX_OF_LEAF,
+    STUB_STRING_KEY_ATOM_LEAF, STUB_STRING_STARTS_WITH_LEAF, STUB_TO_BOOLEAN_LEAF,
+    STUB_TYPEOF_TEST_LEAF, SafepointId, SafepointRecord, validate_stub_descriptor,
 };
 use crate::{Interpreter, Value, collections};
 use std::cell::UnsafeCell;
@@ -315,6 +316,9 @@ pub const fn isolate_leaf_stub2_by_id(id: RuntimeStubId) -> Option<IsolateLeafSt
     }
     if id == STUB_INSTANCEOF_LEAF.id {
         return Some(INSTANCEOF_LEAF);
+    }
+    if id == HAS_PROPERTY_LEAF.descriptor.id {
+        return Some(HAS_PROPERTY_LEAF);
     }
     None
 }
@@ -1004,6 +1008,12 @@ pub const MATH_ATAN2_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: math_atan2_leaf,
 };
 
+/// Callable ABI entry for `Math.imul`.
+pub const MATH_IMUL_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
+    descriptor: STUB_MATH_IMUL_LEAF,
+    entry: math_imul_leaf,
+};
+
 /// Callable ABI entry for `Math.pow`.
 pub const MATH_POW_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     descriptor: STUB_MATH_POW_LEAF,
@@ -1082,24 +1092,24 @@ pub const TO_BOOLEAN_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
     entry: to_boolean_leaf,
 };
 
-/// Noncollecting string membership on ordinary receivers. A miss precedes
+/// Noncollecting indexed and named membership. A miss precedes
 /// coercion or any proxy trap and resumes at the original `in` operation.
-pub const HAS_STRING_PROPERTY_LEAF: LeafNoAllocStub2 = LeafNoAllocStub2 {
-    descriptor: crate::native_abi::STUB_HAS_STRING_PROPERTY_LEAF,
-    entry: has_string_property_leaf,
+pub const HAS_PROPERTY_LEAF: IsolateLeafStub2 = IsolateLeafStub2 {
+    descriptor: crate::native_abi::STUB_HAS_PROPERTY_LEAF,
+    entry: has_property_leaf,
 };
 
-extern "C" fn has_string_property_leaf(
-    heap: *const otter_gc::GcHeap,
+extern "C" fn has_property_leaf(
+    thread: *const crate::native_abi::VmThread,
     key: u64,
     receiver: u64,
 ) -> NativeResultPair {
-    let _guard = LeafNoAllocGuard::new(heap);
-    let Some(heap) = heap_ref(heap) else {
+    let Some(vm) = thread_interpreter(thread) else {
         return NativeResultPair::miss();
     };
+    let _guard = LeafNoAllocGuard::new(&vm.gc_heap);
     crate::object::membership::probe(
-        heap,
+        vm,
         Value::from_abi_bits(key),
         Value::from_abi_bits(receiver),
     )
@@ -1512,6 +1522,7 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         }
         id if id == crate::native_abi::STUB_NUMBER_CALL_LEAF.id => Some(NUMBER_CALL_LEAF),
         id if id == STUB_MATH_ATAN2_LEAF.id => Some(MATH_ATAN2_LEAF),
+        id if id == STUB_MATH_IMUL_LEAF.id => Some(MATH_IMUL_LEAF),
         id if id == STUB_MATH_POW_LEAF.id => Some(MATH_POW_LEAF),
         id if id == STUB_PARSE_INT_LEAF.id => Some(PARSE_INT_LEAF),
         id if id == STUB_COLLECTION_MAP_HAS_LEAF.id => Some(COLLECTION_MAP_HAS_LEAF),
@@ -1522,7 +1533,6 @@ pub const fn leaf_no_alloc_stub2_by_id(id: RuntimeStubId) -> Option<LeafNoAllocS
         id if id == STUB_TO_BOOLEAN_LEAF.id => Some(TO_BOOLEAN_LEAF),
         id if id == STUB_TYPEOF_TEST_LEAF.id => Some(TYPEOF_TEST_LEAF),
         id if id == ITERATOR_DENSE_VALUE_LEAF.descriptor.id => Some(ITERATOR_DENSE_VALUE_LEAF),
-        id if id == HAS_STRING_PROPERTY_LEAF.descriptor.id => Some(HAS_STRING_PROPERTY_LEAF),
         id if id == TYPEOF_KIND_LEAF.descriptor.id => Some(TYPEOF_KIND_LEAF),
         id if id == STUB_NUMBER_REM_LEAF.id => Some(NUMBER_REM_LEAF),
         id if id == STUB_STRING_CHAR_CODE_AT_LEAF.id => Some(STRING_CHAR_CODE_AT_LEAF),
@@ -2833,6 +2843,19 @@ pub extern "C" fn math_atan2_leaf(
     let _guard = LeafNoAllocGuard::new(heap);
     math_method_leaf(
         otter_bytecode::method_id::MathMethod::Atan2,
+        &[lhs_bits, rhs_bits],
+    )
+}
+
+/// Leaf ABI entry for two-argument `Math.imul`.
+pub extern "C" fn math_imul_leaf(
+    heap: *const otter_gc::GcHeap,
+    lhs_bits: u64,
+    rhs_bits: u64,
+) -> NativeResultPair {
+    let _guard = LeafNoAllocGuard::new(heap);
+    math_method_leaf(
+        otter_bytecode::method_id::MathMethod::Imul,
         &[lhs_bits, rhs_bits],
     )
 }

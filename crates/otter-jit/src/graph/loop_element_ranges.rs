@@ -4,6 +4,8 @@
 //! - Recognize increasing and predecremented counted loops and their parallel
 //!   Int32 inductions, including bodies with guarded branches.
 //! - Check the first and last access to each invariant element length.
+//! - Remove overflow guards on offsets proved by the incoming Int32 branch.
+//! - Reuse a strict upper bound on reads of the same immutable String.
 //! - Classify invariant dense arrays for exact Int32 reads once at loop entry.
 //! - Start independent numeric loads ahead of the dependent arithmetic.
 //!
@@ -362,6 +364,75 @@ fn prove_offset(graph: &mut Graph, update: NodeId) {
         _ => unreachable!("checked induction offset"),
     };
     node.eager = None;
+}
+
+/// On an edge proving x < y, x+1 and y-1 cannot overflow. Constant
+/// endpoints also bound larger offsets. This proof names the compared SSA
+/// definitions, so another definition of the induction is never covered.
+pub(super) fn prove_branch_offsets(graph: &mut Graph, layout: &[BlockId]) {
+    for &pred in layout {
+        let Some(control) = graph.block(pred).control else {
+            continue;
+        };
+        let branch = graph.node(control);
+        let Kind::Branch {
+            kind: BranchKind::Int32(condition),
+            if_true,
+            if_false,
+        } = branch.kind
+        else {
+            continue;
+        };
+        if if_true == if_false {
+            continue;
+        }
+        let [left, right] = branch.inputs[..] else {
+            continue;
+        };
+        for (edge, cmp) in [(if_true, condition), (if_false, condition.negate())] {
+            if graph.block(edge).predecessors != [pred] || edge == pred {
+                continue;
+            }
+            let (lo, hi) = match cmp {
+                Condition::Less | Condition::LessEqual => (left, right),
+                Condition::Greater | Condition::GreaterEqual => (right, left),
+                _ => continue,
+            };
+            let gap = i64::from(matches!(cmp, Condition::Less | Condition::Greater));
+            let upper = match graph.node(hi).kind {
+                Kind::ConstInt32(limit) => limit,
+                _ => i32::MAX,
+            };
+            let lower = match graph.node(lo).kind {
+                Kind::ConstInt32(limit) => limit,
+                _ => i32::MIN,
+            };
+            let up = i64::from(i32::MAX) - i64::from(upper) + gap;
+            let down = i64::from(i32::MIN) - i64::from(lower) - gap;
+            if up == 0 && down == 0 {
+                continue;
+            }
+            for position in 0..graph.block(edge).body.len() {
+                let id = graph.block(edge).body[position];
+                // A signed comparison still admits negative indices. Keep
+                // their slow path, including NaN or undefined at the call.
+                if gap == 1
+                    && graph.node(hi).kind == Kind::LoadStringLength
+                    && graph.node(id).inputs[..] == [graph.node(hi).inputs[0], lo]
+                    && let Kind::StringCharCodeAt { guard, .. } = &mut graph.node_mut(id).kind
+                {
+                    *guard = super::ir::StringIndexGuard::NonNegative;
+                }
+                if matches!(graph.node(id).kind, Kind::Int32Add | Kind::Int32Sub)
+                    && let Some((value, offset)) = constant_offset(graph, id)
+                    && ((value == lo && offset > 0 && offset <= up)
+                        || (value == hi && offset < 0 && offset >= down))
+                {
+                    prove_offset(graph, id);
+                }
+            }
+        }
+    }
 }
 
 fn schedule_loads(graph: &mut Graph, block: BlockId) {

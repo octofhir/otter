@@ -1220,15 +1220,23 @@ fn run_worker_entry(runtime: &mut Runtime, specifier: &str) -> Result<ExecutionR
     // specifiers run as files; everything else resolves as a module. The
     // choice is syntactic: probing the filesystem before the capability
     // boundary would leak existence information and race the actual open.
-    if let Some(path) = file_url_path(specifier) {
-        return runtime.run_file_inner(path);
-    }
-    let path = Path::new(specifier);
-    if path.is_absolute() || specifier.starts_with("./") || specifier.starts_with("../") {
-        runtime.run_file_inner(PathBuf::from(specifier))
+    let file_url = file_url_path(specifier);
+    let path = file_url.as_deref().unwrap_or_else(|| Path::new(specifier));
+    let is_file = file_url.is_some()
+        || path.is_absolute()
+        || specifier.starts_with("./")
+        || specifier.starts_with("../");
+    // A worker entry is selected by JavaScript, unlike the host's own entry.
+    // Check the child's narrowed permissions before opening its source.
+    let path = runtime
+        .module_loader_for_entry(path)
+        .authorize_file_import(path, specifier)
+        .map_err(|error| crate::map_graph_error(crate::module_graph::GraphError::Loader(error)))?;
+    if is_file {
+        runtime.run_file_inner(path)
     } else {
         runtime
-            .run_module_with_context(PathBuf::from(specifier))
+            .run_module_with_context(path)
             .map(|(result, _)| result)
     }
 }

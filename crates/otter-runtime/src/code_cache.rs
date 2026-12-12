@@ -304,7 +304,7 @@ impl PreparedScript {
 pub(crate) fn eval_is_cacheable(source: &str, options: &otter_vm::EvalCompileOptions) -> bool {
     source.len() >= MIN_CACHED_EVAL_BYTES
         && options.embedded.is_none()
-        && !options.commonjs_file
+        && options.commonjs_file.is_none()
         && !options.script_goal
         && options.dynamic_parameters_end.is_none()
 }

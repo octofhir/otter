@@ -16,6 +16,7 @@
 //!
 //! - [`RuntimeTurn`] — explicit interpreter + activation-stack ownership.
 //! - [`NativeCtx`] — high-level native binding API for the current turn.
+//! - Script execution in the current realm on the caller's activation stack.
 //! - [`NativeScope`] — allocation-safe handle scope for native builders.
 //! - `NativeCallRoots` — exact collector-rewritten native-call boundary slots.
 //! - Scoped named global reads with lexical, TDZ and observable `Get` semantics.
@@ -1002,6 +1003,27 @@ impl<'rt> NativeCtx<'rt> {
         let message = value.display_string(self.heap());
         self.cx.interp.set_pending_uncaught_throw(value);
         NativeError::Thrown { name, message }
+    }
+
+    /// Run a string as a Script in the active realm and return its completion.
+    /// Even strict scripts declare their top-level bindings in that realm's
+    /// global environment. The caller's lexical environment stays private.
+    ///
+    /// # Errors
+    /// A non-string source raises a TypeError. Parse errors and thrown
+    /// values propagate through the native boundary.
+    pub fn run_host_script(&mut self, source: Value) -> Result<Value, NativeError> {
+        if !source.is_string() {
+            return Err(NativeError::TypeError {
+                name: "Script",
+                reason: "source must be a string".to_owned(),
+            });
+        }
+        self.cx.with_parts(|interp, stack| {
+            interp
+                .run_host_script_on_stack(stack, &source)
+                .map_err(|error| native_function::vm_to_native_error(interp, error, "Script"))
+        })
     }
 
     /// Compile a CommonJS wrapper on the current runtime turn.
@@ -3324,11 +3346,12 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     pub fn commonjs_wrapper(
         &mut self,
         module_url: &str,
-        body: &str,
+        source: &str,
+        kind: otter_bytecode::SourceKind,
     ) -> Result<Local<'scope>, NativeError> {
         let wrapper = self
             .ctx
-            .create_commonjs_wrapper(module_url, crate::CommonJsBody::File(body))?;
+            .create_commonjs_wrapper(module_url, crate::CommonJsBody::File { source, kind })?;
         Ok(self.value(wrapper))
     }
 
@@ -3371,7 +3394,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         Ok(())
     }
 
-    /// Register a rooted object as one ESM module environment.
+    /// Register an ESM environment and its single host-created metadata object.
     ///
     /// The interpreter registry becomes the long-lived GC root before this
     /// method returns. Hosted installers and ordinary module allocation can
@@ -3381,6 +3404,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         &mut self,
         specifier: &str,
         env: Local<'_>,
+        meta: Local<'_>,
     ) -> Result<(), NativeError> {
         let env = self
             .raw(env)
@@ -3389,10 +3413,17 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
                 name: "NativeScope::register_module_env",
                 reason: "expected an object".to_string(),
             })?;
-        self.ctx
-            .cx
-            .interp
-            .register_module_env(std::sync::Arc::from(specifier), env);
+        let meta = self
+            .raw(meta)
+            .as_object()
+            .ok_or_else(|| NativeError::TypeError {
+                name: "NativeScope::register_module_env",
+                reason: "expected an import.meta object".to_string(),
+            })?;
+        let url = std::sync::Arc::from(specifier);
+        let interp = &mut self.ctx.cx.interp;
+        interp.module_record_mut(&url).import_meta = Some(meta);
+        interp.register_module_env(url, env);
         Ok(())
     }
 

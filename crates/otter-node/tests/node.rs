@@ -37,6 +37,37 @@ fn hosted_node_module_specs_are_static_and_ordered() {
 }
 
 #[test]
+fn vm_strict_scripts_share_the_current_global_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.cjs");
+    std::fs::write(
+        &main,
+        r#"
+        const assert = require('node:assert/strict');
+        const vm = require('node:vm');
+        const privateToCaller = 99;
+        assert.equal(vm.runInThisContext(`
+          "use strict";
+          var vmSeed = 40;
+          let vmOffset = 2;
+          function vmTotal() { return this === undefined ? vmSeed + vmOffset : -1; }
+          this === globalThis;
+        `), true);
+        assert.equal(globalThis.vmSeed, 40);
+        assert.equal(Object.hasOwn(globalThis, 'vmOffset'), false);
+        assert.equal(vmTotal(), 42);
+        const script = new vm.Script('"use strict"; var vmAnswer = vmTotal(); typeof privateToCaller');
+        assert.equal(script.runInThisContext(), 'undefined');
+        assert.equal(globalThis.vmAnswer, 42);
+        assert.throws(() => vm.runInThisContext('let vmOffset'), SyntaxError);
+        assert.throws(() => vm.runInThisContext('throw vmTotal'), error => error === vmTotal);
+        "#,
+    )
+    .unwrap();
+    run_node(&main, Entry::File, false).unwrap();
+}
+
+#[test]
 fn buffer_node_statics_survive_an_enumerable_copy() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.cjs");
@@ -193,19 +224,19 @@ enum Entry {
     Module,
 }
 
-/// Run `entry` in a fresh Node runtime with every capability, answering the
-/// failure with its diagnostics in full. One runtime lives in this frame at a
-/// time.
+/// Run each entry on Otter's runtime thread with full diagnostics. Nested
+/// CommonJS loads in debug builds need more stack than libtest's worker
+/// provides after the VM reserves space for native calls.
 fn run_node(entry: &std::path::Path, how: Entry, expose_internals: bool) -> Result<(), String> {
-    let mut runtime = Runtime::builder()
+    let otter = otter_runtime::Otter::builder()
         .capabilities(CapabilitySet::allow_all())
         .expose_internals(expose_internals)
         .with_node_apis()
         .build()
         .map_err(|error| format!("{error:?}"))?;
     let result = match how {
-        Entry::File => runtime.run_file(entry),
-        Entry::Module => runtime.run_module(entry),
+        Entry::File => otter.blocking_run_file(entry),
+        Entry::Module => otter.blocking_run_module(entry),
     };
     result.map(|_| ()).map_err(|error| format!("{error:?}"))
 }

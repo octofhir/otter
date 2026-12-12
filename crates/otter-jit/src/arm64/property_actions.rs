@@ -298,7 +298,7 @@ pub(crate) fn emit_site_cache_load(
 
 /// `X(destination)` = `X(receiver)[X(key)]` from the cache of the keyed
 /// site whose slot address is in `X(site)` (zero for none), for a string
-/// or symbol key with a recorded atom or a nonnegative Int32 key the
+/// or symbol key with a recorded atom or a signed Int32 key the
 /// integer-key cache names, and an inline-bank own data slot;
 /// anything else goes to `fallback` with nothing written but the
 /// temporaries, `x16` and `x17`.
@@ -323,7 +323,7 @@ pub(crate) fn emit_keyed_site_cache_load(
     dynasm!(ops ; .arch aarch64
         ; cbz X(site), =>fallback
         ; ldr X(table), [X(site), IC.site_cache_byte] ; cbz X(table), =>fallback
-        // A nonnegative Int32 key names its decimal spelling's atom.
+        // A signed Int32 key names its decimal spelling's atom.
         ; tst X(key), #0xfffe_0000_0000_0007 ; b.eq =>cell);
     crate::arm64::index::emit_index_key_atom(ops, key, atom, fallback);
     dynasm!(ops ; .arch aarch64

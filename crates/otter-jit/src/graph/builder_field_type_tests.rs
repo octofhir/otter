@@ -59,6 +59,56 @@ fn field_load(destination: u16, receiver: u16) -> (Op, Vec<Operand>) {
 }
 
 #[test]
+fn strict_branches_use_identity_under_an_object_or_nullish_field_guard() {
+    for op in [Op::Equal, Op::NotEqual] {
+        for jump in [Op::JumpIfTrue, Op::JumpIfFalse] {
+            let mut view = field_type_view(
+                vec![
+                    field_load(2, 0),
+                    (
+                        op,
+                        vec![
+                            Operand::Register(3),
+                            Operand::Register(2),
+                            Operand::Register(1),
+                        ],
+                    ),
+                    (jump, vec![Operand::Imm32(1), Operand::Register(3)]),
+                    (Op::ReturnValue, vec![Operand::Register(0)]),
+                    (Op::ReturnUndefined, vec![]),
+                ],
+                field_type::NULL as u8,
+            );
+            view.property_programs
+                .insert(0, vec![load_program(128, FieldLocation::inline(0), false)]);
+            view.seed_arith_feedback_for_test(
+                1,
+                otter_vm::jit_feedback::ArithFeedback::from_bits(
+                    otter_vm::jit_feedback::ARITH_OTHER,
+                ),
+            );
+            let built = load_graph(&view);
+            assert!(built.graph.nodes.iter().any(|node| node.block.is_some()
+                && matches!(
+                    node.kind,
+                    Kind::Branch {
+                        kind: crate::graph::ir::BranchKind::TaggedEqual,
+                        ..
+                    }
+                )));
+            assert!(
+                built
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.block.is_some()
+                        && matches!(node.kind, Kind::CheckFieldTypes(_)))
+            );
+        }
+    }
+}
+
+#[test]
 fn polymorphic_fields_prove_truthiness_without_assuming_target_layouts() {
     let mut view = field_type_view(
         vec![

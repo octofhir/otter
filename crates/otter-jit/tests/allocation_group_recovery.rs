@@ -320,47 +320,25 @@ fn assert_group(
         projection["startOffset"].as_u64().unwrap() < projection["endOffset"].as_u64().unwrap(),
         "the actual live second member has its own emitted projection"
     );
-    let comparison = own
+    let group_id = group["operationIndex"].as_u64().unwrap();
+    let projection_id = projection["operationIndex"].as_u64().unwrap();
+    let branch = own
         .iter()
         .find(|r| {
             r["logicalPc"] == 3
                 && r["operation"]
                     .as_str()
-                    .is_some_and(|s| s.contains("StrictEqual { negate: false, same_value: false }"))
+                    .is_some_and(|s| s.contains("Branch { kind: TaggedEqual,"))
         })
-        .unwrap_or_else(|| panic!("own emitted successful-source identity comparison\n{text}"));
-    assert_eq!(comparison["bytePc"], comparison_byte_pc);
-    assert!(
-        comparison["startOffset"].as_u64().unwrap() < comparison["endOffset"].as_u64().unwrap()
-    );
-    let group_id = group["operationIndex"].as_u64().unwrap();
-    let projection_id = projection["operationIndex"].as_u64().unwrap();
-    let comparison_id = comparison["operationIndex"].as_u64().unwrap();
-    let identity_ir = format!(
-        "v{comparison_id} = StrictEqual {{ negate: false, same_value: false }} [{group_id}, {projection_id}] Tagged"
-    );
-    assert!(
-        text.lines().any(|line| line.trim() == identity_ir),
-        "the actual comparison reads both current group members: {identity_ir}\n{text}"
-    );
-    let branch = own
-        .iter()
-        .find(|r| {
-            r["logicalPc"] == 4
-                && r["operation"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("Branch { kind: BitSet(0),"))
-        })
-        .expect("own source branch consumes the member comparison");
-    let branch_id = branch["operationIndex"].as_u64().unwrap();
-    assert!(
-        text.lines().any(|line| {
-            line.trim()
-                .starts_with(&format!("v{branch_id} = Branch {{ kind: BitSet(0),"))
-                && line.contains(&format!(" [{comparison_id}] None"))
-        }),
-        "the member comparison must remain a live source-control input: {text}"
-    );
+        .expect("own source comparison branches on the two member identities");
+    assert_eq!(branch["bytePc"], comparison_byte_pc);
+    assert!(branch["startOffset"].as_u64().unwrap() < branch["endOffset"].as_u64().unwrap());
+    let id = branch["operationIndex"].as_u64().unwrap();
+    assert!(text.lines().any(|line| {
+        line.trim()
+            .starts_with(&format!("v{id} = Branch {{ kind: TaggedEqual,"))
+            && line.ends_with(&format!(" [{group_id}, {projection_id}] None"))
+    }));
     let relocations = json(bundle, JitArtifactFileName::Relocations);
     assert!(
         relocations["relocations"]

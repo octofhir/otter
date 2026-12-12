@@ -14,6 +14,8 @@
 //!   tombstone retention.
 //! - Dependency registration, exact-epoch entry consistency, and monotonic
 //!   invalidation.
+//! - [`pressure`] reclaims inactive fallback bodies, then old functions
+//!   when the isolate's generated code budget is nearly exhausted.
 //! - `resolve_jit_registry_safepoint` — the machine-visible resolver behind
 //!   the published view, plus exact return-PC lookup in one expected mapping.
 //!   Frames prove their function identity and resolve their record from one
@@ -28,6 +30,10 @@
 //!   isolate contract keeps reads and writes disjoint in time.
 //! - A registered object is retained by the registry `Arc`, keeping every
 //!   safepoint-record address it hands out alive.
+//! - Entry storage is append-only. Feedback watches address its entries by
+//!   stable insertion index and reconcile against the counters last seen there.
+//!   OSR reads live entries and the function's subtotal at unlink time.
+//!   A suspended activation can report a late deopt but never another entry.
 //! - Existing GeneratedCodeBytes leases bound mappings, owned generation
 //!   payloads and permanent entry-cell tombstones. Directory/bucket and
 //!   allocator bookkeeping are excluded; this is not a total process RSS cap.
@@ -68,6 +74,7 @@
 
 #[path = "jit_registry/function_entries.rs"]
 mod function_entries;
+mod pressure;
 pub(crate) use function_entries::EntryDirectory;
 use function_entries::{FunctionEntries, assert_layout};
 
@@ -121,6 +128,8 @@ struct RegisteredCode {
 /// The generation entry and its permanent metadata charge share one owner.
 /// Tombstone cells stay address-stable and charged after executable retirement.
 struct RegisteredEntry {
+    watching: bool,
+    seen: (u64, u64, u64),
     cell: Box<CodeEntryCell>,
     generated_code_lease: otter_resource::ResourceLease,
 }
@@ -144,13 +153,6 @@ pub(crate) struct GeneratedDeoptState {
     pub(crate) linked: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct GeneratedFeedbackSeen {
-    entries: u64,
-    returns: u64,
-    deopts: u64,
-}
-
 /// Isolate-owned installed-code registry behind a stable published view.
 pub struct JitCodeRegistry {
     /// Published C-layout lookup surface; `context` names this registry.
@@ -164,13 +166,20 @@ pub struct JitCodeRegistry {
     /// Installed Template and Graph ids by source function. Zero is vacant.
     /// Invalid generations remain available only through their exact id.
     installed: rustc_hash::FxHashMap<u32, [u64; 2]>,
+    /// Cumulative entries of unlinked generations. Only functions with a
+    /// nonzero count need storage. Retiring the code leaves this unchanged.
+    unlinked_entries: rustc_hash::FxHashMap<u32, u64>,
     /// Invalidated generations still in [`Self::codes`]: the only candidates
     /// a retirement epoch has to look at.
     invalid_generations: Vec<u64>,
     /// Address-stable entry cells by code generation. Cells are tombstoned on
     /// invalidation and intentionally survive executable retirement so a baked
     /// pointer can never observe freed or repurposed metadata.
-    entry_cells: rustc_hash::FxHashMap<u64, RegisteredEntry>,
+    entry_cells: indexmap::IndexMap<
+        u64,
+        RegisteredEntry,
+        std::hash::BuildHasherDefault<rustc_hash::FxHasher>,
+    >,
     /// Sum of every `codes` and `entry_cells` lease amount, maintained at each
     /// insertion and removal so admission never walks the generation maps.
     retained_bytes: u64,
@@ -181,14 +190,8 @@ pub struct JitCodeRegistry {
     /// Functions retraining after a deopt: their stable cells select the
     /// interpreter while their baseline generation stays installed.
     retraining: rustc_hash::FxHashSet<u32>,
-    /// Last cumulative generated-call counters merged into VM tier policy.
-    generated_feedback_seen: rustc_hash::FxHashMap<u64, GeneratedFeedbackSeen>,
-    /// Generations whose counters can still move: installed generations
-    /// whose prologue counts entries, and any generation that took a side
-    /// exit since the last drain. A drain reads only these.
-    counting_generations: Vec<u64>,
-    /// Membership of [`Self::counting_generations`].
-    counting_members: rustc_hash::FxHashSet<u64>,
+    /// Stable indices of installed counting generations and undrained exits.
+    counting_generations: Vec<usize>,
     /// Latest isolate-local epoch by dependency family and stable identity.
     epochs: rustc_hash::FxHashMap<(CodeDependencyKind, u32), u64>,
     /// Installed generations' subscriptions to monotone shape facts.
@@ -216,14 +219,13 @@ impl JitCodeRegistry {
             account: otter_resource::ResourceAccount::default(),
             codes: rustc_hash::FxHashMap::default(),
             installed: rustc_hash::FxHashMap::default(),
+            unlinked_entries: rustc_hash::FxHashMap::default(),
             invalid_generations: Vec::new(),
-            entry_cells: rustc_hash::FxHashMap::default(),
+            entry_cells: indexmap::IndexMap::default(),
             counting_generations: Vec::new(),
-            counting_members: rustc_hash::FxHashSet::default(),
             retained_bytes: 0,
             function_entry_cells: FunctionEntries::default(),
             retraining: rustc_hash::FxHashSet::default(),
-            generated_feedback_seen: rustc_hash::FxHashMap::default(),
             epochs: rustc_hash::FxHashMap::default(),
             subscriptions: crate::code_dependencies::ShapeSubscriptions::default(),
             contexts: crate::code_dependencies::ContextSubscriptions::default(),
@@ -445,7 +447,7 @@ impl JitCodeRegistry {
             .saturating_add(std::mem::size_of_val(roots) as u64)
     }
 
-    fn retained_generated_bytes(&self) -> u64 {
+    pub(crate) fn retained_generated_bytes(&self) -> u64 {
         debug_assert_eq!(
             self.retained_bytes,
             self.codes
@@ -581,6 +583,8 @@ impl JitCodeRegistry {
             let replaced = self.entry_cells.insert(
                 code_object_id,
                 RegisteredEntry {
+                    watching: false,
+                    seen: (0, 0, 0),
                     cell: entry_cell,
                     generated_code_lease: entry_lease
                         .expect("compiled generation owns entry lease"),
@@ -902,11 +906,8 @@ impl JitCodeRegistry {
         if candidates.is_empty() {
             return Vec::new();
         }
-        let contains = |id| {
-            candidates
-                .iter()
-                .any(|candidate| (candidate.function_base..candidate.function_end()).contains(&id))
-        };
+        let ranges = crate::constructor_layout::EvictedRanges::new(candidates);
+        let contains = |id| ranges.contains(id);
         let seeds = self
             .codes
             .iter()
@@ -1093,12 +1094,18 @@ impl JitCodeRegistry {
             .map_or(0, |function| {
                 function.interpreter_destination().generated_feedback().0
             });
-        self.entry_cells
-            .values()
-            .map(|entry| entry.cell.as_ref())
-            .filter(|cell| cell.native_frame_header.function_id == function_id)
-            .map(|cell| cell.generated_feedback().0)
-            .fold(routed, u64::saturating_add)
+        let past = self
+            .unlinked_entries
+            .get(&function_id)
+            .copied()
+            .unwrap_or(0);
+        let live = self.installed.get(&function_id).map_or(0, |ids| {
+            // Only Template increments generated_entries on entry.
+            self.entry_cells
+                .get(&ids[TEMPLATE_SLOT])
+                .map_or(0, |entry| entry.cell.generated_entries.get())
+        });
+        routed.saturating_add(past).saturating_add(live)
     }
 
     /// Drain exact-generation generated-call deltas for cold tier-policy and
@@ -1108,45 +1115,32 @@ impl JitCodeRegistry {
         let mut feedback = Vec::new();
         let mut index = 0;
         while index < self.counting_generations.len() {
-            let id = self.counting_generations[index];
-            let Some(cell) = self.entry_cells.get(&id).map(|entry| entry.cell.as_ref()) else {
-                self.counting_members.remove(&id);
-                self.counting_generations.swap_remove(index);
-                continue;
-            };
-            // An unlinked generation is entered no more: once drained, only
-            // a side exit of a frame still running it brings it back.
-            if self
-                .codes
-                .get(&id)
-                .is_none_or(|code| code.state != CodeLifetimeState::Installed)
+            let (_, entry) = self
+                .entry_cells
+                .get_index_mut(self.counting_generations[index])
+                .expect("entry-cell storage is append-only");
+            let cell = &entry.cell;
+            // Graph counts exits alone. Each exit re-arms its own watch, so
+            // subsequent drains need not keep scanning a linked Graph cell.
+            if cell.flags & CODE_ENTRY_OPTIMIZING_TIER != 0
+                || cell.entry_addr.load(std::sync::atomic::Ordering::Acquire) == 0
             {
-                self.counting_members.remove(&id);
+                entry.watching = false;
                 self.counting_generations.swap_remove(index);
             } else {
                 index += 1;
             }
-            let code_object_id = cell.code_object_id;
-            let (entries, returns, deopts) = cell.generated_feedback();
-            let seen = self
-                .generated_feedback_seen
-                .entry(std::ptr::from_ref(cell) as u64)
-                .or_default();
-            let delta = GeneratedCallFeedback {
-                function_id: cell.native_frame_header.function_id,
-                code_object_id,
-                tier: cell.native_frame_header.kind,
-                entries: entries.saturating_sub(seen.entries),
-                returns: returns.saturating_sub(seen.returns),
-                deopts: deopts.saturating_sub(seen.deopts),
-            };
-            *seen = GeneratedFeedbackSeen {
-                entries,
-                returns,
-                deopts,
-            };
-            if delta.entries != 0 || delta.returns != 0 || delta.deopts != 0 {
-                feedback.push(delta);
+            let current = cell.generated_feedback();
+            if current != entry.seen {
+                let seen = std::mem::replace(&mut entry.seen, current);
+                feedback.push(GeneratedCallFeedback {
+                    function_id: cell.native_frame_header.function_id,
+                    code_object_id: cell.code_object_id,
+                    tier: cell.native_frame_header.kind,
+                    entries: current.0.saturating_sub(seen.0),
+                    returns: current.1.saturating_sub(seen.1),
+                    deopts: current.2.saturating_sub(seen.2),
+                });
             }
         }
         feedback.sort_unstable_by_key(|entry| (entry.code_object_id, entry.function_id));
@@ -1155,8 +1149,13 @@ impl JitCodeRegistry {
 
     /// Make the next drain read `code_object_id`'s counters.
     fn watch_generated_feedback(&mut self, code_object_id: u64) {
-        if self.counting_members.insert(code_object_id) {
-            self.counting_generations.push(code_object_id);
+        let (index, _, entry) = self
+            .entry_cells
+            .get_full_mut(&code_object_id)
+            .expect("only registered entries have feedback");
+        if !entry.watching {
+            entry.watching = true;
+            self.counting_generations.push(index);
         }
     }
 
@@ -1316,6 +1315,11 @@ impl JitCodeRegistry {
         let function_id = registered.code.metadata().code_block_id;
         if let Some(entry) = self.entry_cells.get(&code_object_id) {
             entry.cell.unlink();
+            let entries = entry.cell.generated_entries.get();
+            if entries != 0 {
+                let past = self.unlinked_entries.entry(function_id).or_default();
+                *past = past.saturating_add(entries);
+            }
         }
         if let std::collections::hash_map::Entry::Occupied(mut entry) =
             self.installed.entry(function_id)
@@ -1903,7 +1907,10 @@ mod tests {
         );
         // The counting baseline is watched; the optimizing one only once it
         // takes a side exit.
-        assert_eq!(registry.counting_generations, [301]);
+        assert_eq!(
+            registry.counting_generations,
+            [registry.entry_cells.get_index_of(&301).unwrap()]
+        );
         registry.entry_cells[&301].cell.generated_entries.set(3);
         let feedback = registry.take_generated_feedback();
         assert_eq!(feedback.len(), 1);
@@ -1931,10 +1938,31 @@ mod tests {
         let feedback = registry.take_generated_feedback();
         assert_eq!(feedback.len(), 1);
         assert_eq!((feedback[0].function_id, feedback[0].deopts), (8, 1));
+        assert_eq!(registry.counting_generations.len(), 1);
+        registry
+            .generated_exit_state(302, 8, NativeFrameKind::Optimizing, true)
+            .unwrap();
+        let feedback = registry.take_generated_feedback();
+        assert_eq!(feedback.len(), 1);
+        assert_eq!((feedback[0].function_id, feedback[0].deopts), (8, 1));
+        assert_eq!(registry.counting_generations.len(), 1);
         // Unlinked generations leave the watch list once drained.
         let _ = registry.invalidate_all();
         let _ = registry.take_generated_feedback();
         assert!(registry.counting_generations.is_empty());
+        // A frame can still report a deopt after its generation was unlinked.
+        let exit = registry
+            .generated_exit_state(301, 7, NativeFrameKind::Baseline, true)
+            .unwrap();
+        assert!(!exit.linked);
+        let late = registry.take_generated_feedback();
+        assert_eq!(late.len(), 1);
+        assert_eq!(
+            (late[0].entries, late[0].returns, late[0].deopts),
+            (0, 0, 1)
+        );
+        assert!(registry.counting_generations.is_empty());
+        assert!(registry.take_generated_feedback().is_empty());
     }
 
     #[test]
@@ -2291,6 +2319,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn osr_entry_total_survives_replacement_unlink_and_retirement() {
+        let mut registry = JitCodeRegistry::new_boxed();
+        for (id, entries, expected) in [(1, 5, 5), (2, 12, 17), (3, u64::MAX, u64::MAX)] {
+            let code = Arc::new(GeneratedFakeCode {
+                id,
+                function_id: 7,
+                tier: NativeFrameKind::Baseline,
+            });
+            registry
+                .register_generation(id, code, 0, 1, None, Box::new([]))
+                .unwrap();
+            registry.entry_cells[&id]
+                .cell
+                .generated_entries
+                .set(entries);
+            assert_eq!(registry.counted_entries(7), expected);
+            let _ = registry.take_generated_feedback();
+            registry.retire_unreferenced(&[]);
+            assert_eq!(registry.counted_entries(7), expected);
+            assert_eq!(registry.counted_entries(8), 0);
+            if id == 2 {
+                assert_eq!(registry.invalidate_code_object(id), [7]);
+                assert!(registry.invalidate_code_object(id).is_empty());
+                assert_eq!(registry.counted_entries(7), expected);
+            }
+        }
+    }
+
     #[derive(Debug)]
     struct SizedCode {
         source: GeneratedFakeCode,
@@ -2313,6 +2370,78 @@ mod tests {
         fn retained_bytes(&self) -> u64 {
             self.retained
         }
+    }
+
+    #[test]
+    fn pressure_prefers_inactive_fallbacks_and_preserves_dispatch() {
+        let mut registry = JitCodeRegistry::new_boxed();
+        let mib = 1024 * 1024;
+        // Each publication is cheaper than the cap. The last crosses the
+        // watermark. Two Graph entries now have redundant baseline bodies.
+        for (id, fid, size) in [
+            (1, 1, 10),
+            (2, 2, 10),
+            (3, 3, 6),
+            (4, 3, 4),
+            (5, 4, 20),
+            (6, 1, 10),
+        ] {
+            assert_eq!(registry.pressure_batch_bytes(), None);
+            let tier = if id == 4 || id == 6 {
+                NativeFrameKind::Optimizing
+            } else {
+                NativeFrameKind::Baseline
+            };
+            let code = Arc::new(SizedCode {
+                source: GeneratedFakeCode {
+                    id,
+                    function_id: fid,
+                    tier,
+                },
+                retained: size * mib,
+            });
+            registry
+                .register_generation(id, code, 0, 1, None, Box::new([]))
+                .unwrap();
+        }
+        let before = registry.available_code_bytes();
+        let batch = registry.pressure_batch_bytes().unwrap();
+        assert!(batch < 10 * mib && batch > 6 * mib);
+        assert_eq!(
+            registry.unlink_pressure_batch(batch, |fid| fid == 2),
+            [1, 3]
+        );
+        assert_eq!(registry.available_code_bytes(), before);
+        assert_eq!(registry.retire_unreferenced(&[1, 3]), 0);
+        assert_eq!(registry.retire_unreferenced(&[]), 2);
+        assert_eq!(registry.available_code_bytes(), before + 16 * mib);
+        assert_eq!(registry.pressure_batch_bytes(), None);
+        assert_eq!(registry.installed[&1], [0, 6]);
+        assert_eq!(registry.installed[&2], [2, 0]);
+        assert_eq!(registry.installed[&3], [0, 4]);
+        assert_eq!(registry.installed[&4], [5, 0]);
+        assert_eq!(
+            registry
+                .published_function_entry(3)
+                .unwrap()
+                .1
+                .code_object_id,
+            4
+        );
+        assert_eq!(
+            registry
+                .published_function_entry(1)
+                .unwrap()
+                .1
+                .code_object_id,
+            6
+        );
+        // No fallbacks remain. The oldest eligible function loses its entry.
+        assert_eq!(registry.unlink_pressure_batch(1, |fid| fid == 2), [3]);
+        let (function, current) = registry.published_function_entry(3).unwrap();
+        assert!(std::ptr::eq(current, function.interpreter_destination()));
+        assert!(registry.entry_cell_addr(3).is_some());
+        assert!(registry.entry_cell_addr(4).is_some());
     }
 
     #[test]

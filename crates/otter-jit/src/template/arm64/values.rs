@@ -44,13 +44,17 @@ pub(super) fn emit_store_reg(ops: &mut Assembler, t: u8, idx: u16) -> Result<(),
     Ok(())
 }
 
-/// Materialize a 64-bit constant into x-register `t` in the fewest
-/// instructions: one `movz` or `movn` when a single halfword differs from
-/// the rest, one `orr` of a logical immediate, otherwise `movz` or `movn` of
-/// the first halfword plus a `movk` for each other halfword that differs
-/// from that fill.
+/// A W write zero-extends into X, so a negative Int32 in a zero-extended
+/// word can use MOVN without a literal-pool load or an extra MOVK.
+fn movn_word(v: u64) -> Option<u32> {
+    (v >> 16 == 0xffff).then_some(!v as u32 & 0xffff)
+}
+
 /// Instructions [`emit_load_u64`] spends on `v`.
 pub(crate) fn load_u64_instructions(v: u64) -> usize {
+    if movn_word(v).is_some() {
+        return 1;
+    }
     let halfword = |index: u32| (v >> (16 * index)) & 0xFFFF;
     let zeros = (0..4).filter(|&index| halfword(index) == 0).count();
     let ones = (0..4).filter(|&index| halfword(index) == 0xFFFF).count();
@@ -60,7 +64,16 @@ pub(crate) fn load_u64_instructions(v: u64) -> usize {
     (4 - zeros.max(ones)).max(1)
 }
 
+/// Materialize a 64-bit constant into x-register `t` in the fewest
+/// instructions: one `movz` or `movn` when a single halfword differs from
+/// the rest, one `orr` of a logical immediate, otherwise `movz` or `movn` of
+/// the first halfword plus a `movk` for each other halfword that differs
+/// from that fill.
 pub(crate) fn emit_load_u64(ops: &mut Assembler, t: u8, v: u64) {
+    if let Some(imm) = movn_word(v) {
+        dynasm!(ops ; .arch aarch64 ; movn W(t), imm);
+        return;
+    }
     let halfword = |index: u32| ((v >> (16 * index)) & 0xFFFF) as u32;
     let zeros = (0..4).filter(|&index| halfword(index) == 0).count();
     let ones = (0..4).filter(|&index| halfword(index) == 0xFFFF).count();

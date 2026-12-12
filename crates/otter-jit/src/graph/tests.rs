@@ -8,6 +8,8 @@
 //! - Every node kind's declared slow-path stubs agree with what its
 //!   properties say it may do.
 //! - A cancelled request stops before bytecode analysis can reject its body.
+//! - Batched induction updates preserve the exact poll charge and the
+//!   original scalar frame when a later addition overflows.
 //!
 //! # See also
 //! - [`super::compile`] — the pipeline under test.
@@ -65,6 +67,11 @@ fn cancellation_precedes_bytecode_analysis() {
 /// Run the tier entry over a frame holding `args`; returns the result pair
 /// and the frame window afterwards.
 fn run(view: &JitCompileSnapshot, args: &[u64]) -> (NativeResultPair, Vec<u64>) {
+    let (result, window, _) = run_counted(view, args);
+    (result, window)
+}
+
+fn run_counted(view: &JitCompileSnapshot, args: &[u64]) -> (NativeResultPair, Vec<u64>, u64) {
     let transitions = TransitionTable::resolve();
     let compiled = super::compile(
         view,
@@ -124,7 +131,7 @@ fn run(view: &JitCompileSnapshot, args: &[u64]) -> (NativeResultPair, Vec<u64>) 
     };
     unsafe { (*ctx.thread).frame_cell = std::ptr::addr_of_mut!(ctx.native_frame) as u64 };
     let result = entry(&mut ctx);
-    (result, window)
+    (result, window, i64::MAX as u64 - fuel)
 }
 
 fn int(value: i32) -> u64 {
@@ -138,6 +145,150 @@ fn returned(result: NativeResultPair) -> u64 {
         "expected a normal return, got {result:?}"
     );
     result.payload_bits()
+}
+
+#[test]
+fn branch_proofs_apply_only_to_the_compared_value_on_the_proved_edge() {
+    use super::ir::{BranchKind, Condition, Graph, Kind, Repr};
+    for (cmp, on_true, limit, step, join, proven) in [
+        (Condition::Less, true, None, 1, false, true),
+        (Condition::Less, false, None, 1, false, false),
+        (Condition::Less, true, None, 2, false, false),
+        (Condition::Less, true, None, 1, true, false),
+        (Condition::LessEqual, true, Some(i32::MAX), 1, false, false),
+        (Condition::LessEqual, false, None, -1, false, true),
+        (
+            Condition::GreaterEqual,
+            true,
+            Some(i32::MIN),
+            -1,
+            false,
+            false,
+        ),
+        (
+            Condition::Greater,
+            true,
+            Some(i32::MIN + 7),
+            -8,
+            false,
+            true,
+        ),
+        (
+            Condition::Greater,
+            true,
+            Some(i32::MIN + 7),
+            -9,
+            false,
+            false,
+        ),
+        (
+            Condition::GreaterEqual,
+            false,
+            Some(i32::MAX - 7),
+            8,
+            false,
+            true,
+        ),
+        (Condition::NotEqual, true, Some(100), 1, false, false),
+    ] {
+        let mut g = Graph::default();
+        let [entry, yes, no] = std::array::from_fn(|_| g.new_block());
+        let compared = g.add_node(Kind::InitialRegister(0), &[], Repr::Int32);
+        let other = g.add_node(Kind::InitialRegister(1), &[], Repr::Int32);
+        let end = match limit {
+            Some(n) => g.constant(Kind::ConstInt32(n)),
+            None => g.add_node(Kind::InitialRegister(2), &[], Repr::Int32),
+        };
+        let branch = g.add_node(
+            Kind::Branch {
+                kind: BranchKind::Int32(cmp),
+                if_true: yes,
+                if_false: no,
+            },
+            &[compared, end],
+            Repr::None,
+        );
+        g.block_mut(entry).control = Some(branch);
+        let body = if on_true { yes } else { no };
+        g.block_mut(body).predecessors.push(entry);
+        if join {
+            g.block_mut(body)
+                .predecessors
+                .push(if on_true { no } else { yes });
+        }
+        let amount = g.constant(Kind::ConstInt32(step));
+        for value in [compared, other] {
+            let update = g.add_node(Kind::Int32Add, &[value, amount], Repr::Int32);
+            g.block_mut(body).body.push(update);
+        }
+        super::loop_element_ranges::prove_branch_offsets(&mut g, &[entry, yes, no]);
+        let updates = &g.block(body).body;
+        assert_eq!(g.node(updates[0]).kind == Kind::Int32AddWrapping, proven);
+        assert_eq!(g.node(updates[1]).kind, Kind::Int32Add);
+    }
+}
+
+#[test]
+fn string_length_edge_only_covers_the_exact_receiver_and_signed_index() {
+    use super::ir::{BranchKind, Condition, Graph, Kind, Repr, StringIndexGuard as Guard};
+    for (condition, expected) in [
+        (Condition::Less, Guard::NonNegative),
+        (Condition::LessEqual, Guard::Bounds),
+    ] {
+        let mut graph = Graph::default();
+        let [entry, yes, no] = std::array::from_fn(|_| graph.new_block());
+        let receiver = graph.add_node(Kind::InitialRegister(0), &[], Repr::Tagged);
+        let other = graph.add_node(Kind::InitialRegister(1), &[], Repr::Tagged);
+        let index = graph.add_node(Kind::InitialRegister(2), &[], Repr::Int32);
+        let length = graph.add_node(Kind::LoadStringLength, &[receiver], Repr::Int32);
+        let branch = graph.add_node(
+            Kind::Branch {
+                kind: BranchKind::Int32(condition),
+                if_true: yes,
+                if_false: no,
+            },
+            &[index, length],
+            Repr::None,
+        );
+        graph.block_mut(entry).control = Some(branch);
+        graph.block_mut(yes).predecessors.push(entry);
+        for inputs in [[receiver, index], [other, index], [receiver, length]] {
+            let read = graph.add_node(
+                Kind::StringCharCodeAt {
+                    code_point: true,
+                    guard: Guard::Bounds,
+                },
+                &inputs,
+                Repr::Int32,
+            );
+            graph.block_mut(yes).body.push(read);
+        }
+        super::loop_element_ranges::prove_branch_offsets(&mut graph, &[entry, yes, no]);
+        for (&read, wanted) in
+            graph
+                .block(yes)
+                .body
+                .iter()
+                .zip([expected, Guard::Bounds, Guard::Bounds])
+        {
+            assert!(
+                matches!(graph.node(read).kind, Kind::StringCharCodeAt { guard, .. } if guard == wanted)
+            );
+        }
+    }
+}
+
+#[test]
+fn load_hole_keeps_the_internal_sentinel_without_a_generic_operation() {
+    let view = snapshot(
+        0,
+        1,
+        vec![
+            (Op::LoadHole, vec![Operand::Register(0)]),
+            (Op::ReturnValue, vec![Operand::Register(0)]),
+        ],
+    );
+    assert_eq!(returned(run(&view, &[]).0), tag::VALUE_HOLE);
 }
 
 #[test]
@@ -381,6 +532,68 @@ fn sum_loop() -> JitCompileSnapshot {
     );
     seed(&mut view, &[2, 4, 5], ARITH_INT32);
     view
+}
+
+#[test]
+fn affine_loops_charge_every_iteration_and_exit_at_scalar_overflow() {
+    use Operand::{Imm32, Register};
+    for descending in [true, false] {
+        let (test, step) = if descending {
+            (Op::GreaterThan, -1)
+        } else {
+            (Op::LessThan, 1)
+        };
+        let mut view = snapshot(
+            4,
+            5,
+            vec![
+                (test, vec![Register(4), Register(0), Register(1)]),
+                (Op::JumpIfFalse, vec![Imm32(3), Register(4)]),
+                (
+                    if descending { Op::Sub } else { Op::Add },
+                    vec![Register(2), Register(2), Register(3)],
+                ),
+                (Op::AddImm, vec![Register(0), Register(0), Imm32(step)]),
+                (Op::Jump, vec![Imm32(-5)]),
+                (Op::ReturnValue, vec![Register(2)]),
+            ],
+        );
+        seed(&mut view, &[0, 2, 3], ARITH_INT32);
+        let transitions = TransitionTable::resolve();
+        let compiled = super::compile(
+            &view,
+            7001,
+            &transitions,
+            &crate::routines::fixture_routines(&view, &transitions),
+            None,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        let graph = &compiled.built.graph;
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, super::ir::Kind::Int32LoopStep { .. })),
+            "{}",
+            graph.dump(&compiled.built.layout)
+        );
+        let start = if descending { 127 } else { -127 };
+        let (result, _, fuel) = run_counted(&view, &[int(start), int(0), int(11), int(7)]);
+        assert_eq!(returned(result), int(11 + step * 127 * 7));
+        assert_eq!(fuel, 127);
+        let edge = if descending { i32::MIN } else { i32::MAX };
+        let (result, window) = run(&view, &[int(start), int(0), int(edge - step * 2), int(1)]);
+        assert_eq!(
+            result.validate(NativeResultDomain::Compiled),
+            Some(NativeResultStatus::SideExit)
+        );
+        assert_eq!(
+            &window[..4],
+            &[int(start + step * 2), int(0), int(edge), int(1)]
+        );
+    }
 }
 
 #[test]
@@ -704,6 +917,12 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::Int32Mul,
         Kind::Int32MulWrapping,
+        Kind::Int32LoopStep {
+            descending: true,
+            subtract: false,
+        },
+        Kind::Int32MultiplyAccumulate { subtract: false },
+        Kind::Int32MultiplyAccumulate { subtract: true },
         Kind::Int32MulIdentifyZeros,
         Kind::Int32Div,
         Kind::Int32Mod,
@@ -716,6 +935,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::Int32ShiftLeft,
         Kind::Int32ShiftRight,
         Kind::Int32ShiftRightLogical,
+        Kind::Int32ShiftRightLogicalWrapping,
         Kind::Uint32ShiftRightToFloat64,
         Kind::Int32Compare(condition),
         Kind::Float64Add,
@@ -809,7 +1029,7 @@ fn every_kind() -> Vec<super::ir::Kind> {
         Kind::StringUnitOrSentinel,
         Kind::StringCharCodeAt {
             code_point: false,
-            string_proved: false,
+            guard: super::ir::StringIndexGuard::TypeAndBounds,
         },
         Kind::LoadStringLength,
         Kind::LoadFunctionBag,
@@ -898,6 +1118,14 @@ fn every_kind() -> Vec<super::ir::Kind> {
         },
         Kind::StoreElement(JitElementRepr::default()),
         Kind::CopyUint8Step { within: true },
+        Kind::ClearTypedStep {
+            shift: 1,
+            descending: true,
+        },
+        Kind::ClearTypedStep {
+            shift: 2,
+            descending: false,
+        },
         Kind::Uint8EqualSumStep,
         Kind::CheckPackedAppendEntry,
         Kind::StorePackedAppend,
@@ -1058,6 +1286,8 @@ fn listed(kind: &super::ir::Kind) {
         | K::Int32WithShift { .. }
         | K::Int32Mul
         | K::Int32MulWrapping
+        | K::Int32LoopStep { .. }
+        | K::Int32MultiplyAccumulate { .. }
         | K::Int32MulIdentifyZeros
         | K::Int32Div
         | K::Int32Mod
@@ -1070,6 +1300,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::Int32ShiftLeft
         | K::Int32ShiftRight
         | K::Int32ShiftRightLogical
+        | K::Int32ShiftRightLogicalWrapping
         | K::Uint32ShiftRightToFloat64
         | K::Int32Compare(_)
         | K::Float64Add
@@ -1159,6 +1390,7 @@ fn listed(kind: &super::ir::Kind) {
         | K::LoadHoleyNumericElement { .. }
         | K::StoreElement(_)
         | K::CopyUint8Step { .. }
+        | K::ClearTypedStep { .. }
         | K::Uint8EqualSumStep
         | K::CheckPackedAppendEntry
         | K::StorePackedAppend

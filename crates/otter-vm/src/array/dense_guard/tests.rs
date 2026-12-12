@@ -76,8 +76,11 @@ fn moving_own_slots(interp: &mut Interpreter, stride: u32) -> Result<(), VmError
                 let nan = scope.number(f64::NAN);
                 scope.set_index(numeric, 0, negative_zero)?;
                 scope.set_index(numeric, 1, nan)?;
-                let holey = scope.array(2)?;
+                // A trailing hole can lie outside a packed dense prefix.
+                // Put the hole inside the slab to exercise holey guards.
+                let holey = scope.array(3)?;
                 scope.set_index(holey, 0, negative_zero)?;
+                scope.set_index(holey, 2, nan)?;
                 let holey_family = scope.with_turn_parts(|interp, _| {
                     if interp.active_realm_is_extra {
                         JitElementFamily::Generic

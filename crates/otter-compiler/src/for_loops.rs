@@ -9,7 +9,7 @@
 //! - Loop frames own their break and continue patch sites.
 //! - A `let` / `const` head binds in a fresh `ForHead` scope per iteration
 //!   (§14.7.5.6): the scope's context, when one is needed, is created after
-//!   `IteratorNext` and before the head binds, with the enclosing context as
+//!   fetching the next value and before the head binds, with the enclosing context as
 //!   its parent. The right-hand side runs in a separate TDZ scope holding the
 //!   head names (§14.7.5.12); it owns a context only when a closure or eval
 //!   in the right-hand side can observe them.
@@ -285,10 +285,13 @@ pub(crate) fn compile_for_in_statement(
     // We emit:
     //   r_obj = <right>;
     //   r_keys = ForInKeys(r_obj);            // spec primitive opcode
-    //   r_iter = GetIterator(r_keys);
+    //   r_length = r_keys.length;
+    //   JumpIfFalse r_length -> exit
+    //   r_check = ToObject(r_obj);
+    //   r_index = 0;
     //   loop_top:
-    //     IteratorNext r_value, r_done, r_iter
-    //     JumpIfTrue r_done -> exit
+    //     JumpIfFalse r_index < r_length -> exit
+    //     r_value = r_keys[r_index++];
     //     <bind let k = r_value>
     //     <body>
     //     Jump loop_top
@@ -303,51 +306,73 @@ pub(crate) fn compile_for_in_statement(
         span,
     );
 
-    let iter_reg = cx.alloc_iterator_record();
-    cx.emit(
-        Op::GetIterator,
-        [Operand::Register(iter_reg), Operand::Register(keys_reg)],
-        span,
-    );
+    // The snapshot is a private array of present own keys. Its order and
+    // length are fixed, and enumeration never consults a JS array iterator.
+    let length_reg = cx.alloc_scratch();
+    cx.emit_load_property(length_reg, keys_reg, "length", span);
+    let empty_jmp = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(length_reg), span);
 
     // §14.7.5.10 EnumerateObjectProperties — a property deleted
     // before being visited is not visited, so each key from the
     // snapshot re-checks existence against the live object. The
-    // check target is ToObject(rhs) (§14.7.5.6 step 6.b); a nullish
-    // rhs yields an empty snapshot and never reaches the check, so
-    // the coercion is guarded rather than unconditional.
+    // check target is ToObject(rhs) (§14.7.5.6 step 6.b). A nullish
+    // rhs has already exited through the empty-snapshot branch.
     let check_obj_reg = cx.alloc_scratch();
-    cx.emit(
-        Op::StoreLocal,
-        [
-            Operand::Register(obj_reg),
-            Operand::Imm32(check_obj_reg as i32),
-        ],
-        span,
-    );
-    let skip_to_object = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(obj_reg), span);
     cx.emit(
         Op::ToObject,
         [Operand::Register(check_obj_reg), Operand::Register(obj_reg)],
         span,
     );
-    cx.patch_branch_to_here(skip_to_object);
+
+    let index_reg = cx.alloc_scratch();
+    cx.emit(
+        Op::LoadInt32,
+        [Operand::Register(index_reg), Operand::Imm32(0)],
+        span,
+    );
 
     let value_reg = cx.alloc_scratch();
-    let done_reg = cx.alloc_scratch();
+    let has_next_reg = cx.alloc_scratch();
 
     cx.push_loop_frame(LoopFrame::iteration());
     let loop_top = cx.next_pc();
     cx.emit(
-        Op::IteratorNext,
+        Op::LessThan,
         [
-            Operand::Register(value_reg),
-            Operand::Register(done_reg),
-            Operand::Register(iter_reg),
+            Operand::Register(has_next_reg),
+            Operand::Register(index_reg),
+            Operand::Register(length_reg),
         ],
         span,
     );
-    let exit_jmp = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done_reg), span);
+    let exit_jmp = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(has_next_reg), span);
+    cx.emit(
+        Op::LoadElement,
+        [
+            Operand::Register(value_reg),
+            Operand::Register(keys_reg),
+            Operand::Register(index_reg),
+        ],
+        span,
+    );
+    let next_index = cx.alloc_scratch();
+    cx.emit(
+        Op::AddImm,
+        [
+            Operand::Register(next_index),
+            Operand::Register(index_reg),
+            Operand::Imm32(1),
+        ],
+        span,
+    );
+    cx.emit(
+        Op::StoreLocal,
+        [
+            Operand::Register(next_index),
+            Operand::Imm32(i32::from(index_reg)),
+        ],
+        span,
+    );
 
     // Deleted-during-enumeration skip (§14.7.5.10): absent keys loop
     // straight back to the next snapshot entry.
@@ -375,6 +400,7 @@ pub(crate) fn compile_for_in_statement(
     let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
     cx.patch_branch(back_jmp, loop_top);
     cx.patch_branch_to_here(exit_jmp);
+    cx.patch_branch_to_here(empty_jmp);
 
     let frame = cx.loops.pop().expect("for-in loop frame");
     for pc in frame.continue_patches {

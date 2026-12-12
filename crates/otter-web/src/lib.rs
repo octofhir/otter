@@ -8,10 +8,11 @@
 //! native globals (see [`globals`]).
 //!
 //! # Contents
-//! - `text_encoder` - UTF-8 encoding into new and existing byte views.
 //! - [`url`] - URL parsing and mutation.
 //! - [`blob`] - owned byte blobs.
 //! - [`crypto`] - native CSPRNG + digest backing for the `crypto` global.
+//! - `text_encoder` - UTF-8 encoding into new and existing byte views.
+//! - `text_encoding` - the UTF-8 decoder used by the Web bootstrap.
 //! - [`globals`] - function globals plus the static JS bootstrap surface
 //!   (`web_bootstrap.js`, `web_streams.js`, `web_fetch.js`).
 //! - [`web_api_classes`] - static class specs.
@@ -33,6 +34,7 @@ pub mod crypto;
 pub mod fetch_ext;
 pub mod globals;
 mod text_encoder;
+mod text_encoding;
 pub mod url;
 pub mod wasm;
 

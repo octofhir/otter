@@ -47,6 +47,8 @@
 //!   cage's authenticated, exclusive relocation scope.
 //! - Heap family discrimination uses [`otter_gc::header::GcHeader::type_tag`].
 //!   Number and immediate tags distinguish values without reading a header.
+//! - `typeof` classifies the tagged value directly as a bytecode kind. Only
+//!   the string-valued form asks for its spelling.
 //!
 //! # See also
 //!
@@ -80,6 +82,7 @@ use crate::{
     BoundFunction, BoundFunctionBody, ClassConstructor, ClassConstructorBody, IteratorHandle,
     IteratorState, JsClosure, NativeFunction, NumberValue,
 };
+use otter_bytecode::TypeOfKind;
 
 use tag::*;
 
@@ -1178,45 +1181,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn typeof_pure(self) -> Option<&'static str> {
-        if self.is_undefined() || self.is_hole() {
-            return Some("undefined");
-        }
-        if self.is_null() {
-            return Some("object");
-        }
-        if self.is_boolean() {
-            return Some("boolean");
-        }
-        if self.is_number() {
-            return Some("number");
-        }
-        if self.is_callable() {
-            return Some("function");
-        }
-        // Object-family pointer: typeof is "object" for the body kinds
-        // we control (array / map / set / promise / regexp / iterator /
-        // generator / weak* / finalization registry / typed views /
-        // temporal / intl) — none of those declare a hidden callable
-        // slot today. Plain `JsObject` may carry a `[[Call]]` slot and
-        // must surface as "function"; signal `None` for that case so
-        // the caller hops to `typeof_with_heap`.
-        match self.kind() {
-            ValueKind::PtrObject => {
-                if self.is_object() {
-                    // Plain object — caller must check `[[Call]]`.
-                    None
-                } else {
-                    Some("object")
-                }
-            }
-            // String / Other still need heap-side primitives.
-            ValueKind::PtrString => Some("string"),
-            ValueKind::PtrOther => None,
-            // Internal bodies never reach user code; answer without
-            // claiming "object".
-            ValueKind::Internal => Some("undefined"),
-            _ => None,
-        }
+        self.classify_typeof(None).map(TypeOfKind::name)
     }
 
     /// ECMA-262 §7.1.2 ToBoolean for cases decidable without a heap
@@ -1304,62 +1269,56 @@ impl Value {
             .is_some_and(|native| native.name_is(heap, "__otter_is_htmldda"))
     }
 
-    /// Spec [`typeof`](https://tc39.es/ecma262/#sec-typeof-operator) —
-    /// the JS-visible type tag. Heap-free except for the GC-header
-    /// `type_tag` probe used to discriminate Symbol vs BigInt under
-    /// `TAG_PTR_OTHER`.
-    ///
-    /// An ordinary `JsObject` with a hidden native `[[Call]]` slot
-    /// still surfaces here as `"object"`; the heap-aware variant
-    /// [`Self::typeof_string_with_heap`] upgrades that case to
-    /// `"function"`.
-    #[must_use]
-    pub(crate) fn typeof_string(self) -> &'static str {
-        if let Some(t) = self.typeof_pure() {
-            return t;
-        }
-        match self.kind() {
-            ValueKind::PtrOther => match self.other_family_kind() {
-                Some(OtherFamilyKind::Symbol) => "symbol",
-                Some(OtherFamilyKind::BigInt) => "bigint",
-                _ => "object",
-            },
-            _ => "object",
-        }
-    }
-
     /// `typeof` when the VM heap is available. Ordinary objects can
     /// carry a hidden native `[[Call]]` slot, so their visible tag is
     /// `"function"` even though the value kind is `PtrObject`.
     #[must_use]
     pub fn typeof_string_with_heap(self, heap: &otter_gc::GcHeap) -> &'static str {
-        if self.is_html_dda(heap) {
-            return "undefined";
-        }
-        if let Some(obj) = self.as_object()
-            && crate::object::call_native(obj, heap).is_some_and(|v| v.is_native_function())
-        {
-            return "function";
-        }
-        // §10.5.15 ProxyCreate installs [[Call]] iff the target was
-        // callable at creation, and typeof reflects that slot
-        // (Table 35) — including after revocation nulls the target.
-        if let Some(p) = self.as_proxy() {
-            return if p.is_callable(heap) {
-                "function"
-            } else {
-                "object"
-            };
-        }
-        self.typeof_string()
+        self.typeof_kind_with_heap(heap).name()
     }
 
     /// The `typeof` kind when the VM heap is available; see
     /// [`Self::typeof_string_with_heap`].
     #[must_use]
-    pub fn typeof_kind_with_heap(self, heap: &otter_gc::GcHeap) -> otter_bytecode::TypeOfKind {
-        otter_bytecode::TypeOfKind::from_name(self.typeof_string_with_heap(heap))
-            .expect("typeof yields one of its eight spellings")
+    pub fn typeof_kind_with_heap(self, heap: &otter_gc::GcHeap) -> TypeOfKind {
+        self.classify_typeof(Some(heap))
+            .expect("the heap resolves every typeof kind")
+    }
+
+    #[inline]
+    fn classify_typeof(self, heap: Option<&otter_gc::GcHeap>) -> Option<TypeOfKind> {
+        Some(match self.kind() {
+            ValueKind::Number | ValueKind::Int32 => TypeOfKind::Number,
+            ValueKind::Special if self.is_boolean() => TypeOfKind::Boolean,
+            ValueKind::Special if self.is_null() => TypeOfKind::Object,
+            ValueKind::Special | ValueKind::Internal => TypeOfKind::Undefined,
+            ValueKind::PtrString => TypeOfKind::String,
+            ValueKind::PtrFunction if heap.is_some_and(|heap| self.is_html_dda(heap)) => {
+                TypeOfKind::Undefined
+            }
+            ValueKind::FunctionId | ValueKind::PtrFunction => TypeOfKind::Function,
+            ValueKind::PtrObject => {
+                let callable = if let Some(obj) = self.as_object() {
+                    crate::object::call_native(obj, heap?).is_some_and(|v| v.is_native_function())
+                } else {
+                    // §10.5.15: even a revoked proxy retains its call slot.
+                    heap.is_some_and(|heap| self.as_proxy().is_some_and(|p| p.is_callable(heap)))
+                };
+                if callable {
+                    TypeOfKind::Function
+                } else {
+                    TypeOfKind::Object
+                }
+            }
+            ValueKind::PtrOther => {
+                heap?;
+                match self.other_family_kind() {
+                    Some(OtherFamilyKind::Symbol) => TypeOfKind::Symbol,
+                    Some(OtherFamilyKind::BigInt) => TypeOfKind::BigInt,
+                    _ => TypeOfKind::Object,
+                }
+            }
+        })
     }
 
     /// Convenience: shared empty-string constant. Allocates only on

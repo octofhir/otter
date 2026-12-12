@@ -26,6 +26,9 @@
 //!   with spare dictionary storage. Unresolved element operations return to
 //!   the site for the committed runtime, which can seed the action table.
 //!
+//! - Signed integer keys use the isolate atom cache. Array bags admit
+//!   only existing own slots, including in dictionary mode.
+//!
 //! # Invariants
 //! - Inputs arrive in the System V argument registers the miss passes on:
 //!   load `rsi` receiver, `rdx` slot; store `rsi` receiver, `rdx` value,
@@ -381,7 +384,7 @@ fn emit_key_atom(
     let symbol = ops.new_dynamic_label();
     let cell = ops.new_dynamic_label();
     let atom_byte = view.string_layout.atom_byte as i32;
-    // A nonnegative Int32 key names the atom of its decimal spelling.
+    // A signed Int32 key names the atom of its decimal spelling.
     emit_load_u64(ops, 11, otter_vm::value::tag::NOT_CELL_MASK);
     dynasm!(ops ; .arch x64 ; test Rq(key), r11 ; jz =>cell);
     crate::x86_64::index::emit_index_key_atom(ops, key, atom, miss);
@@ -452,6 +455,7 @@ fn emit_keyed_load(
     let object = ops.new_dynamic_label();
     let shaped = ops.new_dynamic_label();
     let dictionary = ops.new_dynamic_label();
+    let dictionary_miss = ops.new_dynamic_label();
     dynasm!(ops ; .arch x64 ; =>label);
     // A string's Latin-1 unit at an Int32 index is its shared one-unit
     // string.
@@ -502,6 +506,14 @@ fn emit_keyed_load(
     );
     // An Array's own named data lives in its bag.
     emit_array_bag(ops, view, KEYED_LOAD_RECEIVER, object, miss);
+    emit_bag_dictionary(
+        ops,
+        view,
+        KEYED_LOAD_RECEIVER,
+        KEYED_LOAD_KEY,
+        dictionary,
+        miss,
+    );
     emit_action_probe(
         ops,
         relocations,
@@ -554,7 +566,7 @@ fn emit_keyed_load(
         9,
         [7, 8, 2],
         false,
-        [generic, generic],
+        [dictionary_miss, dictionary_miss],
     );
     dynasm!(ops ; .arch x64
         ; mov rax, [rdi]
@@ -562,6 +574,8 @@ fn emit_keyed_load(
         ; ret
         // A name the table does not hold, an absent own key or an accessor:
         // the generic own-data walk.
+        ; =>dictionary_miss
+        ; test Rq(KEYED_LOAD_KEY), Rq(KEYED_LOAD_KEY) ; jz =>miss
         ; =>generic
         ; mov rdx, Rq(KEYED_LOAD_KEY)
         ; mov rdi, [r15 + crate::entry::THREAD_OFFSET as i32]
@@ -736,7 +750,7 @@ fn emit_keyed_load_probe(
     dynasm!(ops ; .arch x64
         ; push rcx ; push rdi ; push r8 ; push r9 ; push rdx
         ; mov rdx, Rq(KEYED_LOAD_RECEIVER));
-    // A nonnegative Int32 key names its decimal spelling's atom.
+    // A signed Int32 key names its decimal spelling's atom.
     let cell = ops.new_dynamic_label();
     emit_load_u64(ops, 11, otter_vm::value::tag::NOT_CELL_MASK);
     dynasm!(ops ; .arch x64 ; test Rq(key), r11 ; jz =>cell);
@@ -838,6 +852,35 @@ fn emit_keyed_load_probe(
         ; ret);
 }
 
+/// A dictionary-backed Array bag uses the same own-slot probe and barrier
+/// as an ordinary object. Clear the consumed key only on this branch. The
+/// probe preserves it, so a zero key on a miss forbids both the prototype
+/// walk and a dictionary append on the bag. Only the original Array may
+/// complete those operations. A successfully decoded JS key is never zero.
+fn emit_bag_dictionary(
+    ops: &mut Assembler,
+    view: &JitCompileSnapshot,
+    receiver: u8,
+    key: u8,
+    dictionary: DynamicLabel,
+    miss: DynamicLabel,
+) {
+    let shaped = ops.new_dynamic_label();
+    emit_load_u64(ops, 10, CAGE_MASK);
+    dynasm!(ops ; .arch x64
+        ; mov r11d, [Rq(receiver) + view.object_shape_byte as i32]
+        ; test r11d, r11d ; jz =>miss
+        ; and r10, Rq(receiver)
+        ; add r10, r11
+        ; test BYTE [r10 + view.shape_state_byte as i32],
+            otter_vm::object::ShapeState::DICTIONARY_MASK as i8
+        ; jz =>shaped
+        ; xor Rd(key), Rd(key)
+        ; jmp =>dictionary
+        ; =>shaped
+    );
+}
+
 /// Replace an Array receiver in `Rq(receiver)` with its named bag, the
 /// storage its own named properties live in; jump to `object` for any other
 /// receiver (the register untouched) and to `miss` for an Array without a
@@ -877,6 +920,7 @@ fn emit_keyed_store(
     let stored = ops.new_dynamic_label();
     let miss = ops.new_dynamic_label();
     let dictionary_append = ops.new_dynamic_label();
+    let dictionary = ops.new_dynamic_label();
     // Realign for the barrier calls.
     let object = ops.new_dynamic_label();
     dynasm!(ops ; .arch x64 ; =>label ; sub rsp, 8);
@@ -901,6 +945,7 @@ fn emit_keyed_store(
             otter_vm::object::ShapeState::DICTIONARY_MASK as i8
         ; jz =>shaped
     );
+    dynasm!(ops ; .arch x64 ; =>dictionary);
     emit_dictionary_slot(
         ops,
         view,
@@ -916,6 +961,14 @@ fn emit_keyed_store(
         ; =>shaped);
     // An Array's own named data lives in its bag, written in place.
     emit_array_bag(ops, view, KEYED_STORE_RECEIVER, object, miss);
+    emit_bag_dictionary(
+        ops,
+        view,
+        KEYED_STORE_RECEIVER,
+        KEYED_STORE_KEY,
+        dictionary,
+        miss,
+    );
     emit_action_probe(
         ops,
         relocations,
@@ -964,6 +1017,7 @@ fn emit_keyed_store(
         ; add rsp, 8
         ; ret
         ; =>dictionary_append
+        ; test Rq(KEYED_STORE_KEY), Rq(KEYED_STORE_KEY) ; jz =>miss
         ; mov r8, Rq(KEYED_STORE_KEY)
         ; mov rcx, Rq(KEYED_STORE_VALUE)
         ; mov rdx, r8

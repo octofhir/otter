@@ -20,8 +20,8 @@
 //! - Every network resolution passes through the runtime capability boundary
 //!   with both target and initiator URLs before any host I/O.
 //! - Package scopes are memoized by importer directory as they are observed.
-//! - The host may grant CommonJS source loading under one canonical project
-//!   root. That grant belongs to the loader and leaves filesystem APIs gated.
+//! - The host may grant module loading under one canonical project root.
+//!   The grant leaves filesystem APIs gated and respects explicit denials.
 //! - Remote source caching and concurrent fetch scheduling are owned by the
 //!   higher-level async graph driver. This loader only reads its completed
 //!   cache while CPU-bound graph construction runs on a blocking worker.
@@ -703,11 +703,7 @@ pub enum LoaderError {
         /// Offending extension.
         extension: String,
     },
-    /// The runtime denied the matching capability for this
-    /// specifier. Currently surfaced for `http:` / `https:`
-    /// specifiers without [`crate::RuntimeCapability::Net`]; every
-    /// privileged remote or dynamic import requires an explicit
-    /// capability.
+    /// The runtime denied network access or a restricted file import.
     #[error("capability `{capability}` denied for `{specifier}`")]
     CapabilityDenied {
         /// Raw specifier the importer requested.
@@ -752,9 +748,13 @@ pub struct LoaderConfig {
     /// isolation) flip this off and bare specifiers fail.
     pub enable_node_modules: bool,
     /// Canonical project root from which the loader may read JavaScript,
-    /// TypeScript and JSON modules via CommonJS. The default has no grant.
+    /// TypeScript and JSON modules. The default has no project grant.
     /// Explicit filesystem deny patterns also apply to this root.
     pub project_module_root: Option<PathBuf>,
+    /// Apply the same read policy as CommonJS to local ES module dependencies.
+    /// Embedders may supply a host-authorized module graph independently of
+    /// their JavaScript filesystem permissions. The CLI enables this check.
+    pub restrict_file_imports: bool,
     /// Runtime-provided hosted module specifiers such as `otter:kv`.
     pub hosted_specifiers: Vec<String>,
     /// Ledger charged for every retained module source byte this loader
@@ -808,6 +808,7 @@ impl LoaderConfig {
             ],
             enable_node_modules: true,
             project_module_root: None,
+            restrict_file_imports: false,
             hosted_specifiers: Vec::new(),
             resource_account: otter_resource::ResourceAccount::default(),
             capabilities: CapabilitySet::sandbox(),
@@ -1032,19 +1033,36 @@ impl ModuleLoader {
             self.check_network_capability(&joined, Some(referrer))?;
             return Ok(joined);
         }
-        if let Some(rest) = specifier.strip_prefix("file://") {
-            let path = canonicalise(Path::new(rest)).map_err(|e| LoaderError::Resolve {
+        let path = if let Some(rest) = specifier.strip_prefix("file://") {
+            canonicalise(Path::new(rest)).map_err(|e| LoaderError::Resolve {
                 specifier: specifier.to_string(),
                 referrer: referrer.unwrap_or("<entry>").to_string(),
                 message: e,
-            })?;
-            return Ok(format!("file://{}", path.display()));
-        }
-        let dir = referrer_dir(referrer).unwrap_or_else(|| self.config.base_dir.clone());
-        let referrer_file = referrer_file(referrer);
-        let path =
-            self.resolve_file_path(specifier, referrer, referrer_file.as_deref(), &dir, kind)?;
+            })?
+        } else {
+            let dir = referrer_dir(referrer).unwrap_or_else(|| self.config.base_dir.clone());
+            let referrer_file = referrer_file(referrer);
+            self.resolve_file_path(specifier, referrer, referrer_file.as_deref(), &dir, kind)?
+        };
+        let path = self.authorize_file_import(&path, specifier)?;
         Ok(format!("file://{}", path.display()))
+    }
+
+    /// Check local dependencies, including imports with no filesystem referrer.
+    pub(crate) fn authorize_file_import<'a>(
+        &self,
+        path: &'a Path,
+        specifier: &str,
+    ) -> Result<Cow<'a, Path>, LoaderError> {
+        if !self.config.restrict_file_imports || self.config.capabilities.read.is_allow_all() {
+            return Ok(Cow::Borrowed(path));
+        }
+        self.module_read_path(path)
+            .ok_or_else(|| LoaderError::CapabilityDenied {
+                specifier: specifier.to_owned(),
+                capability: "read".into(),
+                resource: path.display().to_string(),
+            })
     }
 
     /// Resolve `require(specifier)` from a CommonJS module in `dir` by Node's
@@ -1063,9 +1081,9 @@ impl ModuleLoader {
         self.resolve_file_path(specifier, None, referrer_file, dir, ImportKind::Cjs)
     }
 
-    /// Authorize one CommonJS module source read and return the path to open.
+    /// Authorize one module source read and return the path to open.
     /// Native addons have their own read and FFI checks.
-    pub(crate) fn commonjs_module_read_path<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
+    pub(crate) fn module_read_path<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
         let read = &self.config.capabilities.read;
         if read.matches_path(path) {
             return Some(Cow::Borrowed(path));

@@ -3,6 +3,9 @@
 //!
 //! # Contents
 //! - [`diagnostics`] records tier outcomes, generation snapshots and profiler symbols.
+//! - Installation makes room for later programs by retiring older inactive
+//!   bodies in batches near the isolate's native code limit, after
+//!   releasing cache references to the generation being replaced.
 //! - `compile_jit_function` bakes and compiles a template generation;
 //!   `compile_optimized_jit_function` prepares the facts and queues a bake on
 //!   the isolate's compiler threads, which bake and compile it;
@@ -56,6 +59,40 @@ pub(super) enum TemplateCompileOutcome {
 }
 
 impl Interpreter {
+    /// Only successful publication can trigger pressure eviction. Failed
+    /// admission always leaves the previous generation intact.
+    fn note_jit_code_installed(&mut self, fid: u32) {
+        self.jit_runtime_stats.code_generations =
+            self.jit_runtime_stats.code_generations.saturating_add(1);
+        if self.jit_code_registry.pressure_batch_bytes().is_none() {
+            return;
+        }
+        let active = self.active_jit_functions();
+        // Publication may have unlinked a generation of this very function.
+        // Drop its physical lease first if there are no remaining owners.
+        self.jit_code_registry.retire_unreferenced(&active);
+        let Some(batch) = self.jit_code_registry.pressure_batch_bytes() else {
+            return;
+        };
+        let before = self.jit_code_registry.retained_generated_bytes();
+        let affected = self.jit_code_registry.unlink_pressure_batch(batch, |id| {
+            id == fid || active.contains(&id) || self.jit_compile_queue.is_pending(id)
+        });
+        if affected.is_empty() {
+            return;
+        }
+        self.optimizing_tier_policy
+            .note_pressure_eviction(&affected);
+        self.discard_invalidated_jit_state(&affected);
+        self.jit_code_registry.retire_unreferenced(&active);
+        let freed = before - self.jit_code_registry.retained_generated_bytes();
+        let stats = &mut self.jit_runtime_stats;
+        stats.pressure_evicted_functions = stats
+            .pressure_evicted_functions
+            .saturating_add(affected.len() as u64);
+        stats.pressure_reclaimed_bytes = stats.pressure_reclaimed_bytes.saturating_add(freed);
+    }
+
     /// Publish one Template compile result into the single entry/OSR cache.
     ///
     /// A permanent unsupported verdict disables every OSR header. Deferred
@@ -430,8 +467,6 @@ impl Interpreter {
                     roots,
                 ) {
                     Ok(()) => {
-                        self.jit_runtime_stats.code_generations =
-                            self.jit_runtime_stats.code_generations.saturating_add(1);
                         if let Some(name) = &perf_name {
                             self.record_jit_perf_map(name, code.as_ref(), "optimizing");
                         }
@@ -447,6 +482,7 @@ impl Interpreter {
                             .jit_code_registry
                             .is_current_for_entry(code.as_ref())
                             .then(|| (fid, code.clone()));
+                        self.note_jit_code_installed(fid);
                         return Some(code);
                     }
                     Err(crate::jit_registry::JitInstallError::DependencyChanged) => {
@@ -842,8 +878,6 @@ impl Interpreter {
                     );
                 }
                 if admission.is_ok() {
-                    self.jit_runtime_stats.code_generations =
-                        self.jit_runtime_stats.code_generations.saturating_add(1);
                     self.optimizing_tier_policy
                         .observe_template_generation(&function);
                     if let Some(name) = &perf_name {
@@ -859,6 +893,10 @@ impl Interpreter {
                 TemplateCompileOutcome::Deferred
             }
         };
-        self.retain_template_compile_outcome(fid, outcome)
+        let outcome = self.retain_template_compile_outcome(fid, outcome);
+        if matches!(outcome, TemplateCompileOutcome::Installed(_)) {
+            self.note_jit_code_installed(fid);
+        }
+        outcome
     }
 }

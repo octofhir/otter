@@ -345,6 +345,13 @@ impl Interpreter {
         {
             return Ok(Value::boolean(has));
         }
+        if let ObjectProtocolValueOp::HasProperty = operation
+            && let Some(obj) = value1.as_object()
+            && let Some(key) = value0.as_string(&self.gc_heap)
+            && self.has_ordinary_own_string_property(obj, key)
+        {
+            return Ok(Value::boolean(true));
+        }
         let mut result = Value::undefined();
         let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
         // SAFETY: all three locals precede `roots` and remain stationary until

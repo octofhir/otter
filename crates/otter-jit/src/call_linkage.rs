@@ -143,8 +143,8 @@ pub(crate) struct EntryShape {
     pub(crate) converts_receiver: bool,
     /// Adequate-actual entries leave the register window unpublished and read
     /// formals from the actual span. Underarity entries initialize and publish
-    /// the reserved window before entering the body or allocating helpers;
-    /// an exit that rebuilds an unpublished interpreter window publishes it.
+    /// only their formals before entering the body or allocating helpers. An
+    /// interpreter exit completes the reserved window from the published extent.
     pub(crate) lazy_window: bool,
 }
 
@@ -162,7 +162,7 @@ impl EntryShape {
             code_object_id: u32::try_from(code_object_id)
                 .map_err(|_| Unsupported::OperandShape("code object id"))?,
             register_count: function.register_count,
-            param_count: function.param_count,
+            param_count: function.param_count.min(function.register_count),
             kind,
             has_safepoints,
             constructible: flags & FUNCTION_CALL_CONSTRUCTIBLE != 0,

@@ -38,6 +38,23 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
     }
     heap.collect_minor_with_roots(&mut |_| {}).unwrap();
     let aged = survivor;
+    // Semispace pages are acquired on demand. Back the whole active
+    // nursery before filling the rest of the cage with large allocations,
+    // so the refusal happens at promotion preflight, not during setup.
+    let allocate = heap.always_allocate_scope();
+    let cell_bytes = otter_gc::header::HEADER_SIZE + std::mem::size_of::<Cell>();
+    // One half-page cell followed by a word leaves a short nonempty tail on
+    // every existing from-space page. The next half-page cannot use that tail.
+    for _ in 0..otter_gc::space::DEFAULT_NEW_SPACE_PAGES {
+        heap.alloc_trailing_with_roots(
+            Cell { word: 0x33 },
+            LARGE_OBJECT_THRESHOLD - cell_bytes,
+            &mut |_| {},
+        )
+        .unwrap();
+        heap.alloc(Cell { word: 0x44 }).unwrap();
+    }
+    drop(allocate);
     // Each actual large allocation occupies a cage page. Retain the cells in
     // the old large space, outside the nursery's capacity; no collection
     // occurs on cage OOM.
@@ -54,20 +71,6 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
     }
     drop(tenured);
     assert!(!large.is_empty());
-    let allocate = heap.always_allocate_scope();
-    let cell_bytes = otter_gc::header::HEADER_SIZE + std::mem::size_of::<Cell>();
-    // One half-page cell followed by a word leaves a short nonempty tail on
-    // every existing from-space page. The next half-page cannot use that tail.
-    for _ in 0..otter_gc::space::DEFAULT_NEW_SPACE_PAGES {
-        heap.alloc_trailing_with_roots(
-            Cell { word: 0x33 },
-            LARGE_OBJECT_THRESHOLD - cell_bytes,
-            &mut |_| {},
-        )
-        .unwrap();
-        heap.alloc(Cell { word: 0x44 }).unwrap();
-    }
-    drop(allocate);
     heap.alloc(Cell { word: 0x55 })
         .expect("prime the real short LAB tail");
     let window = heap.machine_allocation_window();

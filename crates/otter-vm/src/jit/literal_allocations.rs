@@ -3,7 +3,7 @@
 //! # Contents
 //! - Empty and static nonempty literal plans used by the graph tier.
 //! - [`JitBoilerplateArrayAllocationPlan`]: one array shell over a literal
-//!   boilerplate's shared slab.
+//!   boilerplate's shared slab or short private numeric copy.
 //! - [`JitEmptyArrayAllocationPlan`]: array shells with implicit holes.
 //! - The ordinary-object header calculation shared with receiver allocation.
 //! - [`JitAllocationSite`]: the placement a literal site had when compiled.
@@ -22,9 +22,9 @@
 //! Generated tracking code must leave before allocating when the record decides
 //! to tenure. A final young decision accepts existing tracking code: its tags
 //! remain valid and GC resets, but no longer evaluates, its survival counters.
-//! A boilerplate slab is old, immutable and retained by the isolate's
+//! A boilerplate slab has immutable old elements and is retained by the isolate's
 //! boilerplate cache for as long as its chunk is linked, so generated code may
-//! bake its compressed offset; its shell reports no writable capacity.
+//! bake its compressed offset; only private copies report writable capacity.
 //!
 //! # See also
 //! `crate::literal_allocation` owns the matching source-realm slow semantics.
@@ -340,10 +340,24 @@ pub struct JitBoilerplateArrayAllocationPlan {
     pub slab_and_length: u64,
     /// Word at byte 40: zero writable capacity, kind and own guard.
     pub layout_word: u64,
+    private: bool,
 }
 
 impl JitBoilerplateArrayAllocationPlan {
-    pub(crate) fn new(slab: crate::array::elements::ElementSlabHandle) -> Option<Self> {
+    /// A packed numeric copy with exactly one bitmap word. The source
+    /// payload remains in the immutable old slab for the generation's life.
+    #[must_use]
+    pub fn private_slab(self) -> Option<JitDenseArrayAllocationPlan> {
+        if !self.private {
+            return None;
+        }
+        JitDenseArrayAllocationPlan::new((self.slab_and_length >> 32) as usize, true)
+    }
+
+    pub(crate) fn new(
+        slab: crate::array::elements::ElementSlabHandle,
+        heap: &impl crate::heap_read::HeapRead,
+    ) -> Option<Self> {
         use crate::array::{self, elements as e};
         const {
             let header = otter_gc::header::HEADER_SIZE;
@@ -369,6 +383,7 @@ impl JitBoilerplateArrayAllocationPlan {
         let shell = JitEmptyArrayAllocationPlan::default();
         Some(Self {
             shell,
+            private: heap.read_payload(slab, e::ElementSlabBody::prefers_private),
             data_offset: offset.checked_add(data_byte)?,
             map_and_length: shell.map_word | len_word,
             slab_and_length: u64::from(offset) | len_word,

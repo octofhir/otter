@@ -222,13 +222,12 @@ impl Codegen<'_> {
             ; test Rq(receiver), r10 ; jnz =>other
             ; cmp BYTE [Rq(receiver)], storage.type_tag as i8 ; jne =>not_array
         );
-        if !raw_index {
-            dynasm!(self.ops ; .arch x64 ; test Rq(key), r10 ; jz =>other);
-        }
+        // Reject non-indices before the dense guard. A negative integer
+        // or a string may name an own slot in the array's property bag.
+        self.emit_keyed_index(key, index, double, raw_index, other);
         dynasm!(self.ops ; .arch x64
             ; test BYTE [Rq(receiver) + storage.own_guard_byte as i32], (1 << storage.own_exotic_bit) as i8 ; jne =>runtime
         );
-        self.emit_keyed_index(key, index, double, raw_index, runtime);
         dynasm!(self.ops ; .arch x64
             ; mov Rd(length), [Rq(receiver) + storage.length_byte as i32]
             ; cmp Rd(length), Rd(index) ; jbe =>absent
@@ -345,7 +344,7 @@ impl Codegen<'_> {
     /// A name key's load through the code object's keyed table routine: the
     /// value in `Rq(destination)` and on to `loaded` on a hit, else to
     /// `missed` with every register as it was. Only a string, symbol or
-    /// nonnegative Int32 key is offered.
+    /// signed Int32 key is offered.
     fn emit_keyed_table_load(
         &mut self,
         node: NodeId,
@@ -362,9 +361,8 @@ impl Codegen<'_> {
         self.load_immediate(10, tag::NOT_CELL_MASK);
         dynasm!(self.ops ; .arch x64
             ; test Rq(key), r10 ; jz =>cell
-            // A nonnegative Int32 key names its decimal spelling's atom.
-            ; mov r10, Rq(key) ; sar r10, 49 ; cmp r10, -1 ; jne =>missed
-            ; test Rd(key), Rd(key) ; jns =>name ; jmp =>missed
+            // A signed Int32 key names its decimal spelling's atom.
+            ; mov r10, Rq(key) ; sar r10, 49 ; cmp r10, -1 ; je =>name ; jmp =>missed
             ; =>cell
             ; cmp BYTE [Rq(key)], string_tag as i8 ; je =>name
             ; cmp BYTE [Rq(key)], otter_vm::symbol::SYMBOL_BODY_TYPE_TAG as i8 ; jne =>missed

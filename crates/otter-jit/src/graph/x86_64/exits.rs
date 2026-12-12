@@ -29,20 +29,9 @@ impl<'a> Codegen<'a> {
         reason: abi::ExitReason,
         action: abi::ExitAction,
     ) -> DynamicLabel {
-        if let Some(site) = self.exits.iter().find(|site| {
-            site.node == node && !site.lazy && site.reason == reason && site.action == action
-        }) {
-            return site.label;
-        }
-        let label = self.ops.new_dynamic_label();
-        self.exits.push(ExitSite {
-            label,
-            node,
-            lazy: false,
-            reason,
-            action,
-        });
-        label
+        ExitSite::branch(&mut self.exits, node, reason, action, || {
+            self.ops.new_dynamic_label()
+        })
     }
     /// An exit a continuation materializes with `call`, after the runtime
     /// ran: its recipe reads homes and constants only.
@@ -53,21 +42,13 @@ impl<'a> Codegen<'a> {
         action: abi::ExitAction,
     ) -> u32 {
         debug_assert!(
-            self.loc(node)
-                .eager
+            self.allocation
+                .eager_locations(node)
                 .iter()
                 .all(|location| !matches!(location, Location::Gp(_) | Location::Fp(_))),
             "a materialized exit reads homes and constants"
         );
-        let label = self.ops.new_dynamic_label();
-        self.exits.push(ExitSite {
-            label,
-            node,
-            lazy: false,
-            reason,
-            action,
-        });
-        (self.exits.len() - 1) as u32
+        ExitSite::materialize(&mut self.exits, node, reason, action)
     }
     pub(super) fn in_exception_region(&self, pc: u32) -> bool {
         self.view.code_block.control_flow().handler_at(pc).is_some()
@@ -129,15 +110,10 @@ impl<'a> Codegen<'a> {
         }
         let deopt = self.deopt;
         for index in 0..self.exits.len() {
-            let site = self.exits[index].clone();
-            dynasm!(self.ops ; .arch x64 ; =>site.label);
-            let allocation = self.loc(site.node);
-            let spills = if site.lazy {
-                allocation.lazy_spills.clone()
-            } else {
-                allocation.eager_spills.clone()
-            };
-            self.emit_parallel_moves(spills);
+            let site = self.exits[index];
+            let Some(label) = site.label else { continue };
+            dynasm!(self.ops ; .arch x64 ; =>label);
+            self.emit_parallel_moves(self.allocation.eager_spills(site.node).to_vec());
             dynasm!(self.ops ; .arch x64 ; mov r11d, index as i32 ; jmp =>deopt);
         }
         self.emit_deopt_handler();

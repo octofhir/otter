@@ -4,6 +4,7 @@
 //! - Once-called nested loops allocating empty and nonempty object/array cells.
 //! - Default and additional source realms, exact interpreter parity.
 //! - Typed Graph regions, direct cold span entries and canonical home proof.
+//! - Source-stamped out-of-line `instanceof` helpers after the noncollecting probe.
 //! - Boxed/numeric element bases reloaded after collecting literal/instanceof nodes.
 //! - Canonical callable proofs, source-realm prototypes and late identity misses.
 //! - Array expando field owners, retained roots and original accessor receivers.
@@ -49,6 +50,7 @@ use yaxpeax_x86::amd64::{Opcode, Operand, RegSpec};
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::ops::Range;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -61,7 +63,8 @@ use otter_runtime::{
 };
 use otter_vm::native_abi::{
     CodeLifetimeState, ExitAction, ExitReason, NativeFrameKind, STUB_ALLOC_GROUP_ENSURE,
-    STUB_JIT_NEW_ARRAY, STUB_JIT_NEW_OBJECT, STUB_JIT_NEW_OBJECT_LITERAL,
+    STUB_INSTANCEOF_LEAF, STUB_JIT_NEW_ARRAY, STUB_JIT_NEW_OBJECT, STUB_JIT_NEW_OBJECT_LITERAL,
+    STUB_JIT_OBJECT_PROTOCOL_VALUE,
 };
 use serde_json::Value as Json;
 
@@ -174,6 +177,15 @@ fn json(bundle: &JitArtifactBundle, name: JitArtifactFileName) -> Json {
         .expect("artifact JSON")
 }
 
+fn ir_nodes(ir: &str) -> BTreeMap<u32, &str> {
+    ir.lines()
+        .filter_map(|line| {
+            let (id, body) = line.trim().strip_prefix('v')?.split_once(" = ")?;
+            Some((id.parse().unwrap(), body))
+        })
+        .collect()
+}
+
 fn deopt_register_slot(frame: &Json, register: usize) -> &Json {
     assert!(register < frame["registerCount"].as_u64().unwrap() as usize);
     let mut entries = frame["slots"]
@@ -187,27 +199,61 @@ fn deopt_register_slot(frame: &Json, register: usize) -> &Json {
     &entry[1]
 }
 
+/// Return the published roots and the machine-code interval that prepares
+/// this collecting call, including the canonical home stores.
 fn emitted_helper_roots(
     bundle: &JitArtifactBundle,
     region: &Json,
     stub: otter_vm::native_abi::RuntimeStubDescriptor,
-) -> Vec<u32> {
-    let start = region["startOffset"].as_u64().unwrap() as usize;
-    let end = region["endOffset"].as_u64().unwrap() as usize;
+) -> (Vec<u32>, Range<usize>) {
     let relocations = json(bundle, JitArtifactFileName::Relocations);
-    let mut helpers = relocations["relocations"]
+    let sites = relocations["relocations"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|relocation| {
-            relocation["target"]["kind"] == "runtimeStub"
-                && relocation["target"]["id"] == stub.id
-                && relocation["startOffset"]
-                    .as_u64()
-                    .is_some_and(|offset| start as u64 <= offset && offset < end as u64)
-        });
+        .filter(|site| site["form"] != "literalWord");
+    let (start, end) = if stub.id == STUB_JIT_OBJECT_PROTOCOL_VALUE.id {
+        // Instanceof dispatches its miss out of line. Match the same site's
+        // cell and exclude the leaf probe's transient register saves.
+        let map = json(bundle, JitArtifactFileName::CodeMap);
+        let cold = map["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "out-of-line")
+            .expect("deferred Instanceof path");
+        let range = cold["startOffset"].as_u64().unwrap()..cold["endOffset"].as_u64().unwrap();
+        let mut path = sites
+            .clone()
+            .filter(|site| range.contains(&site["startOffset"].as_u64().unwrap()));
+        path.find(|site| {
+            let target = &site["target"];
+            target["kind"] == "instanceofCell"
+                && target["functionId"] == region["functionId"]
+                && target["bytePc"] == region["bytePc"]
+        })
+        .expect("deferred probe for the source Instanceof");
+        let leaf = path
+            .find(|site| site["target"]["kind"] == "runtimeStub")
+            .expect("noncollecting Instanceof leaf");
+        assert_eq!(leaf["target"]["id"], STUB_INSTANCEOF_LEAF.id);
+        (leaf["endOffset"].as_u64().unwrap(), range.end)
+    } else {
+        (
+            region["startOffset"].as_u64().unwrap(),
+            region["endOffset"].as_u64().unwrap(),
+        )
+    };
+    let mut helpers = sites.filter(|relocation| {
+        relocation["target"]["kind"] == "runtimeStub"
+            && relocation["target"]["id"] == stub.id
+            && relocation["startOffset"]
+                .as_u64()
+                .is_some_and(|offset| start <= offset && offset < end)
+    });
     let helper = helpers.next().expect("own canonical collecting helper");
     assert!(helpers.next().is_none(), "one committed helper per node");
+    let start = start as usize;
     let helper = helper["startOffset"].as_u64().unwrap() as usize;
     let code = bundle.file(JitArtifactFileName::Code).unwrap().contents();
     #[cfg(target_arch = "aarch64")]
@@ -282,7 +328,7 @@ fn emitted_helper_roots(
         })
         .collect();
     assert!(roots.windows(2).all(|pair| pair[0] < pair[1]));
-    roots
+    (roots, start..helper)
 }
 
 /// Preserve every captured generation before a proof can panic. Gate runners
@@ -382,13 +428,7 @@ fn assert_native_empty_artifact(bundle: &JitArtifactBundle, extra_realm: bool) -
             .contents(),
     )
     .unwrap();
-    let nodes: BTreeMap<u32, &str> = ir
-        .lines()
-        .filter_map(|line| {
-            let (id, body) = line.trim().strip_prefix('v')?.split_once(" = ")?;
-            Some((id.parse().unwrap(), body))
-        })
-        .collect();
+    let nodes = ir_nodes(ir);
     for (id, kind) in [(object_id, "NewObject"), (array_id, "NewArrayEmpty")] {
         assert!(
             nodes[&id].starts_with(&format!("{kind} []")),
@@ -477,13 +517,13 @@ fn assert_native_empty_artifact(bundle: &JitArtifactBundle, extra_realm: bool) -
             home
         );
     }
-    let roots = emitted_helper_roots(bundle, array, STUB_JIT_NEW_ARRAY);
+    let (roots, saves) = emitted_helper_roots(bundle, array, STUB_JIT_NEW_ARRAY);
     assert!(home.is_multiple_of(8) && roots.contains(&(home / 8)));
     let code = bundle
         .file(JitArtifactFileName::Code)
         .expect("native code")
         .contents();
-    assert_empty_native_bytes(code, [object, array], array, home, extra_realm);
+    assert_empty_native_bytes(code, [object, array], saves, home, extra_realm);
     regions
         .iter()
         .filter(|region| {
@@ -509,13 +549,7 @@ fn assert_native_empty_group_artifact(bundle: &JitArtifactBundle) -> u32 {
             .contents(),
     )
     .unwrap();
-    let nodes: BTreeMap<u32, &str> = ir
-        .lines()
-        .filter_map(|line| {
-            let (id, body) = line.trim().strip_prefix('v')?.split_once(" = ")?;
-            Some((id.parse().unwrap(), body))
-        })
-        .collect();
+    let nodes = ir_nodes(ir);
     let own = |kind: &str| {
         regions
             .iter()
@@ -652,15 +686,11 @@ fn assert_native_empty_group_artifact(bundle: &JitArtifactBundle) -> u32 {
             home
         );
     }
-    let roots = emitted_helper_roots(
-        bundle,
-        collecting,
-        otter_vm::native_abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
-    );
+    let (roots, saves) = emitted_helper_roots(bundle, collecting, STUB_JIT_OBJECT_PROTOCOL_VALUE);
     assert!(home.is_multiple_of(8) && roots.contains(&(home / 8)));
     let code = bundle.file(JitArtifactFileName::Code).unwrap().contents();
     let [object_init, array_init] = split_group_cell_initializers(code, group, object_bytes);
-    assert_empty_native_bytes(code, [&object_init, &array_init], collecting, home, false);
+    assert_empty_native_bytes(code, [&object_init, &array_init], saves, home, false);
     regions
         .iter()
         .filter(|r| {
@@ -789,7 +819,7 @@ fn split_group_cell_initializers(code: &[u8], region: &Json, object_bytes: u32) 
 fn assert_empty_native_bytes(
     code: &[u8],
     regions: [&Json; 2],
-    home_region: &Json,
+    saves: Range<usize>,
     home: u32,
     extra_realm: bool,
 ) {
@@ -805,8 +835,7 @@ fn assert_empty_native_bytes(
             .collect::<Vec<_>>()
     });
     assert!(
-        code[home_region["startOffset"].as_u64().unwrap() as usize
-            ..home_region["endOffset"].as_u64().unwrap() as usize]
+        code[saves]
             .as_chunks::<4>()
             .0
             .iter()
@@ -834,12 +863,20 @@ fn assert_empty_native_bytes(
             .expect("exact header STR x16 into an allocator-owned candidate");
         let offsets: Vec<u32> = if index == 0 {
             otter_vm::jit::JitEmptyObjectAllocationPlan::new(8)
-                .initial_value_bytes
-                .to_vec()
-        } else {
-            (8..otter_vm::jit::JitEmptyArrayAllocationPlan::default().cell_bytes)
-                .step_by(8)
+                .initial_value_bytes()
                 .collect()
+        } else {
+            // The first payload word contains the array map and zero
+            // length. Only the remaining words use the zero register.
+            let plan = otter_vm::jit::JitEmptyArrayAllocationPlan::default();
+            let map = u32::from(u16::try_from(plan.map_word).unwrap());
+            let load = 0xd280_0010 | (map << 5); // MOVZ x16, #map
+            let store = 0xf900_0410 | (candidate << 5);
+            assert!(
+                words.windows(2).any(|pair| pair == [load, store]),
+                "array map and empty length initialized together"
+            );
+            (16..plan.cell_bytes).step_by(8).collect()
         };
         assert!(
             offsets.iter().all(|&byte| words.contains(
@@ -857,7 +894,7 @@ fn assert_empty_native_bytes(
 fn assert_empty_native_bytes(
     code: &[u8],
     regions: [&Json; 2],
-    home_region: &Json,
+    saves: Range<usize>,
     home: u32,
     extra_realm: bool,
 ) {
@@ -869,16 +906,12 @@ fn assert_empty_native_bytes(
         )
     });
     assert!(
-        native_code::decode(
-            code,
-            home_region["startOffset"].as_u64().unwrap() as usize,
-            home_region["endOffset"].as_u64().unwrap() as usize
-        )
-        .iter()
-        .any(|instruction| instruction.opcode() == Opcode::MOV
-            && native_code::base_offset(instruction.operand(0))
-                == Some((RegSpec::rsp(), home as i32))
-            && matches!(instruction.operand(1), Operand::Register { reg }
+        native_code::decode(code, saves.start, saves.end)
+            .iter()
+            .any(|instruction| instruction.opcode() == Opcode::MOV
+                && native_code::base_offset(instruction.operand(0))
+                    == Some((RegSpec::rsp(), home as i32))
+                && matches!(instruction.operand(1), Operand::Register { reg }
                 if reg.class() == RegSpec::rax().class())),
         "definition/collecting save stores the exact live object home"
     );
@@ -909,8 +942,8 @@ fn assert_empty_native_bytes(
             .expect("exact header MOV r10 into allocator-owned candidate");
         let offsets: Vec<u32> = if index == 0 {
             otter_vm::jit::JitEmptyObjectAllocationPlan::new(8)
-                .initial_value_bytes
-                .to_vec()
+                .initial_value_bytes()
+                .collect()
         } else {
             (8..otter_vm::jit::JitEmptyArrayAllocationPlan::default().cell_bytes)
                 .step_by(8)
@@ -930,14 +963,19 @@ fn assert_empty_native_bytes(
                                     reg: RegSpec::r10(),
                                 })
                         } else {
-                            matches!(
-                                instruction.operand(1),
-                                Operand::ImmediateI8 { imm: 0 }
-                                    | Operand::ImmediateI32 { imm: 0 }
-                                    // REX.W MOV r/m64, imm32 sign-extends the
-                                    // source; the decoder exposes that i64.
-                                    | Operand::ImmediateI64 { imm: 0 }
-                            )
+                            let expected = if byte == 8 {
+                                otter_vm::jit::JitEmptyArrayAllocationPlan::default().map_word
+                                    as i64
+                            } else {
+                                0
+                            };
+                            match instruction.operand(1) {
+                                Operand::ImmediateI8 { imm } => i64::from(imm) == expected,
+                                Operand::ImmediateI32 { imm } => i64::from(imm) == expected,
+                                // REX.W MOV r/m64, imm32 sign-extends its source.
+                                Operand::ImmediateI64 { imm } => imm == expected,
+                                _ => false,
+                            }
                         }),
                 "VM-owned initial payload word at byte {byte} must be emitted into {candidate:?} for literal {index}: {instructions:?}"
             );
@@ -1286,11 +1324,15 @@ fn assert_element_bases_refresh_around_instanceof(regions: &[Json], nodes: &BTre
             "{representation} owner v{owner} reloads its slab base around collection"
         );
         assert!(base_before.iter().all(|id| !base_after.contains(id)));
-        let load = format!("LoadElement({representation}) [");
+        let load = if representation == "Boxed" {
+            "LoadPresentElement { exact_int32: false } ["
+        } else {
+            "LoadElement(Float64) ["
+        };
         for (bases, before) in [(&base_before, true), (&base_after, false)] {
             assert!(
                 nodes.iter().any(|(&id, body)| {
-                    body.starts_with(&load)
+                    body.starts_with(load)
                         && bases.contains(&ir_inputs(body)[0])
                         && if before {
                             region_of(id)["endOffset"].as_u64().unwrap() <= before_boundary
@@ -1349,13 +1391,7 @@ fn assert_native_nonempty_artifact(bundle: &JitArtifactBundle, extra_realm: bool
             .contents(),
     )
     .unwrap();
-    let nodes: BTreeMap<u32, &str> = ir
-        .lines()
-        .filter_map(|line| {
-            let (id, body) = line.trim().strip_prefix('v')?.split_once(" = ")?;
-            Some((id.parse().unwrap(), body))
-        })
-        .collect();
+    let nodes = ir_nodes(ir);
     assert_element_bases_refresh_around_instanceof(regions, &nodes);
     let relocations = json(bundle, JitArtifactFileName::Relocations);
     let relocations = relocations["relocations"].as_array().unwrap();
@@ -1377,7 +1413,7 @@ fn assert_native_nonempty_artifact(bundle: &JitArtifactBundle, extra_realm: bool
         } else {
             STUB_JIT_NEW_ARRAY
         };
-        let roots = emitted_helper_roots(bundle, region, stub);
+        let (roots, _) = emitted_helper_roots(bundle, region, stub);
         assert!(
             relocations.iter().any(|row| {
                 row["target"]["id"].as_u64() == Some(u64::from(stub.id))
@@ -1448,7 +1484,8 @@ fn assert_native_nonempty_artifact(bundle: &JitArtifactBundle, extra_realm: bool
             }
         }
         if object || !extra_realm {
-            let operand_homes = native_literal_operand_homes(code, start as usize, end as usize);
+            let operand_homes =
+                native_literal_operand_homes(code, start as usize, end as usize, object);
             // Both numeric/tagged alternatives may read an operand again,
             // but every dynamic native read belongs to the initialized roots.
             assert!(operand_homes.len() >= dynamic_inputs);
@@ -1478,7 +1515,7 @@ fn assert_native_nonempty_artifact(bundle: &JitArtifactBundle, extra_realm: bool
 }
 
 #[cfg(target_arch = "aarch64")]
-fn native_literal_operand_homes(code: &[u8], start: usize, end: usize) -> Vec<usize> {
+fn native_literal_operand_homes(code: &[u8], start: usize, end: usize, object: bool) -> Vec<usize> {
     let words: Vec<_> = code[start..end]
         .as_chunks::<4>()
         .0
@@ -1486,27 +1523,45 @@ fn native_literal_operand_homes(code: &[u8], start: usize, end: usize) -> Vec<us
         .map(<[u8; 4]>::as_slice)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
         .collect();
+    // The LAB capacity check branches directly to the committed miss.
+    // A two-operand packet loads registers before pushing them as a pair,
+    // so a stack adjustment alone cannot delimit the fit.
+    let miss = words
+        .iter()
+        .enumerate()
+        .find_map(|(index, &word)| {
+            (word & 0xff00_001f == 0x5400_0008).then_some(index + ((word >> 5) & 0x7ffff) as usize)
+        })
+        .expect("forward B.HI to literal slow path");
+    let fit = &words[..miss];
+    let header = if object {
+        0xa900_4410 // STP x16, x17, [candidate] writes header and shape.
+    } else {
+        0xf900_0010 // STR x16, [candidate] writes the array header.
+    };
     assert!(
-        words.iter().any(|&word| {
+        fit.iter().any(|&word| {
             let base = (word >> 5) & 31;
-            word & 0xffff_fc1f == 0xf900_0010 && ![16, 20, 21, 31].contains(&base)
+            word & 0xffff_fc1f == header && ![16, 17, 20, 21, 31].contains(&base)
         }),
         "own LAB fit initializes its header before cursor publication"
     );
-    words
-        .iter()
-        // The committed miss pushes its boxed packet below the body
-        // homes. Its SP-relative offsets include that packet; only
-        // the pre-effect fit reads use the unadjusted body SP here.
-        .take_while(|&&word| word & 0xff80_03ff != 0xd100_03ff)
+    fit.iter()
+        // Observed fields use the LAB buffer register as their scratch.
         .filter_map(|&word| {
-            (word & 0xffc0_03ff == 0xf940_03f0).then_some(((word >> 10) & 4095) as usize)
+            (word & 0xffc0_03e0 == 0xf940_03e0 && word & 31 != 31)
+                .then_some(((word >> 10) & 4095) as usize)
         })
         .collect()
 }
 
 #[cfg(target_arch = "x86_64")]
-fn native_literal_operand_homes(code: &[u8], start: usize, end: usize) -> Vec<usize> {
+fn native_literal_operand_homes(
+    code: &[u8],
+    start: usize,
+    end: usize,
+    _object: bool,
+) -> Vec<usize> {
     let instructions = native_code::decode(code, start, end);
     assert!(
         instructions.iter().any(|instruction| {
@@ -1538,10 +1593,8 @@ fn native_literal_operand_homes(code: &[u8], start: usize, end: usize) -> Vec<us
         })
         .filter_map(|instruction| {
             if instruction.opcode() != Opcode::MOV
-                || instruction.operand(0)
-                    != (Operand::Register {
-                        reg: RegSpec::r10(),
-                    })
+                || !matches!(instruction.operand(0), Operand::Register { reg }
+                    if reg.class() == RegSpec::rax().class())
             {
                 return None;
             }

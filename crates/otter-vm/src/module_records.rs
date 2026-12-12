@@ -15,7 +15,7 @@
 //! - Record accessors on [`Interpreter`].
 //!
 //! # Invariants
-//! - `evaluation_promise` and `evaluation_error` are GC roots, traced
+//! - `import_meta`, `evaluation_promise` and `evaluation_error` are GC roots, traced
 //!   from `RuntimeState::trace_roots`.
 //! - A record with `evaluation_error` set is always `Evaluated`
 //!   (§16.2.1.5 step 8: an abrupt completion transitions every module
@@ -51,6 +51,8 @@ pub(crate) enum ModuleStatus {
 /// Evaluation-phase state of one Cyclic Module Record (§16.2.1.4).
 #[derive(Debug, Default)]
 pub(crate) struct ModuleRecordState {
+    /// The host's null-prototype metadata object, shared by hoist and body.
+    pub(crate) import_meta: Option<crate::JsObject>,
     /// `[[Status]]` (evaluation slice).
     pub(crate) status: ModuleStatus,
     /// `[[HasTLA]]` — the module's `<module-init>` is async.

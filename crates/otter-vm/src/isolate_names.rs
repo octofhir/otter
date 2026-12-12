@@ -190,13 +190,12 @@ impl IsolateNames {
         &mut self.names
     }
 
-    /// The atom spelling the canonical decimal of the non-negative `index`,
+    /// The atom spelling the canonical decimal of the signed `index`,
     /// when some name does: from the integer-key cache, else from the
     /// interner, caching the hit. An atom is permanent, so a cached line
     /// never goes stale; an unspelled index is not cached, since a later
     /// name may spell it.
     pub(crate) fn index_atom(&mut self, index: i32) -> Option<AtomId> {
-        debug_assert!(index >= 0);
         let line = &mut self.index_atoms.entries[index as usize & (INDEX_ATOM_CACHE_ENTRIES - 1)];
         if line.key == index && line.atom_plus_one != 0 {
             return Some(AtomId::from_global(line.atom_plus_one - 1));

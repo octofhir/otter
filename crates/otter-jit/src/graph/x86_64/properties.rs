@@ -61,13 +61,24 @@ impl Codegen<'_> {
         [receiver, index, base]: [u8; 3],
         destination: u8,
         miss: DynamicLabel,
-        string_proved: bool,
+        guard: crate::graph::ir::StringIndexGuard,
     ) {
-        if !string_proved {
+        use crate::graph::ir::StringIndexGuard;
+        if guard == StringIndexGuard::TypeAndBounds {
             let map = self.view.string_layout.map_atom_word as u32;
             self.emit_cell_guard(receiver, miss);
             dynasm!(self.ops ; .arch x64
                 ; cmp DWORD [Rq(receiver) + otter_vm::jit::JIT_MAP_WORD_BYTE as i32], map as i32 ; jne =>miss);
+        }
+        if guard == StringIndexGuard::NonNegative {
+            dynasm!(self.ops ; .arch x64 ; test Rd(index), Rd(index) ; js =>miss);
+            return crate::x86_64::string_unit::emit_in_bounds_code_unit(
+                &mut self.ops,
+                self.view,
+                [receiver, index, base],
+                destination,
+                miss,
+            );
         }
         crate::x86_64::string_unit::emit_code_unit(
             &mut self.ops,
@@ -197,11 +208,8 @@ impl Codegen<'_> {
                 );
                 dynasm!(self.ops ; .arch x64 ; jmp =>done ; =>miss ; mov Rd(destination), -1 ; =>done);
             }
-            Kind::StringCharCodeAt {
-                code_point,
-                string_proved,
-            } => {
-                self.emit_string_code_at(node, code_point, string_proved)?;
+            Kind::StringCharCodeAt { code_point, guard } => {
+                self.emit_string_code_at(node, code_point, guard)?;
             }
             Kind::LoadFunctionBag => {
                 let exit = self.eager_exit(node, DeoptReason::WrongShape);

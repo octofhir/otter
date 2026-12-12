@@ -4,7 +4,8 @@
 //! - The successful result type of string-producing nodes.
 //! - Scalar content of an immutable source literal and concat-cache admission.
 //! - String type propagation through merged SSA values.
-//! - One character projection shared by strict one-unit literal comparisons.
+//! - One character projection shared by strict comparisons to literals or
+//!   the result of a UTF-16 indexed read.
 //! - Reuse of immutable String type proofs at later character reads.
 //!
 //! # Invariants
@@ -90,14 +91,20 @@ pub(super) fn ordered_unit_literal<'a>(
         })
 }
 
-/// Lift an immutable character read out of each separate literal
-/// comparison, so the dominator pass can keep one read for a branch chain.
+/// Compare exact single units as integers. When only one side is known to
+/// be a unit, the other may yield -1, which cannot equal a UTF-16 unit.
+/// Never compare two sentinels. The dominator pass can share projections.
 pub(super) fn lower_unit_comparisons(
     graph: &mut Graph,
     layout: &[BlockId],
     view: &JitCompileSnapshot,
     inlined: &[Arc<JitCompileSnapshot>],
 ) {
+    #[derive(Clone, Copy)]
+    enum Unit {
+        Literal(u8),
+        Read(NodeId),
+    }
     let mut uses = rustc_hash::FxHashMap::<NodeId, u32>::default();
     let mut comparisons = rustc_hash::FxHashMap::default();
     for &block in layout {
@@ -106,6 +113,10 @@ pub(super) fn lower_unit_comparisons(
             let Kind::StrictEqual { negate, .. } = original.kind else {
                 continue;
             };
+            let exact = [0, 1].into_iter().find_map(|index| {
+                let unit = exact_unit(graph, original.inputs[index])?;
+                Some((original.inputs[1 - index], unit))
+            });
             let unit_literal = [0, 1].into_iter().find_map(|index| {
                 let literal = graph.node(original.inputs[index]);
                 let source = if literal.origin == 0 {
@@ -120,7 +131,11 @@ pub(super) fn lower_unit_comparisons(
             });
             if let Some((operand, unit)) = unit_literal {
                 *uses.entry(operand).or_default() += 1;
-                comparisons.insert(node, (operand, unit, negate));
+                comparisons.insert(node, (operand, Unit::Literal(unit), negate));
+            } else if let Some((operand, unit)) = exact
+                && graph.node(operand).repr == Repr::Tagged
+            {
+                comparisons.insert(node, (operand, Unit::Read(unit), negate));
             }
         }
     }
@@ -129,7 +144,9 @@ pub(super) fn lower_unit_comparisons(
         let mut body = Vec::new();
         for node in graph.block(block).body.clone() {
             if let Some(&(operand, unit, negate)) = comparisons.get(&node)
-                && (uses[&operand] > 1 || exact_unit(graph, operand).is_some())
+                && (matches!(unit, Unit::Read(_))
+                    || uses[&operand] > 1
+                    || exact_unit(graph, operand).is_some())
             {
                 let character = if let Some(unit) = exact_unit(graph, operand) {
                     unit
@@ -142,7 +159,10 @@ pub(super) fn lower_unit_comparisons(
                     body.push(character);
                     character
                 };
-                let unit = graph.constant(Kind::ConstInt32(i32::from(unit)));
+                let unit = match unit {
+                    Unit::Literal(byte) => graph.constant(Kind::ConstInt32(i32::from(byte))),
+                    Unit::Read(read) => read,
+                };
                 let compared = graph.node_mut(node);
                 compared.kind = Kind::Int32Compare(if negate {
                     Condition::NotEqual
@@ -378,8 +398,12 @@ pub(super) fn reuse_character_guards(graph: &mut Graph, layout: &[BlockId]) {
                     dominators.dominates(proof, block)
                 }
             });
-        if let Kind::StringCharCodeAt { string_proved, .. } = &mut graph.node_mut(node).kind {
-            *string_proved = proper_proof;
+        if let Kind::StringCharCodeAt { guard, .. } = &mut graph.node_mut(node).kind {
+            *guard = if proper_proof {
+                super::ir::StringIndexGuard::Bounds
+            } else {
+                super::ir::StringIndexGuard::TypeAndBounds
+            };
         }
     }
 }

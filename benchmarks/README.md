@@ -458,7 +458,11 @@ benchmarks/run-web-tooling.sh --only babel
 benchmarks/run-ejs.sh
 ```
 
-V8 v7 and Octane use shell-style multi-file loading in one runtime/realm:
+The [real-program runner](real-programs/README.md) prepares a single entry
+for each complete suite. Run `otter octane.cjs` or `otter cli.js` with the
+same arguments as Node. For a shell-style driver that explicitly loads
+multiple source files in one realm, the older V8 v7 and Octane scripts use
+the following form.
 
 ```bash
 otter run base.js richards.js run-driver.js

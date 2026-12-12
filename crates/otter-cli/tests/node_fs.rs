@@ -1,13 +1,13 @@
 //! CLI coverage for the active `node:fs` hosted module.
 //!
 //! # Contents
-//! - Deny-by-default read behavior.
-//! - Positive read/write behavior through explicit CLI capabilities.
+//! - Read/write access for trusted local files, directly and through `run`.
+//! - Scoped permissions and sandbox denials.
 //!
 //! # Invariants
 //! - The CLI installs active hosted modules on the same runtime path as normal
 //!   file execution.
-//! - Filesystem access remains deny-by-default and capability-gated.
+//! - Any explicit permission flag leaves ungranted operations disabled.
 
 use std::process::Command;
 
@@ -30,7 +30,7 @@ fn assert_success(output: std::process::Output) {
 }
 
 #[test]
-fn node_fs_read_is_denied_by_default() {
+fn node_fs_read_requires_a_grant_in_restricted_runs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data = tmp.path().join("data.txt");
     std::fs::write(&data, "secret").expect("write data");
@@ -46,8 +46,32 @@ readFileSync({path:?}, "utf8");
     )
     .expect("write main");
 
-    let output = otter_command(tmp.path())
+    for flag in ["--sandbox", "--allow-write=.", "--deny-read=data.txt"] {
+        assert_denied(tmp.path(), flag);
+    }
+}
+
+#[test]
+fn node_fs_write_requires_a_grant_in_restricted_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        tmp.path().join("main.ts"),
+        r#"
+import { writeFileSync } from "node:fs";
+writeFileSync("data.txt", "secret", "utf8");
+"#,
+    )
+    .expect("write main");
+    for flag in ["--sandbox", "--allow-read", "--deny-write=data.txt"] {
+        assert_denied(tmp.path(), flag);
+        assert!(!tmp.path().join("data.txt").exists());
+    }
+}
+
+fn assert_denied(root: &std::path::Path, flag: &str) {
+    let output = otter_command(root)
         .arg("--json")
+        .arg(flag)
         .arg("run")
         .arg("main.ts")
         .output()
@@ -55,17 +79,31 @@ readFileSync({path:?}, "utf8");
 
     assert!(
         !output.status.success(),
-        "expected failure\nstdout:\n{}\nstderr:\n{}",
+        "expected failure for {flag}\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let envelope: Value = serde_json::from_slice(&output.stderr).expect("json diagnostic");
     assert_eq!(envelope["error"]["kind"], "runtime");
     assert_eq!(envelope["error"]["diagnostic"]["code"], "UNCAUGHT");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("permission denied"),
+        "{flag}: {envelope}"
+    );
+}
+
+#[test]
+fn node_fs_read_write_works_for_trusted_local_files() {
+    assert_read_write(&[]);
+    assert_read_write(&["run"]);
 }
 
 #[test]
 fn node_fs_read_write_respects_cli_allow_flags() {
+    assert_read_write(&["--allow-read=.", "--allow-write=.", "run"]);
+}
+
+fn assert_read_write(args: &[&str]) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data = tmp.path().join("data.txt");
     std::fs::write(
@@ -83,11 +121,8 @@ if (readFileSync({path:?}, "utf8") !== "hello") fail();
     )
     .expect("write main");
 
-    let allow_root = tmp.path().to_string_lossy().to_string();
     let output = otter_command(tmp.path())
-        .arg(format!("--allow-read={allow_root}"))
-        .arg(format!("--allow-write={allow_root}"))
-        .arg("run")
+        .args(args)
         .arg("main.ts")
         .output()
         .expect("run allowed fs");

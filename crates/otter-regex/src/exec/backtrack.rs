@@ -2,20 +2,22 @@
 //!
 //! This backend implements every ECMAScript matching feature exactly: capturing
 //! groups, backreferences, lookahead, lookbehind, and precise greedy/lazy
-//! quantifier priority. Backtracking uses an **explicit stack** (not native
-//! recursion) so a long input under a quantifier loop cannot overflow the Rust
-//! stack; native recursion is used only to evaluate a lookaround body, whose
-//! depth is bounded by pattern nesting. A host step budget
+//! quantifier priority. Alternatives and lookaround continuations use a single
+//! explicit stack. Neither a long input nor a nested assertion consumes native
+//! stack frames during execution. A host step budget
 //! ([`crate::ExecConfig::step_limit`]) can end a search early with an error.
 //!
 //! # Contents
 //! - [`attempt`] — try to match a program anchored at one start offset.
+//! - [`RepeatScan`] — reuse a repeated atom's extent across candidate starts.
 //!
 //! # Invariants
 //! - Greedy quantifiers explore the longer match first; lazy the shorter.
 //! - Each backtrack point explored counts one step against the budget, while
 //!   a linear forward match pays nothing per character.
 //! - Reported positions are UTF-16 code-unit offsets.
+//! - Assertions isolate alternatives at a stack boundary. Successful positive
+//!   assertions commit capture writes to the enclosing undo log atomically.
 //!
 //! # Lookbehind
 //! §22.2.2.4 evaluates a lookbehind body with direction -1. Lowering emits such
@@ -58,8 +60,7 @@ type UndoEntry = (usize, Option<usize>);
 /// every match attempt, so a search that probes many start offsets keeps one
 /// of each and resets them per attempt instead of allocating fresh buffers at
 /// every offset, and a host keeps them for its next search
-/// ([`crate::MatchScratch`]). Nested lookaround evaluation still uses its own
-/// transient buffers.
+/// ([`crate::MatchScratch`]). Nested assertions share all three buffers.
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     stack: Vec<Frame>,
@@ -83,6 +84,30 @@ impl Scratch {
     }
 }
 
+/// One entry per search. A fixed-width fused atom has no capture or assertion
+/// effects. Starting anywhere inside its run reaches the same end. If there
+/// was no possible retry, the smaller interval cannot admit one either. The
+/// first continuation still runs and pays its normal cost on every attempt.
+#[derive(Default)]
+pub(crate) struct RepeatScan {
+    pc: usize,
+    start: usize,
+    end: usize,
+    no_retry: bool,
+}
+
+impl RepeatScan {
+    #[inline]
+    fn covers(&self, pc: usize, pos: usize, backward: bool) -> bool {
+        self.pc == pc
+            && if backward {
+                self.start >= pos && pos > self.end
+            } else {
+                self.start <= pos && pos < self.end
+            }
+    }
+}
+
 /// Try to match `program` against `input` beginning exactly at code-unit offset
 /// `at`. On success the filled capture slots are [`Scratch::captures`].
 /// `scratch` is reused across successive attempts on the same subject to avoid
@@ -93,6 +118,7 @@ pub(crate) fn attempt<U: Unit>(
     at: usize,
     config: ExecConfig,
     scratch: &mut Scratch,
+    repeat: &mut RepeatScan,
 ) -> (Result<bool, ExecError>, u64) {
     let mut m = Matcher {
         program,
@@ -110,7 +136,7 @@ pub(crate) fn attempt<U: Unit>(
     }
     // Seed the overall-match start; the lowering no longer emits a `Save(0)`.
     caps[0] = Some(at);
-    let result = m.run(0, at, false, caps, stack, log);
+    let result = m.run(at, caps, stack, log, repeat);
     (result.map(|matched| matched.is_some()), m.steps)
 }
 
@@ -146,59 +172,84 @@ enum Resume {
     /// One give-forward step of a lazy fused repeat: `pos` is the length to try
     /// now; on resume, schedule the next-longer length (up to `high`).
     RepeatLazy { high: usize },
+    /// Continue after a successful assertion. Its marker separates the
+    /// body's alternatives from the enclosing search. The saved direction
+    /// belongs to the caller, independently of the assertion's direction.
+    Assertion {
+        outer: usize,
+        backward: bool,
+        negate: bool,
+    },
+}
+
+fn restore_captures(caps: &mut Caps, log: &mut Vec<UndoEntry>, mark: usize) {
+    while log.len() > mark {
+        let (slot, old) = log.pop().unwrap();
+        caps[slot] = old;
+    }
+}
+
+/// Fold repeated writes inside an atomic assertion into its net changes.
+/// The common case keeps the existing log in place. A quantified capture
+/// can write the same slot for the whole remaining subject on each match,
+/// so retaining its history at each outer iteration could be quadratic.
+fn commit_assertion(caps: &mut Caps, log: &mut Vec<UndoEntry>, mark: usize) {
+    if log.len() - mark <= caps.len() {
+        return;
+    }
+    let updated = caps.clone();
+    restore_captures(caps, log, mark);
+    for (slot, &value) in updated.iter().enumerate() {
+        if caps[slot] != value {
+            log.push((slot, caps[slot]));
+            caps[slot] = value;
+        }
+    }
 }
 
 impl<U: Unit> Matcher<'_, '_, U> {
-    /// Run from `entry` at `start`. `backward` runs the region with direction
-    /// -1: every consuming instruction matches the input before the current
-    /// position and moves it left.
+    #[inline]
+    fn charge_step(&mut self) -> Result<(), ExecError> {
+        self.steps += 1;
+        if self.steps > self.step_limit {
+            return Err(ExecError::StepLimitExceeded);
+        }
+        Ok(())
+    }
+
+    /// Run the main program and its nested forward and backward assertions.
     fn run(
         &mut self,
-        entry: usize,
         start: usize,
-        backward: bool,
         caps: &mut Caps,
         stack: &mut Vec<Frame>,
         log: &mut Vec<UndoEntry>,
+        repeat: &mut RepeatScan,
     ) -> Result<Option<usize>, ExecError> {
         stack.clear();
         log.clear();
-        stack.push(Frame {
-            pc: entry,
+        let mut assertion_base = 0;
+        let mut backward = false;
+        let mut frame = Frame {
+            pc: 0,
             pos: start,
             log_mark: 0,
             resume: Resume::At,
-        });
+        };
 
-        // Copy the program reference into a local so instruction borrows are
-        // independent of `&mut self`: the consuming arms can mutate `pc`/`pos`
-        // and the lookaround arm can call `&mut self` `eval_look` without a
-        // separate decode-then-act dispatch step.
         let prog = self.program;
-        let limit = self.step_limit;
-
-        while let Some(frame) = stack.pop() {
-            // Account one step per backtrack point explored, not per
-            // instruction: catastrophic backtracking is an explosion in the
-            // number of alternatives tried (frames popped here), and a
-            // quadratic lookbehind scan re-pops a frame per candidate start, so
-            // both are bounded — while a linear forward match (which pushes no
-            // frame it later pops) pays nothing on its hot per-character path.
-            self.steps += 1;
-            if self.steps > limit {
-                return Err(ExecError::StepLimitExceeded);
+        loop {
+            // Each attempted path costs one step. Returning to a caller
+            // continues a path already charged before entering the assertion.
+            if !matches!(frame.resume, Resume::Assertion { .. }) {
+                self.charge_step()?;
             }
-            // Undo every capture write made on the abandoned path so this
-            // alternative resumes from the slot state captured at its split.
-            while log.len() > frame.log_mark {
-                let (slot, old) = log.pop().unwrap();
-                caps[slot] = old;
-            }
+            restore_captures(caps, log, frame.log_mark);
             // For a fused-repeat give-back, chain the next length before running
             // the continuation, so the stack holds at most one give-back frame
             // per active repeat instead of one per matched character.
             match frame.resume {
-                Resume::At => {}
+                Resume::At | Resume::Assertion { .. } => {}
                 Resume::RepeatGreedy { low } => {
                     if frame.pos != low {
                         let follow = repeat_follow(prog, frame.pc);
@@ -229,7 +280,7 @@ impl<U: Unit> Matcher<'_, '_, U> {
                 }
             }
             let (mut pc, mut pos) = (frame.pc, frame.pos);
-            let accepted = loop {
+            let mut accepted = loop {
                 match &prog.insns[pc] {
                     // Top-level accept: record the overall-match end (the
                     // lowering no longer emits a `Save(1)`). `Match` is only the
@@ -331,18 +382,23 @@ impl<U: Unit> Matcher<'_, '_, U> {
                         };
                         let unit_at = |end: usize| units[if backward { end - 1 } else { end }];
                         let advance = |end: usize| if backward { end - 1 } else { end + 1 };
+                        let cached = repeat.covers(pc, pos, backward);
                         let mut end = pos;
                         match atom {
+                            _ if cached => end = repeat.end,
                             RepeatAtom::Char { cp, ignore_case } => {
                                 let (cp, ic) = (*cp, *ignore_case);
                                 while more(end) && self.char_eq(cp, unit_at(end).into(), ic) {
                                     end = advance(end);
                                 }
                             }
-                            RepeatAtom::Any { dot_all } => {
-                                let da = *dot_all;
-                                while more(end) && (da || !is_line_terminator(unit_at(end).into()))
-                                {
+                            RepeatAtom::Any { dot_all: true } => {
+                                // Every unit matches. A lazy repeat can try its
+                                // minimum without reading the rest of the input.
+                                end = if backward { 0 } else { len };
+                            }
+                            RepeatAtom::Any { dot_all: false } => {
+                                while more(end) && !is_line_terminator(unit_at(end).into()) {
                                     end = advance(end);
                                 }
                             }
@@ -390,45 +446,37 @@ impl<U: Unit> Matcher<'_, '_, U> {
                             break None;
                         }
                         let low = step(pos, *min as usize, backward);
-                        if *greedy {
-                            // A possessive repeat keeps no give-back frame: the
-                            // required atom that follows is disjoint from this
-                            // atom, so no shorter length could satisfy it.
-                            if !*possessive
-                                && end != low
-                                && let Some(at) = self.give_back(
-                                    *follow,
-                                    self.retreat_rep(end, backward),
-                                    low,
-                                    backward,
-                                )
-                            {
-                                stack.push(Frame {
-                                    pc: pc + 1,
-                                    pos: at,
-                                    log_mark: log.len(),
-                                    resume: Resume::RepeatGreedy { low },
-                                });
-                            }
-                            pos = end;
+                        let retry = if end == low || *possessive || (cached && repeat.no_retry) {
+                            None
+                        } else if *greedy {
+                            self.give_back(*follow, step(end, 1, !backward), low, backward)
                         } else {
-                            if end != low
-                                && let Some(at) = self.give_forward(
-                                    *follow,
-                                    self.advance_rep(low, backward),
-                                    end,
-                                    backward,
-                                )
-                            {
-                                stack.push(Frame {
-                                    pc: pc + 1,
-                                    pos: at,
-                                    log_mark: log.len(),
-                                    resume: Resume::RepeatLazy { high: end },
-                                });
-                            }
-                            pos = low;
+                            self.give_forward(*follow, advance(low), end, backward)
+                        };
+                        // Keep substantial scans across short intervening
+                        // tokens. A later failed search may narrow the interval
+                        // on which absence of a retry has been proved.
+                        if matched >= 32 && (!cached || (retry.is_none() && !repeat.no_retry)) {
+                            *repeat = RepeatScan {
+                                pc,
+                                start: pos,
+                                end,
+                                no_retry: retry.is_none(),
+                            };
                         }
+                        if let Some(at) = retry {
+                            stack.push(Frame {
+                                pc: pc + 1,
+                                pos: at,
+                                log_mark: log.len(),
+                                resume: if *greedy {
+                                    Resume::RepeatGreedy { low }
+                                } else {
+                                    Resume::RepeatLazy { high: end }
+                                },
+                            });
+                        }
+                        pos = if *greedy { end } else { low };
                         pc += 1;
                     }
                     Insn::Class {
@@ -533,67 +581,58 @@ impl<U: Unit> Matcher<'_, '_, U> {
                         behind,
                         entry,
                     } => {
-                        let (negate, behind, look_entry) = (*negate, *behind, *entry);
-                        match self.eval_look(negate, behind, look_entry, pos, caps)? {
-                            Some(updated) => {
-                                // Apply the lookaround's capture writes, logging
-                                // each overwrite so a later backtrack restores it.
-                                for i in 0..caps.len() {
-                                    if caps[i] != updated[i] {
-                                        log.push((i, caps[i]));
-                                        caps[i] = updated[i];
-                                    }
-                                }
-                                pc += 1;
-                            }
-                            None => break None,
-                        }
+                        self.charge_step()?;
+                        stack.push(Frame {
+                            pc: pc + 1,
+                            pos,
+                            log_mark: log.len(),
+                            resume: Resume::Assertion {
+                                outer: assertion_base,
+                                backward,
+                                negate: *negate,
+                            },
+                        });
+                        assertion_base = stack.len();
+                        backward = *behind;
+                        pc = *entry;
                     }
                 }
             };
 
-            if let Some(pos) = accepted {
-                return Ok(Some(pos));
+            loop {
+                if accepted.is_none() && stack.len() > assertion_base {
+                    frame = stack.pop().unwrap();
+                    break;
+                }
+                if assertion_base == 0 {
+                    return Ok(accepted);
+                }
+                // An assertion is atomic. Discard even untried alternatives
+                // on success, then resume at the caller's original position.
+                stack.truncate(assertion_base);
+                frame = stack.pop().unwrap();
+                let Resume::Assertion {
+                    outer,
+                    backward: direction,
+                    negate,
+                } = frame.resume
+                else {
+                    unreachable!("assertion boundary must point to its continuation")
+                };
+                assertion_base = outer;
+                backward = direction;
+                if accepted.is_some() != negate {
+                    if !negate {
+                        commit_assertion(caps, log, frame.log_mark);
+                        frame.log_mark = log.len();
+                    }
+                    break;
+                }
+                // Propagate failure to the enclosing region. Its next
+                // alternative or negative success restores the capture log.
+                accepted = None;
             }
         }
-        Ok(None)
-    }
-
-    /// Evaluate a lookaround, returning the (possibly capture-updated) slots when
-    /// the assertion holds.
-    fn eval_look(
-        &mut self,
-        negate: bool,
-        behind: bool,
-        entry: usize,
-        pos: usize,
-        caps: &Caps,
-    ) -> Result<Option<Caps>, ExecError> {
-        // Lookaround bodies recurse into `run` while the caller's stack and undo
-        // log are live, so they evaluate on their own transient buffers.
-        let mut look_stack = Vec::new();
-        let mut look_log = Vec::new();
-        // Both directions start at the assertion point; a lookbehind body was
-        // lowered to run backwards from there, so neither needs a search over
-        // candidate start offsets.
-        let mut look_caps = caps.clone();
-        let found = self
-            .run(
-                entry,
-                pos,
-                behind,
-                &mut look_caps,
-                &mut look_stack,
-                &mut look_log,
-            )?
-            .map(|_| look_caps);
-
-        Ok(match (negate, found) {
-            (false, Some(updated)) => Some(updated),
-            (false, None) => None,
-            (true, Some(_)) => None,
-            (true, None) => Some(caps.clone()),
-        })
     }
 
     // --- Input helpers -------------------------------------------------------

@@ -48,6 +48,9 @@ pub(crate) struct RegisterContract {
     /// A variable shift reads the low count byte of this general register.
     /// `None` means the backend accepts an ordinary register operand.
     pub(crate) variable_shift_count: Option<u8>,
+    /// Largest constant index the encoder accepts in both bounds checks
+    /// and scaled memory operands, in elements rather than bytes.
+    pub(crate) element_index_limit: Option<u16>,
     /// `None` means division has ordinary inputs, output and temporaries.
     pub(crate) integer_division: Option<IntDivisionRegisters>,
     pub(crate) receiver_allocation: ReceiverAllocationRegisters,
@@ -230,6 +233,7 @@ pub(crate) const AARCH64: RegisterContract = RegisterContract {
     call_receiver: 2,
     call_result: 0,
     variable_shift_count: None,
+    element_index_limit: Some(4095),
     integer_division: None,
     receiver_allocation: ReceiverAllocationRegisters {
         new_target: 2,
@@ -264,6 +268,7 @@ pub(crate) const X86_64: RegisterContract = RegisterContract {
     call_receiver: 2,
     call_result: 0,
     variable_shift_count: Some(1),
+    element_index_limit: None,
     integer_division: Some(IntDivisionRegisters {
         quotient: 0,
         remainder: 2,

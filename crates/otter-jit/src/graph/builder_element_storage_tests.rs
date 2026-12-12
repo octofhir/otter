@@ -192,7 +192,7 @@ fn boxed_load_proves_own_presence_as_it_reads_and_recovers_its_exact_pc() {
         .iter()
         .position(|site| {
             site.node == guard_id
-                && !site.lazy
+                && site.label.is_some()
                 && site.reason == otter_vm::native_abi::ExitReason::BoundsGuard
         })
         .expect("a hole leaves through the pre-read eager exit");

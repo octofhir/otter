@@ -24,8 +24,12 @@
 //!   created from the complete set of forward states, and back edges append
 //!   their inputs when they arrive. A completed edge transfers its frame
 //!   and facts, and the join reuses their storage after reading the inputs.
+//! - A strict-equality branch may compare raw words when either operand is
+//!   proved to be an object or an immediate other than a Number.
 //! - Frame states carry exactly the registers live before (eager) or after
 //!   (lazy) the instruction; dead registers resume as `undefined`.
+//! - Bitwise identities on checked arithmetic remain explicit until
+//!   truncation analysis has decided whether overflow is observable.
 //! - A fact in [`Known`] never outlives the path it was proved on: joins keep
 //!   only facts every predecessor agrees on, calls drop heap facts except
 //!   shape memberships of stable shapes, which the generation subscribes to, and
@@ -589,7 +593,7 @@ pub(crate) struct LoopHeader {
     /// edge's state is this one with each phi register bound to that edge's
     /// input instead.
     pub(crate) state: FrameStateId,
-    /// The header's phis by interpreter register.
+    /// The header's live phis by interpreter register.
     pub(crate) phis: Vec<(u16, NodeId)>,
     /// Whether an entry value may be speculated to be an int32: no earlier
     /// optimized code left at the header for a type mismatch.
@@ -903,10 +907,10 @@ fn build_once(
     builder.build_body(&mut layout);
     builder.finish_loops();
     builder.prune_field_guards();
-    remove_trivial_phis(&mut builder.graph, &layout);
     let mut loop_headers = builder.loop_headers();
     loop_headers.append(&mut builder.inline_loop_headers);
     loop_headers.sort_by_key(|header| header.block);
+    remove_trivial_phis(&mut builder.graph, &layout, &mut loop_headers);
     Ok(BuildPass {
         built: Built {
             graph: builder.graph,
@@ -962,8 +966,12 @@ fn bigint_operator(op: Op) -> Option<otter_vm::bigint::ops::Operator> {
 /// node `v` is `v`: the only value that reaches it is `v`, which therefore
 /// dominates it. Replacing one phi can make the phis that read it trivial in
 /// turn, so the pass runs to a fixpoint, then rewrites node inputs, phi
-/// inputs and frame states and drops the replaced phis.
-pub(crate) fn remove_trivial_phis(graph: &mut Graph, layout: &[BlockId]) {
+/// inputs, frame states and the loop headers' register maps.
+pub(crate) fn remove_trivial_phis(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    loop_headers: &mut [LoopHeader],
+) {
     fn resolve(replaced: &mut FxHashMap<NodeId, NodeId>, node: NodeId) -> NodeId {
         let mut current = node;
         while let Some(&next) = replaced.get(&current) {
@@ -1039,6 +1047,9 @@ pub(crate) fn remove_trivial_phis(graph: &mut Graph, layout: &[BlockId]) {
             .block_mut(block)
             .phis
             .retain(|phi| !replaced.contains_key(phi));
+    }
+    for header in loop_headers {
+        header.phis.retain(|(_, phi)| !replaced.contains_key(phi));
     }
 }
 
@@ -1905,8 +1916,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The finished loop headers: those whose back edges arrived, with the
-    /// phis that survived trivial-phi removal.
+    /// The finished loop headers: those whose back edges arrived, with their
+    /// phis indexed by register for reconstruction on incoming edges.
     fn loop_headers(&self) -> Vec<LoopHeader> {
         let mut headers = Vec::new();
         for (&header, phis) in &self.loop_phis {
@@ -2221,6 +2232,7 @@ impl<'a> Builder<'a> {
         match op {
             Op::Nop => {}
             Op::LoadUndefined => self.set_constant(instruction, UNDEFINED),
+            Op::LoadHole => self.set_constant(instruction, tag::VALUE_HOLE),
             Op::LoadNull => self.set_constant(instruction, tag::OTHER_TAG),
             Op::LoadTrue => self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG | 1),
             Op::LoadFalse => self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG),
@@ -2604,7 +2616,7 @@ impl<'a> Builder<'a> {
                 let receiver = self.read(instruction.reads[1]);
                 let receiver = self.tagged(receiver);
                 let result = self.add(
-                    Kind::NativeLeaf(otter_vm::native_abi::STUB_HAS_STRING_PROPERTY_LEAF.id),
+                    Kind::NativeLeaf(otter_vm::native_abi::STUB_HAS_PROPERTY_LEAF.id),
                     &[key, receiver],
                     Repr::Tagged,
                 );
@@ -2804,20 +2816,9 @@ impl<'a> Builder<'a> {
                 self.write(instruction.writes[0], result);
                 return;
             }
-            // `ToInt32` already happened on the operands: `x | 0`, `x ^ 0`,
-            // `x << 0`, `x >> 0` and `x & -1` are the int32 operand itself.
-            let identity = match (op, self.int32_constant(a), self.int32_constant(b)) {
-                (Op::BitwiseOr | Op::BitwiseXor, _, Some(0))
-                | (Op::Shl | Op::Shr, _, Some(0))
-                | (Op::BitwiseAnd | Op::BitwiseAndImm, _, Some(-1)) => Some(a),
-                (Op::BitwiseOr | Op::BitwiseXor, Some(0), _)
-                | (Op::BitwiseAnd | Op::BitwiseAndImm, Some(-1), _) => Some(b),
-                _ => None,
-            };
-            if let Some(value) = identity {
-                self.write(instruction.writes[0], value);
-                return;
-            }
+            // Even `x | 0` tells truncation analysis that x may wrap.
+            // Fold the identity after that pass so a frame capturing the
+            // converted result does not demand an exact pre-conversion sum.
             let kind = match op {
                 Op::BitwiseAnd | Op::BitwiseAndImm => Kind::Int32BitAnd,
                 Op::BitwiseOr => Kind::Int32BitOr,
@@ -3171,7 +3172,14 @@ impl<'a> Builder<'a> {
         let held_int32 = [lhs, rhs]
             .iter()
             .all(|&value| self.graph.node(value).repr == Repr::Int32);
-        let int32 = held_int32 || (feedback.speculates_int32() && !self.exited_before());
+        // A loaded double is already a Number, and widening an Int32
+        // operand preserves its exact value. Compare at the held width
+        // instead of guarding that the double rounds back to an Int32.
+        let held_float64 = [lhs, rhs]
+            .iter()
+            .any(|&value| self.graph.node(value).repr == Repr::Float64);
+        let int32 =
+            held_int32 || (!held_float64 && feedback.speculates_int32() && !self.exited_before());
         // Loose equality of two Numbers is their strict equality.
         let proved_numbers = self.is_number(lhs) && self.is_number(rhs);
         let numeric = feedback.is_numeric_only() || int32 || proved_numbers;
@@ -3208,48 +3216,54 @@ impl<'a> Builder<'a> {
             (BranchKind::Float64(condition), [a, b])
         };
         let destination = instruction.writes[0];
-        // Fuse with an immediately following conditional jump on the result
-        // when nothing else reads it.
-        let next_pc = self.pc + 1;
-        let analysis = Rc::clone(&self.analysis);
-        if let Some(next) = analysis.instructions.get(next_pc as usize)
-            && analysis.block_of[next_pc as usize] == self.current_bytecode_block
-            && matches!(next.op, Op::JumpIfTrue | Op::JumpIfFalse)
-            && next.reads.first() == Some(&destination)
-            && let Flow::Branch { target } = next.flow
-        {
-            let after = next_pc + 1;
-            let dead_after = (after as usize) >= self.analysis.instructions.len()
-                || !self.analysis.live_at(after).contains(destination)
-                    && !self.analysis.live_at(target).contains(destination);
-            if dead_after {
-                let value = match branch {
-                    BranchKind::Int32(condition) => {
-                        self.add(Kind::Int32Compare(condition), &inputs, Repr::Tagged)
-                    }
-                    _ => self.add(Kind::Float64Compare(condition), &inputs, Repr::Tagged),
-                };
-                // The comparison value stays defined for frame states of
-                // the jump; the branch itself re-tests the operands.
-                self.write(destination, value);
-                self.pc = next_pc;
-                let taken = self.analysis.block_of[target as usize];
-                let fallthrough = self.analysis.block_of[after as usize];
-                let (if_true, if_false) = if next.op == Op::JumpIfTrue {
-                    (taken, fallthrough)
-                } else {
-                    (fallthrough, taken)
-                };
-                self.branch(branch, &inputs, if_true, if_false);
-                return;
-            }
-        }
         let kind = match branch {
             BranchKind::Int32(condition) => Kind::Int32Compare(condition),
             _ => Kind::Float64Compare(condition),
         };
         let value = self.add(kind, &inputs, Repr::Tagged);
         self.write(destination, value);
+        self.fuse_comparison_branch(destination, branch, &inputs, false);
+    }
+
+    /// Read the operands directly at a branch whose comparison result dies on
+    /// both outgoing edges. The comparison still defines the jump's frame state.
+    fn fuse_comparison_branch(
+        &mut self,
+        destination: u16,
+        kind: BranchKind,
+        inputs: &[NodeId],
+        negate: bool,
+    ) {
+        let next_pc = self.pc + 1;
+        let Some(next) = self.analysis.instructions.get(next_pc as usize) else {
+            return;
+        };
+        let Flow::Branch { target } = next.flow else {
+            return;
+        };
+        let after = next_pc + 1;
+        if self.analysis.block_of[next_pc as usize] != self.current_bytecode_block
+            || !matches!(next.op, Op::JumpIfTrue | Op::JumpIfFalse)
+            || next.reads.first() != Some(&destination)
+            || after as usize >= self.analysis.instructions.len()
+            || self.analysis.live_at(after).contains(destination)
+            || self.analysis.live_at(target).contains(destination)
+        {
+            return;
+        }
+        let jump_if_true = next.op == Op::JumpIfTrue;
+        if kind == BranchKind::TaggedEqual && !self.prove_identity_operand(inputs) {
+            return;
+        }
+        let taken = self.analysis.block_of[target as usize];
+        let fallthrough = self.analysis.block_of[after as usize];
+        let (if_true, if_false) = if jump_if_true != negate {
+            (taken, fallthrough)
+        } else {
+            (fallthrough, taken)
+        };
+        self.pc = next_pc;
+        self.branch(kind, inputs, if_true, if_false);
     }
 
     /// `===` / `!==` on values that are not all Numbers. An operand that is
@@ -3279,44 +3293,6 @@ impl<'a> Builder<'a> {
         }
         let a = self.tagged(lhs);
         let b = self.tagged(rhs);
-        let identity = oddball(&self.graph, a) || oddball(&self.graph, b);
-        let next_pc = self.pc + 1;
-        let analysis = Rc::clone(&self.analysis);
-        if identity
-            && let Some(next) = analysis.instructions.get(next_pc as usize)
-            && analysis.block_of[next_pc as usize] == self.current_bytecode_block
-            && matches!(next.op, Op::JumpIfTrue | Op::JumpIfFalse)
-            && next.reads.first() == Some(&destination)
-            && let Flow::Branch { target } = next.flow
-        {
-            let after = next_pc + 1;
-            let dead_after = (after as usize) >= self.analysis.instructions.len()
-                || !self.analysis.live_at(after).contains(destination)
-                    && !self.analysis.live_at(target).contains(destination);
-            if dead_after {
-                let value = self.add(
-                    Kind::StrictEqual {
-                        negate,
-                        same_value: false,
-                    },
-                    &[a, b],
-                    Repr::Tagged,
-                );
-                self.write(destination, value);
-                self.pc = next_pc;
-                let taken = self.analysis.block_of[target as usize];
-                let fallthrough = self.analysis.block_of[after as usize];
-                // The branch tests identity: its true edge is `===`.
-                let jumps_on_equal = (next.op == Op::JumpIfTrue) != negate;
-                let (if_true, if_false) = if jumps_on_equal {
-                    (taken, fallthrough)
-                } else {
-                    (fallthrough, taken)
-                };
-                self.branch(BranchKind::TaggedEqual, &[a, b], if_true, if_false);
-                return;
-            }
-        }
         let value = self.add(
             Kind::StrictEqual {
                 negate,
@@ -3326,6 +3302,7 @@ impl<'a> Builder<'a> {
             Repr::Tagged,
         );
         self.write(destination, value);
+        self.fuse_comparison_branch(destination, BranchKind::TaggedEqual, &[a, b], negate);
     }
 
     fn visit_branch(&mut self, instruction: &Instruction) {
@@ -5112,16 +5089,20 @@ impl<'a> Builder<'a> {
         }
         match declaration.reduction {
             R::Leaf | R::OptionalArgumentLeaf => None,
-            // A `Math` method of Numbers is the float64 arithmetic itself;
-            // `min` / `max` fold pairwise. An operand not proved a Number is
-            // checked once; after such a check failed, the leaf runs.
+            // Guard numeric inputs before arithmetic. imul wraps at 32 bits,
+            // min and max fold pairwise, and other operations use float64.
             R::Math(method) => {
-                let op = super::ir::MathOp::of_method(method)?;
                 if self.exited_for(ExitReason::TypeMismatch)
                     && !arguments.iter().all(|&argument| self.is_number(argument))
                 {
                     return None;
                 }
+                if method == otter_bytecode::method_id::MathMethod::Imul {
+                    let left = self.truncated_int32(arguments[0], false);
+                    let right = self.truncated_int32(arguments[1], false);
+                    return Some(self.add(Kind::Int32MulWrapping, &[left, right], Repr::Int32));
+                }
+                let op = super::ir::MathOp::of_method(method)?;
                 // `min` / `max` of int32s select one of them: no int32 is -0
                 // or NaN, so the integer order decides.
                 if matches!(op, super::ir::MathOp::Min | super::ir::MathOp::Max)
@@ -5242,7 +5223,7 @@ impl<'a> Builder<'a> {
                 Some(self.add(
                     Kind::StringCharCodeAt {
                         code_point,
-                        string_proved: false,
+                        guard: super::ir::StringIndexGuard::TypeAndBounds,
                     },
                     &[this, index],
                     Repr::Int32,
@@ -5965,7 +5946,7 @@ impl<'a> Builder<'a> {
             let code_unit = self.add(
                 Kind::StringCharCodeAt {
                     code_point: false,
-                    string_proved: false,
+                    guard: super::ir::StringIndexGuard::TypeAndBounds,
                 },
                 &[receiver, index],
                 Repr::Int32,

@@ -32,7 +32,7 @@
 
 mod async_ops;
 mod binary;
-pub(crate) use binary::{borrowed_operand, borrowed_operand_before};
+pub(crate) use binary::{borrowed_operand, borrowed_operand_before, integer_immediate};
 mod construct;
 pub(crate) mod identifier;
 mod import_meta;

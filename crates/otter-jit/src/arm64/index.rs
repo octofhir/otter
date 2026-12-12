@@ -3,7 +3,7 @@
 //! # Contents
 //! - [`emit_number_index`] accepts either legal numeric Value encoding.
 //! - [`emit_tagged_double_int32`] and [`emit_float64_int32`] preserve semantic Int32 facts.
-//! - [`emit_index_key_atom`] names a nonnegative Int32 key's property atom.
+//! - [`emit_index_key_atom`] names a signed Int32 key's property atom.
 //!
 //! # Invariants
 //! - Index projection accepts `0..=i32::MAX`, treating negative zero as zero.
@@ -109,7 +109,7 @@ pub(crate) fn emit_number_index(
         ; =>done);
 }
 
-/// `W(atom)` = the property atom spelling the nonnegative Int32 key in
+/// `W(atom)` = the property atom spelling the signed Int32 key in
 /// `X(key)`, from the isolate's integer-key cache (`x20` holds the live
 /// `JitCtx`); any other key, or an index the cache does not hold, goes to
 /// `miss`. Only `W(atom)`, x16 and x17 change; the key survives.
@@ -118,7 +118,6 @@ pub(crate) fn emit_index_key_atom(ops: &mut Assembler, key: u8, atom: u8, miss: 
     let layout = otter_vm::jit::IndexAtomCacheLayout::CURRENT;
     dynasm!(ops ; .arch aarch64
         ; asr x16, X(key), #49 ; cmn x16, #1 ; b.ne =>miss
-        ; tbnz W(key), #31, =>miss
         ; ldr x16, [x20, crate::entry::THREAD_OFFSET]
         ; ldr x16, [x16, crate::entry::VM_THREAD_INDEX_ATOMS_OFFSET]
         ; and w17, W(key), #layout.mask

@@ -718,7 +718,7 @@ fn execute_linked_module_in_active_realm(
     .map_err(OtterError::from)?;
     let context = interp.link_module(module, sources)?;
     records
-        .allocate_for_module_inits(interp, &context, commonjs)
+        .allocate_for_module_inits(interp, &context, commonjs, None)
         .map_err(|error| crate::hosted_completion::into_runtime(interp, error))?;
     for metadata in &linked.metadata {
         if metadata.source_url.is_empty() || metadata.resolved_exports.is_empty() {

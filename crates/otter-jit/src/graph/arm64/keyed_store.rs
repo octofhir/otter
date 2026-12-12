@@ -156,15 +156,13 @@ impl Codegen<'_> {
             ; cmp w17, u32::from(storage.type_tag)
             ; b.ne =>not_array
         );
-        if !raw_index {
-            dynasm!(self.ops ; .arch aarch64
-                ; tst X(key), #0xfffe_0000_0000_0007 ; b.eq =>other);
-        }
+        // Reject non-indices before the dense guard. A negative integer
+        // or a string may name an own slot in the array's property bag.
+        self.emit_keyed_index(key, index, 31, raw_index, other);
         dynasm!(self.ops ; .arch aarch64
             ; ldrb w17, [X(receiver), storage.own_guard_byte]
             ; cbnz w17, =>runtime
         );
-        self.emit_keyed_index(key, index, 31, raw_index, runtime);
         dynasm!(self.ops
             ; .arch aarch64
             ; ldr W(length), [X(receiver), storage.length_byte]
@@ -599,7 +597,7 @@ impl Codegen<'_> {
 
     /// A name key's store through the code object's keyed table routine:
     /// to `stored` when it stored, else to `missed` with every register as
-    /// it was. Only a string, symbol or nonnegative Int32 key is offered.
+    /// it was. Only a string, symbol or signed Int32 key is offered.
     fn emit_keyed_table_store(
         &mut self,
         node: NodeId,
@@ -617,11 +615,10 @@ impl Codegen<'_> {
             ; .arch aarch64
             ; tst X(key), #0xfffe_0000_0000_0007
             ; b.eq =>cell
-            // A nonnegative Int32 key names its decimal spelling's atom.
+            // A signed Int32 key names its decimal spelling's atom.
             ; asr x16, X(key), #49
             ; cmn x16, #1
-            ; b.ne =>missed
-            ; tbz W(key), #31, =>name
+            ; b.eq =>name
             ; b =>missed
             ; =>cell
             ; ldrb w16, [X(key)]

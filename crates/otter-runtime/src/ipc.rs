@@ -1144,8 +1144,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn live_channel_holds_incoming_charge_until_event_drop() {
+        // Delivery may win the race with dropping the outbound frame.
+        // Use independent ledgers so this measures only the receiving end.
+        let sender = crate::Otter::builder().build().unwrap();
         let otter = crate::Otter::builder().build().unwrap();
-        let spawner = otter.handle().task_spawner();
+        let spawner = sender.handle().task_spawner();
         let (parent_tx, _parent_rx) = std::sync::mpsc::channel();
         let (parent, address) = IpcChannel::listen(&spawner, move |event| CaptureEvent {
             event,
@@ -1153,6 +1156,7 @@ mod tests {
         })
         .unwrap();
         let (child_tx, child_rx) = std::sync::mpsc::channel();
+        let spawner = otter.handle().task_spawner();
         let child = IpcChannel::join(&address, &spawner, move |event| CaptureEvent {
             event,
             sender: child_tx.clone(),

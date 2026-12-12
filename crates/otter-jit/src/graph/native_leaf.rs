@@ -3,6 +3,8 @@
 //! # Contents
 //! - [`admit`] joins existing feedback and callable declarations to one leaf.
 //! - [`entry`] resolves the VM-owned two-value entry for target encoders.
+//! - [`probe_target`] selects the VM thread for indexed membership and the
+//!   heap for ordinary two-value declarations.
 //! - [`select_decimal_parse`] retains short radix-ten reads in generated code.
 //!
 //! # Invariants
@@ -10,8 +12,8 @@
 //! existing native identity guard precede the call. The admitted entry has no effects, allocation, collection or reentry,
 //! except a row reducing to its allocating entry, which the graph calls as
 //! an allocating probe at a safepoint.
-//! Its two boxed operands follow the sole heap/value/value C ABI and result
-//! Probe domain. A miss precedes effects and resumes the current CallWithThis;
+//! The descriptor determines the first C argument. Both boxed operands and the
+//! Probe result are shared. A miss precedes effects and resumes the source operation;
 //! this module never owns a second builtin table or runtime semantic kernel.
 //!
 //! # See also
@@ -58,6 +60,20 @@ pub(super) fn select_decimal_parse(graph: &mut Graph, layout: &[BlockId]) {
             call.inputs.pop();
         }
     }
+}
+
+/// Resolve the canonical C argument and address together. Only membership
+/// needs the isolate's live indexed-prototype protector. Static callable
+/// admission still accepts heap leaves alone.
+pub(super) fn probe_target(
+    id: abi::RuntimeStubId,
+) -> Result<(abi::RuntimeStubDescriptor, u64), crate::Unsupported> {
+    let has = otter_vm::runtime_stubs::HAS_PROPERTY_LEAF;
+    if id == has.descriptor.id && has.is_valid() {
+        return Ok((has.descriptor, has.entry_addr() as u64));
+    }
+    let stub = entry(id)?;
+    Ok((stub.descriptor, stub.entry_addr() as u64))
 }
 
 /// Exact passive entry behind an existing VM descriptor.

@@ -43,8 +43,12 @@ otter install
 otter outdated
 
 # Run a file, package script, or local package binary
-otter run app.ts
-otter app.ts                    # shorthand
+otter app.ts
+otter app.mjs
+otter app.cjs
+otter app.cts
+otter app.js input.js --mode fast  # pass all three arguments to app.js
+otter dev                       # package.json#scripts.dev
 otter run test                  # package.json#scripts.test
 otter run eslint                # local node_modules/.bin/eslint
 
@@ -63,14 +67,14 @@ otter info
 ```
 
 The active developer loop is `init -> install/add/remove -> run/check/test -> diagnose/profile`.
-The CLI loads JavaScript, TypeScript
-and JSON CommonJS dependencies within the launched project by default.
-The root is the current package directory when it contains the entry,
-otherwise the nearest enclosing package directory or the standalone
-entry's directory. Dependencies outside that root and filesystem APIs
-use `--allow-read`. Native addons also require `--allow-ffi`.
-`--deny-read` applies to CommonJS modules. `--sandbox` disables the
-project module grant.
+`otter app.js input.js --mode fast` follows Node's argument order. Only
+`app.js` runs and `process.argv.slice(2)` is `["input.js", "--mode", "fast"]`.
+To evaluate multiple scripts in a shared realm, use the explicit shell form
+`otter run base.js program.js driver.js`.
+
+Both forms use the same loader for a single file. Use `.mjs` or
+`.mts` for ESM, `.cjs` or `.cts` for CommonJS, or set `type` in
+`package.json` for a `.js` entry.
 `run` is the single execution command for files, package scripts, and package
 binaries; there is no separate `exec` or `build` command in the current surface.
 Otter writes `otter.lock`. When `otter.lock` is not present, `otter install`
@@ -79,14 +83,28 @@ materialize the recorded packages, and write the native lockfile.
 
 ### Permissions
 
-Capability and host-integration work is still evolving. Expect this surface to keep growing as more hosted functionality lands directly on `otter-runtime`.
+**Run only trusted local programs without permission flags.** `otter app.js`,
+`otter run app.ts`, package scripts and installed tools can read and write
+files, use the network, read the environment and start processes. This
+includes dependencies loaded by the program. Built-in secret-name filters
+still apply. Native addons require explicit read and FFI permissions.
+
+`--sandbox` denies host capabilities and disables project module reads.
+Any explicit resource flag such as `--allow-read` or `--deny-net` selects
+restricted execution. Grant the capabilities the program needs together.
+For a restricted file launch, both CommonJS and ES modules can load JS, TS
+and JSON dependencies in the project unless explicitly denied. Put permission
+flags before the entry. Arguments after it belong to the program.
+`otter watch` preserves these permissions across restarts. The Rust embedding API remains
+deny-by-default. Inline evaluation, tests and `dlx` receive no automatic
+local launch grant.
 
 ```bash
-otter run app.ts --allow-read           # file system read
-otter run app.ts --allow-write          # file system write
-otter run app.ts --allow-net            # network access
-otter run app.ts --allow-env            # environment variables
-otter run app.ts --allow-all            # all permissions
+otter app.ts                              # trusted local program
+otter --sandbox app.ts                    # deny host capabilities
+otter --allow-read=./data app.ts          # read files under data
+otter --allow-net=api.example.com app.ts  # restrict network access
+otter --allow-read --allow-ffi app.ts     # load a trusted native addon
 ```
 
 ## Embedding in Rust

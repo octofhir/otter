@@ -152,7 +152,7 @@ impl Interpreter {
 
     /// The shared slab of the array-literal boilerplate constant `idx` in the
     /// chunk that owns `function_id`, built once: its strings are allocated
-    /// old, so the slab never holds a young edge and is never written.
+    /// old, so the slab never holds a young edge and retains immutable elements.
     pub(crate) fn array_boilerplate_slab(
         &mut self,
         context: &crate::ExecutionContext,
@@ -211,7 +211,7 @@ impl Interpreter {
         Ok(slab)
     }
 
-    /// A fresh array of the boilerplate constant `idx`, sharing its slab.
+    /// A fresh array of the boilerplate constant `idx`, using its slab or a private copy.
     pub(crate) fn allocate_array_boilerplate_value(
         &mut self,
         context: &crate::ExecutionContext,

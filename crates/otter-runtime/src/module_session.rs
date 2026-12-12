@@ -130,6 +130,7 @@ pub(super) fn commonjs_config(
     runtime_task_spawner: Option<RuntimeTaskSpawner>,
 ) -> Arc<commonjs::CjsConfig> {
     Arc::new(commonjs::CjsConfig {
+        node_enabled: config.commonjs_enabled,
         capabilities: config.capabilities.clone(),
         hosted: config.hosted_modules.clone(),
         runtime_task_spawner,

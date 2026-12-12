@@ -19,6 +19,8 @@
 //!   increment, so each iteration's closures keep their own bindings.
 //! - Switch lexical references across clauses use checked context storage;
 //!   an unrelated clause entry cannot bypass their TDZ.
+//! - Switch selectors share temporary register space. Their result dies at
+//!   the conditional jump; the discriminant and case bindings stay live.
 //!
 //! # See also
 //! - `for_loops` and `try_catch`
@@ -1346,21 +1348,29 @@ pub(crate) fn compile_switch_statement(
         let case_span = (case.span.start, case.span.end);
         match &case.test {
             Some(test) => {
-                let test_reg = compile_expr(cx, test, case_span)?;
+                let mark = cx.scratch;
                 let cmp_reg = cx.alloc_scratch();
-                // §13.11.1 strict equality.
+                let (op, selector) = if let Some(integer) = crate::expr::integer_immediate(test) {
+                    (Op::EqualImm, Operand::Imm32(integer))
+                } else {
+                    (
+                        Op::Equal,
+                        Operand::Register(compile_expr(cx, test, case_span)?),
+                    )
+                };
                 cx.emit(
-                    Op::Equal,
+                    op,
                     [
                         Operand::Register(cmp_reg),
                         Operand::Register(disc_reg),
-                        Operand::Register(test_reg),
+                        selector,
                     ],
                     case_span,
                 );
                 let placeholder =
                     cx.emit_branch_placeholder(Op::JumpIfTrue, Some(cmp_reg), case_span);
                 case_jump_pcs.push((idx, placeholder));
+                cx.reset_scratch(mark);
             }
             None => {
                 if default_idx.is_some() {

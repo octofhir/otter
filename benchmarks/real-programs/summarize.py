@@ -6,7 +6,7 @@ import statistics
 from collections import Counter
 from pathlib import Path
 
-ENGINES = ("otter", "jsc", "node26", "bun")
+ENGINES = {"otter": "Otter", "jsc": "JSC", "node26": "Node 26", "bun": "Bun", "before": "Otter до изменений"}
 GROUPS = ("source", "documents", "data", "gc")
 MIB = 1024 ** 2
 METRICS = ("resultMs", "wallMs", "unitMs", "footprintBytes", "rssBytes", "instructions")
@@ -23,6 +23,7 @@ def summarize(out):
     suite = lock["protocol"]
     rounds = suite["protocol"]["rounds"]
     raw = [json.loads(line) for line in (out / "raw.jsonl").read_text().splitlines()]
+    engines = [name for name in ENGINES if name != "before" or any(row["engine"] == name for row in raw)]
     results = {}
 
     def analyze(rows):
@@ -35,7 +36,7 @@ def summarize(out):
             by_mode = {}
             for phase in modes:
                 by_engine = {}
-                for engine in ENGINES:
+                for engine in engines:
                     rows = [row for row in raw if row["case"] == case["id"]
                             and row["phase"] == phase and row["engine"] == engine]
                     good = [row for row in rows if row["status"] == "ok"]
@@ -53,7 +54,7 @@ def summarize(out):
 
     def comparisons(phase, metric, kind="geometric"):
         answer = {}
-        for rival in ENGINES[1:]:
+        for rival in engines[1:]:
             ratios = {}
             groups = {}
             for case in results.values():
@@ -78,7 +79,7 @@ def summarize(out):
 
     coverage = {engine: sum(all(phase[engine]["eligible"] for phase in value["phases"].values())
                             for value in results.values() if value["section"] == "main")
-                for engine in ENGINES}
+                for engine in engines}
     tracked_ambient = [row[key] for row in raw for key in ("ambientCpuBefore", "ambientCpuAfter")
                        if row[key] is not None]
     return dict(
@@ -101,6 +102,7 @@ def describe(row, metric, divisor=1):
 
 
 def table(out, result):
+    engines = list(result["coverage"])
     blocks = ["# Таблицы измерений\n", "В ячейках медиана и диапазон [минимум–максимум]. "
               "Статусы показывают число наблюдений. Пиковая память измерена в МиБ.\n"]
     specs = (
@@ -114,13 +116,13 @@ def table(out, result):
         ("CLI tsc, пиковый footprint", "cli", "cold", "footprintBytes", MIB),
     )
     for title, section, phase, metric, divisor in specs:
-        blocks.extend([f"## {title}\n", "| Сценарий | Otter | JSC | Node 26 | Bun |",
-                      "|---|---:|---:|---:|---:|"])
+        blocks.extend([f"## {title}\n", "| Сценарий | " + " | ".join(ENGINES[e] for e in engines) + " |",
+                      "|---|" + "---:|" * len(engines)])
         for case in result["cases"].values():
             if case["section"] != section or phase not in case["phases"]:
                 continue
             rows = case["phases"][phase]
-            cells = [case["id"], *(describe(rows[engine], metric, divisor) for engine in ENGINES)]
+            cells = [case["id"], *(describe(rows[engine], metric, divisor) for engine in engines)]
             blocks.append("| " + " | ".join(cells) + " |")
         blocks.append("")
     blocks.extend(["## Подтверждения в обратном порядке\n",
@@ -131,7 +133,7 @@ def table(out, result):
     for case in result["cases"].values():
         for phase, rows in case["phases"].items():
             metric = "unitMs" if phase == "warm" else "resultMs"
-            for rival in ENGINES[1:]:
+            for rival in engines[1:]:
                 own, peer = rows["otter"], rows[rival]
                 if not (own["eligible"] and peer["eligible"]):
                     continue

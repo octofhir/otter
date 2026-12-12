@@ -61,6 +61,13 @@ impl CodePointSet {
         self.ranges.is_empty()
     }
 
+    /// Adjacent ranges are merged, so full coverage has one representation.
+    #[must_use]
+    #[cfg(feature = "runtime")]
+    pub(crate) fn is_full(&self) -> bool {
+        matches!(self.ranges.as_slice(), [range] if *range == (0..=MAX_CP))
+    }
+
     /// Add a single code point.
     pub(crate) fn insert(&mut self, cp: u32) {
         self.insert_range(cp, cp);

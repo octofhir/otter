@@ -1485,12 +1485,12 @@ impl TemplatePlan {
                     }
                 }
                 Op::CopyDataProperties => {
-                    let operands = lowered.element_store_operands()?;
+                    let operands = lowered.triple_operands()?;
                     TemplateOp::StructuralOp {
                         opcode: lowered.op as u8,
-                        arg0: u64::from(operands.receiver),
-                        arg1: u64::from(operands.index),
-                        arg2: u64::from(operands.value),
+                        arg0: u64::from(operands.first),
+                        arg1: u64::from(operands.second),
+                        arg2: u64::from(operands.third),
                     }
                 }
                 Op::ArrayBufferCall

@@ -1,4 +1,4 @@
-//! Select the CommonJS module-loading root for a CLI file launch.
+//! Select the module-loading root for a CLI file launch.
 //!
 //! # Contents
 //! - [`root_for_entry`] finds the launched package or standalone entry's root.

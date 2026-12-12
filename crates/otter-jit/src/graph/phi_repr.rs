@@ -394,3 +394,71 @@ fn entry_check(
     graph.block_mut(predecessor).body.push(check);
     check
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_check_reconstructs_registers_of_a_simplified_loop() {
+        let mut graph = Graph::default();
+        let entry = graph.new_block();
+        let header = graph.new_block();
+        let latch = graph.new_block();
+        let layout = [entry, header, latch];
+        for (block, kind) in [
+            (entry, Kind::Jump(header)),
+            (header, Kind::Jump(latch)),
+            (latch, Kind::JumpLoop(header)),
+        ] {
+            let control = graph.add_node(kind, &[], Repr::None);
+            graph.node_mut(control).block = Some(block);
+            graph.block_mut(block).control = Some(control);
+        }
+        graph.block_mut(header).predecessors = vec![entry, latch];
+        graph.block_mut(latch).predecessors = vec![header];
+
+        let initial = graph.add_node(Kind::InitialRegister(1), &[], Repr::Tagged);
+        graph.node_mut(initial).block = Some(entry);
+        graph.block_mut(entry).body.push(initial);
+        let invariant = graph.constant(Kind::ConstTagged(crate::entry::VALUE_UNDEFINED));
+        let next = graph.constant(Kind::ConstTagged(otter_vm::Value::number_i32(7).to_bits()));
+        let trivial = graph.add_node(Kind::Phi, &[invariant, invariant], Repr::Tagged);
+        let carried = graph.add_node(Kind::Phi, &[initial, next], Repr::Tagged);
+        for phi in [trivial, carried] {
+            graph.node_mut(phi).block = Some(header);
+            graph.block_mut(header).phis.push(phi);
+        }
+        let check = graph.add_node(Kind::CheckedNumberToInt32, &[carried], Repr::Int32);
+        graph.node_mut(check).block = Some(header);
+        graph.block_mut(header).body.push(check);
+        let state = graph.add_frame_state(FrameState {
+            pc: 2,
+            byte_pc: 17,
+            function_id: 1,
+            register_count: 2,
+            registers: vec![(0, trivial), (1, next)],
+            caller: None,
+        });
+        let mut headers = [LoopHeader {
+            block: header,
+            state,
+            phis: vec![(0, trivial), (1, carried)],
+            speculate: true,
+            hoist: true,
+            exit_reasons: Default::default(),
+        }];
+
+        super::super::builder::remove_trivial_phis(&mut graph, &layout, &mut headers);
+        untag_phis(&mut graph, &layout, &headers);
+
+        assert_eq!(headers[0].phis, [(1, carried)]);
+        assert_eq!(graph.node(carried).repr, Repr::Int32);
+        let check = graph.node(graph.node(carried).inputs[0]);
+        assert_eq!(check.block, Some(entry));
+        assert_eq!(check.inputs.as_slice(), [initial]);
+        let rebuilt = graph.frame_state(check.eager.expect("entry guard must reconstruct"));
+        assert_eq!(rebuilt.registers, [(0, invariant), (1, initial)]);
+        assert_eq!(rebuilt.byte_pc, 17);
+    }
+}

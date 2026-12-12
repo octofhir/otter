@@ -971,8 +971,11 @@ impl Interpreter {
                 }
             }
         }
-        // A first named key on an Array creates its bag.
-        if receiver.as_array().is_some()
+        // Only an ordinary Array without a bag can take the first-key
+        // transition. Resolve the name once for the applicable path.
+        if let Some(array) = receiver.as_array()
+            && key_value.as_i32().is_none_or(|i| i < 0)
+            && crate::array::is_ordinary_dense(array, &self.gc_heap)
             && let Some((atom, name, symbol)) = self.keyed_property_atom(key_value)
         {
             let key = match symbol {

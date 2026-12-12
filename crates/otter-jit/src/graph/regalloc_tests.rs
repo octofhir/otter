@@ -36,6 +36,26 @@ fn terminate(graph: &mut Graph, block: BlockId, kind: Kind, inputs: &[NodeId]) -
     node
 }
 
+#[test]
+fn empty_block_forwarding_never_targets_an_omitted_label() {
+    use crate::graph::emission::forwarded;
+    let mut graph = Graph::default();
+    let allocation = Allocation::default();
+    let blocks: [_; 12] = std::array::from_fn(|_| graph.new_block());
+    for pair in blocks.windows(2) {
+        terminate(&mut graph, pair[0], Kind::Jump(pair[1]), &[]);
+    }
+    assert_eq!(forwarded(&graph, &allocation, blocks[9]), blocks[11]);
+    for block in blocks {
+        let target = forwarded(&graph, &allocation, block);
+        assert_eq!(forwarded(&graph, &allocation, target), target);
+    }
+    terminate(&mut graph, blocks[11], Kind::Jump(blocks[2]), &[]);
+    for block in blocks {
+        assert_eq!(forwarded(&graph, &allocation, block), block);
+    }
+}
+
 fn state(graph: &mut Graph, values: &[NodeId]) -> super::super::ir::FrameStateId {
     graph.add_frame_state(FrameState {
         function_id: 1,
@@ -108,6 +128,13 @@ fn exact_liveness_respects_local_definitions_frame_reads_and_phi_edges() {
     let states = graph.all_state_values();
     let layout = [entry, left, right, join];
     let liveness = Liveness::compute(&graph, &layout, &states);
+    assert!(liveness.is_live_in(left, shared));
+    assert!(liveness.is_live_in(right, shared));
+    assert!(!liveness.is_live_in(left, left_input));
+    assert!(!liveness.is_live_in(join, shared));
+    assert!(!liveness.is_live_in(join, left_input));
+    assert!(!liveness.is_live_in(join, right_input));
+    assert!(!liveness.is_live_in(join, phi));
     let live = |block, node, value| liveness.is_live_after(block, node, value);
     assert!(
         live(left, left_start, shared),
@@ -221,8 +248,8 @@ fn symbolic_node(
         assert_symbolic_recipe(
             graph,
             frame,
-            &assigned.eager,
-            &assigned.eager_spills,
+            allocation.eager_locations(node),
+            allocation.eager_spills(node),
             contents,
         );
     }
@@ -230,8 +257,8 @@ fn symbolic_node(
         assert_symbolic_recipe(
             graph,
             frame,
-            &assigned.lazy,
-            &assigned.lazy_spills,
+            allocation.lazy_locations(node),
+            assigned.lazy_spills.get(&allocation.recovery_spills),
             contents,
         );
     }
@@ -399,7 +426,7 @@ fn bulk_literal_inputs_use_canonical_homes_without_exhausting_either_register_fi
                     .is_some_and(|rooted| rooted.contains(&home)),
                 "a collecting miss must root every still-needed initializer"
             );
-            assert_eq!(literal.eager[index], location);
+            assert_eq!(allocation.eager_locations(object)[index], location);
         }
         assert_eq!(homes.len(), 64);
     }
@@ -412,6 +439,7 @@ fn fixed_shift_counts_preserve_colliding_values_and_leave_immediates_unreserved(
             Kind::Int32ShiftLeft,
             Kind::Int32ShiftRight,
             Kind::Int32ShiftRightLogical,
+            Kind::Int32ShiftRightLogicalWrapping,
             Kind::Uint32ShiftRightToFloat64,
         ] {
             // A distinct count displaces the original left operand from CL;
@@ -485,7 +513,7 @@ fn fixed_shift_counts_preserve_colliding_values_and_leave_immediates_unreserved(
                     if mode == 1 {
                         assert_eq!(assigned.inputs[1], Location::Constant(right));
                         assert_eq!(allocation.node(sentinel).result, Some(Location::Gp(fixed)));
-                        assert_eq!(assigned.eager[0], Location::Gp(fixed));
+                        assert_eq!(allocation.eager_locations(shift)[0], Location::Gp(fixed));
                         assert!(allocation.live_registers(shift).is_empty());
                         assert!(
                             assigned
@@ -511,11 +539,6 @@ fn fixed_shift_counts_preserve_colliding_values_and_leave_immediates_unreserved(
                             assert_eq!(assigned.inputs[0], assigned.inputs[1]);
                         }
                     }
-                } else if mode == 1 && matches!(kind, Kind::Uint32ShiftRightToFloat64) {
-                    assert!(
-                        matches!(assigned.inputs[1], Location::Gp(_)),
-                        "ARM unsigned-to-float lowering still reads a register count"
-                    );
                 } else if mode == 1 {
                     assert_eq!(assigned.inputs[1], Location::Constant(right));
                 }
@@ -642,8 +665,8 @@ fn division_clobbers_preserve_original_values_for_eager_and_lazy_recipes() {
                     );
                     assert!(assigned.gp_temps.is_empty());
                     assert!(
-                        assigned
-                            .eager
+                        allocation
+                            .eager_locations(division)
                             .iter()
                             .all(|&location| location != Location::Gp(pair.quotient)
                                 && location != Location::Gp(pair.remainder)),
@@ -664,11 +687,12 @@ fn division_clobbers_preserve_original_values_for_eager_and_lazy_recipes() {
                     // checks preservation of the original eager values.
                 }
                 assert!(
-                    assigned.eager_spills.is_empty(),
+                    allocation.eager_spills(division).is_empty(),
                     "a guard's exit reads its values where they are"
                 );
                 assert_eq!(
-                    assigned.eager[1], assigned.eager[3],
+                    allocation.eager_locations(division)[1],
+                    allocation.eager_locations(division)[3],
                     "repeated frame bindings read one location"
                 );
                 let mut contents = FxHashMap::default();
@@ -1455,19 +1479,19 @@ fn deopt_homes_separate_tagged_int32_and_float64_values() {
     terminate(&mut graph, block, Kind::Return, &[tagged]);
     let allocation = allocate(&graph, &[block], AARCH64);
     assert!(matches!(
-        allocation.node(point).eager[0],
+        allocation.eager_locations(point)[0],
         Location::TaggedSlot(_)
     ));
     assert!(matches!(
-        allocation.node(point).eager[1],
+        allocation.eager_locations(point)[1],
         Location::UntaggedSlot(_)
     ));
     assert!(matches!(
-        allocation.node(point).eager[2],
+        allocation.eager_locations(point)[2],
         Location::UntaggedSlot(_)
     ));
     assert_eq!(
-        allocation.node(point).eager[3],
+        allocation.eager_locations(point)[3],
         Location::Constant(constant)
     );
     assert_ne!(allocation.spill[&integer], allocation.spill[&float]);
@@ -1501,7 +1525,7 @@ fn non_overlapping_definitions_reuse_their_canonical_home() {
     assert_eq!(allocation.tagged_slots, 1);
     assert!(!allocation.definition_spills.contains(&first));
     assert_eq!(
-        allocation.node(first_check).eager_spills,
+        allocation.eager_spills(first_check),
         vec![Move {
             from: allocation
                 .node(first)
@@ -1623,7 +1647,7 @@ fn poll_saves_eager_state_values_that_die_on_the_backedge() {
     let home = allocation.spill[&value];
     assert!(allocation.live_homes(poll).contains(&(register, home)));
     assert_eq!(
-        allocation.node(poll).eager_spills,
+        allocation.eager_spills(poll),
         vec![Move {
             from: register,
             to: home
@@ -1670,7 +1694,7 @@ fn a_leaf_call_saves_the_operands_its_later_exit_reads() {
             .map(|&(location, _)| location)
             .collect();
         for operand in [a, b] {
-            let at = allocation.node(compare).eager
+            let at = allocation.eager_locations(compare)
                 [[a, b].iter().position(|&value| value == operand).unwrap()];
             assert!(
                 saved.contains(&at),
@@ -1743,7 +1767,7 @@ fn register_pressure_preserves_distinct_live_homes_across_collection_and_backedg
             "exhaustion must force real definition spills, not only cold exit homes",
         );
         assert_eq!(
-            allocation.node(point).eager,
+            allocation.eager_locations(point),
             values
                 .iter()
                 .map(|value| allocation.spill[value])
@@ -1900,7 +1924,7 @@ fn float_pressure_preserves_untagged_homes_through_collection_call_reload_and_ba
                     .all(|&value| liveness.is_live_after(header, node, value))
             );
             assert_eq!(
-                allocation.node(node).eager,
+                allocation.eager_locations(node),
                 values
                     .iter()
                     .map(|value| allocation.spill[value])
@@ -1913,7 +1937,7 @@ fn float_pressure_preserves_untagged_homes_through_collection_call_reload_and_ba
                 .all(|value| allocation.definition_spills.contains(value)),
             "the clobbering call needs initialized homes for all live values",
         );
-        assert!(allocation.node(call).eager_spills.is_empty());
+        assert!(allocation.eager_spills(call).is_empty());
         assert!(allocation.live_homes(call).is_empty());
         assert!(
             allocation.node(boxed).moves.iter().any(|movement| {
@@ -1998,13 +2022,13 @@ fn cold_exit_roots_only_the_selected_finalized_recipe() {
         allocation.definition_spills.contains(&argument),
         "the actual call consumes its initialized memory home"
     );
-    let eager_rooted = Allocation::recipe_tagged_homes(&allocation.node(call).eager);
+    let eager_rooted = Allocation::recipe_tagged_homes(allocation.eager_locations(call));
     assert!(eager_rooted.contains(&argument_home));
     assert!(
         !eager_rooted.contains(&result_home),
         "the eager exit owes no unproduced result"
     );
-    let lazy_rooted = Allocation::recipe_tagged_homes(&allocation.node(call).lazy);
+    let lazy_rooted = Allocation::recipe_tagged_homes(allocation.lazy_locations(call));
     assert!(!lazy_rooted.contains(&argument_home));
     assert!(
         lazy_rooted.contains(&result_home),
@@ -2137,4 +2161,114 @@ fn a_loop_phi_shares_its_home_with_a_back_edge_input_it_never_overlaps() {
         allocation.spill[&phi], allocation.spill[&next],
         "the back edge moves nothing between homes"
     );
+}
+
+#[test]
+fn scaled_indices_reserve_registers_only_when_needed() {
+    use otter_vm::jit::JitElementRepr;
+    for target in [AARCH64, X86_64] {
+        for n in [-1, 0, 1, 4095, 4096] {
+            let mut graph = Graph::default();
+            let block = graph.new_block();
+            let base = append(&mut graph, block, Kind::InitialRegister(0), &[], Repr::Word);
+            let length = append(&mut graph, block, Kind::InitialRegister(1), &[], Repr::Word);
+            let index = graph.add_node(Kind::ConstInt32(n), &[], Repr::Int32);
+            let check = append(
+                &mut graph,
+                block,
+                Kind::CheckBounds,
+                &[index, length],
+                Repr::None,
+            );
+            let load = append(
+                &mut graph,
+                block,
+                Kind::LoadElement(JitElementRepr::PackedInt32),
+                &[base, index],
+                Repr::Int32,
+            );
+            let store = append(
+                &mut graph,
+                block,
+                Kind::StoreElement(JitElementRepr::PackedInt32),
+                &[base, index, load],
+                Repr::None,
+            );
+            let fill = append(
+                &mut graph,
+                block,
+                Kind::StoreElement(JitElementRepr::Uint8Clamped),
+                &[base, index, index],
+                Repr::None,
+            );
+            let returned = tagged(&mut graph, block, load);
+            terminate(&mut graph, block, Kind::Return, &[returned]);
+            let allocation = allocate(&graph, &[block], target);
+            assert_eq!(
+                matches!(allocation.node(fill).inputs[2], Location::Constant(_)),
+                target == AARCH64 && n == 0
+            );
+            for (id, slot) in [(check, 0), (load, 1), (store, 1)] {
+                let operand = allocation.node(id).inputs[slot];
+                if target == AARCH64 && (0..=4095).contains(&n) {
+                    assert_eq!(operand, Location::Constant(index));
+                } else {
+                    assert!(matches!(operand, Location::Gp(_)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_loop_step_can_reuse_a_phi_still_needed_on_the_exit_path() {
+    let mut graph = Graph::default();
+    let entry = graph.new_block();
+    let header = graph.new_block();
+    let step = graph.new_block();
+    let exit = graph.new_block();
+    graph.block_mut(header).is_loop = true;
+    graph.block_mut(header).predecessors = vec![entry, step];
+    graph.block_mut(step).predecessors = vec![header];
+    graph.block_mut(exit).predecessors = vec![header];
+    let initial = append(
+        &mut graph,
+        entry,
+        Kind::InitialRegister(0),
+        &[],
+        Repr::Int32,
+    );
+    terminate(&mut graph, entry, Kind::Jump(header), &[]);
+    let phi = graph.add_node(Kind::Phi, &[initial, initial], Repr::Int32);
+    graph.node_mut(phi).block = Some(header);
+    graph.block_mut(header).phis.push(phi);
+    terminate(
+        &mut graph,
+        header,
+        Kind::Branch {
+            kind: BranchKind::BitSet(0),
+            if_true: step,
+            if_false: exit,
+        },
+        &[phi],
+    );
+    let one = graph.constant(Kind::ConstInt32(1));
+    let next = append(
+        &mut graph,
+        step,
+        Kind::Int32SubWrapping,
+        &[phi, one],
+        Repr::Int32,
+    );
+    graph.node_mut(phi).inputs[1] = next;
+    terminate(&mut graph, step, Kind::JumpLoop(header), &[]);
+    let returned = tagged(&mut graph, exit, phi);
+    terminate(&mut graph, exit, Kind::Return, &[returned]);
+    for target in [AARCH64, X86_64] {
+        let alloc = allocate(&graph, &[entry, header, step, exit], target);
+        let reg = alloc.node(phi).result.unwrap();
+        assert_eq!(alloc.node(next).result, Some(reg));
+        assert_eq!(alloc.node(returned).inputs[0], reg);
+        assert!(alloc.edges[&(step, header)].moves.is_empty());
+    }
 }

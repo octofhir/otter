@@ -1,9 +1,11 @@
-//! Native helpers behind Node's `util` surface.
+//! Private native helpers for Node builtins.
+//!
+//! # Contents
 //!
 //! `node:util` itself is vendored Node (`nodelib`); this module owns the
 //! natives its compat realm forwards to through `internal/otter/natives`, and
-//! the `util/types` alias. The same module carries the runtime's
-//! `createRequire` to `node:module`, which only a builtin can reach.
+//! the `util/types` alias. The same builtin-only module carries
+//! `createRequire` to `node:module` and Script execution to `node:vm`.
 //!
 //! # Invariants
 //! - Live call sites are captured through [`NativeCtx`]'s explicit runtime
@@ -198,10 +200,8 @@ fn float16_is_nan(bits: u16) -> bool {
     bits & 0x7c00 == 0x7c00 && bits & 0x03ff != 0
 }
 
-/// Hosted `internal/otter/natives` — the native helpers the compat realm's
-/// `internalBinding('util')` forwards to, and the `createRequire` behind
-/// `node:module`'s. Kept as one narrow module so the shims stay plain
-/// JavaScript.
+/// Hosted `internal/otter/natives` — private methods used by the compat
+/// realm and the `node:module` and `node:vm` shims.
 ///
 /// # Errors
 /// Returns a native error when allocation fails.
@@ -223,6 +223,9 @@ pub fn otter_natives_cjs_value<'scope>(
     let proxy_details = scope.native_method("proxyDetails", 1, proxy_details)?;
     let own_non_index_keys = scope.native_method("ownNonIndexKeys", 1, own_non_index_keys)?;
     let create_require = scope.native_method("createRequire", 1, otter_runtime::create_require)?;
+    let run_script = scope.native_method("runInThisContext", 1, |ctx, args| {
+        ctx.run_host_script(args.first().copied().unwrap_or_else(Value::undefined))
+    })?;
     let flags = Attr {
         writable: false,
         enumerable: true,
@@ -234,6 +237,7 @@ pub fn otter_natives_cjs_value<'scope>(
     scope.define(export, "proxyDetails", proxy_details, flags)?;
     scope.define(export, "ownNonIndexKeys", own_non_index_keys, flags)?;
     scope.define(export, "createRequire", create_require, flags)?;
+    scope.define(export, "runInThisContext", run_script, flags)?;
     Ok(export)
 }
 

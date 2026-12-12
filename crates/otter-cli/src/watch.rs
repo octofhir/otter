@@ -11,6 +11,8 @@
 //! - [`run_watch`] — the watch loop.
 //!
 //! # Invariants
+//! - Every restart uses the same permission switches. The target and its
+//!   arguments follow a literal `--` and cannot grant the child permissions.
 //! - Exactly one child runs at a time. A change during a run replaces that
 //!   run; it never starts a second one alongside it.
 //! - Changes are debounced, because an editor's save is several filesystem
@@ -20,6 +22,9 @@
 //!   dependency install does not look like an edit.
 //! - Interrupting the watcher terminates the child; a run never outlives the
 //!   watcher that started it.
+//!
+//! # See also
+//! - [`crate::PermissionFlags`] defines the CLI permission switches.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
@@ -29,8 +34,8 @@ use std::time::Duration;
 use clap::Args;
 use notify::{RecursiveMode, Watcher as _};
 
-use crate::OtterError;
 use crate::output::stderrln;
+use crate::{OtterError, PermissionFlags};
 
 /// How long a burst of filesystem events is allowed to settle before a
 /// restart. Long enough to absorb one editor save, short enough to feel
@@ -43,18 +48,16 @@ const IGNORED_DIRECTORIES: &[&str] = &["node_modules", ".git", ".otter", "target
 /// Arguments for a restart-on-change run.
 #[derive(Debug, Args)]
 pub(crate) struct WatchArgs {
-    /// File path, package script, or local package binary.
-    pub(crate) target: String,
     /// Directory to watch. Defaults to the working directory.
     #[arg(long)]
-    pub(crate) dir: Option<PathBuf>,
-    /// Forwarded target arguments.
-    #[arg(trailing_var_arg = true)]
-    pub(crate) args: Vec<String>,
+    dir: Option<PathBuf>,
+    /// File, package script or local binary followed by its arguments.
+    #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+    target: Vec<String>,
 }
 
 /// Run `args.target`, restarting it whenever a watched source file changes.
-pub(crate) fn run_watch(args: WatchArgs) -> Result<ExitCode, OtterError> {
+pub(crate) fn run_watch(args: WatchArgs, perms: &PermissionFlags) -> Result<ExitCode, OtterError> {
     let root = match &args.dir {
         Some(dir) => dir.clone(),
         None => std::env::current_dir().map_err(|err| crate::pm_config_error(err.to_string()))?,
@@ -79,7 +82,13 @@ pub(crate) fn run_watch(args: WatchArgs) -> Result<ExitCode, OtterError> {
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|err| crate::pm_config_error(err.to_string()))?;
 
-    let mut child = spawn_target(&executable, &args)?;
+    let mut command = target_command(&executable, &args, perms);
+    let mut spawn = || {
+        command
+            .spawn()
+            .map_err(|err| crate::pm_config_error(err.to_string()))
+    };
+    let mut child = spawn()?;
     while let Ok(first) = receiver.recv() {
         // The burst ends once no event follows the last one within the
         // debounce window.
@@ -92,19 +101,40 @@ pub(crate) fn run_watch(args: WatchArgs) -> Result<ExitCode, OtterError> {
         }
         stderrln!("restarting: file change detected");
         terminate(&mut child);
-        child = spawn_target(&executable, &args)?;
+        child = spawn()?;
     }
     terminate(&mut child);
     Ok(ExitCode::SUCCESS)
 }
 
-fn spawn_target(executable: &Path, args: &WatchArgs) -> Result<Child, OtterError> {
-    Command::new(executable)
-        .arg("run")
-        .arg(&args.target)
-        .args(&args.args)
-        .spawn()
-        .map_err(|err| crate::pm_config_error(err.to_string()))
+fn target_command(executable: &Path, args: &WatchArgs, perms: &PermissionFlags) -> Command {
+    let mut command = Command::new(executable);
+    if perms.sandbox {
+        command.arg("--sandbox");
+    }
+    if perms.allow_all {
+        command.arg("--allow-all");
+    }
+    for (name, value) in [
+        ("allow-read", &perms.allow_read),
+        ("deny-read", &perms.deny_read),
+        ("allow-write", &perms.allow_write),
+        ("deny-write", &perms.deny_write),
+        ("allow-net", &perms.allow_net),
+        ("deny-net", &perms.deny_net),
+        ("allow-env", &perms.allow_env),
+        ("deny-env", &perms.deny_env),
+        ("allow-run", &perms.allow_run),
+        ("deny-run", &perms.deny_run),
+        ("allow-ffi", &perms.allow_ffi),
+        ("deny-ffi", &perms.deny_ffi),
+    ] {
+        if let Some(value) = value {
+            command.arg(format!("--{name}={value}"));
+        }
+    }
+    command.args(["run", "--"]).args(&args.target);
+    command
 }
 
 fn terminate(child: &mut Child) {
@@ -156,6 +186,67 @@ fn is_watched_path(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    fn parse_restart(args: &[&str]) -> (PermissionFlags, crate::RunArgs) {
+        let cli = crate::Cli::try_parse_from(args).unwrap();
+        let Some(crate::Command::Watch(watch)) = cli.command else {
+            panic!("expected watch");
+        };
+        let child = target_command(Path::new("otter"), &watch, &cli.perms);
+        let parsed = crate::Cli::try_parse_from(
+            std::iter::once(child.get_program()).chain(child.get_args()),
+        )
+        .unwrap();
+        let Some(crate::Command::Run(run)) = parsed.command else {
+            panic!("expected run");
+        };
+        (parsed.perms, run)
+    }
+
+    #[test]
+    fn watch_preserves_grants_and_separates_script_flags() {
+        let (perms, run) = parse_restart(&[
+            "otter",
+            "--allow-read=one,two",
+            "watch",
+            "--deny-read=one/private",
+            "--allow-net",
+            "app.js",
+            "--allow-all",
+            "--sandbox",
+        ]);
+        assert_eq!(perms.allow_read.as_deref(), Some("one,two"));
+        assert_eq!(perms.deny_read.as_deref(), Some("one/private"));
+        assert_eq!(perms.allow_net.as_deref(), Some("*"));
+        assert!(!perms.allow_all && !perms.sandbox);
+        assert_eq!(run.target, "app.js");
+        assert_eq!(run.args, ["--allow-all", "--sandbox"]);
+    }
+
+    #[test]
+    fn watch_preserves_sandbox_even_for_flag_like_targets() {
+        let (perms, run) = parse_restart(&[
+            "otter",
+            "--sandbox",
+            "watch",
+            "--",
+            "--allow-all",
+            "--allow-ffi",
+        ]);
+        assert!(perms.sandbox);
+        assert!(!perms.allow_all && !perms.names_any_permission());
+        assert_eq!(run.target, "--allow-all");
+        assert_eq!(run.args, ["--allow-ffi"]);
+    }
+
+    #[test]
+    fn watch_forwards_only_explicit_trust() {
+        let (perms, _) = parse_restart(&["otter", "watch", "app.js", "--allow-all"]);
+        assert!(!perms.sandbox && !perms.allow_all && !perms.names_any_permission());
+        let (perms, _) = parse_restart(&["otter", "--allow-all", "watch", "app.js"]);
+        assert!(perms.allow_all);
+    }
 
     #[test]
     fn project_sources_are_watched() {

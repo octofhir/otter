@@ -252,12 +252,6 @@ def prepare(cache, generated, lock_path):
     for name, result in (("regexp", "octane-block-checksums"), ("zlib", "zlib-ok:720:72000000:2773014")):
         write(f"fixed-{name}.cold", control_clock, repo(f"benchmarks/fixtures/fixed-work/{name}.js"),
               f"console.log('BENCH ' + JSON.stringify({{hashes: [{js(result)}]}}));")
-    write("global-shell", """
-        const fs = require("node:fs");
-        const vm = require("node:vm");
-        const file = process.argv[2];
-        vm.runInThisContext(fs.readFileSync(file, "utf8"), {filename: file});
-    """)
 
     for name in ("suite.json", "clock.js", "measure.js", "fingerprint.js", "throughput.js", "workloads.js", "package-lock.json", "prepare.py"):
         inputs[f"harness/{name}"] = sha((HERE / name).read_bytes())
@@ -279,6 +273,7 @@ if __name__ == "__main__":
     selected.add_argument("--pako-input", type=Path, help="Compress a UTF-8 file with the runtime Web codecs")
     selected.add_argument("--semver-lock", type=Path, help="Resolve npm ranges using semver from the cache")
     selected.add_argument("--pako-js-input", type=Path, help="Compress UTF-8 with Pako’s internal codecs on every engine")
+    selected.add_argument("--json-parse", type=Path, help="Parse a fixed JSON document")
     selected.add_argument("--json-response", type=Path, help="Serialize pages of records from a JSON array")
     selected.add_argument("--json-messages", type=Path,
                           help="Serialize paginated key/message records from a diagnostic catalog")
@@ -287,7 +282,8 @@ if __name__ == "__main__":
     fixed = next(((name, path) for name, path in (
         ("acorn-jquery", args.acorn_input), ("pako-web", args.pako_input),
         ("pako-portable", args.pako_js_input), ("semver-lock", args.semver_lock),
-        ("json-response", args.json_response), ("json-response", args.json_messages),
+        ("json-parse", args.json_parse), ("json-response", args.json_response),
+        ("json-response", args.json_messages),
     ) if path is not None), None)
     if args.iterations is not None and (args.iterations < 1 or fixed is None):
         parser.error("--iterations requires a fixed input and a positive count")

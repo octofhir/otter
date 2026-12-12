@@ -4,16 +4,17 @@
 //! - [`Interpreter::for_in_cached_keys`]: the keys array `ForInKeys` hands
 //!   the loop, read from the receiver shape's cache or, for a dictionary
 //!   receiver, from its own storage.
+//! - Empty arrays without expando properties share an empty snapshot when
+//!   the live prototype chain contributes no enumerable string keys.
 //!
 //! # Invariants
 //! - A shape fixes the string keys, their order and their attributes of every
 //!   non-dictionary object without opaque lookup, so those objects'
 //!   enumerable keys are a function of the shape: cached once, never changed.
-//! - The cache applies only when the receiver and every prototype are such
-//!   objects and no prototype has an enumerable string key: the receiver's
-//!   own keys are then the whole enumeration (§14.7.5.10). A dictionary
-//!   receiver over such prototypes enumerates its own keys the same way,
-//!   read fresh since its storage changes without a shape change.
+//! - When no prototype has an enumerable string key, the receiver's own
+//!   keys are the whole enumeration (§14.7.5.10). Dictionary objects'
+//!   enumerable keys are read fresh because their storage can change
+//!   without a shape change.
 //! - The cached array never reaches script: the loop the compiler emits only
 //!   reads it, re-checking each key against the live object.
 //! - No object handle is held across an allocation: shapes live in
@@ -31,11 +32,25 @@ use crate::{Interpreter, JsString, Value, VmError};
 impl Interpreter {
     /// The keys `for (k in target)` visits when no prototype contributes an
     /// enumerable string key: a shaped receiver's from its shape's enum
-    /// cache, a dictionary receiver's read from its own storage. `None` when
-    /// the receiver or a prototype needs the general enumeration. Building a
+    /// cache, a dictionary receiver's read from its own storage, and an
+    /// empty array's from a shared empty snapshot. `None` when the receiver
+    /// or a prototype needs the general enumeration. Building a
     /// prototype's key array may collect even on the way to `None`: the
     /// caller re-reads `target` from a root before using it again.
     pub(crate) fn for_in_cached_keys(&mut self, target: Value) -> Result<Option<Value>, VmError> {
+        if let Some(array) = target.as_array() {
+            if array::len(array, &self.gc_heap) != 0
+                || array::expando_object(array, &self.gc_heap).is_some()
+            {
+                return Ok(None);
+            }
+            let prototype = shape_prototype(Some(self.array_prototype_value(array)));
+            if !self.prototypes_enumerate_nothing(prototype)? {
+                return Ok(None);
+            }
+            let empty = self.null_prototype_root();
+            return Ok(Some(Value::array(self.shape_for_in_keys(empty)?)));
+        }
         let Some(receiver) = target.as_object() else {
             return Ok(None);
         };
@@ -46,14 +61,7 @@ impl Interpreter {
         };
         let shape = object::shape(receiver, &self.gc_heap);
         let prototype = if dictionary {
-            match object::prototype_value(receiver, &self.gc_heap) {
-                None => ShapePrototype::Null,
-                Some(prototype) => match prototype.as_object() {
-                    Some(holder) => ShapePrototype::Object(holder),
-                    None if prototype.is_null() => ShapePrototype::Null,
-                    None => return Ok(None),
-                },
-            }
+            shape_prototype(object::prototype_value(receiver, &self.gc_heap))
         } else {
             shape_body::prototype_of(shape)
         };
@@ -81,8 +89,8 @@ impl Interpreter {
         })
     }
 
-    /// Whether the chain from `prototype` holds only shaped ordinary
-    /// objects without an enumerable string key.
+    /// Whether the live chain from `prototype` can be inspected without
+    /// calling JavaScript and has no enumerable string key.
     fn prototypes_enumerate_nothing(
         &mut self,
         mut prototype: ShapePrototype,
@@ -91,13 +99,23 @@ impl Interpreter {
             let ShapePrototype::Object(holder) = prototype else {
                 return Ok(prototype == ShapePrototype::Null);
             };
-            let Some(holder_shape) = plain_shape(holder, &self.gc_heap) else {
+            let Some(dictionary) = self.gc_heap.read_payload(holder, |body| {
+                (!body.chain_link_opaque()).then(|| body.is_dictionary())
+            }) else {
                 return Ok(false);
             };
-            if array::len(self.shape_for_in_keys(holder_shape)?, &self.gc_heap) != 0 {
-                return Ok(false);
+            if dictionary {
+                if object::dictionary_has_enumerable_string_keys(holder, &self.gc_heap) {
+                    return Ok(false);
+                }
+                prototype = shape_prototype(object::prototype_value(holder, &self.gc_heap));
+            } else {
+                let holder_shape = object::shape(holder, &self.gc_heap);
+                if array::len(self.shape_for_in_keys(holder_shape)?, &self.gc_heap) != 0 {
+                    return Ok(false);
+                }
+                prototype = shape_body::prototype_of(holder_shape);
             }
-            prototype = shape_body::prototype_of(holder_shape);
         }
         Ok(false)
     }
@@ -141,6 +159,16 @@ impl Interpreter {
         )?;
         shape_body::set_enum_cache(&mut self.gc_heap, shape, Value::array(keys));
         Ok(keys)
+    }
+}
+
+fn shape_prototype(value: Option<Value>) -> ShapePrototype {
+    match value {
+        None => ShapePrototype::Null,
+        Some(value) if value.is_null() => ShapePrototype::Null,
+        Some(value) => value
+            .as_object()
+            .map_or(ShapePrototype::Value(value), ShapePrototype::Object),
     }
 }
 

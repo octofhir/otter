@@ -132,9 +132,8 @@ builtin_table! {
     installer internal_otter_timers_lists "internal/otter/timers_lists" vendored "nodelib/internal/timers.js";
     installer internal_timers "internal/timers" plain "nodelib/compat/internal_timers.js";
     installer internal_priority_queue "internal/priority_queue" vendored "nodelib/internal/priority_queue.js";
-    installer internal_otter_timers "internal/otter/timers" vendored "nodelib/timers.js";
     installer internal_otter_timers_binding "internal/otter/timers_binding" plain "nodelib/compat/internal_otter_timers_binding.js";
-    installer node_timers "node:timers" plain "nodelib/compat/node_timers.js";
+    installer node_timers "node:timers" vendored "nodelib/timers.js";
     installer node_timers_promises "node:timers/promises" vendored "nodelib/timers/promises.js";
     installer internal_url "internal/url" plain "nodelib/compat/internal_url.js";
     installer internal_perf_observe "internal/perf/observe" plain "nodelib/compat/internal_perf_observe.js";

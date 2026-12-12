@@ -1,7 +1,7 @@
 //! AArch64 pure native leaf emission from canonical Graph homes.
 //!
 //! # Contents
-//! - The existing heap/value/value C call and VM descriptor relocation.
+//! - Two-value C calls with heap or isolate context and VM descriptor relocation.
 //! - Full-word passive Probe status checks and exact eager-call recovery.
 //! - Isolate leaves keep committed calls and rooted probes out of the hit path.
 //! - Radix-ten parsing over sequential Latin-1 bytes, rejecting impossible
@@ -118,7 +118,7 @@ impl Codegen<'_> {
         node: NodeId,
         id: abi::RuntimeStubId,
     ) -> Result<(), Unsupported> {
-        let stub = super::super::native_leaf::entry(id)?;
+        let (descriptor, address) = super::super::native_leaf::probe_target(id)?;
         let inputs = self.allocation.node(node).inputs.clone();
         if inputs.len() != 2
             || inputs
@@ -132,16 +132,16 @@ impl Codegen<'_> {
         }
         self.emit_move(inputs[0], Location::Gp(1));
         self.emit_move(inputs[1], Location::Gp(2));
-        dynasm!(self.ops ; .arch aarch64
-            ; ldr x0,[x20,THREAD_OFFSET]
-            ; ldr x0,[x0,VM_THREAD_GC_HEAP_OFFSET]
-        );
+        dynasm!(self.ops ; .arch aarch64 ; ldr x0,[x20,THREAD_OFFSET]);
+        if descriptor.signature == abi::RuntimeStubSignature::LeafValue2 {
+            dynasm!(self.ops ; .arch aarch64 ; ldr x0,[x0,VM_THREAD_GC_HEAP_OFFSET]);
+        }
         emit_load_symbol_u64(
             &mut self.ops,
             &mut self.relocations,
             16,
-            stub.entry_addr() as u64,
-            RelocationTarget::runtime_stub(stub.descriptor),
+            address,
+            RelocationTarget::runtime_stub(descriptor),
         );
         dynasm!(self.ops ; .arch aarch64 ; blr x16);
         let done = self.ops.new_dynamic_label();

@@ -123,6 +123,74 @@ fn multiline_anchors() {
 }
 
 #[test]
+fn assertions_commit_atomically_and_restore_the_enclosing_region() {
+    assert_eq!(first_match(r"^(?=(a|ab))\1c$", "", "abc"), None);
+    assert_eq!(
+        first_match(r"^(?:(?=(a+))\1d|a+)b$", "", "aaab"),
+        Some((0, 4, vec![None]))
+    );
+    assert_eq!(
+        first_match(r"(?<=([ab])(?=(c)))c", "", "abc"),
+        Some((2, 3, vec![Some((1, 2)), Some((2, 3))]))
+    );
+    // A successful inner lookahead makes its negative parent fail. An
+    // enclosing negative assertion succeeds without publishing any writes.
+    assert_eq!(
+        first_match(r"^(?!(a)(?!(?=(b))))ab$", "", "ab"),
+        Some((0, 2, vec![None, None]))
+    );
+}
+
+#[test]
+fn repeated_scans_respect_boundaries_and_recheck_the_first_continuation() {
+    let left = "a".repeat(80);
+    let right = "a".repeat(50);
+    let text = format!("{left}!{right}b");
+    for pattern in [r"(?=a)(a+)b", r"(?=a)(a+?)b", r"(?=a)([^!]+?)b"] {
+        assert_eq!(
+            first_match(pattern, "", &text),
+            Some((81, 132, vec![Some((81, 131))]))
+        );
+    }
+    // A run's extent is independent of captures. Its continuation is not.
+    assert_eq!(
+        first_match(r"(?=a)(a+)\1b", "", &format!("a{left}b")),
+        Some((1, 82, vec![Some((1, 41))]))
+    );
+    // The same PC can be reached in decreasing position order in a lookbehind.
+    assert_eq!(
+        first_match(r"(?<=b(a+?)a*)!", "", &format!("b{left}!")),
+        Some((81, 82, vec![Some((1, 2))]))
+    );
+}
+
+#[test]
+fn quantified_assertion_keeps_only_its_final_capture() {
+    let subject = "a".repeat(128);
+    assert_eq!(
+        first_match(r"^(?=(a)+)a+$", "", &subject),
+        Some((0, 128, vec![Some((127, 128))]))
+    );
+    assert_eq!(
+        first_match(r"^(?:(?=(a)+)b|a+)$", "", &subject),
+        Some((0, 128, vec![None]))
+    );
+}
+
+#[test]
+fn nested_assertions_charge_entries_once_and_returns_are_free() {
+    let re = Regex::compile_str(r"^(?=(?=a)(?!b))a$", Flags::default()).unwrap();
+    let units = [b'a' as u16];
+    let mut it = re.find_utf16(&units, 0, ExecConfig { step_limit: 3 });
+    assert!(matches!(
+        it.next(),
+        Some(Err(otter_regex::ExecError::StepLimitExceeded))
+    ));
+    let mut it = re.find_utf16(&units, 0, ExecConfig { step_limit: 4 });
+    assert!(matches!(it.next(), Some(Ok(_))));
+}
+
+#[test]
 fn capturing_groups() {
     let m = first_match("(a)(b)(c)", "", "abc").unwrap();
     assert_eq!((m.0, m.1), (0, 3));
@@ -654,6 +722,72 @@ fn required_literal_window_finds_every_match() {
     // at the pair's lead instead.
     assert_eq!(all_matches(".?ab", "u", "\u{1F600}xab"), vec![(2, 5)]);
     assert_eq!(all_matches(".?ab", "u", "\u{1F600}ab"), vec![(0, 4)]);
+}
+
+#[test]
+fn full_class_repeats_lower_to_dotall() {
+    for (pattern, flags) in [
+        (r"[\s\S]*?", ""),
+        ("[^]+", "i"),
+        (r"[\w\W]{2,}", "u"),
+        (r"[\d\D]+", "v"),
+    ] {
+        let re = Regex::compile_str(pattern, Flags::from_str_lossy(flags)).unwrap();
+        let program = re.describe();
+        assert!(program.contains("repeat any dotall"), "{program}");
+    }
+    // A BMP-only range misses astral characters. String alternatives in
+    // Unicode sets retain priority over the single-code-point members.
+    assert_eq!(first_match(r"[\u0000-\uFFFF]+", "u", "😀"), None);
+    assert_eq!(
+        matched_text(r"[\s\S\q{ab}]+?", "v", "abc").as_deref(),
+        Some("ab")
+    );
+}
+
+#[test]
+fn full_class_repeats_keep_direction_and_capture_bounds() {
+    assert_eq!(
+        first_match(r"^([\s\S]*?)(?=#)", "", "a\n#c#"),
+        Some((0, 2, vec![Some((0, 2))]))
+    );
+    assert_eq!(
+        first_match("(?<=#([^]{2,}))x", "", "#a\n#bbx"),
+        Some((6, 7, vec![Some((1, 6))]))
+    );
+    assert_eq!(
+        first_match("(?<=#([^]{2,}?))x", "", "#a\n#bbx"),
+        Some((6, 7, vec![Some((4, 6))]))
+    );
+    assert_eq!(first_match("(?<=([^]{2,}))x", "", "ax"), None);
+    for flags in ["u", "v"] {
+        assert_eq!(first_match(r"[\s\S]{2,}", flags, "😀"), None);
+        assert_eq!(
+            first_match(r"^([\s\S]+?)", flags, "😀\n"),
+            Some((0, 2, vec![Some((0, 2))]))
+        );
+    }
+}
+
+#[test]
+fn full_class_repeats_keep_step_budget() {
+    // One initial attempt, two lazy advances and three assertions.
+    let re = Regex::compile_str(r"^([\s\S]*?)(?=#)", Flags::default()).unwrap();
+    let mut search = re.find_latin1(b"a\n#c#", 0, ExecConfig { step_limit: 6 });
+    assert_eq!(search.next().unwrap().unwrap().range, 0..2);
+    assert_eq!(search.steps_executed(), 6);
+    let mut short = re.find_latin1(b"a\n#c#", 0, ExecConfig { step_limit: 5 });
+    assert!(matches!(
+        short.next(),
+        Some(Err(otter_regex::ExecError::StepLimitExceeded))
+    ));
+
+    // A nonempty repeat cannot start at the end of the subject.
+    let re = Regex::compile_str(r"[\s\S]+", Flags::default()).unwrap();
+    let mut search = re.find_latin1(b"a", 0, ExecConfig { step_limit: 1 });
+    assert_eq!(search.next().unwrap().unwrap().range, 0..1);
+    assert!(search.next().is_none());
+    assert_eq!(search.steps_executed(), 1);
 }
 
 /// A fused repeat under `u`/`v` counts *code points*: give-back must step whole

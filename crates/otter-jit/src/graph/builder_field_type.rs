@@ -4,6 +4,7 @@
 //! - [`FieldValueBound`] describes an SSA value's nullish and ordinary arms.
 //! - Builder helpers guard owner summaries, prove numeric payloads and refine edges.
 //! - Excluding `null` from a builtin Array result proves its body on that edge.
+//! - Strict comparisons can use the identity of an ordinary or nullish field.
 //! - Nullish comparisons reuse owner guards already demanded by other consumers.
 //! - Store selection forms each native store's one observation record.
 //!
@@ -178,6 +179,33 @@ impl Builder<'_> {
             bound.guards = self.guard_field_owners(guards);
         }
         bound
+    }
+
+    /// Strict equality with an ordinary object or nullish word is identity,
+    /// regardless of the other operand. Only one source load needs guarding.
+    pub(super) fn prove_identity_operand(&mut self, inputs: &[NodeId]) -> bool {
+        if inputs.iter().any(|&value| {
+            self.is_ordinary_object(value)
+                || matches!(self.graph.node(value).kind, Kind::ConstTagged(bits)
+                if !tag::is_number_bits(bits))
+        }) {
+            return true;
+        }
+        let Some(bound) = inputs
+            .iter()
+            .filter_map(|id| self.known.field_values.get(id))
+            .min_by_key(|bound| {
+                bound
+                    .guards
+                    .iter()
+                    .filter(|id| !self.required_field_guards.contains(*id))
+                    .count()
+            })
+        else {
+            return false;
+        };
+        self.required_field_guards.extend(&bound.guards);
+        true
     }
 
     pub(super) fn field_truthy_branch(

@@ -84,6 +84,7 @@ fn spread_staging_preserves_dense_representation_bits_and_capacity() {
                             match kind {
                                 0 => array::DenseElementKind::PackedInt32,
                                 1 => array::DenseElementKind::PackedDouble,
+                                2 if count == 1 => array::DenseElementKind::HoleyInt32,
                                 2 => array::DenseElementKind::HoleyDouble,
                                 _ => array::DenseElementKind::Tagged,
                             }

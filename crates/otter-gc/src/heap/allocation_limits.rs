@@ -3,6 +3,7 @@
 //! # Contents
 //! - One common bounded limit for startup survival and post-major throughput.
 //! - One-shot feedback from the first successful nursery evacuation.
+//! - Old-generation survival feedback for future nursery growth.
 //! - The explicit startup override and concurrent-marking start occupancy.
 //!
 //! # Invariants
@@ -135,6 +136,8 @@ impl GcHeap {
     ) {
         self.initial_old_limit_pending = false;
         let live = self.old_generation_consumed_bytes();
+        self.new_space
+            .note_old_survival(old_generation_before, live);
         let pause_ms = pause_end.duration_since(pause_start).as_secs_f64() * 1000.0;
         let minor_ms = self
             .gc_stats

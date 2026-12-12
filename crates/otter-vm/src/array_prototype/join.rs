@@ -167,7 +167,7 @@ fn join_dense_strings(
     count: usize,
     separator: JsString,
 ) -> Option<Result<Value, CommittedValueError>> {
-    let separator_len = separator.len() as u32;
+    let separator_len = separator.len();
     let mut separator = separator.handle();
     let mut latin1 = fits_latin1(separator, separator_len);
     let total = interp.gc_heap.read_payload(array, |body| {

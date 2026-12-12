@@ -240,7 +240,6 @@ pub const HOSTED_MODULES: &[HostedModule] = &[
     HostedModule::cjs_only("timers", nodelib::node_timers),
     HostedModule::cjs_only("node:timers/promises", nodelib::node_timers_promises),
     HostedModule::cjs_only("timers/promises", nodelib::node_timers_promises),
-    HostedModule::cjs_only("internal/otter/timers", nodelib::internal_otter_timers),
     HostedModule::cjs_only(
         "internal/otter/timers_binding",
         nodelib::internal_otter_timers_binding,

@@ -9,7 +9,7 @@
 //!   their live intervals and renames them, assigning spill slots after
 //!   register allocation.
 //! - [`Allocation`] — per-node and per-edge assignments plus compact
-//!   streams for the few nodes whose runtime paths save registers or roots.
+//!   streams of reconstruction locations, cold moves, saved registers and roots.
 //!
 //! # Invariants
 //! - A memory-spilled value is stored at its definition (a phi at block
@@ -47,7 +47,10 @@
 //! - Register decisions never depend on which slot a home gets: the walk
 //!   names each home after its value, and coloring only renames homes and
 //!   drops the moves that renaming makes empty.
-//! - A fixed count operand that remains a constant reserves no register.
+//! - Encodable element indices and fixed shift counts reserve no register.
+//! - Block entries exclude path-dead values. A dying operand's register
+//!   can be reused on this path even when a sibling still needs it. The
+//!   canonical spill home keeps its full linear interval.
 //! - A block's entry register state is the state of its first predecessor in
 //!   emission order, restricted to values live at the block; every other
 //!   predecessor ends with moves that recreate it ([`Allocation::edges`]).
@@ -113,15 +116,12 @@ pub(crate) struct NodeAllocation {
     pub(crate) result: Option<Location>,
     pub(crate) gp_temps: SmallVec<[u8; 2]>,
     pub(crate) fp_temps: SmallVec<[u8; 1]>,
-    /// Locations of the eager frame state's registers, in state order.
-    pub(crate) eager: Vec<Location>,
-    /// Locations of the lazy frame state's registers, in state order.
-    pub(crate) lazy: Vec<Location>,
-    /// Cold parallel moves that materialize the canonical homes an eager
-    /// exit of a collecting node reads; empty for a guard.
-    pub(crate) eager_spills: Vec<Move>,
-    /// Cold parallel moves that materialize a lazy exit's canonical homes.
-    pub(crate) lazy_spills: Vec<Move>,
+    // The ranges name the allocation's two contiguous recovery streams.
+    // Nodes with no exits own no recovery buffers.
+    eager: BoundarySlice,
+    lazy: BoundarySlice,
+    eager_spills: BoundarySlice,
+    lazy_spills: BoundarySlice,
     /// The node's value is dead and nothing is emitted for it.
     pub(crate) skipped: bool,
     /// Registers holding live tagged and untagged values across the node,
@@ -156,6 +156,8 @@ pub(crate) struct Allocation {
     live_registers: Vec<(Location, Repr)>,
     live_homes: Vec<(Location, Location)>,
     rooted_tagged_homes: Vec<u32>,
+    recovery_locations: Vec<Location>,
+    recovery_spills: Vec<Move>,
     /// Spill slot of each value that has one.
     pub(crate) spill: Homes,
     /// Values whose homes must already be valid when a register is evicted.
@@ -218,6 +220,18 @@ impl Allocation {
         &self.nodes[id.0 as usize]
     }
 
+    pub(crate) fn eager_locations(&self, id: NodeId) -> &[Location] {
+        self.node(id).eager.get(&self.recovery_locations)
+    }
+
+    pub(crate) fn lazy_locations(&self, id: NodeId) -> &[Location] {
+        self.node(id).lazy.get(&self.recovery_locations)
+    }
+
+    pub(crate) fn eager_spills(&self, id: NodeId) -> &[Move] {
+        self.node(id).eager_spills.get(&self.recovery_spills)
+    }
+
     pub(crate) fn live_registers(&self, id: NodeId) -> &[(Location, Repr)] {
         self.node(id).live_registers.get(&self.live_registers)
     }
@@ -256,27 +270,23 @@ impl Allocation {
         }
         let mut mask = 0;
         for node in &self.nodes {
-            for &location in node
-                .inputs
-                .iter()
-                .chain(node.result.iter())
-                .chain(&node.eager)
-                .chain(&node.lazy)
-            {
+            for &location in node.inputs.iter().chain(node.result.iter()) {
                 mark(&mut mask, location);
             }
             for &register in &node.gp_temps {
                 mask |= 1 << register;
             }
-            for movement in node
-                .moves
-                .iter()
-                .chain(&node.eager_spills)
-                .chain(&node.lazy_spills)
-            {
+            for movement in node.moves.iter() {
                 mark(&mut mask, movement.from);
                 mark(&mut mask, movement.to);
             }
+        }
+        for &location in &self.recovery_locations {
+            mark(&mut mask, location);
+        }
+        for movement in &self.recovery_spills {
+            mark(&mut mask, movement.from);
+            mark(&mut mask, movement.to);
         }
         for &(location, _) in &self.live_registers {
             mark(&mut mask, location);
@@ -1090,7 +1100,10 @@ impl<'g> Allocator<'g> {
         }
         for (index, (&input, policy)) in values.iter().zip(&constraints.inputs).enumerate() {
             inputs[index] = match *policy {
-                InputPolicy::Register => {
+                InputPolicy::RegisterOrUnsigned(limit) if matches!(graph.node(input).kind, Kind::ConstInt32(n) if (0..=i32::from(limit)).contains(&n)) => {
+                    Location::Constant(input)
+                }
+                InputPolicy::Register | InputPolicy::RegisterOrUnsigned(_) => {
                     let register = self.input_register(input);
                     Self::register_location(self.is_float(input), register)
                 }
@@ -1173,7 +1186,7 @@ impl<'g> Allocator<'g> {
             _ => &[],
         };
         for &input in &data.inputs {
-            if !self.is_live_after(input, at)
+            if (!self.is_live_after(input, at) || !self.liveness.is_live_after(block, node, input))
                 && !eager_values.contains(&input)
                 && !slow_inputs.contains(&input)
             {
@@ -1329,11 +1342,10 @@ impl<'g> Allocator<'g> {
         let snapshot = self.snapshot();
         self.release_dead(at);
         for target in targets {
-            let target_start = self.liveness.positions.block(target).start;
             let live: Vec<(NodeId, Location)> = snapshot
                 .iter()
                 .copied()
-                .filter(|&(value, _)| self.is_live_after(value, target_start.saturating_sub(1)))
+                .filter(|&(value, _)| self.liveness.is_live_in(target, value))
                 .collect();
             let mut edge = EdgeMoves::default();
             let mut exit = live.clone();
@@ -1405,26 +1417,29 @@ impl<'g> Allocator<'g> {
         &mut self,
         state: super::ir::FrameStateId,
         registers: bool,
-    ) -> (Vec<Location>, Vec<Move>) {
+    ) -> (BoundarySlice, BoundarySlice) {
         let registers = registers && !self.states.materializes(state);
-        let mut locations = Vec::new();
-        let mut spills = Vec::new();
+        let locations = self.out.recovery_locations.len();
+        let spills = self.out.recovery_spills.len();
         for &value in self.states.of(state) {
             let from = self
                 .location_of(value)
                 .or(self.out.nodes[value.0 as usize].result)
                 .expect("a deopt value is live");
             if registers {
-                locations.push(from);
+                self.out.recovery_locations.push(from);
                 continue;
             }
             let to = self.canonical_location(value);
-            locations.push(to);
+            self.out.recovery_locations.push(to);
             if from != to && !matches!(to, Location::Constant(_)) {
-                spills.push(Move { from, to });
+                self.out.recovery_spills.push(Move { from, to });
             }
         }
-        (locations, spills)
+        (
+            BoundarySlice::new(locations, self.out.recovery_locations.len()),
+            BoundarySlice::new(spills, self.out.recovery_spills.len()),
+        )
     }
 
     /// Color the discovered homes by their complete live intervals: a home
@@ -1496,10 +1511,14 @@ impl<'g> Allocator<'g> {
             if let Some(result) = &mut node.result {
                 place(result);
             }
-            node.eager.iter_mut().for_each(place);
-            node.lazy.iter_mut().for_each(place);
-            place_moves(&mut node.eager_spills);
-            place_moves(&mut node.lazy_spills);
+        }
+        self.out.recovery_locations.iter_mut().for_each(place);
+        for movement in &mut self.out.recovery_spills {
+            // Each move writes its own value's canonical home from a
+            // register. Slot coloring cannot coalesce it into a self move.
+            place(&mut movement.from);
+            place(&mut movement.to);
+            debug_assert_ne!(movement.from, movement.to);
         }
         for (_, home) in &mut self.out.live_homes {
             place(home);

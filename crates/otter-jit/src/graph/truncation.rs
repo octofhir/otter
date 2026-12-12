@@ -16,8 +16,9 @@
 //!   truncating use computes from the exact result, also through a chain of
 //!   wrapping additions.
 //! - A use truncates when it is a bitwise or shift operand, or a wrapping
-//!   addition itself selected by this pass. Comparisons, phis, boxes,
-//!   conversions, element indices and stores observe the exact value.
+//!   addition itself selected by this pass, or the value written to an
+//!   integer typed array modulo its width. Indices, clamping, ordinary
+//!   arrays and floating stores observe the exact value.
 //! - No frame state may record a wrapped value: a deopt resumes the
 //!   interpreter with exact values, so a node any frame state captures keeps
 //!   its overflow check.
@@ -49,6 +50,7 @@ fn truncates(kind: &Kind) -> bool {
             | Kind::Int32ShiftLeft
             | Kind::Int32ShiftRight
             | Kind::Int32ShiftRightLogical
+            | Kind::Int32ShiftRightLogicalWrapping
             | Kind::Uint32ShiftRightToFloat64
     )
 }
@@ -182,15 +184,36 @@ pub(crate) fn wrap_truncated_arithmetic(graph: &mut Graph, layout: &[BlockId]) {
     if candidates.is_empty() {
         return;
     }
+    // Include full materialization recipes: an exact sum can be live
+    // only inside the virtual fields of an object reconstructed on exit.
     for state in &graph.frame_states {
         for value in state.values() {
             candidates.remove(value);
         }
     }
-    close_over_uses(graph, layout, &mut candidates, |user, _| {
+    for recipe in graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind.is_virtual_recipe())
+    {
+        for &field in &recipe.inputs {
+            candidates.remove(field);
+        }
+    }
+    close_over_uses(graph, layout, &mut candidates, |user, index| {
+        use otter_vm::jit::JitElementRepr as E;
         let kind = &graph.node(user).kind;
         if matches!(kind, Kind::Int32Add | Kind::Int32Sub) {
             None
+        } else if index == 2
+            && matches!(
+                kind,
+                Kind::StoreElement(
+                    E::Uint8 | E::Int8 | E::Uint16 | E::Int16 | E::Uint32 | E::Int32
+                )
+            )
+        {
+            Some(true)
         } else {
             Some(truncates(kind))
         }
@@ -315,6 +338,46 @@ mod tests {
         assert!(!insensitive.contains(&boxed));
         assert!(!insensitive.contains(&summed));
         assert!(!insensitive.contains(&exact_sum));
+    }
+
+    #[test]
+    fn exact_recovery_and_clamping_survive_truncating_uses() {
+        use otter_vm::jit::JitElementRepr as E;
+        let mut graph = Graph::default();
+        let block = graph.new_block();
+        let one = graph.constant(Kind::ConstInt32(1));
+        let max = graph.constant(Kind::ConstInt32(i32::MAX));
+        let base = append(&mut graph, block, Kind::InitialRegister(0), &[], Repr::Word);
+        let [word, clamped, field, index] = std::array::from_fn(|_| {
+            append(&mut graph, block, Kind::Int32Add, &[max, one], Repr::Int32)
+        });
+        append(
+            &mut graph,
+            block,
+            Kind::StoreElement(E::Uint8),
+            &[base, index, word],
+            Repr::None,
+        );
+        append(
+            &mut graph,
+            block,
+            Kind::StoreElement(E::Uint8Clamped),
+            &[base, one, clamped],
+            Repr::None,
+        );
+        append(
+            &mut graph,
+            block,
+            Kind::Int32BitAnd,
+            &[field, one],
+            Repr::Int32,
+        );
+        graph.add_node(Kind::VirtualObject { shape: 0 }, &[field], Repr::Tagged);
+        wrap_truncated_arithmetic(&mut graph, &[block]);
+        assert_eq!(graph.node(word).kind, Kind::Int32AddWrapping);
+        for node in [clamped, field, index] {
+            assert_eq!(graph.node(node).kind, Kind::Int32Add);
+        }
     }
 
     #[test]

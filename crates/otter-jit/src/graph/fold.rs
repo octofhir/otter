@@ -15,8 +15,14 @@
 //!   drop the blocks no entry reaches any more, and keep the loop headers
 //!   current.
 //! - Remove comparisons between values with disjoint JavaScript types.
+//! - Place commutative Int32 literals on the immediate side. Elide
+//!   identities after truncation analysis and fold wrapping products.
+//! - Keep unsigned shifts in a word when consumed through ToInt32.
 //! - Fold Float64 literal arithmetic and reuse an already rounded result of
-//!   multiplication or division by positive one.
+//!   multiplication or division by positive one. Widening an Int32 and
+//!   converting it back recovers the original SSA value exactly.
+//! - Joining two proved strings with an empty literal preserves the other
+//!   operand, including when the literal comes from an inlined caller.
 //!
 //! # Invariants
 //! - Only operations that cannot deopt, throw or read memory fold, with the
@@ -39,7 +45,6 @@
 //!   distinct input.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 
 use otter_bytecode::{TypeOfKind, TypeOfTest};
 use otter_vm::value::tag;
@@ -62,14 +67,38 @@ fn float64(graph: &Graph, node: NodeId) -> Option<f64> {
     }
 }
 
-/// A positive unit factor preserves signed zero and an already quiet NaN.
-/// Raw element loads can contain a signaling NaN and still need arithmetic.
-fn float64_identity(graph: &Graph, node: NodeId) -> Option<NodeId> {
+/// Widening an Int32 loses no bits. A positive unit factor preserves signed
+/// zero and an already quiet NaN, but a raw signaling NaN needs arithmetic.
+fn numeric_identity(graph: &Graph, node: NodeId) -> Option<NodeId> {
     let data = graph.node(node);
+    if matches!(
+        data.kind,
+        Kind::TruncateFloat64ToInt32 | Kind::CheckedFloat64ToInt32
+    ) {
+        let widened = graph.node(data.inputs[0]);
+        if widened.kind == Kind::Int32ToFloat64 {
+            return Some(widened.inputs[0]);
+        }
+        return None;
+    }
     let [left, right] = data.inputs[..] else {
         return None;
     };
     let value = match data.kind {
+        Kind::Int32BitAnd | Kind::Int32BitOr if left == right => return Some(left),
+        Kind::Int32BitAnd if int32(graph, right) == Some(-1) => return Some(left),
+        Kind::Int32BitOr | Kind::Int32BitXor | Kind::Int32AddWrapping | Kind::Int32SubWrapping
+            if int32(graph, right) == Some(0) =>
+        {
+            return Some(left);
+        }
+        Kind::Int32MulWrapping if int32(graph, right) == Some(1) => return Some(left),
+        Kind::Int32ShiftLeft | Kind::Int32ShiftRight | Kind::Int32ShiftRightLogicalWrapping
+            if int32(graph, right).is_some_and(|n| n & 31 == 0) =>
+        {
+            return Some(left);
+        }
+        // Logical right shift by zero still checks the sign bit.
         Kind::Float64Mul | Kind::Float64Div if float64(graph, right) == Some(1.0) => left,
         Kind::Float64Mul if float64(graph, left) == Some(1.0) => right,
         _ => return None,
@@ -120,9 +149,7 @@ fn known_typeof(graph: &Graph, id: NodeId) -> Option<TypeOfKind> {
         | Kind::NewRegExp(_) => TypeOfKind::Object,
         Kind::ConstTagged(bits) if bits == tag::VALUE_NULL => TypeOfKind::Object,
         Kind::ConstTagged(bits) if bits == tag::VALUE_UNDEFINED => TypeOfKind::Undefined,
-        Kind::ConstTagged(bits) if matches!(bits, tag::VALUE_TRUE | tag::VALUE_FALSE) => {
-            TypeOfKind::Boolean
-        }
+        Kind::ConstTagged(tag::VALUE_TRUE | tag::VALUE_FALSE) => TypeOfKind::Boolean,
         Kind::ConstTagged(bits) if otter_vm::Value::from_bits(bits).is_number() => {
             TypeOfKind::Number
         }
@@ -142,9 +169,7 @@ fn disjoint_types(graph: &Graph, a: NodeId, b: NodeId) -> bool {
 
 fn nullish(graph: &Graph, value: NodeId) -> Option<bool> {
     match graph.node(value).kind {
-        Kind::ConstTagged(bits) if matches!(bits, tag::VALUE_NULL | tag::VALUE_UNDEFINED) => {
-            Some(true)
-        }
+        Kind::ConstTagged(tag::VALUE_NULL | tag::VALUE_UNDEFINED) => Some(true),
         _ => match known_typeof(graph, value)? {
             TypeOfKind::Number | TypeOfKind::Boolean | TypeOfKind::String | TypeOfKind::BigInt => {
                 Some(false)
@@ -170,14 +195,30 @@ fn folded(graph: &Graph, node: NodeId) -> Option<Kind> {
         }
         Kind::NullishEqual { negate, .. } => boolean(nullish(graph, data.inputs[0])? ^ negate),
         Kind::Int32Compare(condition) => boolean(holds(condition, operand(0)?, operand(1)?)),
+        Kind::Int32BitXor | Kind::Int32SubWrapping if data.inputs[0] == data.inputs[1] => {
+            Kind::ConstInt32(0)
+        }
+        Kind::Int32BitAnd | Kind::Int32MulWrapping if operand(1) == Some(0) => Kind::ConstInt32(0),
+        Kind::Int32BitOr if operand(1) == Some(-1) => Kind::ConstInt32(-1),
         Kind::Int32BitAnd => Kind::ConstInt32(operand(0)? & operand(1)?),
         Kind::Int32BitOr => Kind::ConstInt32(operand(0)? | operand(1)?),
         Kind::Int32BitXor => Kind::ConstInt32(operand(0)? ^ operand(1)?),
         Kind::Int32BitNot => Kind::ConstInt32(!operand(0)?),
+        Kind::TruncateFloat64ToInt32 => Kind::ConstInt32(otter_vm::number::to_int32(
+            otter_vm::NumberValue::Double(float64(graph, data.inputs[0])?),
+        )),
         Kind::Int32AddWrapping => Kind::ConstInt32(operand(0)?.wrapping_add(operand(1)?)),
         Kind::Int32SubWrapping => Kind::ConstInt32(operand(0)?.wrapping_sub(operand(1)?)),
+        Kind::Int32MulWrapping => Kind::ConstInt32(operand(0)?.wrapping_mul(operand(1)?)),
         Kind::Int32ShiftLeft => Kind::ConstInt32(operand(0)?.wrapping_shl(operand(1)? as u32 & 31)),
         Kind::Int32ShiftRight => Kind::ConstInt32(operand(0)? >> (operand(1)? as u32 & 31)),
+        Kind::Int32ShiftRightLogicalWrapping => {
+            Kind::ConstInt32((operand(0)? as u32).wrapping_shr(operand(1)? as u32) as i32)
+        }
+        Kind::Uint32ShiftRightToFloat64 => {
+            let word = (operand(0)? as u32).wrapping_shr(operand(1)? as u32);
+            Kind::ConstFloat64(f64::from(word).to_bits())
+        }
         Kind::Float64Add | Kind::Float64Sub | Kind::Float64Mul | Kind::Float64Div => {
             let (left, right) = (
                 float64(graph, data.inputs[0])?,
@@ -334,6 +375,7 @@ pub(crate) fn fold(
     graph: &mut Graph,
     layout: &mut Vec<BlockId>,
     loop_headers: &mut Vec<LoopHeader>,
+    empty_literal: impl Fn(&Graph, NodeId) -> bool,
 ) -> usize {
     let mut replaced: FxHashMap<NodeId, NodeId> = FxHashMap::default();
     let resolve = |replaced: &FxHashMap<NodeId, NodeId>, mut node: NodeId| {
@@ -345,50 +387,87 @@ pub(crate) fn fold(
     // Values, in layout order: a folded input is a constant by the time its
     // user is visited.
     for &block in layout.iter() {
-        let body = graph.block(block).body.clone();
-        let mut kept = Vec::with_capacity(body.len());
-        for node in body {
-            let inputs: SmallVec<[NodeId; 3]> = graph
-                .node(node)
-                .inputs
-                .iter()
-                .map(|&input| resolve(&replaced, input))
-                .collect();
-            graph.node_mut(node).inputs = inputs;
+        let mut body = std::mem::take(&mut graph.block_mut(block).body);
+        body.retain(|&node| {
+            if !replaced.is_empty() {
+                for input in &mut graph.node_mut(node).inputs {
+                    *input = resolve(&replaced, *input);
+                }
+            }
+            // ToInt32(x >>> n) observes precisely the bits of the shift.
+            // Keep the full unsigned Number for any other user or exit.
+            if graph.node(node).kind == Kind::TruncateFloat64ToInt32 {
+                let input = graph.node(graph.node(node).inputs[0]);
+                if input.kind == Kind::Uint32ShiftRightToFloat64 {
+                    let operands = input.inputs.clone();
+                    let data = graph.node_mut(node);
+                    data.kind = Kind::Int32ShiftRightLogicalWrapping;
+                    data.inputs = operands;
+                }
+            }
+            // These are already evaluated SSA words. Only commute
+            // integer operations whose result and exits are symmetric.
+            if matches!(
+                graph.node(node).kind,
+                Kind::Int32BitAnd
+                    | Kind::Int32BitOr
+                    | Kind::Int32BitXor
+                    | Kind::Int32Add
+                    | Kind::Int32AddWrapping
+                    | Kind::Int32MulWrapping
+            ) && let [left, right] = graph.node(node).inputs[..]
+                && int32(graph, left).is_some()
+                && int32(graph, right).is_none()
+            {
+                graph.node_mut(node).inputs.swap(0, 1);
+            }
+            let data = graph.node(node);
+            if matches!(
+                data.kind,
+                Kind::PrimitiveAdd {
+                    input_strings: [true, true]
+                }
+            ) && let [lhs, rhs] = data.inputs[..]
+            {
+                if empty_literal(graph, lhs) {
+                    replaced.insert(node, rhs);
+                    return false;
+                }
+                if empty_literal(graph, rhs) {
+                    replaced.insert(node, lhs);
+                    return false;
+                }
+            }
             if let Some(kind) = folded(graph, node) {
                 let constant = graph.constant(kind);
                 replaced.insert(node, constant);
-                continue;
+                return false;
             }
             if let Some(value) =
-                float64_identity(graph, node).or_else(|| selected_value(graph, node))
+                numeric_identity(graph, node).or_else(|| selected_value(graph, node))
             {
                 replaced.insert(node, value);
-                continue;
+                return false;
             }
-            kept.push(node);
-        }
-        graph.block_mut(block).body = kept;
+            true
+        });
+        graph.block_mut(block).body = body;
     }
     let folded_values = replaced.len();
     if !replaced.is_empty() {
         for &block in layout.iter() {
-            let data = graph.block(block).clone();
+            let data = &graph.blocks[block.0 as usize];
             for node in data.phis.iter().chain(data.control.iter()) {
-                let inputs: SmallVec<[NodeId; 3]> = graph
-                    .node(*node)
-                    .inputs
-                    .iter()
-                    .map(|&input| resolve(&replaced, input))
-                    .collect();
-                graph.node_mut(*node).inputs = inputs;
+                for input in &mut graph.nodes[node.0 as usize].inputs {
+                    *input = resolve(&replaced, *input);
+                }
             }
         }
         for state in &mut graph.frame_states {
             state.for_each_value_mut(|value| *value = resolve(&replaced, *value));
         }
         for node in &mut graph.nodes {
-            if let Kind::VirtualObject { .. } = node.kind {
+            if node.kind.is_virtual_recipe() {
                 for input in &mut node.inputs {
                     *input = resolve(&replaced, *input);
                 }
@@ -499,11 +578,7 @@ pub(super) fn fold_edges(
         }
         looping
     });
-    super::builder::remove_trivial_phis(graph, layout);
-    for header in loop_headers.iter_mut() {
-        let phis = &graph.block(header.block).phis;
-        header.phis.retain(|(_, phi)| phis.contains(phi));
-    }
+    super::builder::remove_trivial_phis(graph, layout, loop_headers);
     folded_count
 }
 

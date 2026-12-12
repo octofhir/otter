@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Static shaped objects and tagged/numeric dense arrays.
-//! - Array shells over a literal boilerplate's shared slab.
+//! - Literal shells over shared data or short private numeric copies.
 //! - Read-only input recipes and complete two-cell initialization.
 //!
 //! # Invariants
@@ -22,7 +22,7 @@
 
 use super::empty::emit_source_realm_guard;
 use super::{emit_fixed_bump, emit_merge_birth_mask};
-use crate::allocation::{AllocationValue, LabRegisters};
+use crate::allocation::{AllocationValue, LabRegisters, LiteralNumbers};
 use crate::artifact::relocation::{RelocationCapture, RelocationTarget};
 use crate::entry::{
     ALLOC_WINDOW_LAB_OFFSET, ALLOC_WINDOW_OLD_LAB_OFFSET, VALUE_HOLE, VALUE_UNDEFINED,
@@ -159,6 +159,27 @@ pub(crate) fn emit_array_literal(
         return;
     }
     emit_source_realm_guard(ops, context, realm, regs.scratch, slow);
+    let numbers = LiteralNumbers::classify(inputs);
+    if numbers == LiteralNumbers::Tagged {
+        if site.mode == JitSiteMode::Old {
+            dynasm!(ops ; .arch aarch64 ; b =>slow);
+        } else {
+            emit_dense_array(
+                ops,
+                relocations,
+                context,
+                cage_base,
+                plan.tagged,
+                site,
+                inputs,
+                regs,
+                slow,
+                false,
+            );
+        }
+        return;
+    }
+    let may_be_int = numbers == LiteralNumbers::Any;
     // A tenured array is carved only numeric: tagged elements would need
     // their old slab remembered, which the committed allocation owns.
     let tagged = if site.mode == JitSiteMode::Old {
@@ -169,13 +190,27 @@ pub(crate) fn emit_array_literal(
     let done = ops.new_dynamic_label();
     // Match the canonical allocator's number-or-hole classification before
     // either reservation; classification itself cannot alter the heap.
+    // Intersect number tags, skipping holes. Only an all-Int32 prefix
+    // retains the whole tag. Preserve this word across the GP-only bump.
+    if may_be_int {
+        emit_load_u64(ops, regs.scratch, tag::NUMBER_TAG);
+    }
     for input in inputs {
+        if matches!(input, AllocationValue::Constant(_)) {
+            continue;
+        }
         let next = ops.new_dynamic_label();
         emit_load_input(ops, *input);
-        emit_load_u64(ops, 17, VALUE_HOLE);
-        dynasm!(ops ; .arch aarch64 ; cmp x16, x17 ; b.eq =>next);
-        emit_load_u64(ops, 17, tag::NUMBER_TAG);
-        dynasm!(ops ; .arch aarch64 ; tst x16, x17 ; b.eq =>tagged ; =>next);
+        dynasm!(ops ; .arch aarch64
+            ; cmp x16, VALUE_HOLE as u32 ; b.eq =>next
+            ; tst x16, tag::NUMBER_TAG ; b.eq =>tagged);
+        if may_be_int {
+            dynasm!(ops ; .arch aarch64 ; and X(regs.scratch), X(regs.scratch), x16);
+        }
+        dynasm!(ops ; .arch aarch64 ; =>next);
+    }
+    if may_be_int {
+        dynasm!(ops ; .arch aarch64 ; fmov d31, X(regs.scratch));
     }
     emit_dense_array(
         ops,
@@ -187,6 +222,7 @@ pub(crate) fn emit_array_literal(
         inputs,
         regs,
         slow,
+        may_be_int,
     );
     if site.mode != JitSiteMode::Old {
         dynasm!(ops ; .arch aarch64 ; b =>done ; =>tagged);
@@ -200,13 +236,14 @@ pub(crate) fn emit_array_literal(
             inputs,
             regs,
             slow,
+            false,
         );
     }
     dynasm!(ops ; .arch aarch64 ; =>done);
 }
 
-/// Carve one array shell over a literal boilerplate's shared slab. The slab
-/// is old and immutable, so the shell owes no barrier wherever it is born.
+/// Reserve a shell with shared old storage or a short, packed numeric copy.
+/// The copy and its empty bitmap are complete at the one LAB publication.
 pub(crate) fn emit_boilerplate_array(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
@@ -224,12 +261,15 @@ pub(crate) fn emit_boilerplate_array(
     }
     emit_source_realm_guard(ops, context, realm, regs.scratch, slow);
     let old = site.mode == JitSiteMode::Old;
+    let private = plan
+        .private_slab()
+        .filter(|_| site.mode != JitSiteMode::Old);
     emit_fixed_bump(
         ops,
         context,
         lab_offset(site),
         regs,
-        plan.shell.cell_bytes,
+        plan.shell.cell_bytes + private.map_or(0, |geometry| geometry.slab_bytes),
         slow,
     );
     let shell = regs.candidate;
@@ -244,12 +284,56 @@ pub(crate) fn emit_boilerplate_array(
         cage_base,
         RelocationTarget::GcCageBase,
     );
-    emit_load_u64(ops, 17, u64::from(plan.data_offset));
-    dynasm!(ops ; .arch aarch64 ; add x16, x16, x17);
-    dynasm!(ops ; .arch aarch64 ; stp x16, xzr, [X(shell), 16]);
-    emit_load_u64(ops, 16, plan.slab_and_length);
-    emit_load_u64(ops, 17, plan.layout_word);
-    dynasm!(ops ; .arch aarch64 ; stp x16, x17, [X(shell), 32]);
+    if let Some(geometry) = private {
+        let slab = regs.scratch;
+        let count = plan.slab_and_length >> 32;
+        let kind = plan.layout_word & 0xff_0000_0000;
+        let bytes = geometry.bitmap_byte - geometry.data_byte;
+        debug_assert_eq!(geometry.bitmap_words, 1);
+        // x16 holds the cage. Initialize both the compressed edge and
+        // the full data cache before using x16 as the source pointer.
+        dynasm!(ops ; .arch aarch64
+            ; add XSP(slab), XSP(shell), plan.shell.cell_bytes
+            ; sub x17, X(slab), x16
+            ; str w17, [X(shell), geometry.shell_slab_byte]
+            ; add x17, XSP(slab), geometry.data_byte
+            ; stp x17, xzr, [X(shell), 16]);
+        emit_load_u64(ops, 17, count);
+        dynasm!(ops ; .arch aarch64 ; str w17, [X(shell), geometry.shell_len_byte]);
+        emit_load_u64(ops, 17, kind | count);
+        dynasm!(ops ; .arch aarch64 ; str x17, [X(shell), 40]);
+        emit_load_u64(ops, 17, geometry.slab_header_word);
+        dynasm!(ops ; .arch aarch64 ; str x17, [X(slab)]);
+        emit_load_u64(ops, 17, count | (count << 32));
+        dynasm!(ops ; .arch aarch64 ; str x17, [X(slab), geometry.capacity_byte]);
+        emit_load_u64(ops, 17, kind);
+        dynasm!(ops ; .arch aarch64 ; str x17, [X(slab), geometry.hole_count_byte]);
+        emit_load_u64(ops, 17, u64::from(u32::MAX));
+        dynasm!(ops ; .arch aarch64 ; str x17, [X(slab), geometry.dirty_start_byte]);
+        for offset in (geometry.bitmap_byte..geometry.slab_bytes).step_by(8) {
+            dynasm!(ops ; .arch aarch64 ; str xzr, [X(slab), offset]);
+        }
+        emit_load_u64(ops, 17, u64::from(plan.data_offset));
+        dynasm!(ops ; .arch aarch64 ; add x16, x16, x17);
+        let data = plan.shell.cell_bytes + geometry.data_byte;
+        for offset in (0..bytes & !15).step_by(16) {
+            dynasm!(ops ; .arch aarch64
+                ; ldp x17, X(slab), [x16, offset as i32]
+                ; stp x17, X(slab), [X(shell), (data + offset) as i32]);
+        }
+        if bytes & 8 != 0 {
+            dynasm!(ops ; .arch aarch64
+                ; ldr x17, [x16, bytes - 8]
+                ; str x17, [X(shell), data + bytes - 8]);
+        }
+    } else {
+        emit_load_u64(ops, 17, u64::from(plan.data_offset));
+        dynasm!(ops ; .arch aarch64 ; add x16, x16, x17);
+        dynasm!(ops ; .arch aarch64 ; stp x16, xzr, [X(shell), 16]);
+        emit_load_u64(ops, 16, plan.slab_and_length);
+        emit_load_u64(ops, 17, plan.layout_word);
+        dynasm!(ops ; .arch aarch64 ; stp x16, x17, [X(shell), 32]);
+    }
     super::emit_publish_placed(ops, regs, old);
 }
 
@@ -263,6 +347,7 @@ fn emit_dense_array(
     inputs: &[AllocationValue],
     regs: LabRegisters,
     slow: DynamicLabel,
+    may_be_int: bool,
 ) {
     let shell = regs.candidate;
     let slab = regs.scratch;
@@ -297,7 +382,12 @@ fn emit_dense_array(
     emit_load_u64(ops, 16, slab_site.header_word(plan.slab_header_word));
     emit_merge_birth_mask(ops, regs.buffer, old);
     dynasm!(ops ; .arch aarch64 ; str x16, [X(slab)]);
-    for byte in (8..plan.slab_bytes).step_by(8) {
+    // Every data slot is initialized below, including the zero payload
+    // of a hole. Only metadata, the bitmap and alignment padding need clearing.
+    for byte in (8..plan.data_byte)
+        .chain(plan.bitmap_byte..plan.slab_bytes)
+        .step_by(8)
+    {
         dynasm!(ops ; .arch aarch64 ; str xzr, [X(slab), byte]);
     }
     emit_load_u64(ops, 16, u64::from(count));
@@ -313,10 +403,9 @@ fn emit_dense_array(
     dynasm!(ops ; .arch aarch64 ; strb w16, [X(slab), plan.kind_byte]);
     emit_load_u64(ops, 16, u64::from(u32::MAX));
     dynasm!(ops ; .arch aarch64 ; str w16, [X(slab), plan.dirty_start_byte]);
-    if plan.bitmap_words != 0 {
-        emit_load_u64(ops, regs.buffer, tag::NUMBER_TAG);
+    if may_be_int {
+        dynasm!(ops ; .arch aarch64 ; fmov X(regs.buffer), d31);
     }
-    let holey_kind = u32::from(JitArrayStorage::current().numeric.holey_kind);
     for (index, input) in inputs.iter().enumerate() {
         let byte = plan.data_byte + index as u32 * 8;
         emit_load_input(ops, *input);
@@ -326,14 +415,23 @@ fn emit_dense_array(
         }
         let hole = ops.new_dynamic_label();
         let double = ops.new_dynamic_label();
+        let mixed = ops.new_dynamic_label();
         let initialized = ops.new_dynamic_label();
-        emit_load_u64(ops, 17, VALUE_HOLE);
-        dynasm!(ops ; .arch aarch64 ; cmp x16, x17 ; b.eq =>hole);
-        dynasm!(ops
+        dynasm!(ops ; .arch aarch64 ; cmp x16, VALUE_HOLE as u32 ; b.eq =>hole);
+        emit_load_u64(ops, 17, tag::NUMBER_TAG);
+        if may_be_int {
+            dynasm!(ops
             ; .arch aarch64
-            ; and x17, x16, X(regs.buffer)
-            ; cmp x17, X(regs.buffer)
-            ; b.ne =>double
+            ; cmp X(regs.buffer), x17
+            ; b.ne =>mixed
+            ; mov w16, w16
+            ; str x16, [X(slab), byte]
+            ; b =>initialized
+            ; =>mixed);
+        }
+        dynasm!(ops ; .arch aarch64
+            ; cmp x16, x17
+            ; b.lo =>double
             ; scvtf d31, w16
             ; str d31, [X(slab), byte]
             ; b =>initialized
@@ -351,10 +449,33 @@ fn emit_dense_array(
             ; ldr w16, [X(slab), plan.hole_count_byte]
             ; add w16, w16, #1
             ; str w16, [X(slab), plan.hole_count_byte]
-            ; mov w16, holey_kind
-            ; strb w16, [X(slab), plan.kind_byte]
+            ; str xzr, [X(slab), byte]
             ; =>initialized
         );
+    }
+    if plan.bitmap_words != 0 && !may_be_int {
+        let holey = u32::from(JitArrayStorage::current().numeric.holey_kind);
+        dynasm!(ops ; .arch aarch64
+            ; ldr w17, [X(slab), plan.hole_count_byte]
+            ; cbz w17, >complete
+            ; mov w16, holey
+            ; strb w16, [X(slab), plan.kind_byte]
+            ; complete:);
+    } else if may_be_int {
+        let storage = JitArrayStorage::current();
+        emit_load_u64(ops, 17, tag::NUMBER_TAG);
+        dynasm!(ops ; .arch aarch64
+            ; cmp X(regs.buffer), x17
+            ; mov w16, u32::from(storage.packed_int32_kind)
+            ; mov w17, u32::from(storage.numeric.packed_kind)
+            ; csel w16, w16, w17, eq
+            ; ldr w17, [X(slab), plan.hole_count_byte]
+            ; cbz w17, >selected
+            ; mov w16, u32::from(storage.holey_int32_kind)
+            ; mov w17, u32::from(storage.numeric.holey_kind)
+            ; csel w16, w16, w17, eq
+            ; selected:
+            ; strb w16, [X(slab), plan.kind_byte]);
     }
     // Raw handles are compressed offsets; the cache remains a full data
     // address. Both are owned by ArrayBody's traced relocation refresh.

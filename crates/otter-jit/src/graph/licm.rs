@@ -5,6 +5,7 @@
 //! # Contents
 //! - [`hoist_invariants`] — per loop, innermost first: the pre-header and
 //!   the nodes moved into it.
+//! - Track constant-index writes to disjoint slots of the same storage.
 //!
 //! # Invariants
 //! - The loop's writes are the union of its nodes' [`effects::clobberize`]
@@ -59,6 +60,7 @@ use smallvec::SmallVec;
 use super::builder::LoopHeader;
 use super::dominators::{self, Dominators};
 use super::effects::{self, AbstractHeap, HeapSet};
+use super::element_alias::SlotWrites;
 use super::ir::{BlockId, FrameState, FrameStateId, Graph, Kind, NodeId, Repr};
 use super::node_set::NodeSet;
 
@@ -186,19 +188,23 @@ fn may_leave_at_header(kind: &Kind, header: &LoopHeader) -> bool {
 }
 
 /// Every heap a node of the loop body may write.
-fn loop_writes(graph: &Graph, body: &FxHashSet<BlockId>) -> HeapSet {
+fn loop_writes(graph: &Graph, body: &FxHashSet<BlockId>) -> (HeapSet, SlotWrites) {
     let mut writes = HeapSet::default();
+    let mut slots = SlotWrites::default();
     for &block in body {
         for &node in &graph.block(block).body {
             for heap in effects::clobberize(&graph.node(node).kind).writes {
                 writes.add(heap);
                 if heap == AbstractHeap::World {
-                    return writes;
+                    return (writes, SlotWrites::Unknown);
+                }
+                if heap.overlaps(AbstractHeap::Elements) {
+                    slots.record(graph, node);
                 }
             }
         }
     }
-    writes
+    (writes, slots)
 }
 
 /// Whether `block` runs on every iteration that reaches a back edge and on
@@ -322,7 +328,7 @@ fn hoist_loop(
     if entry_bypasses_header(graph, header.block, body) {
         return;
     }
-    let writes = loop_writes(graph, body);
+    let (writes, slots) = loop_writes(graph, body);
     if writes.is_world() {
         return;
     }
@@ -391,7 +397,9 @@ fn hoist_loop(
                 && !properties.may_collect
                 && !raw_base
                 && !matches!(data.kind, Kind::Generic { .. })
-                && !effects.reads_overlap(&writes)
+                && (!effects.reads_overlap(&writes)
+                    || (effects.reads.as_slice() == [AbstractHeap::Elements]
+                        && slots.disjoint(graph, &data.kind, &data.inputs)))
                 && !effects.reads.contains(&AbstractHeap::Frame)
                 && (!properties.eager_deopt || may_leave_at_header(&data.kind, header))
                 && (!effects.derefs

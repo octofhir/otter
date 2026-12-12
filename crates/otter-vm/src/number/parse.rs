@@ -275,7 +275,7 @@ pub fn parse_int(input: &str, radix: i32) -> NumberValue {
         return integer;
     }
     let (negative, radix, chars) = parse_int_prefix(input.chars(), radix);
-    let chars = chars.take_while(|c| c.to_digit(radix).is_some());
+    let chars = chars.take_while(|c| c.is_digit(radix));
     let n = if radix == 10 {
         // Only an overflowing decimal run needs a buffer for correctly
         // rounded binary64 conversion. Skip leading zeros in that buffer.

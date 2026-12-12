@@ -3,6 +3,7 @@
 //! # Contents
 //! - Bound the real mathematical value of each floating operation.
 //! - Specialize invariant constants at an OSR entry with an exact guard.
+//! - Read widened Int32 phis through their tagged uses before box folding.
 //! - Emit modular Int32 arithmetic, retaining any independently observed
 //!   Float64 expression and its original deoptimization values.
 //!
@@ -18,6 +19,7 @@
 
 use smallvec::SmallVec;
 
+use super::builder::LoopHeader;
 use super::ir::{BlockId, Graph, Kind, NodeId, Repr};
 
 const MAX_EXACT_INTEGER: u64 = 1 << 53;
@@ -42,26 +44,22 @@ struct ConstantEdge {
     bits: u64,
 }
 
-pub(super) fn lower(graph: &mut Graph, layout: &[BlockId], osr: Option<BlockId>) {
-    let candidates: Vec<_> = layout
-        .iter()
-        .flat_map(|&block| {
-            graph
-                .block(block)
-                .body
-                .iter()
-                .copied()
-                .filter_map(|node| {
-                    let data = graph.node(node);
-                    (data.kind == Kind::TruncateFloat64ToInt32
-                        && integer_operation(&graph.node(data.inputs[0]).kind).is_some())
-                    .then_some((block, node))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    if candidates.is_empty() {
-        return;
+pub(super) fn lower(
+    graph: &mut Graph,
+    layout: &[BlockId],
+    loop_headers: &mut [LoopHeader],
+    osr: Option<BlockId>,
+) {
+    let mut candidates = SmallVec::<[(BlockId, NodeId); 4]>::new();
+    for &block in layout {
+        for &node in &graph.block(block).body {
+            let data = graph.node(node);
+            if data.kind == Kind::TruncateFloat64ToInt32
+                && integer_operation(&graph.node(data.inputs[0]).kind).is_some()
+            {
+                candidates.push((block, node));
+            }
+        }
     }
     let mut lowered = false;
     for (block, node) in candidates {
@@ -88,16 +86,18 @@ pub(super) fn lower(graph: &mut Graph, layout: &[BlockId], osr: Option<BlockId>)
         let data = graph.node_mut(node);
         data.kind = kind;
         data.inputs = inputs.into_iter().collect();
-        let body = &mut graph.block_mut(block).body;
-        let position = body
-            .iter()
-            .position(|&value| value == node)
-            .expect("placed conversion");
-        body.splice(position..position, inserted);
+        if !inserted.is_empty() {
+            let body = &mut graph.block_mut(block).body;
+            let position = body
+                .iter()
+                .position(|&value| value == node)
+                .expect("placed conversion");
+            body.splice(position..position, inserted);
+        }
         lowered = true;
     }
     if lowered {
-        super::builder::remove_trivial_phis(graph, layout);
+        super::builder::remove_trivial_phis(graph, layout, loop_headers);
         super::dead_values::remove(graph, layout);
     }
 }
@@ -122,6 +122,16 @@ fn prove(
             expression: Expression::Word(data.inputs[0]),
             magnitude: 1 << 31,
         }),
+        // Phi untagging inserts boxes for remaining tagged uses. A
+        // numeric read of this exact box is the same lossless widening
+        // as Int32ToFloat64. Do not bypass an arbitrary tagged input.
+        Kind::CheckedTaggedToFloat64 => {
+            let boxed = graph.node(data.inputs[0]);
+            (boxed.kind == Kind::Int32ToTagged).then(|| Proof {
+                expression: Expression::Word(boxed.inputs[0]),
+                magnitude: 1 << 31,
+            })
+        }
         Kind::ConstFloat64(bits) => literal(bits),
         Kind::Phi if data.repr == Repr::Float64 => {
             literal(invariant_phi(graph, node, osr, checks)?)

@@ -77,16 +77,15 @@ pub(super) fn reuse_types(graph: &mut Graph, layout: &[BlockId]) {
                 .any(|site| dominates(site) && graph.node(site.0).kind == graph.node(node).kind)
             {
                 forwarded.push((node, map, byte, None));
-            } else if graph.node(graph.node(node).inputs[0]).kind == Kind::Phi {
-                if let Some(&length) = graph.block(block).body.get(position + 1)
-                    && let Kind::LoadElementsLength {
-                        byte: count,
-                        width: JitGuardWidth::Word64,
-                    } = graph.node(length).kind
-                    && graph.node(length).inputs == graph.node(node).inputs
-                {
-                    forwarded.push((node, map, byte, Some((length, count))));
-                }
+            } else if graph.node(graph.node(node).inputs[0]).kind == Kind::Phi
+                && let Some(&length) = graph.block(block).body.get(position + 1)
+                && let Kind::LoadElementsLength {
+                    byte: count,
+                    width: JitGuardWidth::Word64,
+                } = graph.node(length).kind
+                && graph.node(length).inputs == graph.node(node).inputs
+            {
+                forwarded.push((node, map, byte, Some((length, count))));
             }
         }
     }

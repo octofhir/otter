@@ -7,6 +7,7 @@
 //!   from-space, flipped on scavenge; its capacity starts at
 //!   [`DEFAULT_NEW_SPACE_PAGES`]. Backing pages arrive in pairs on demand.
 //!   Frequent, substantial survival under allocation pressure grows its capacity.
+//!   A full sweep discounts growth credit when promoted objects die quickly.
 //! - [`OldSpace`] — list of pages plus a size-classed free list over
 //!   swept holes, with intrusive links and a nonempty-class bitmap;
 //!   allocation reuses holes first, then bumps, then
@@ -132,6 +133,17 @@ impl NewSpace {
         if self.growth_credit > self.capacity_bytes() {
             self.capacity = (self.capacity * 2).min(self.max_pages);
             self.growth_credit = 0;
+        }
+    }
+
+    /// Weight past evacuation pressure by the fraction of the old generation
+    /// still live after a full sweep. Bursts of short-lived promotions should
+    /// not keep accumulating credit across otherwise independent batches.
+    /// This affects future growth only. No pages or allocation limits move.
+    pub(crate) fn note_old_survival(&mut self, before: u64, live: u64) {
+        if live < before && self.growth_credit != 0 {
+            self.growth_credit =
+                (self.growth_credit as u128 * u128::from(live) / u128::from(before)) as usize;
         }
     }
 
@@ -1098,6 +1110,27 @@ mod tests {
         assert_eq!(old.allocated_bytes(), bytes);
         assert_eq!(old.reap_dead_pages(), 1);
         assert_eq!(old.allocated_bytes(), 0);
+    }
+
+    #[test]
+    fn short_lived_promotions_do_not_accumulate_across_full_sweeps() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut nursery = NewSpace::new(4).unwrap();
+        let cap = nursery.capacity_bytes();
+        for _ in 0..16 {
+            for _ in 0..2 {
+                nursery.note_survival_at_limit(cap / 2, cap / 2);
+            }
+            nursery.note_old_survival(16, 3);
+        }
+        assert_eq!(nursery.capacity_bytes(), cap);
+        for _ in 0..3 {
+            nursery.note_survival_at_limit(cap / 2, cap / 2);
+            nursery.note_old_survival(0, 0);
+            nursery.note_old_survival(16, 16);
+        }
+        assert_eq!(nursery.capacity_bytes(), cap * 2);
     }
 
     #[test]

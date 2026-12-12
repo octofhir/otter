@@ -590,7 +590,7 @@ impl Runtime {
         // their installers when needed); plain modules get fresh
         // environments — the same records pipeline the static loader uses.
         self.module_records
-            .allocate_for_module_inits(&mut self.interp, &context, &self.commonjs)
+            .allocate_for_module_inits(&mut self.interp, &context, &self.commonjs, None)
             .map_err(|error| hosted_completion::into_dynamic(&mut self.interp, error))?;
         self.register_resolved_exports(&linked.metadata);
         self.report_watch_imports(&linked.module_sources);

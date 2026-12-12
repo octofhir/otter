@@ -259,19 +259,22 @@ impl Interpreter {
         if let Some(result) = self.load_typed_number_element(recv, idx_value_raw) {
             return result;
         }
-        // Generated dense loads enter this Rust completion only for a failed
-        // guard. The common misses are a hole and an index past the end. When
-        // the one-shot indexed-accessor protector is still intact and the
-        // receiver has no exotic sidecar, the prototype chain cannot answer
-        // either, so avoid `ToPropertyKey` and the full descriptor walk.
-        if !self.array_index_accessor_protector
-            && let Some(arr) = recv.as_array()
+        // A generic keyed site can see several plain dense layouts. A
+        // present own slot answers directly. Holes and out-of-bounds
+        // accesses additionally need the indexed prototype protector.
+        if let Some(arr) = recv.as_array()
             && let Some(index) = idx_value_raw
                 .as_number()
                 .and_then(crate::array::index_from_number)
-            && crate::array::is_plain_dense_absent(arr, &self.gc_heap, index)
         {
-            return Ok(Value::undefined());
+            if let Some(value) = crate::array::plain_dense_get(arr, &self.gc_heap, index) {
+                return Ok(value);
+            }
+            if !self.array_index_accessor_protector
+                && crate::array::is_plain_dense_absent(arr, &self.gc_heap, index)
+            {
+                return Ok(Value::undefined());
+            }
         }
         // A string's own index below its length is its one-unit string,
         // the heap's shared one for a Latin-1 unit. A rope is flattened in

@@ -6,6 +6,7 @@
 //! - Keep ownership through several appends and their local joins.
 //! - Carry ownership selectively across reset and publishing branches.
 //! - Carry the fresh-result proof on the optimized backedge.
+//! - Admit a character or a literal replacement selected by a branch.
 //!
 //! # Invariants
 //! External entries, including OSR, have no ownership proof. They create an
@@ -397,6 +398,28 @@ fn private_accumulator(
     Some(append)
 }
 
+/// Tokenizers choose between a scanned character and a literal such as a
+/// replacement space. Both encoders check the merged suffix's live width
+/// and representation before reusing a tail when no fixed width is known.
+fn character_choice(graph: &Graph, suffix: NodeId) -> bool {
+    let choice = graph.node(suffix);
+    choice.kind == Kind::Phi
+        && choice
+            .inputs
+            .iter()
+            .any(|&value| exact_unit(graph, value).is_some())
+        && choice.inputs.iter().all(|&value| {
+            matches!(
+                graph.node(value).kind,
+                Kind::StringFromCharCode
+                    | Kind::LoadLiteral {
+                        is_string: true,
+                        ..
+                    }
+            )
+        })
+}
+
 /// A purely local result can flow through a join between its append and the
 /// latch. The backward walk includes every block that can feed this iteration
 /// and the forward walk rejects exits that still read the old value.
@@ -422,7 +445,7 @@ fn local_accumulator(
         };
         let block = data.block?;
         if left != accumulator
-            || fixed_latin1_width(graph, suffix) == 0
+            || (fixed_latin1_width(graph, suffix) == 0 && !character_choice(graph, suffix))
             || !cycle.contains(&block)
             || !dominators.dominates(block, latch)
         {

@@ -14,7 +14,9 @@ use otter_gc::{
 
 #[test]
 fn failed_promotion_records_error_without_rewriting_the_live_root() {
-    let pages = otter_gc::space::DEFAULT_NEW_SPACE_PAGES * 2 + 2;
+    // The nursery initially backs one pair of pages. Leave room for the
+    // first promotion reserve and a few old pages, then fill their tails.
+    let pages = 8;
     init_cage_with_size(PAGE_SIZE * pages).expect("isolated small cage");
     let mut heap = GcHeap::new().expect("heap");
     heap.set_gc_stress(0, false);
@@ -34,8 +36,8 @@ fn failed_promotion_records_error_without_rewriting_the_live_root() {
             }
         }
         assert!(
-            allocated < PAGE_SIZE as u64,
-            "one old page must be exhausted"
+            allocated < (pages * PAGE_SIZE / otter_gc::header::HEADER_SIZE) as u64,
+            "old cells cannot outnumber the headers that fit in the cage"
         );
     }
     assert!(allocated > 0);

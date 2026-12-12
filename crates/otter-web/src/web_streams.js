@@ -18,11 +18,8 @@
     });
   }
 
-  function deferred() {
-    let resolve, reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
-  }
+  const deferred = Promise.withResolvers.bind(Promise);
+  const promiseThen = Function.prototype.call.bind(Promise.prototype.then);
 
   function sizeOf(strategy, chunk) {
     if (strategy && typeof strategy.size === 'function') {
@@ -86,12 +83,15 @@
 
   function closeStream(s) {
     s[R.state] = 'closed';
-    for (const req of s[R.readRequests].splice(0)) req.resolve({ value: undefined, done: true });
+    if (s[R.readRequests].length > 0) {
+      for (const req of s[R.readRequests].splice(0)) req.resolve({ value: undefined, done: true });
+    }
     // A reader waiting with a view of its own is answered with that view and
     // nothing in it: an end reaches everyone waiting for a chunk, whichever
     // way they asked for one.
-    for (const req of pendingByobReads(s)) {
-      req.resolve({ value: sameView(req.view, 0), done: true });
+    const byob = pendingByobReads(s);
+    if (byob !== null) {
+      for (const req of byob) req.resolve({ value: sameView(req.view, 0), done: true });
     }
     if (s[R.reader] && s[R.reader]._closedDeferred) s[R.reader]._closedDeferred.resolve(undefined);
   }
@@ -102,17 +102,34 @@
     s[R.storedError] = e;
     s[R.queue].length = 0;
     s[R.queueSize] = 0;
-    for (const req of s[R.readRequests].splice(0)) req.reject(e);
-    for (const req of pendingByobReads(s)) req.reject(e);
-    if (s[R.reader] && s[R.reader]._closedDeferred) s[R.reader]._closedDeferred.reject(e);
+    if (s[R.readRequests].length > 0) {
+      for (const req of s[R.readRequests].splice(0)) req.reject(e);
+    }
+    const byob = pendingByobReads(s);
+    if (byob !== null) {
+      for (const req of byob) req.reject(e);
+    }
+    if (s[R.reader]) rejectReaderClosed(s[R.reader], e);
+  }
+
+  function ignoreClosedError() {}
+
+  function rejectReaderClosed(reader, error) {
+    const closed = reader._closedDeferred;
+    if (closed) {
+      // Streams marks this auxiliary rejection handled. The individual read
+      // promises still reject, and an explicit await of reader.closed sees it.
+      promiseThen(closed.promise, undefined, ignoreClosedError);
+      closed.reject(error);
+    }
   }
 
   // Take the reads waiting on a byte stream with views of their own.
   function pendingByobReads(s) {
     const c = s[R.controller];
-    if (!c || !c[kByobReads]) return [];
+    if (!c || !c[kByobReads]) return null;
     c[kByobRequest] = null;
-    return c[kByobReads].splice(0);
+    return c[kByobReads].length === 0 ? null : c[kByobReads].splice(0);
   }
 
   // Whether something asked for more while the source was answering, and
@@ -145,7 +162,7 @@
       stream[R.reader] = this;
       this._closedDeferred = deferred();
       if (stream[R.state] === 'closed') this._closedDeferred.resolve(undefined);
-      else if (stream[R.state] === 'errored') this._closedDeferred.reject(stream[R.storedError]);
+      else if (stream[R.state] === 'errored') rejectReaderClosed(this, stream[R.storedError]);
     }
     get closed() { return this._closedDeferred ? this._closedDeferred.promise : Promise.reject(new TypeError('released')); }
     read() {
@@ -355,7 +372,7 @@
       stream[R.reader] = this;
       this._closedDeferred = deferred();
       if (stream[R.state] === 'closed') this._closedDeferred.resolve(undefined);
-      else if (stream[R.state] === 'errored') this._closedDeferred.reject(stream[R.storedError]);
+      else if (stream[R.state] === 'errored') rejectReaderClosed(this, stream[R.storedError]);
     }
     get closed() { return this._closedDeferred ? this._closedDeferred.promise : Promise.reject(new TypeError('released')); }
     read(view) {

@@ -683,6 +683,33 @@ mod tests {
     }
 
     #[test]
+    fn template_admits_object_spread_with_its_three_registers() {
+        use crate::template::plan::{TemplateOp, TemplatePlan};
+
+        let view = view(&[
+            (
+                Op::CopyDataProperties,
+                vec![
+                    Operand::Register(0),
+                    Operand::Register(2),
+                    Operand::Register(1),
+                ],
+            ),
+            (Op::ReturnValue, vec![Operand::Register(0)]),
+        ]);
+        let plan = TemplatePlan::build(&view).expect("object-spread template");
+        assert!(matches!(
+            plan.instructions[0].op,
+            TemplateOp::StructuralOp {
+                opcode,
+                arg0: 0,
+                arg1: 2,
+                arg2: 1,
+            } if opcode == Op::CopyDataProperties as u8
+        ));
+    }
+
+    #[test]
     fn lowering_plan_preserves_to_primitive_hint() {
         let v = view(&[
             (

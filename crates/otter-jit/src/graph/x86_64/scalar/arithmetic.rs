@@ -3,6 +3,7 @@
 //! # Contents
 //! - Late integer result commitment and implicit division registers.
 //! - CL/immediate shifts and two-address SSE arithmetic.
+//! - Bounded counted-loop steps with checked Int32 endpoints.
 //! - Shared typed scalar calls for arithmetic, conversion and primitive string order.
 //! - Pure floating remainder calls preserve exact live registers.
 //!
@@ -87,6 +88,35 @@ impl Codegen<'_> {
                 let (a, b, dst) = self.scalar_gp_binary(node);
                 dynasm!(self.ops ; .arch x64 ; mov r10d, Rd(a) ; imul r10d, Rd(b) ; mov Rd(dst), r10d);
             }
+            Kind::Int32LoopStep {
+                descending,
+                subtract,
+            } => {
+                let loc = self.loc(node);
+                let gp = |i: usize| Self::gp(loc.inputs[i]);
+                let (lo, hi) = if descending {
+                    (gp(1), gp(0))
+                } else {
+                    (gp(0), gp(1))
+                };
+                let (fuel, delta, sum) = (gp(2), gp(3), gp(4));
+                let result = Self::gp(loc.result.expect("loop step"));
+                let scalar = self.ops.new_dynamic_label();
+                let done = self.ops.new_dynamic_label();
+                dynasm!(self.ops ; .arch x64
+                    ; mov r10d, Rd(hi) ; sub r10d, Rd(lo) ; jle =>scalar ; jo =>scalar
+                    ; cmp Rq(fuel), 1 ; jle =>scalar
+                    ; cmp r10, Rq(fuel) ; cmova r10, Rq(fuel)
+                    ; mov r11d, Rd(delta) ; imul r11d, r10d ; jo =>scalar);
+                if subtract {
+                    dynasm!(self.ops ; .arch x64 ; cmp Rd(sum), r11d);
+                } else {
+                    dynasm!(self.ops ; .arch x64 ; add r11d, Rd(sum));
+                }
+                dynasm!(self.ops ; .arch x64
+                    ; jo =>scalar ; mov Rd(result), r10d ; jmp =>done
+                    ; =>scalar ; mov Rd(result), 1 ; =>done);
+            }
             Kind::Int32MulIdentifyZeros => {
                 let (a, b, dst) = self.scalar_gp_binary(node);
                 let overflow = self.eager_exit(node, DeoptReason::Overflow);
@@ -147,6 +177,7 @@ impl Codegen<'_> {
             Kind::Int32ShiftLeft
             | Kind::Int32ShiftRight
             | Kind::Int32ShiftRightLogical
+            | Kind::Int32ShiftRightLogicalWrapping
             | Kind::Uint32ShiftRightToFloat64 => {
                 let a = Self::gp(self.loc(node).inputs[0]);
                 let count = self.scalar_int32_operand(self.loc(node).inputs[1]);

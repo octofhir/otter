@@ -4,6 +4,7 @@
 //! - `DictKeysBody` maps atoms to flat own-slot indices.
 //! - `table_for_install` prepares a replacement for conversion, deletion or growth.
 //! - `DictionaryLayout` supplies the same physical layout to both native encoders.
+//! - `dictionary_has_enumerable_string_keys` reads live string-slot attributes.
 //!
 //! # Invariants
 //! - A string name is interned before publication. Its spelling stays owned by
@@ -27,6 +28,15 @@ use crate::Value;
 use crate::property_atom::AtomId;
 
 use super::{ExoticSlots, JsObject, ObjectBody, SlotMeta, SlotMetaBody};
+
+/// Whether a dictionary's live string slots contain an enumerable property.
+/// String slots are a prefix, so this needs neither spellings nor key order.
+pub(crate) fn dictionary_has_enumerable_string_keys(object: JsObject, heap: &GcHeap) -> bool {
+    heap.read_payload(object, |body| {
+        debug_assert!(body.is_dictionary());
+        (0..body.dict_key_count()).any(|index| body.slot_attrs(heap, index).0.enumerable())
+    })
+}
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for `DictKeysBody`.
 pub const DICT_KEYS_BODY_TYPE_TAG: u8 = 0x3d;

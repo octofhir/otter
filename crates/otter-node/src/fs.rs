@@ -982,7 +982,7 @@ fn change_times(
         let seconds_to_timeval = |seconds: f64| {
             let whole = seconds.trunc();
             let micros = ((seconds - whole) * 1_000_000.0).round();
-            TimeVal::new(whole as i64, micros as i32)
+            TimeVal::new(whole as libc::time_t, micros as libc::suseconds_t)
         };
         let access =
             seconds_to_timeval(args.get(1).and_then(|value| value.as_f64()).unwrap_or(0.0));

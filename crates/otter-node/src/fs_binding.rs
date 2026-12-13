@@ -1053,7 +1053,7 @@ fn statfs_path(
         ));
     }
     let values = [
-        f64::from(stats.f_type),
+        stats.f_type as f64,
         stats.f_bsize as f64,
         stats.f_bsize as f64,
         stats.f_blocks as f64,

@@ -561,7 +561,7 @@ impl Codegen<'_> {
         );
         crate::x86_64::call_abi::emit_runtime_call(&mut self.ops, leaf.descriptor);
         dynasm!(self.ops ; .arch x64 ; mov r10, rax ; mov r11, rdx);
-        self.emit_restore_registers(&live, saved as u32);
+        self.emit_restore_registers(live, saved as u32);
         dynasm!(self.ops ; .arch x64
             ; mov Rq(receiver), [rsp]
             ; add rsp, 16

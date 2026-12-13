@@ -78,7 +78,7 @@ fn emit_line(
     dynasm!(ops ; .arch x64
         ; mov r11,Rq(r.end) ; ror r11,CACHE_RIGHT_ROTATION as i8
         ; xor r11,Rq(r.buffer) ; shr r11,CACHE_INDEX_START as i8
-        ; and r11d,((1 << CACHE_INDEX_BITS) - 1) as i32
+        ; and r11d,((1_i32 << CACHE_INDEX_BITS) - 1)
         ; shl r11,CACHE_ENTRY_SHIFT as i8
         ; add Rq(r.scratch),r11);
 }

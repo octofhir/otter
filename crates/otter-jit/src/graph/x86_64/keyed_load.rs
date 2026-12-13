@@ -408,7 +408,7 @@ impl Codegen<'_> {
             crate::routines::Routine::KeyedLoad,
         );
         dynasm!(self.ops ; .arch x64 ; mov r10, rax ; mov r11, rdx);
-        self.emit_restore_registers(&live, saved as u32);
+        self.emit_restore_registers(live, saved as u32);
         dynasm!(self.ops ; .arch x64
             ; mov Rq(receiver), [rsp] ; mov Rq(key), [rsp + 8]
             ; add rsp, PARKED_BYTES as i32

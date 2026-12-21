@@ -200,7 +200,7 @@ pub fn opt_integer_with_truncation(
 /// "constrain") — read and validate the `overflow` option. The value
 /// is coerced with ToString (observable; a Symbol throws TypeError),
 /// then matched against the enum (an out-of-list value is a
-/// RangeError). Absent options / overflow → `None` (temporal_rs
+/// RangeError). Absent options / overflow → `None` (temporal
 /// defaults to constrain).
 /// §GetOption(options, name, "string", …) — read an option field and
 /// coerce it with ToString (observable; a Symbol throws TypeError),
@@ -216,7 +216,7 @@ pub fn read_rounding_increment(
     ctx: &mut NativeCtx<'_>,
     target: Value,
     class: &'static str,
-) -> Result<Option<temporal_rs::options::RoundingIncrement>, NativeError> {
+) -> Result<Option<temporal::options::RoundingIncrement>, NativeError> {
     let field = get_option_value(ctx, target, "roundingIncrement", class)?;
     if field.is_undefined() {
         return Ok(None);
@@ -238,7 +238,7 @@ pub fn read_rounding_increment(
             reason: "roundingIncrement out of range [1, 1e9]".to_string(),
         });
     }
-    temporal_rs::options::RoundingIncrement::try_from(integer)
+    temporal::options::RoundingIncrement::try_from(integer)
         .map(Some)
         .map_err(|_| NativeError::RangeError {
             name: class,
@@ -313,16 +313,15 @@ fn read_month_code(
     ctx: &mut NativeCtx<'_>,
     target: Value,
     class: &'static str,
-) -> Result<Option<temporal_rs::MonthCode>, NativeError> {
+) -> Result<Option<temporal::MonthCode>, NativeError> {
     let Some(s) = read_required_string(ctx, target, "monthCode", class)? else {
         return Ok(None);
     };
-    let code = temporal_rs::MonthCode::try_from_utf8(s.as_bytes()).map_err(|_| {
-        NativeError::RangeError {
+    let code =
+        temporal::MonthCode::try_from_utf8(s.as_bytes()).map_err(|_| NativeError::RangeError {
             name: class,
             reason: "monthCode is not well-formed".to_string(),
-        }
-    })?;
+        })?;
     Ok(Some(code))
 }
 
@@ -330,7 +329,7 @@ pub fn parse_overflow(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
     index: usize,
-) -> Result<Option<temporal_rs::options::Overflow>, NativeError> {
+) -> Result<Option<temporal::options::Overflow>, NativeError> {
     use core::str::FromStr;
     let v = arg_or_undef(args, index);
     // GetOptionsObject: undefined → no options; a non-object is a
@@ -361,7 +360,7 @@ pub fn parse_overflow(
     let coerced =
         ctx.with_turn_parts(|interp, stack| interp.coerce_to_string(stack, &exec, &field));
     let s = coerced.map_err(|e| e.into_native(ctx.cx.interp, "Temporal"))?;
-    temporal_rs::options::Overflow::from_str(&s)
+    temporal::options::Overflow::from_str(&s)
         .map(Some)
         .map_err(|_| NativeError::RangeError {
             name: "Temporal",
@@ -424,10 +423,10 @@ pub fn arg_to_calendar(
     index: usize,
     heap: &otter_gc::GcHeap,
     class: &'static str,
-) -> Result<temporal_rs::Calendar, NativeError> {
+) -> Result<temporal::Calendar, NativeError> {
     let v = arg_or_undef(args, index);
     if v.is_undefined() {
-        return Ok(temporal_rs::Calendar::default());
+        return Ok(temporal::Calendar::default());
     }
     let Some(js) = v.as_string(heap) else {
         return Err(NativeError::TypeError {
@@ -439,7 +438,7 @@ pub fn arg_to_calendar(
     // The constructor's calendar argument is a bare calendar identifier
     // (not ParseTemporalCalendarString) — an ISO date string is invalid
     // here, so `try_from_utf8` rather than `FromStr`.
-    temporal_rs::Calendar::try_from_utf8(s.as_bytes()).map_err(|e| NativeError::RangeError {
+    temporal::Calendar::try_from_utf8(s.as_bytes()).map_err(|e| NativeError::RangeError {
         name: class,
         reason: format!("invalid calendar identifier: {e}"),
     })
@@ -465,12 +464,12 @@ pub fn clamp_to_u16(n: f64, class: &'static str, field: &str) -> Result<u16, Nat
     Ok(n as u16)
 }
 
-/// Convert a [`temporal_rs::TemporalError`] into a [`NativeError`]
+/// Convert a [`temporal::TemporalError`] into a [`NativeError`]
 /// honouring the spec error class: `Range` → `RangeError`, `Type` →
 /// `TypeError`, `Syntax` → `SyntaxError`. Other engine variants fall
 /// through as `TypeError`.
-pub fn temporal_err(err: temporal_rs::TemporalError, class: &'static str) -> NativeError {
-    use temporal_rs::error::ErrorKind;
+pub fn temporal_err(err: temporal::TemporalError, class: &'static str) -> NativeError {
+    use temporal::error::ErrorKind;
     let reason = err.to_string();
     match err.kind() {
         ErrorKind::Range => NativeError::RangeError {
@@ -515,28 +514,28 @@ where
     })
 }
 
-pub fn require_instant(ctx: &NativeCtx<'_>) -> Result<temporal_rs::Instant, NativeError> {
+pub fn require_instant(ctx: &NativeCtx<'_>) -> Result<temporal::Instant, NativeError> {
     require_payload(ctx, "Temporal.Instant", |p| match p {
         TemporalPayload::Instant(v) => Some(v),
         _ => None,
     })
 }
 
-pub fn require_duration(ctx: &NativeCtx<'_>) -> Result<temporal_rs::Duration, NativeError> {
+pub fn require_duration(ctx: &NativeCtx<'_>) -> Result<temporal::Duration, NativeError> {
     require_payload(ctx, "Temporal.Duration", |p| match p {
         TemporalPayload::Duration(v) => Some(v),
         _ => None,
     })
 }
 
-pub fn require_plain_date(ctx: &NativeCtx<'_>) -> Result<temporal_rs::PlainDate, NativeError> {
+pub fn require_plain_date(ctx: &NativeCtx<'_>) -> Result<temporal::PlainDate, NativeError> {
     require_payload(ctx, "Temporal.PlainDate", |p| match p {
         TemporalPayload::PlainDate(v) => Some(v),
         _ => None,
     })
 }
 
-pub fn require_plain_time(ctx: &NativeCtx<'_>) -> Result<temporal_rs::PlainTime, NativeError> {
+pub fn require_plain_time(ctx: &NativeCtx<'_>) -> Result<temporal::PlainTime, NativeError> {
     require_payload(ctx, "Temporal.PlainTime", |p| match p {
         TemporalPayload::PlainTime(v) => Some(v),
         _ => None,
@@ -545,7 +544,7 @@ pub fn require_plain_time(ctx: &NativeCtx<'_>) -> Result<temporal_rs::PlainTime,
 
 pub fn require_plain_date_time(
     ctx: &NativeCtx<'_>,
-) -> Result<temporal_rs::PlainDateTime, NativeError> {
+) -> Result<temporal::PlainDateTime, NativeError> {
     require_payload(ctx, "Temporal.PlainDateTime", |p| match p {
         TemporalPayload::PlainDateTime(v) => Some(v),
         _ => None,
@@ -554,7 +553,7 @@ pub fn require_plain_date_time(
 
 pub fn require_plain_year_month(
     ctx: &NativeCtx<'_>,
-) -> Result<temporal_rs::PlainYearMonth, NativeError> {
+) -> Result<temporal::PlainYearMonth, NativeError> {
     require_payload(ctx, "Temporal.PlainYearMonth", |p| match p {
         TemporalPayload::PlainYearMonth(v) => Some(v),
         _ => None,
@@ -563,7 +562,7 @@ pub fn require_plain_year_month(
 
 pub fn require_plain_month_day(
     ctx: &NativeCtx<'_>,
-) -> Result<temporal_rs::PlainMonthDay, NativeError> {
+) -> Result<temporal::PlainMonthDay, NativeError> {
     require_payload(ctx, "Temporal.PlainMonthDay", |p| match p {
         TemporalPayload::PlainMonthDay(v) => Some(v),
         _ => None,
@@ -572,7 +571,7 @@ pub fn require_plain_month_day(
 
 pub fn require_zoned_date_time(
     ctx: &NativeCtx<'_>,
-) -> Result<temporal_rs::ZonedDateTime, NativeError> {
+) -> Result<temporal::ZonedDateTime, NativeError> {
     require_payload(ctx, "Temporal.ZonedDateTime", |p| match p {
         TemporalPayload::ZonedDateTime(v) => Some(v),
         _ => None,
@@ -589,7 +588,7 @@ pub fn parse_disambiguation(
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::Disambiguation, NativeError> {
+) -> Result<temporal::options::Disambiguation, NativeError> {
     use core::str::FromStr;
     let v = arg_or_undef(args, index);
     // GetOptionsObject: undefined → defaults; a non-object is a
@@ -597,7 +596,7 @@ pub fn parse_disambiguation(
     // `as_object()` collapse drops a Proxy option bag, which must still
     // route through the observable [[Get]] in `read_option_string`.
     if v.is_undefined() {
-        return Ok(temporal_rs::options::Disambiguation::Compatible);
+        return Ok(temporal::options::Disambiguation::Compatible);
     }
     if !v.is_object_type() {
         return Err(NativeError::TypeError {
@@ -606,13 +605,13 @@ pub fn parse_disambiguation(
         });
     }
     match read_option_string(ctx, v, "disambiguation", class)? {
-        Some(name) => temporal_rs::options::Disambiguation::from_str(&name).map_err(|_| {
+        Some(name) => temporal::options::Disambiguation::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: class,
                 reason: "invalid `disambiguation`".to_string(),
             }
         }),
-        None => Ok(temporal_rs::options::Disambiguation::Compatible),
+        None => Ok(temporal::options::Disambiguation::Compatible),
     }
 }
 
@@ -623,14 +622,14 @@ pub fn parse_time_zone(
     v: &Value,
     heap: &otter_gc::GcHeap,
     class: &'static str,
-) -> Result<temporal_rs::TimeZone, NativeError> {
+) -> Result<temporal::TimeZone, NativeError> {
     if let Some(t) = v.as_temporal(heap)
         && let TemporalPayload::ZonedDateTime(zdt) = t.payload_clone(heap)
     {
         return Ok(*zdt.time_zone());
     }
     if let Some(s) = v.as_string(heap) {
-        return temporal_rs::TimeZone::try_from_str(&s.to_lossy_string(heap))
+        return temporal::TimeZone::try_from_str(&s.to_lossy_string(heap))
             .map_err(|e| temporal_err(e, class));
     }
     Err(NativeError::TypeError {
@@ -642,15 +641,15 @@ pub fn parse_time_zone(
 /// Parse the rounding options (`smallestUnit`, `roundingMode`,
 /// `fractionalSecondDigits`) from a time-bearing Temporal `toString`
 /// options argument into a
-/// [`temporal_rs::options::ToStringRoundingOptions`]. Absent options
+/// [`temporal::options::ToStringRoundingOptions`]. Absent options
 /// keep `Precision::Auto` / no unit / default mode.
 pub fn parse_to_string_rounding_options(
     args: ValueWindow<'_>,
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::ToStringRoundingOptions, NativeError> {
-    let mut opts = temporal_rs::options::ToStringRoundingOptions::default();
+) -> Result<temporal::options::ToStringRoundingOptions, NativeError> {
+    let mut opts = temporal::options::ToStringRoundingOptions::default();
     let v = arg_or_undef(args, index);
     if v.is_undefined() {
         return Ok(opts);
@@ -678,8 +677,8 @@ pub fn read_fractional_second_digits(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<temporal_rs::parsers::Precision, NativeError> {
-    let default = temporal_rs::options::ToStringRoundingOptions::default().precision;
+) -> Result<temporal::parsers::Precision, NativeError> {
+    let default = temporal::options::ToStringRoundingOptions::default().precision;
     let frac = get_option_value(ctx, v, "fractionalSecondDigits", class)?;
     if frac.is_undefined() {
         return Ok(default);
@@ -698,7 +697,7 @@ pub fn read_fractional_second_digits(
                 reason: "`fractionalSecondDigits` must be an integer 0-9".to_string(),
             });
         }
-        Ok(temporal_rs::parsers::Precision::Digit(d as u8))
+        Ok(temporal::parsers::Precision::Digit(d as u8))
     } else {
         let exec = ctx
             .execution_context()
@@ -711,7 +710,7 @@ pub fn read_fractional_second_digits(
             ctx.with_turn_parts(|interp, stack| interp.coerce_to_string(stack, &exec, &frac));
         let s = coerced.map_err(|e| e.into_native(ctx.cx.interp, class))?;
         if s == "auto" {
-            Ok(temporal_rs::parsers::Precision::Auto)
+            Ok(temporal::parsers::Precision::Auto)
         } else {
             Err(NativeError::RangeError {
                 name: class,
@@ -727,11 +726,11 @@ pub fn read_rounding_mode_option(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<Option<temporal_rs::options::RoundingMode>, NativeError> {
+) -> Result<Option<temporal::options::RoundingMode>, NativeError> {
     use core::str::FromStr;
     match read_option_string(ctx, v, "roundingMode", class)? {
         Some(name) => Ok(Some(
-            temporal_rs::options::RoundingMode::from_str(&name).map_err(|_| {
+            temporal::options::RoundingMode::from_str(&name).map_err(|_| {
                 NativeError::RangeError {
                     name: class,
                     reason: "invalid `roundingMode`".to_string(),
@@ -748,10 +747,10 @@ pub fn read_smallest_unit_option(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<Option<temporal_rs::options::Unit>, NativeError> {
+) -> Result<Option<temporal::options::Unit>, NativeError> {
     use core::str::FromStr;
     match read_option_string(ctx, v, "smallestUnit", class)? {
-        Some(name) => Ok(Some(temporal_rs::options::Unit::from_str(&name).map_err(
+        Some(name) => Ok(Some(temporal::options::Unit::from_str(&name).map_err(
             |_| NativeError::RangeError {
                 name: class,
                 reason: "invalid `smallestUnit`".to_string(),
@@ -763,17 +762,17 @@ pub fn read_smallest_unit_option(
 
 /// Parse the `calendarName` option (`"auto"`/`"always"`/`"never"`/
 /// `"critical"`) from a Temporal `toString` options argument into a
-/// [`temporal_rs::options::DisplayCalendar`]. Absent options or an
+/// [`temporal::options::DisplayCalendar`]. Absent options or an
 /// absent `calendarName` default to `Auto`.
 pub fn parse_display_calendar(
     args: ValueWindow<'_>,
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayCalendar, NativeError> {
+) -> Result<temporal::options::DisplayCalendar, NativeError> {
     let v = arg_or_undef(args, index);
     if v.is_undefined() {
-        return Ok(temporal_rs::options::DisplayCalendar::Auto);
+        return Ok(temporal::options::DisplayCalendar::Auto);
     }
     if !v.is_object_type() {
         return Err(NativeError::TypeError {
@@ -790,31 +789,31 @@ pub fn read_display_calendar_name(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayCalendar, NativeError> {
+) -> Result<temporal::options::DisplayCalendar, NativeError> {
     use core::str::FromStr;
     match read_option_string(ctx, v, "calendarName", class)? {
-        Some(name) => temporal_rs::options::DisplayCalendar::from_str(&name).map_err(|_| {
+        Some(name) => temporal::options::DisplayCalendar::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: class,
                 reason: "invalid `calendarName`".to_string(),
             }
         }),
-        None => Ok(temporal_rs::options::DisplayCalendar::Auto),
+        None => Ok(temporal::options::DisplayCalendar::Auto),
     }
 }
 
 /// Parse the `showOffset` option (`"auto"`/`"never"`) from a Temporal
-/// `toString` options argument into a [`temporal_rs::options::DisplayOffset`].
+/// `toString` options argument into a [`temporal::options::DisplayOffset`].
 /// Absent options or an absent `offset` default to `Auto`.
 pub fn parse_display_offset(
     args: ValueWindow<'_>,
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayOffset, NativeError> {
+) -> Result<temporal::options::DisplayOffset, NativeError> {
     let v = arg_or_undef(args, index);
     if v.is_undefined() {
-        return Ok(temporal_rs::options::DisplayOffset::Auto);
+        return Ok(temporal::options::DisplayOffset::Auto);
     }
     if !v.is_object_type() {
         return Err(NativeError::TypeError {
@@ -831,32 +830,32 @@ pub fn read_display_offset(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayOffset, NativeError> {
+) -> Result<temporal::options::DisplayOffset, NativeError> {
     use core::str::FromStr;
     match read_option_string(ctx, v, "offset", class)? {
-        Some(name) => temporal_rs::options::DisplayOffset::from_str(&name).map_err(|_| {
-            NativeError::RangeError {
+        Some(name) => {
+            temporal::options::DisplayOffset::from_str(&name).map_err(|_| NativeError::RangeError {
                 name: class,
                 reason: "invalid `offset`".to_string(),
-            }
-        }),
-        None => Ok(temporal_rs::options::DisplayOffset::Auto),
+            })
+        }
+        None => Ok(temporal::options::DisplayOffset::Auto),
     }
 }
 
 /// Parse the `timeZoneName` option (`"auto"`/`"never"`/`"critical"`) from
 /// a Temporal `toString` options argument into a
-/// [`temporal_rs::options::DisplayTimeZone`]. Absent options or an absent
+/// [`temporal::options::DisplayTimeZone`]. Absent options or an absent
 /// `timeZoneName` default to `Auto`.
 pub fn parse_display_time_zone(
     args: ValueWindow<'_>,
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayTimeZone, NativeError> {
+) -> Result<temporal::options::DisplayTimeZone, NativeError> {
     let v = arg_or_undef(args, index);
     if v.is_undefined() {
-        return Ok(temporal_rs::options::DisplayTimeZone::Auto);
+        return Ok(temporal::options::DisplayTimeZone::Auto);
     }
     if !v.is_object_type() {
         return Err(NativeError::TypeError {
@@ -873,16 +872,16 @@ pub fn read_display_time_zone_name(
     ctx: &mut NativeCtx<'_>,
     v: Value,
     class: &'static str,
-) -> Result<temporal_rs::options::DisplayTimeZone, NativeError> {
+) -> Result<temporal::options::DisplayTimeZone, NativeError> {
     use core::str::FromStr;
     match read_option_string(ctx, v, "timeZoneName", class)? {
-        Some(name) => temporal_rs::options::DisplayTimeZone::from_str(&name).map_err(|_| {
+        Some(name) => temporal::options::DisplayTimeZone::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: class,
                 reason: "invalid `timeZoneName`".to_string(),
             }
         }),
-        None => Ok(temporal_rs::options::DisplayTimeZone::Auto),
+        None => Ok(temporal::options::DisplayTimeZone::Auto),
     }
 }
 
@@ -917,9 +916,9 @@ pub fn parse_difference_settings(
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::DifferenceSettings, NativeError> {
+) -> Result<temporal::options::DifferenceSettings, NativeError> {
     use core::str::FromStr;
-    let mut settings = temporal_rs::options::DifferenceSettings::default();
+    let mut settings = temporal::options::DifferenceSettings::default();
     let v = arg_or_undef(args, index);
     // §GetOptionsObject: undefined → defaults; a non-object is a
     // TypeError; a Proxy options bag is accepted (is_object_type) so its
@@ -936,13 +935,13 @@ pub fn parse_difference_settings(
     // §GetDifferenceSettings reads the options in the fixed order
     // largestUnit, roundingIncrement, roundingMode, smallestUnit; the
     // cross-option (smallestUnit > largestUnit) validation is performed
-    // by temporal_rs afterwards.
+    // by temporal afterwards.
     if let Some(name) = read_option_string(ctx, v, "largestUnit", class)?
         && !name.is_empty()
         && !name.eq_ignore_ascii_case("auto")
     {
         let unit =
-            temporal_rs::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
+            temporal::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
                 name: class,
                 reason: "invalid `largestUnit`".to_string(),
             })?;
@@ -952,7 +951,7 @@ pub fn parse_difference_settings(
         settings.increment = Some(incr);
     }
     if let Some(name) = read_option_string(ctx, v, "roundingMode", class)? {
-        let mode = temporal_rs::options::RoundingMode::from_str(&name).map_err(|_| {
+        let mode = temporal::options::RoundingMode::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: class,
                 reason: "invalid `roundingMode`".to_string(),
@@ -962,7 +961,7 @@ pub fn parse_difference_settings(
     }
     if let Some(name) = read_option_string(ctx, v, "smallestUnit", class)? {
         let unit =
-            temporal_rs::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
+            temporal::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
                 name: class,
                 reason: "invalid `smallestUnit`".to_string(),
             })?;
@@ -976,14 +975,14 @@ pub fn parse_rounding_options(
     index: usize,
     ctx: &mut NativeCtx<'_>,
     class: &'static str,
-) -> Result<temporal_rs::options::RoundingOptions, NativeError> {
+) -> Result<temporal::options::RoundingOptions, NativeError> {
     use core::str::FromStr;
-    let mut options = temporal_rs::options::RoundingOptions::default();
+    let mut options = temporal::options::RoundingOptions::default();
     let v = arg_or_undef(args, index);
     if let Some(s) = v.as_string(ctx.heap()) {
         let name = s.to_lossy_string(ctx.heap());
         let unit =
-            temporal_rs::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
+            temporal::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
                 name: class,
                 reason: "invalid smallest-unit shorthand".to_string(),
             })?;
@@ -1006,7 +1005,7 @@ pub fn parse_rounding_options(
         options.increment = Some(incr);
     }
     if let Some(name) = read_option_string(ctx, v, "roundingMode", class)? {
-        let mode = temporal_rs::options::RoundingMode::from_str(&name).map_err(|_| {
+        let mode = temporal::options::RoundingMode::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: class,
                 reason: "invalid `roundingMode`".to_string(),
@@ -1016,7 +1015,7 @@ pub fn parse_rounding_options(
     }
     if let Some(name) = read_option_string(ctx, v, "smallestUnit", class)? {
         let unit =
-            temporal_rs::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
+            temporal::options::Unit::from_str(&name).map_err(|_| NativeError::RangeError {
                 name: class,
                 reason: "invalid `smallestUnit`".to_string(),
             })?;
@@ -1067,10 +1066,10 @@ pub fn parse_partial_time_raw(
 /// range.
 pub fn regulate_partial_time(
     raw: RawPartialTime,
-    overflow: temporal_rs::options::Overflow,
+    overflow: temporal::options::Overflow,
     class: &'static str,
-) -> Result<temporal_rs::partial::PartialTime, NativeError> {
-    let reject = matches!(overflow, temporal_rs::options::Overflow::Reject);
+) -> Result<temporal::partial::PartialTime, NativeError> {
+    let reject = matches!(overflow, temporal::options::Overflow::Reject);
     let field = |v: Option<i64>, max: i64, name: &str| -> Result<Option<u16>, NativeError> {
         match v {
             None => Ok(None),
@@ -1082,7 +1081,7 @@ pub fn regulate_partial_time(
             Some(n) => Ok(Some(n.clamp(0, max) as u16)),
         }
     };
-    Ok(temporal_rs::partial::PartialTime {
+    Ok(temporal::partial::PartialTime {
         hour: field(raw.hour, 23, "hour")?.map(|v| v as u8),
         minute: field(raw.minute, 59, "minute")?.map(|v| v as u8),
         second: field(raw.second, 59, "second")?.map(|v| v as u8),
@@ -1096,16 +1095,16 @@ pub fn parse_partial_time(
     ctx: &mut NativeCtx<'_>,
     target: Value,
     class: &'static str,
-) -> Result<temporal_rs::partial::PartialTime, NativeError> {
+) -> Result<temporal::partial::PartialTime, NativeError> {
     let raw = parse_partial_time_raw(ctx, target, class)?;
-    regulate_partial_time(raw, temporal_rs::options::Overflow::Constrain, class)
+    regulate_partial_time(raw, temporal::options::Overflow::Constrain, class)
 }
 
 /// True when no recognised calendar field was present on a `with()`
 /// partial-fields object — §the PartialRecord must have at least one
 /// field, otherwise `with()` throws a TypeError.
 #[must_use]
-pub fn calendar_fields_empty(f: &temporal_rs::fields::CalendarFields) -> bool {
+pub fn calendar_fields_empty(f: &temporal::fields::CalendarFields) -> bool {
     f.year.is_none()
         && f.month.is_none()
         && f.month_code.is_none()
@@ -1147,7 +1146,7 @@ pub fn to_calendar_slot_value(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
     class: &'static str,
-) -> Result<temporal_rs::Calendar, NativeError> {
+) -> Result<temporal::Calendar, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         return match t.payload_clone(ctx.heap()) {
             TemporalPayload::PlainDate(d) => Ok(d.calendar().clone()),
@@ -1164,7 +1163,7 @@ pub fn to_calendar_slot_value(
     if let Some(js) = v.as_string(ctx.heap()) {
         return js
             .to_lossy_string(ctx.heap())
-            .parse::<temporal_rs::Calendar>()
+            .parse::<temporal::Calendar>()
             .map_err(|e| temporal_err(e, class));
     }
     Err(NativeError::TypeError {
@@ -1174,7 +1173,7 @@ pub fn to_calendar_slot_value(
 }
 
 /// §ToTemporalCalendarIdentifier — read the `calendar` property of a
-/// fields object and validate it through temporal_rs. Absent /
+/// fields object and validate it through temporal. Absent /
 /// undefined → ISO8601 default; a string → validated `Calendar`
 /// (bad / empty / mixed-case-non-ASCII identifiers throw RangeError);
 /// any non-string, non-undefined value (null, number, …) is a
@@ -1183,12 +1182,12 @@ pub fn read_calendar_field(
     ctx: &mut NativeCtx<'_>,
     target: Value,
     class: &'static str,
-) -> Result<temporal_rs::Calendar, NativeError> {
+) -> Result<temporal::Calendar, NativeError> {
     // Read `calendar` through a spec [[Get]] so accessor getters and
     // Proxy traps fire on a property bag.
     let v = get_option_value(ctx, target, "calendar", class)?;
     if v.is_undefined() {
-        return Ok(temporal_rs::Calendar::default());
+        return Ok(temporal::Calendar::default());
     }
     let heap = ctx.heap();
     if let Some(t) = v.as_temporal(heap) {
@@ -1228,7 +1227,7 @@ pub fn read_calendar_field(
             reason: format!("calendar {id:?} is not supported by Temporal"),
         });
     }
-    temporal_rs::Calendar::from_str(&id).map_err(|_| NativeError::RangeError {
+    temporal::Calendar::from_str(&id).map_err(|_| NativeError::RangeError {
         name: class,
         reason: format!("invalid calendar identifier: {id:?}"),
     })
@@ -1237,16 +1236,16 @@ pub fn read_calendar_field(
 pub fn parse_calendar_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
-) -> Result<temporal_rs::fields::CalendarFields, NativeError> {
+) -> Result<temporal::fields::CalendarFields, NativeError> {
     // §PrepareCalendarFields reads the calendar's field keys in
     // alphabetical order, each through a spec [[Get]] so accessor
     // getters / Proxy traps / Temporal-instance accessors all fire. The
     // ISO calendar has no `era`/`eraYear` keys, so they are read only
     // for era-bearing calendars.
     let has_eras = !calendar.is_iso();
-    let mut f = temporal_rs::fields::CalendarFields::default();
+    let mut f = temporal::fields::CalendarFields::default();
     if let Some(v) = read_partial_integer(ctx, target, "day", class)? {
         if v < 1 {
             return Err(NativeError::RangeError {
@@ -1258,7 +1257,7 @@ pub fn parse_calendar_fields(
     }
     if has_eras {
         if let Some(s) = read_option_string(ctx, target, "era", class)? {
-            let era = temporal_rs::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
+            let era = temporal::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
                 NativeError::RangeError {
                     name: class,
                     reason: "invalid era".to_string(),
@@ -1298,17 +1297,17 @@ pub fn parse_calendar_fields(
 pub fn parse_date_time_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
-) -> Result<temporal_rs::fields::DateTimeFields, NativeError> {
+) -> Result<temporal::fields::DateTimeFields, NativeError> {
     // §PrepareCalendarFields for a date-time bag reads the calendar AND
     // time keys in a single alphabetical pass (day, era, eraYear, hour,
     // microsecond, millisecond, minute, month, monthCode, nanosecond,
     // second, year), each through a getter/Proxy-aware [[Get]]. The ISO
     // calendar has no era keys.
     let has_eras = !calendar.is_iso();
-    let mut cf = temporal_rs::fields::CalendarFields::default();
-    let mut time = temporal_rs::partial::PartialTime::default();
+    let mut cf = temporal::fields::CalendarFields::default();
+    let mut time = temporal::partial::PartialTime::default();
     if let Some(v) = read_partial_integer(ctx, target, "day", class)? {
         if v < 1 {
             return Err(NativeError::RangeError {
@@ -1320,7 +1319,7 @@ pub fn parse_date_time_fields(
     }
     if has_eras {
         if let Some(s) = read_option_string(ctx, target, "era", class)? {
-            let era = temporal_rs::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
+            let era = temporal::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
                 NativeError::RangeError {
                     name: class,
                     reason: "invalid era".to_string(),
@@ -1372,7 +1371,7 @@ pub fn parse_date_time_fields(
     if let Some(v) = read_partial_integer(ctx, target, "year", class)? {
         cf.year = Some(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
     }
-    Ok(temporal_rs::fields::DateTimeFields {
+    Ok(temporal::fields::DateTimeFields {
         calendar_fields: cf,
         time,
     })
@@ -1386,12 +1385,12 @@ pub fn parse_date_time_fields(
 pub fn parse_relative_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
 ) -> Result<
     (
-        temporal_rs::fields::DateTimeFields,
-        Option<temporal_rs::UtcOffset>,
+        temporal::fields::DateTimeFields,
+        Option<temporal::UtcOffset>,
         Value,
     ),
     NativeError,
@@ -1405,12 +1404,12 @@ pub fn parse_relative_fields(
 pub fn parse_zoned_with_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
 ) -> Result<
     (
-        temporal_rs::fields::DateTimeFields,
-        Option<temporal_rs::UtcOffset>,
+        temporal::fields::DateTimeFields,
+        Option<temporal::UtcOffset>,
     ),
     NativeError,
 > {
@@ -1421,20 +1420,20 @@ pub fn parse_zoned_with_fields(
 fn parse_zoned_bag_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
     include_time_zone: bool,
 ) -> Result<
     (
-        temporal_rs::fields::DateTimeFields,
-        Option<temporal_rs::UtcOffset>,
+        temporal::fields::DateTimeFields,
+        Option<temporal::UtcOffset>,
         Value,
     ),
     NativeError,
 > {
     let has_eras = !calendar.is_iso();
-    let mut cf = temporal_rs::fields::CalendarFields::default();
-    let mut time = temporal_rs::partial::PartialTime::default();
+    let mut cf = temporal::fields::CalendarFields::default();
+    let mut time = temporal::partial::PartialTime::default();
     if let Some(v) = read_partial_integer(ctx, target, "day", class)? {
         if v < 1 {
             return Err(NativeError::RangeError {
@@ -1446,7 +1445,7 @@ fn parse_zoned_bag_fields(
     }
     if has_eras {
         if let Some(s) = read_option_string(ctx, target, "era", class)? {
-            let era = temporal_rs::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
+            let era = temporal::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
                 NativeError::RangeError {
                     name: class,
                     reason: "invalid era".to_string(),
@@ -1492,9 +1491,7 @@ fn parse_zoned_bag_fields(
     // §ToOffsetString runs at read time: the syntax is validated here,
     // before any later field (`second`, `timeZone`, `year`) is read.
     let offset = read_required_string(ctx, target, "offset", class)?
-        .map(|s| {
-            temporal_rs::UtcOffset::from_utf8(s.as_bytes()).map_err(|e| temporal_err(e, class))
-        })
+        .map(|s| temporal::UtcOffset::from_utf8(s.as_bytes()).map_err(|e| temporal_err(e, class)))
         .transpose()?;
     if let Some(v) = read_partial_integer(ctx, target, "second", class)? {
         time.second = Some(v.clamp(0, u8::MAX as i64) as u8);
@@ -1508,7 +1505,7 @@ fn parse_zoned_bag_fields(
         cf.year = Some(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
     }
     Ok((
-        temporal_rs::fields::DateTimeFields {
+        temporal::fields::DateTimeFields {
             calendar_fields: cf,
             time,
         },
@@ -1520,17 +1517,17 @@ fn parse_zoned_bag_fields(
 pub fn parse_year_month_fields(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-    calendar: &temporal_rs::Calendar,
+    calendar: &temporal::Calendar,
     class: &'static str,
-) -> Result<temporal_rs::fields::YearMonthCalendarFields, NativeError> {
+) -> Result<temporal::fields::YearMonthCalendarFields, NativeError> {
     // Alphabetical spec field order, each read through a getter/Proxy-
     // aware [[Get]]. ISO has no era keys, so they are read only for
     // era-bearing calendars.
     let has_eras = !calendar.is_iso();
-    let mut f = temporal_rs::fields::YearMonthCalendarFields::default();
+    let mut f = temporal::fields::YearMonthCalendarFields::default();
     if has_eras {
         if let Some(s) = read_option_string(ctx, target, "era", class)? {
-            let era = temporal_rs::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
+            let era = temporal::TinyAsciiStr::<19>::try_from_str(&s).map_err(|_| {
                 NativeError::RangeError {
                     name: class,
                     reason: "invalid era".to_string(),

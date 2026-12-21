@@ -1,6 +1,6 @@
 //! `Temporal.ZonedDateTime` — instant + IANA time zone + calendar.
 //!
-//! Built on the `compiled_data` `temporal_rs` feature so every
+//! Built on the `compiled_data` `temporal` feature so every
 //! `*_with_provider` method resolves against the bundled tzdb
 //! through the crate-internal `TZ_PROVIDER` singleton.
 //!
@@ -45,10 +45,10 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     // §Temporal.ZonedDateTime constructor takes a bare time zone
     // identifier only — an ISO string with a bracketed annotation is
     // a RangeError here (unlike ToTemporalTimeZoneIdentifier callers).
-    let time_zone = temporal_rs::TimeZone::try_from_identifier_str(&tz_text)
+    let time_zone = temporal::TimeZone::try_from_identifier_str(&tz_text)
         .map_err(|e| temporal_err(e, CLASS))?;
     let calendar = arg_to_calendar(args, 2, ctx.heap(), CLASS)?;
-    let zdt = temporal_rs::ZonedDateTime::try_new(nanos, time_zone, calendar)
+    let zdt = temporal::ZonedDateTime::try_new(nanos, time_zone, calendar)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::ZonedDateTime(zdt))
 }
@@ -72,7 +72,7 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
 pub(crate) fn parse_zdt_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::ZonedDateTime, NativeError> {
+) -> Result<temporal::ZonedDateTime, NativeError> {
     parse_zdt_arg_with_options(ctx, v, None)
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn parse_zdt_arg_with_options(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
     options_args: Option<ValueWindow<'_>>,
-) -> Result<temporal_rs::ZonedDateTime, NativeError> {
+) -> Result<temporal::ZonedDateTime, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         let zdt = match t.payload_clone(ctx.heap()) {
             TemporalPayload::ZonedDateTime(v) => v,
@@ -119,7 +119,7 @@ pub(crate) fn parse_zdt_arg_with_options(
         let tz = parse_time_zone(&tz_v, ctx.heap(), CLASS)?;
         let time = fields.time;
         let (overflow, disambiguation, offset_option) = read_zdt_options(ctx, options_args)?;
-        let mut partial = temporal_rs::partial::PartialZonedDateTime::new()
+        let mut partial = temporal::partial::PartialZonedDateTime::new()
             .with_calendar_fields(calendar_fields)
             .with_time(time)
             .with_timezone(Some(tz));
@@ -127,7 +127,7 @@ pub(crate) fn parse_zdt_arg_with_options(
         if let Some(o) = offset {
             partial = partial.with_offset(o);
         }
-        return temporal_rs::ZonedDateTime::from_partial(
+        return temporal::ZonedDateTime::from_partial(
             partial,
             overflow,
             disambiguation,
@@ -144,13 +144,13 @@ pub(crate) fn parse_zdt_arg_with_options(
         // must not reject here when `offset: "use"/"prefer"/"ignore"`
         // would accept it.
         let parsed =
-            temporal_rs::parsed_intermediates::ParsedZonedDateTime::from_utf8(text.as_bytes())
+            temporal::parsers::intermediates::ParsedZonedDateTime::from_utf8(text.as_bytes())
                 .map_err(|e| temporal_err(e, CLASS))?;
         let (_, disambiguation, offset_option) = read_zdt_options(ctx, options_args)?;
-        return temporal_rs::ZonedDateTime::from_parsed(
+        return temporal::ZonedDateTime::from_parsed(
             parsed,
-            disambiguation.unwrap_or(temporal_rs::options::Disambiguation::Compatible),
-            offset_option.unwrap_or(temporal_rs::options::OffsetDisambiguation::Reject),
+            disambiguation.unwrap_or(temporal::options::Disambiguation::Compatible),
+            offset_option.unwrap_or(temporal::options::OffsetDisambiguation::Reject),
         )
         .map_err(|e| temporal_err(e, CLASS));
     }
@@ -170,9 +170,9 @@ fn read_zdt_options(
     options_args: Option<ValueWindow<'_>>,
 ) -> Result<
     (
-        Option<temporal_rs::options::Overflow>,
-        Option<temporal_rs::options::Disambiguation>,
-        Option<temporal_rs::options::OffsetDisambiguation>,
+        Option<temporal::options::Overflow>,
+        Option<temporal::options::Disambiguation>,
+        Option<temporal::options::OffsetDisambiguation>,
     ),
     NativeError,
 > {
@@ -190,20 +190,19 @@ fn read_zdt_options(
             reason: "options must be an object or undefined".to_string(),
         });
     }
-    let disambiguation = match read_option_string(ctx, v, "disambiguation", CLASS)? {
-        Some(name) => Some(
-            temporal_rs::options::Disambiguation::from_str(&name).map_err(|_| {
-                NativeError::RangeError {
+    let disambiguation =
+        match read_option_string(ctx, v, "disambiguation", CLASS)? {
+            Some(name) => Some(temporal::options::Disambiguation::from_str(&name).map_err(
+                |_| NativeError::RangeError {
                     name: CLASS,
                     reason: "invalid `disambiguation`".to_string(),
-                }
-            })?,
-        ),
-        None => None,
-    };
+                },
+            )?),
+            None => None,
+        };
     let offset_option = match read_option_string(ctx, v, "offset", CLASS)? {
         Some(name) => Some(
-            temporal_rs::options::OffsetDisambiguation::from_str(&name).map_err(|_| {
+            temporal::options::OffsetDisambiguation::from_str(&name).map_err(|_| {
                 NativeError::RangeError {
                     name: CLASS,
                     reason: "invalid `offset`".to_string(),
@@ -283,7 +282,7 @@ pub fn load_property(temporal: JsTemporal, heap: &mut otter_gc::GcHeap, name: &s
     }
 }
 
-fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Duration, NativeError> {
+fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -295,7 +294,7 @@ fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Durat
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {
@@ -316,7 +315,7 @@ fn impl_to_string(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
     // calendarName, fractionalSecondDigits, offset, roundingMode,
     // smallestUnit, timeZoneName — before any algorithmic validation.
     let opts = crate::temporal::helpers::arg_or_undef(args, 0);
-    let mut rounding = temporal_rs::options::ToStringRoundingOptions::default();
+    let mut rounding = temporal::options::ToStringRoundingOptions::default();
     let (calendar, offset, time_zone) = if opts.is_undefined() {
         Default::default()
     } else if opts.is_object_type() {
@@ -441,7 +440,7 @@ fn impl_with_time_zone(
         });
     };
     let s = js.to_lossy_string(ctx.heap());
-    let tz = temporal_rs::TimeZone::try_from_str(&s).map_err(|e| temporal_err(e, CLASS))?;
+    let tz = temporal::TimeZone::try_from_str(&s).map_err(|e| temporal_err(e, CLASS))?;
     let result = zdt.with_timezone(tz).map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::ZonedDateTime(result))
 }
@@ -459,7 +458,7 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     let calendar = zdt.calendar().clone();
     let (dt_fields, offset) =
         crate::temporal::helpers::parse_zoned_with_fields(ctx, arg, &calendar, CLASS)?;
-    let fields = temporal_rs::fields::ZonedDateTimeFields {
+    let fields = temporal::fields::ZonedDateTimeFields {
         calendar_fields: dt_fields.calendar_fields,
         time: dt_fields.time,
         offset,
@@ -472,9 +471,9 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     // §Temporal.ZonedDateTime.prototype.with step defaults —
     // disambiguation "compatible", offset "prefer".
     let disambiguation =
-        Some(disambiguation.unwrap_or(temporal_rs::options::Disambiguation::Compatible));
+        Some(disambiguation.unwrap_or(temporal::options::Disambiguation::Compatible));
     let offset_option =
-        Some(offset_option.unwrap_or(temporal_rs::options::OffsetDisambiguation::Prefer));
+        Some(offset_option.unwrap_or(temporal::options::OffsetDisambiguation::Prefer));
     let result = zdt
         .with(fields, disambiguation, offset_option, overflow)
         .map_err(|e| temporal_err(e, CLASS))?;
@@ -568,13 +567,12 @@ fn impl_get_time_zone_transition(
                 .to_string(),
         });
     };
-    let direction =
-        temporal_rs::provider::TransitionDirection::from_str(&dir_str).map_err(|_| {
-            NativeError::RangeError {
-                name: CLASS,
-                reason: format!("getTimeZoneTransition: invalid direction `{dir_str}`"),
-            }
-        })?;
+    let direction = temporal::provider::TransitionDirection::from_str(&dir_str).map_err(|_| {
+        NativeError::RangeError {
+            name: CLASS,
+            reason: format!("getTimeZoneTransition: invalid direction `{dir_str}`"),
+        }
+    })?;
     match zdt
         .get_time_zone_transition(direction)
         .map_err(|e| temporal_err(e, CLASS))?
@@ -636,7 +634,7 @@ fn get_hours_in_day(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<V
 zoned_date_time_getter!(get_epoch_milliseconds, zdt => Value::number_f64(zdt.epoch_milliseconds() as f64));
 zoned_date_time_getter!(get_offset_nanoseconds, zdt => Value::number_f64(zdt.offset_nanoseconds() as f64));
 // `era`/`eraYear` route through the calendar-aware `PlainDate`
-// projection: `temporal_rs::ZonedDateTime::era`/`era_year` evaluate the
+// projection: `temporal::ZonedDateTime::era`/`era_year` evaluate the
 // calendar against the raw instant rather than the time-zone-local civil
 // date and yield `None` for non-ISO calendars, whereas the `PlainDate`
 // projection carries the resolved civil date the era is defined against.

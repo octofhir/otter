@@ -389,7 +389,7 @@ fn to_duration_record(ctx: &mut NativeCtx<'_>, arg: Value) -> Result<[f64; 10], 
     // ISO-8601 duration string.
     if let Some(s) = arg.as_string(ctx.heap()) {
         let text = s.to_lossy_string(ctx.heap());
-        let d = temporal_rs::Duration::from_str(&text)
+        let d = temporal::Duration::from_str(&text)
             .map_err(|_| range_err("invalid ISO-8601 duration string"))?;
         return Ok([
             d.years() as f64,

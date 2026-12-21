@@ -19,10 +19,10 @@
 //! - [`super::now`] — `Temporal.Now`.
 //! - `crate::date::LocalTimeZone` — the zone `Date` resolves once per isolate.
 
-use temporal_rs::host::{HostClock, HostHooks, HostTimeZone};
-use temporal_rs::provider::TimeZoneProvider;
-use temporal_rs::unix_time::EpochNanoseconds;
-use temporal_rs::{TemporalError, TemporalResult, TimeZone};
+use temporal::host::{HostClock, HostHooks, HostTimeZone};
+use temporal::provider::TimeZoneProvider;
+use temporal::unix_time::EpochNanoseconds;
+use temporal::{TemporalError, TemporalResult, TimeZone};
 
 /// The host's wall clock and time zone.
 #[derive(Debug, Clone, Copy, Default)]
@@ -54,8 +54,8 @@ impl HostTimeZone for HostSystem {
 
 /// A `Temporal.Now` view of the host.
 #[must_use]
-pub const fn now() -> temporal_rs::now::Now<HostSystem> {
-    temporal_rs::now::Now::new(HostSystem)
+pub const fn now() -> temporal::now::Now<HostSystem> {
+    temporal::now::Now::new(HostSystem)
 }
 
 /// The IANA identifier of the zone the host runs in.

@@ -1,8 +1,7 @@
 //! `Intl.RelativeTimeFormat` — locale-aware relative-time strings.
 //!
-//! Foundation surface: English long-form templates such as
-//! `"in 3 days"` / `"5 minutes ago"`. The full ICU CLDR pattern
-//! database is filed alongside the wider Intl follow-up.
+//! ICU supplies locale patterns for each style and time unit. English
+//! templates provide a fallback when a formatter is unavailable.
 //!
 //! # Contents
 //!
@@ -147,9 +146,9 @@ fn icu_formatter(
     let prefs = (&locale).into();
     let mut options = RelativeTimeFormatterOptions::default();
     options.numeric = if payload.numeric == "auto" {
-        Numeric::Auto
+        Some(Numeric::Auto)
     } else {
-        Numeric::Always
+        Some(Numeric::Always)
     };
     let ctor = match (payload.style.as_str(), singular_unit(unit)) {
         ("long", "second") => F::try_new_long_second,

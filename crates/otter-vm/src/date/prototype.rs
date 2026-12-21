@@ -217,7 +217,7 @@ fn to_temporal_instant_impl(
     }
     let ms = time as i64;
     let inst =
-        temporal_rs::Instant::from_epoch_milliseconds(ms).map_err(|_| NativeError::RangeError {
+        temporal::Instant::from_epoch_milliseconds(ms).map_err(|_| NativeError::RangeError {
             name,
             reason: "Temporal.Instant out of range".to_string(),
         })?;

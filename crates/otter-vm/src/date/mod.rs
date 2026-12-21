@@ -8,7 +8,7 @@
 //!
 //! UTC operations use self-contained proleptic Gregorian arithmetic in
 //! [`broken_down`] / [`make_date`]. Local operations use the same
-//! `temporal_rs` host time-zone hook and compiled tzdb that power the
+//! `temporal` host time-zone hook and compiled tzdb that power the
 //! engine's Temporal objects.
 //!
 //! # Contents
@@ -61,7 +61,7 @@ pub fn now_ms() -> f64 {
 }
 
 /// Host local UTC offset in minutes (`local time - UTC`) for `time_ms`.
-/// Uses the same `temporal_rs` host time-zone hook and compiled tzdb
+/// Uses the same `temporal` host time-zone hook and compiled tzdb
 /// that power `Temporal.Now` / `Temporal.ZonedDateTime`.
 #[must_use]
 /// Host local time zone, resolved once per isolate.
@@ -77,11 +77,11 @@ pub fn now_ms() -> f64 {
 pub struct LocalTimeZone {
     /// `None` until first use. The inner `Option` records a host that offers
     /// no usable zone, so the failure is resolved once too.
-    resolved: Option<Option<temporal_rs::TimeZone>>,
+    resolved: Option<Option<temporal::TimeZone>>,
 }
 
 impl LocalTimeZone {
-    fn zone(&mut self) -> Option<&temporal_rs::TimeZone> {
+    fn zone(&mut self) -> Option<&temporal::TimeZone> {
         self.resolved
             .get_or_insert_with(|| crate::temporal::host::now().time_zone().ok())
             .as_ref()
@@ -106,7 +106,7 @@ pub fn local_utc_offset_minutes(zone: &mut LocalTimeZone, time_ms: f64) -> f64 {
     let lookup_ms = time_ms
         .trunc()
         .clamp(-DATE_TIME_LIMIT_MS, DATE_TIME_LIMIT_MS) as i64;
-    let Ok(instant) = temporal_rs::Instant::from_epoch_milliseconds(lookup_ms) else {
+    let Ok(instant) = temporal::Instant::from_epoch_milliseconds(lookup_ms) else {
         return 0.0;
     };
     let Ok(zdt) = instant.to_zoned_date_time_iso(time_zone) else {
@@ -188,7 +188,7 @@ fn days_in_month(year: i32, month: u8) -> u8 {
 /// Returns `None` for NaN / out-of-range values.
 ///
 /// Self-contained proleptic Gregorian calendar arithmetic — does
-/// not lean on temporal_rs's timezone-provider plumbing for the
+/// not lean on temporal's timezone-provider plumbing for the
 /// hot path.
 ///
 /// # See also

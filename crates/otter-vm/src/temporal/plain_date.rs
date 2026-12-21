@@ -28,7 +28,7 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     let calendar = arg_to_calendar(args, 3, ctx.heap(), CLASS)?;
     let month = clamp_to_u8(month_f, CLASS, "isoMonth")?;
     let day = clamp_to_u8(day_f, CLASS, "isoDay")?;
-    let pd = temporal_rs::PlainDate::try_new(year, month, day, calendar)
+    let pd = temporal::PlainDate::try_new(year, month, day, calendar)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainDate(pd))
 }
@@ -52,7 +52,7 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
 pub(crate) fn parse_plain_date_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::PlainDate, NativeError> {
+) -> Result<temporal::PlainDate, NativeError> {
     parse_plain_date_arg_with_overflow(ctx, v, None)
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn parse_plain_date_arg_with_overflow(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
     overflow_opts: Option<ValueWindow<'_>>,
-) -> Result<temporal_rs::PlainDate, NativeError> {
+) -> Result<temporal::PlainDate, NativeError> {
     // A Temporal instance with date slots converts directly
     // (PlainDateTime / ZonedDateTime project onto their calendar
     // date); a plain object is read as a calendar-date property bag;
@@ -95,13 +95,13 @@ pub(crate) fn parse_plain_date_arg_with_overflow(
             Some(args) => parse_overflow(ctx, args, 1)?,
             None => None,
         };
-        let partial = temporal_rs::partial::PartialDate {
+        let partial = temporal::partial::PartialDate {
             calendar_fields,
             calendar,
         };
-        temporal_rs::PlainDate::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
+        temporal::PlainDate::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        let pd = temporal_rs::PlainDate::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        let pd = temporal::PlainDate::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))?;
         if let Some(args) = overflow_opts {
             parse_overflow(ctx, args, 1)?;
@@ -148,7 +148,7 @@ pub fn load_property(temporal: JsTemporal, heap: &mut otter_gc::GcHeap, name: &s
     }
 }
 
-fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Duration, NativeError> {
+fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -160,7 +160,7 @@ fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Durat
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {
@@ -311,12 +311,12 @@ fn impl_to_plain_date_time(
         }
     } else if v.is_object_type() {
         let partial = parse_partial_time(ctx, v, CLASS)?;
-        let pt = temporal_rs::PlainTime::default()
+        let pt = temporal::PlainTime::default()
             .with(partial, None)
             .map_err(|e| temporal_err(e, CLASS))?;
         Some(pt)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        let pt = temporal_rs::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        let pt = temporal::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))?;
         Some(pt)
     } else {

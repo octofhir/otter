@@ -44,7 +44,7 @@ rustc-hash = { workspace = true }
 thiserror = { workspace = true }
 num-bigint = { workspace = true }
 num-traits = { workspace = true }
-temporal_rs = { workspace = true }
+temporal = { workspace = true }
 icu_collator = { workspace = true }
 icu_normalizer = { workspace = true }
 icu_decimal = { workspace = true }
@@ -54,10 +54,10 @@ icu_plurals = { workspace = true }
 icu_locale = { workspace = true }
 icu_list = { workspace = true }
 icu_experimental = { workspace = true }
+icu_provider = { workspace = true }
 fixed_decimal = { workspace = true }
 writeable = { workspace = true }
 unicode-segmentation = { workspace = true }
-tinystr = "0.8"
 static_assertions = "1.1"
 
 # Unix hosts name their zone in `TZ` and `/etc/localtime`; elsewhere the

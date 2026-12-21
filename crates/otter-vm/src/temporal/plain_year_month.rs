@@ -34,7 +34,7 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
         Some(clamp_to_u8(n, CLASS, "referenceISODay")?)
     };
     let month = clamp_to_u8(month_f, CLASS, "isoMonth")?;
-    let pym = temporal_rs::PlainYearMonth::try_new(year, month, ref_day, calendar)
+    let pym = temporal::PlainYearMonth::try_new(year, month, ref_day, calendar)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainYearMonth(pym))
 }
@@ -58,7 +58,7 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
 fn parse_pym_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::PlainYearMonth, NativeError> {
+) -> Result<temporal::PlainYearMonth, NativeError> {
     parse_pym_arg_with_overflow(ctx, v, None)
 }
 
@@ -66,7 +66,7 @@ fn parse_pym_arg_with_overflow(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
     overflow_opts: Option<ValueWindow<'_>>,
-) -> Result<temporal_rs::PlainYearMonth, NativeError> {
+) -> Result<temporal::PlainYearMonth, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         // A date-bearing Temporal instance re-resolves through its
         // calendar slot and slot-backed fields — the spec reads run
@@ -93,20 +93,20 @@ fn parse_pym_arg_with_overflow(
             Some(args) => parse_overflow(ctx, args, 1)?,
             None => None,
         };
-        let fields = temporal_rs::fields::YearMonthCalendarFields {
+        let fields = temporal::fields::YearMonthCalendarFields {
             year: Some(date.year()),
             month: None,
             month_code: Some(date.month_code()),
             era: date
                 .era()
-                .and_then(|e| temporal_rs::TinyAsciiStr::<19>::try_from_str(e.as_str()).ok()),
+                .and_then(|e| temporal::TinyAsciiStr::<19>::try_from_str(e.as_str()).ok()),
             era_year: date.era_year(),
         };
-        let partial = temporal_rs::partial::PartialYearMonth {
+        let partial = temporal::partial::PartialYearMonth {
             calendar_fields: fields,
             calendar: date.calendar().clone(),
         };
-        temporal_rs::PlainYearMonth::from_partial(partial, overflow)
+        temporal::PlainYearMonth::from_partial(partial, overflow)
             .map_err(|e| temporal_err(e, CLASS))
     } else if v.is_object_type() {
         let calendar = read_calendar_field(ctx, *v, CLASS)?;
@@ -115,14 +115,14 @@ fn parse_pym_arg_with_overflow(
             Some(args) => parse_overflow(ctx, args, 1)?,
             None => None,
         };
-        let partial = temporal_rs::partial::PartialYearMonth {
+        let partial = temporal::partial::PartialYearMonth {
             calendar_fields: fields,
             calendar,
         };
-        temporal_rs::PlainYearMonth::from_partial(partial, overflow)
+        temporal::PlainYearMonth::from_partial(partial, overflow)
             .map_err(|e| temporal_err(e, CLASS))
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        let pym = temporal_rs::PlainYearMonth::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        let pym = temporal::PlainYearMonth::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))?;
         if let Some(args) = overflow_opts {
             parse_overflow(ctx, args, 1)?;
@@ -160,7 +160,7 @@ pub fn load_property(temporal: JsTemporal, heap: &mut otter_gc::GcHeap, name: &s
     }
 }
 
-fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Duration, NativeError> {
+fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -172,7 +172,7 @@ fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Durat
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {
@@ -203,8 +203,7 @@ fn impl_value_of(_ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Val
 fn impl_add(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let pym = require_plain_year_month(ctx)?;
     let dur = duration_arg(ctx, &arg_or_undef(args, 0))?;
-    let overflow =
-        parse_overflow(ctx, args, 1)?.unwrap_or(temporal_rs::options::Overflow::Constrain);
+    let overflow = parse_overflow(ctx, args, 1)?.unwrap_or(temporal::options::Overflow::Constrain);
     let result = pym
         .add(&dur, overflow)
         .map_err(|e| temporal_err(e, CLASS))?;
@@ -214,8 +213,7 @@ fn impl_add(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
 fn impl_subtract(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let pym = require_plain_year_month(ctx)?;
     let dur = duration_arg(ctx, &arg_or_undef(args, 0))?;
-    let overflow =
-        parse_overflow(ctx, args, 1)?.unwrap_or(temporal_rs::options::Overflow::Constrain);
+    let overflow = parse_overflow(ctx, args, 1)?.unwrap_or(temporal::options::Overflow::Constrain);
     let result = pym
         .subtract(&dur, overflow)
         .map_err(|e| temporal_err(e, CLASS))?;
@@ -299,7 +297,7 @@ fn impl_to_plain_date(
     }
     // §PrepareCalendarFields with only the day unit — nothing else is
     // read.
-    let mut day_fields = temporal_rs::fields::CalendarFields::default();
+    let mut day_fields = temporal::fields::CalendarFields::default();
     if let Some(v) = crate::temporal::helpers::read_partial_integer(ctx, arg, "day", CLASS)? {
         if v < 1 {
             return Err(NativeError::RangeError {

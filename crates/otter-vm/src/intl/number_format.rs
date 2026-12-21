@@ -26,15 +26,12 @@ use std::str::FromStr;
 use fixed_decimal::Decimal;
 use icu_decimal::DecimalFormatter;
 use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
-use icu_experimental::dimension::currency::CurrencyCode;
+use icu_experimental::dimension::currency::CurrencyType;
 use icu_experimental::dimension::currency::formatter::{
     CurrencyFormatter, CurrencyFormatterPreferences,
 };
 use icu_experimental::dimension::currency::options::CurrencyFormatterOptions;
-use icu_experimental::dimension::units::formatter::{UnitsFormatter, UnitsFormatterPreferences};
-use icu_experimental::dimension::units::options::{UnitsFormatterOptions, Width as UnitWidth};
 use icu_locale::Locale;
-use tinystr::TinyAsciiStr;
 
 use crate::intl::helpers::DEFAULT_LOCALE;
 use crate::intl::payload::{IntlPayload, NumberFormatPayload};
@@ -1762,10 +1759,7 @@ const B: fn(f64, &'static str, &'static str) -> CompactBucket =
     |base, suffix, join| CompactBucket { base, suffix, join };
 
 /// CLDR compact-decimal patterns for the locales test262 exercises.
-/// icu_experimental 0.5 ships no compact-decimal formatter, so this is
-/// a hand-rolled CLDR subset (en / de / ja / ko / zh) — a targeted
-/// fallback rather than full CLDR coverage; unlisted locales use the
-/// en table (matches CLDR root-ish behavior for K/M/B/T).
+/// Locales without a dedicated table use the English K/M/B/T patterns.
 fn compact_buckets(locale: &str, display: &str) -> Vec<CompactBucket> {
     let lang = locale.split('-').next().unwrap_or("en");
     let hant = locale.contains("TW") || locale.contains("Hant") || locale.contains("HK");
@@ -1954,53 +1948,91 @@ fn currency_string(magnitude: f64, payload: &NumberFormatPayload) -> String {
         .or_else(|_| Locale::from_str(DEFAULT_LOCALE))
         .expect("default locale parses");
     let abs = magnitude.abs();
-    if let (Ok(cc), Some(dec)) = (
-        TinyAsciiStr::<3>::try_from_str(code),
-        decimal_from(abs, payload),
-    ) {
+    if let (Ok(cc), Some(dec)) = (CurrencyType::try_from_str(code), decimal_from(abs, payload)) {
         let prefs = CurrencyFormatterPreferences::from(&locale);
-        let width = if payload.currency_display == "narrowSymbol" {
-            icu_experimental::dimension::currency::options::Width::Narrow
+        let constructor = if payload.currency_display == "narrowSymbol" {
+            CurrencyFormatter::try_new_symbol_narrow
         } else {
-            icu_experimental::dimension::currency::options::Width::Short
+            CurrencyFormatter::try_new_symbol
         };
-        if let Ok(fmt) = CurrencyFormatter::try_new(prefs, CurrencyFormatterOptions::from(width)) {
-            let mut out = String::new();
-            let _ = writeable::Writeable::write_to(
-                &fmt.format_fixed_decimal(&dec, &CurrencyCode(cc)),
-                &mut out,
-            );
-            return out;
+        if let Ok(fmt) = constructor(prefs, cc, CurrencyFormatterOptions::default()) {
+            return fmt.format_fixed_decimal(&dec).to_string();
         }
     }
     let core = format_decimal(abs, payload);
     format!("{code}\u{a0}{core}")
 }
 
-/// Format the unsigned magnitude of a unit value through ICU's
-/// [`UnitsFormatter`] (locale unit pattern + plural rules). The caller
-/// applies the `signDisplay` sign. Falls back to `"<number> <unit>"`
-/// when ICU data or the unit identifier is unavailable.
+/// ICU exposes fewer typed unit constructors than the CLDR data contains.
+/// Look up the sanctioned identifier directly in the baked category tables.
 fn unit_string(magnitude: f64, payload: &NumberFormatPayload) -> String {
+    use icu_experimental::measure::category::{Area, Duration, Length, Mass, Volume};
     let unit = payload.unit.as_deref().unwrap_or("");
-    let locale = Locale::from_str(&icu_locale_string(payload))
-        .or_else(|_| Locale::from_str(DEFAULT_LOCALE))
-        .expect("default locale parses");
-    let width = match payload.unit_display.as_str() {
-        "long" => UnitWidth::Long,
-        "narrow" => UnitWidth::Narrow,
-        _ => UnitWidth::Short,
-    };
     let abs = magnitude.abs();
-    if let Some(dec) = decimal_from(abs, payload) {
-        let prefs = UnitsFormatterPreferences::from(&locale);
-        if let Ok(fmt) = UnitsFormatter::try_new(prefs, unit, UnitsFormatterOptions::from(width)) {
-            let mut out = String::new();
-            let _ = writeable::Writeable::write_to(&fmt.format_fixed_decimal(&dec), &mut out);
-            return out;
-        }
-    }
-    format!("{} {unit}", format_decimal(abs, payload))
+    let render = match unit {
+        "acre" | "hectare" => render_unit::<Area>,
+        "day" | "hour" | "microsecond" | "millisecond" | "minute" | "month" | "nanosecond"
+        | "second" | "week" | "year" => render_unit::<Duration>,
+        "centimeter" | "foot" | "inch" | "kilometer" | "meter" | "mile" | "mile-scandinavian"
+        | "millimeter" | "yard" => render_unit::<Length>,
+        "gram" | "kilogram" | "ounce" | "pound" | "stone" => render_unit::<Mass>,
+        "fluid-ounce" | "gallon" | "liter" | "milliliter" => render_unit::<Volume>,
+        _ => return format!("{} {unit}", format_decimal(abs, payload)),
+    };
+    render(abs, payload, unit).unwrap_or_else(|| format!("{} {unit}", format_decimal(abs, payload)))
+}
+
+fn render_unit<C: icu_experimental::measure::category::MeasureUnitCategory>(
+    abs: f64,
+    payload: &NumberFormatPayload,
+    unit: &str,
+) -> Option<String>
+where
+    icu_experimental::provider::Baked: icu_provider::DataProvider<C::DataMarkerCore>
+        + icu_provider::DataProvider<C::DataMarkerExtended>
+        + icu_provider::DataProvider<C::DataMarkerOutlier>,
+{
+    use icu_experimental::provider::Baked;
+    use icu_provider::marker::DataMarkerExt;
+    use icu_provider::{DataIdentifierBorrowed, DataMarkerAttributes, DataProvider, DataRequest};
+    let locale = Locale::from_str(&icu_locale_string(payload)).ok()?;
+    let prefs = icu_decimal::DecimalFormatterPreferences::from(&locale);
+    let data_locale = C::DataMarkerCore::make_locale(prefs.locale_preferences);
+    let key = format!("{}-{unit}", payload.unit_display);
+    let attrs = DataMarkerAttributes::try_from_utf8(key.as_bytes()).ok()?;
+    let mut req = DataRequest {
+        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attrs, &data_locale),
+        ..Default::default()
+    };
+    req.metadata.silent = true;
+    // A category's root fallback can be an abbreviation even for long
+    // display. Prefer a localized pattern from any of the three tables.
+    let patterns = [
+        <Baked as DataProvider<C::DataMarkerCore>>::load(&Baked, req).ok(),
+        <Baked as DataProvider<C::DataMarkerExtended>>::load(&Baked, req)
+            .ok()
+            .map(|r| r.cast()),
+        <Baked as DataProvider<C::DataMarkerOutlier>>::load(&Baked, req)
+            .ok()
+            .map(|r| r.cast()),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by_key(|response| match response.metadata.locale.as_ref() {
+        None => 2,
+        Some(found) if found == &data_locale => 2,
+        Some(found) if found.language == data_locale.language => 1,
+        _ => 0,
+    })?
+    .payload;
+    let dec = decimal_from(abs, payload)?;
+    let rules = icu_plurals::PluralRules::try_new_cardinal((&locale).into()).ok()?;
+    let pattern = patterns.get().get((&dec).into(), &rules);
+    Some(
+        pattern
+            .interpolate((format_decimal(abs, payload),))
+            .to_string(),
+    )
 }
 
 /// Exact decimal rounding of `abs` to `frac_digits` fraction digits by

@@ -19,31 +19,25 @@
 //! # See also
 //! - <https://tc39.es/proposal-temporal/>
 
-/// One Temporal value, parameterised over the [`temporal_rs`] type.
-///
-/// Foundation slice ships every variant the task acceptance criteria
-/// require (`Instant`, `Duration`, `PlainDate`, `PlainTime`,
-/// `PlainDateTime`); `PlainYearMonth`, `PlainMonthDay`,
-/// `ZonedDateTime` are filed as follow-up tasks but the variants
-/// exist here so the dispatcher does not need to grow.
+/// One immutable JavaScript Temporal value backed by the `temporal` crate.
 #[derive(Debug, Clone)]
 pub enum TemporalPayload {
     /// `Temporal.Instant` — point on the UTC timeline.
-    Instant(temporal_rs::Instant),
+    Instant(temporal::Instant),
     /// `Temporal.Duration` — calendar / time difference.
-    Duration(temporal_rs::Duration),
+    Duration(temporal::Duration),
     /// `Temporal.PlainDate` — `YYYY-MM-DD` calendar date.
-    PlainDate(temporal_rs::PlainDate),
+    PlainDate(temporal::PlainDate),
     /// `Temporal.PlainTime` — wall-clock time without a date.
-    PlainTime(temporal_rs::PlainTime),
+    PlainTime(temporal::PlainTime),
     /// `Temporal.PlainDateTime` — combined wall-clock date + time.
-    PlainDateTime(temporal_rs::PlainDateTime),
+    PlainDateTime(temporal::PlainDateTime),
     /// `Temporal.PlainYearMonth` — `YYYY-MM` calendar year+month.
-    PlainYearMonth(temporal_rs::PlainYearMonth),
+    PlainYearMonth(temporal::PlainYearMonth),
     /// `Temporal.PlainMonthDay` — `MM-DD` calendar month+day.
-    PlainMonthDay(temporal_rs::PlainMonthDay),
+    PlainMonthDay(temporal::PlainMonthDay),
     /// `Temporal.ZonedDateTime` — instant + IANA time zone + calendar.
-    ZonedDateTime(temporal_rs::ZonedDateTime),
+    ZonedDateTime(temporal::ZonedDateTime),
 }
 
 impl TemporalPayload {
@@ -125,7 +119,7 @@ pub const TEMPORAL_BODY_TYPE_TAG: u8 = 0x27;
 
 /// GC body holding a Temporal value's [`TemporalPayload`].
 ///
-/// `temporal_rs::*` records hold no GC references; the derive emits
+/// `temporal::*` records hold no GC references; the derive emits
 /// an empty `trace_slots_safe` body.
 #[derive(Debug, Clone, otter_macros::Pelt)]
 #[pelt(tag = TEMPORAL_BODY_TYPE_TAG, value_cell)]
@@ -135,7 +129,7 @@ pub struct TemporalBody {
     pub(crate) map: otter_gc::cell_map::TypeMap<TEMPORAL_BODY_TYPE_TAG>,
     /// Variant-typed Temporal payload.
     ///
-    /// Boxed so the body stays 8-byte aligned. `temporal_rs::Instant`
+    /// Boxed so the body stays 8-byte aligned. `temporal::Instant`
     /// embeds an `i128` (epoch nanoseconds), giving [`TemporalPayload`]
     /// a 16-byte alignment the GC cage cannot satisfy inline: the
     /// allocator only guarantees [`otter_gc::OBJECT_ALIGNMENT`]-aligned
@@ -225,7 +219,7 @@ impl JsTemporal {
 
     /// Clone the payload out of the GC body. Used by helpers that
     /// need to return the payload across a borrow boundary
-    /// (`require_instant`, `require_duration`, …). `temporal_rs`
+    /// (`require_instant`, `require_duration`, …). `temporal`
     /// value types are small `Clone` records — `Instant` / `Duration`
     /// / `PlainTime` are `Copy`; `PlainDate` / `PlainDateTime` clone
     /// a calendar tag.

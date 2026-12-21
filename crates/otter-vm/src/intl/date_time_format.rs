@@ -627,11 +627,11 @@ pub(crate) fn resolve_ctx_with_mode(
     // §11.1.2 — the timeZone option must name an available IANA zone
     // (matched case-insensitively, reported in canonical case) or be a
     // normalized offset string; anything else is a RangeError. Route
-    // through temporal_rs, which owns the IANA table and offset syntax.
+    // through temporal, which owns the IANA table and offset syntax.
     let time_zone = match get_string_option(ctx, options, "timeZone", CLASS, &[], None)? {
         Some(tz) => {
             let parsed =
-                temporal_rs::TimeZone::try_from_str(&tz).map_err(|_| NativeError::RangeError {
+                temporal::TimeZone::try_from_str(&tz).map_err(|_| NativeError::RangeError {
                     name: CLASS,
                     reason: format!("invalid time zone: {tz}"),
                 })?;
@@ -1957,10 +1957,9 @@ fn payload_zone_style(
 
 /// UTC offset of `zone` at `epoch_millis`, in seconds.
 fn zone_offset_seconds(epoch_millis: i64, zone: &str) -> Option<i32> {
-    let tz = temporal_rs::TimeZone::try_from_str(zone).ok()?;
+    let tz = temporal::TimeZone::try_from_str(zone).ok()?;
     let nanos = i128::from(epoch_millis) * 1_000_000;
-    let zdt =
-        temporal_rs::ZonedDateTime::try_new(nanos, tz, temporal_rs::Calendar::default()).ok()?;
+    let zdt = temporal::ZonedDateTime::try_new(nanos, tz, temporal::Calendar::default()).ok()?;
     i32::try_from(zdt.offset_nanoseconds() / 1_000_000_000).ok()
 }
 
@@ -2598,7 +2597,7 @@ fn epoch_millis_to_civil_for_payload(
             .map(civil_from_broken_down)
             .unwrap_or_else(|| epoch_millis_to_civil(epoch_millis)),
         Some("UTC" | "Etc/UTC" | "Etc/GMT") => epoch_millis_to_civil(epoch_millis),
-        // Zone-aware wall-clock conversion through temporal_rs, which
+        // Zone-aware wall-clock conversion through temporal, which
         // owns the IANA data and offset arithmetic. An unresolvable
         // zone (should not happen — the constructor validated it)
         // falls back to UTC deterministically.
@@ -2610,12 +2609,11 @@ fn epoch_millis_to_civil_for_payload(
 }
 
 /// Wall-clock components of `epoch_millis` in `zone`, via
-/// temporal_rs's ZonedDateTime.
+/// temporal's ZonedDateTime.
 fn zoned_civil(epoch_millis: i64, zone: &str) -> Option<Civil> {
-    let tz = temporal_rs::TimeZone::try_from_str(zone).ok()?;
+    let tz = temporal::TimeZone::try_from_str(zone).ok()?;
     let nanos = i128::from(epoch_millis) * 1_000_000;
-    let zdt =
-        temporal_rs::ZonedDateTime::try_new(nanos, tz, temporal_rs::Calendar::default()).ok()?;
+    let zdt = temporal::ZonedDateTime::try_new(nanos, tz, temporal::Calendar::default()).ok()?;
     Some(Civil::new(
         zdt.year(),
         zdt.month(),

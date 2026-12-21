@@ -58,7 +58,7 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
             reason: "epochNanoseconds out of i128 range".to_string(),
         });
     };
-    let inst = temporal_rs::Instant::try_new(ns).map_err(|e| temporal_err(e, CLASS))?;
+    let inst = temporal::Instant::try_new(ns).map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::Instant(inst))
 }
 
@@ -81,8 +81,8 @@ fn from_epoch_milliseconds(
             reason: "fromEpochMilliseconds: epochMilliseconds must be an integer".to_string(),
         });
     }
-    let inst = temporal_rs::Instant::from_epoch_milliseconds(n as i64)
-        .map_err(|e| temporal_err(e, CLASS))?;
+    let inst =
+        temporal::Instant::from_epoch_milliseconds(n as i64).map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::Instant(inst))
 }
 
@@ -115,7 +115,7 @@ fn from_epoch_nanoseconds(
             name: CLASS,
             reason: "epoch nanoseconds out of range".to_string(),
         })?;
-    let inst = temporal_rs::Instant::try_new(nanos).map_err(|e| temporal_err(e, CLASS))?;
+    let inst = temporal::Instant::try_new(nanos).map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::Instant(inst))
 }
 
@@ -130,10 +130,7 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
     Ok(Value::number_i32(n))
 }
 
-fn parse_instant_arg(
-    ctx: &mut NativeCtx<'_>,
-    v: &Value,
-) -> Result<temporal_rs::Instant, NativeError> {
+fn parse_instant_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Instant, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         return match t.payload_clone(ctx.heap()) {
             TemporalPayload::Instant(v) => Ok(v),
@@ -147,7 +144,7 @@ fn parse_instant_arg(
         };
     }
     if let Some(s) = v.as_string(ctx.heap()) {
-        return temporal_rs::Instant::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        return temporal::Instant::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS));
     }
     // §ToTemporalInstant: a non-Temporal Object is coerced with
@@ -163,7 +160,7 @@ fn parse_instant_arg(
             })?;
         let coerced = ctx.with_turn_parts(|interp, stack| interp.coerce_to_string(stack, &exec, v));
         let s = coerced.map_err(|e| e.into_native(ctx.cx.interp, CLASS))?;
-        return temporal_rs::Instant::from_utf8(s.as_bytes()).map_err(|e| temporal_err(e, CLASS));
+        return temporal::Instant::from_utf8(s.as_bytes()).map_err(|e| temporal_err(e, CLASS));
     }
     Err(NativeError::TypeError {
         name: CLASS,
@@ -224,10 +221,7 @@ fn impl_value_of(_ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Val
     })
 }
 
-fn arg_as_duration(
-    ctx: &mut NativeCtx<'_>,
-    v: &Value,
-) -> Result<temporal_rs::Duration, NativeError> {
+fn arg_as_duration(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -239,7 +233,7 @@ fn arg_as_duration(
     } else if v.is_object_type() {
         crate::temporal::duration::partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {

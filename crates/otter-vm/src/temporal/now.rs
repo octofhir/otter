@@ -48,7 +48,7 @@ pub fn zoned_date_time_iso(
 fn optional_time_zone(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
-) -> Result<Option<temporal_rs::TimeZone>, NativeError> {
+) -> Result<Option<temporal::TimeZone>, NativeError> {
     let arg = arg_or_undef(args, 0);
     if arg.is_undefined() {
         Ok(None)

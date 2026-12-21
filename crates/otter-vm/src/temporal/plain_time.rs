@@ -54,7 +54,7 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
         "nanosecond",
     )?;
     let pt =
-        temporal_rs::PlainTime::try_new(hour, minute, second, millisecond, microsecond, nanosecond)
+        temporal::PlainTime::try_new(hour, minute, second, millisecond, microsecond, nanosecond)
             .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainTime(pt))
 }
@@ -70,7 +70,7 @@ fn from(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
     if arg.as_temporal(ctx.heap()).is_none()
         && let Some(s) = arg.as_string(ctx.heap())
     {
-        let pt = temporal_rs::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        let pt = temporal::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))?;
         parse_overflow(ctx, args, 1)?;
         return make_temporal(ctx, TemporalPayload::PlainTime(pt));
@@ -82,10 +82,10 @@ fn from(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
         let overflow = parse_overflow(ctx, args, 1)?;
         let partial = crate::temporal::helpers::regulate_partial_time(
             raw,
-            overflow.unwrap_or(temporal_rs::options::Overflow::Constrain),
+            overflow.unwrap_or(temporal::options::Overflow::Constrain),
             CLASS,
         )?;
-        let pt = temporal_rs::PlainTime::from_partial(partial, overflow)
+        let pt = temporal::PlainTime::from_partial(partial, overflow)
             .map_err(|e| temporal_err(e, CLASS))?;
         return make_temporal(ctx, TemporalPayload::PlainTime(pt));
     }
@@ -97,7 +97,7 @@ fn from(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
 fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let a = parse_plain_time_arg(ctx, &arg_or_undef(args, 0))?;
     let b = parse_plain_time_arg(ctx, &arg_or_undef(args, 1))?;
-    let key = |t: &temporal_rs::PlainTime| {
+    let key = |t: &temporal::PlainTime| {
         (
             t.hour(),
             t.minute(),
@@ -118,15 +118,15 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
 pub(crate) fn parse_plain_time_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::PlainTime, NativeError> {
+) -> Result<temporal::PlainTime, NativeError> {
     parse_plain_time_arg_with_overflow(ctx, v, None)
 }
 
 pub(crate) fn parse_plain_time_arg_with_overflow(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-    overflow: Option<temporal_rs::options::Overflow>,
-) -> Result<temporal_rs::PlainTime, NativeError> {
+    overflow: Option<temporal::options::Overflow>,
+) -> Result<temporal::PlainTime, NativeError> {
     // §ToTemporalTime: PlainDateTime / ZonedDateTime project onto
     // their wall-clock time; a plain object is read as a time
     // property bag; a string is parsed as ISO.
@@ -144,12 +144,12 @@ pub(crate) fn parse_plain_time_arg_with_overflow(
         let raw = crate::temporal::helpers::parse_partial_time_raw(ctx, *v, CLASS)?;
         let partial = crate::temporal::helpers::regulate_partial_time(
             raw,
-            overflow.unwrap_or(temporal_rs::options::Overflow::Constrain),
+            overflow.unwrap_or(temporal::options::Overflow::Constrain),
             CLASS,
         )?;
-        temporal_rs::PlainTime::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
+        temporal::PlainTime::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::PlainTime::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {
@@ -176,7 +176,7 @@ pub fn load_property(temporal: JsTemporal, heap: &otter_gc::GcHeap, name: &str) 
     }
 }
 
-fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Duration, NativeError> {
+fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -188,7 +188,7 @@ fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Durat
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {
@@ -300,7 +300,7 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     let overflow = parse_overflow(ctx, args, 1)?;
     let partial = crate::temporal::helpers::regulate_partial_time(
         raw,
-        overflow.unwrap_or(temporal_rs::options::Overflow::Constrain),
+        overflow.unwrap_or(temporal::options::Overflow::Constrain),
         CLASS,
     )?;
     let result = pt

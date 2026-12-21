@@ -1,6 +1,6 @@
 //! `Temporal.Duration` — calendar / time difference value.
 //!
-//! Backed by [`temporal_rs::Duration`].
+//! Backed by [`temporal::Duration`].
 //!
 //! # See also
 //! - <https://tc39.es/proposal-temporal/#sec-temporal-duration-objects>
@@ -36,7 +36,7 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     let ms = opt_integer_if_integral(ctx, args, 7, CLASS, "milliseconds")? as i64;
     let us = opt_integer_if_integral(ctx, args, 8, CLASS, "microseconds")? as i128;
     let ns = opt_integer_if_integral(ctx, args, 9, CLASS, "nanoseconds")? as i128;
-    let dur = temporal_rs::Duration::new(
+    let dur = temporal::Duration::new(
         years, months, weeks, days, hours, minutes, seconds, ms, us, ns,
     )
     .map_err(|e| temporal_err(e, CLASS))?;
@@ -70,7 +70,7 @@ fn compare(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
 fn parse_duration_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::Duration, NativeError> {
+) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -80,7 +80,7 @@ fn parse_duration_arg(
             }),
         }
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
@@ -96,11 +96,11 @@ fn parse_duration_arg(
 pub fn partial_from_object(
     ctx: &mut NativeCtx<'_>,
     target: Value,
-) -> Result<temporal_rs::Duration, NativeError> {
+) -> Result<temporal::Duration, NativeError> {
     // §ToTemporalPartialDurationRecord reads the unit keys in
     // alphabetical order (days, hours, microseconds, milliseconds,
     // minutes, months, nanoseconds, seconds, weeks, years).
-    let mut partial = temporal_rs::partial::PartialDuration::empty();
+    let mut partial = temporal::partial::PartialDuration::empty();
     if let Some(v) = optional_field(ctx, target, "days")? {
         partial = partial.with_days(v as i64);
     }
@@ -131,7 +131,7 @@ pub fn partial_from_object(
     if let Some(v) = optional_field(ctx, target, "years")? {
         partial = partial.with_years(v as i64);
     }
-    temporal_rs::Duration::from_partial_duration(partial)
+    temporal::Duration::from_partial_duration(partial)
         .map_err(|e| crate::temporal::helpers::temporal_err(e, CLASS))
 }
 
@@ -241,10 +241,8 @@ fn impl_subtract(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
 /// integers: every field re-rounds through ℝ(𝔽(v)), so a later
 /// toString / compare never observes more precision than a JS Number
 /// can carry.
-pub(crate) fn fp_normalize(
-    d: &temporal_rs::Duration,
-) -> temporal_rs::TemporalResult<temporal_rs::Duration> {
-    temporal_rs::Duration::new(
+pub(crate) fn fp_normalize(d: &temporal::Duration) -> temporal::TemporalResult<temporal::Duration> {
+    temporal::Duration::new(
         d.years(),
         d.months(),
         d.weeks(),
@@ -292,7 +290,7 @@ fn impl_total(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
         });
     };
     let unit =
-        temporal_rs::options::Unit::from_str(&unit_name).map_err(|_| NativeError::RangeError {
+        temporal::options::Unit::from_str(&unit_name).map_err(|_| NativeError::RangeError {
             name: CLASS,
             reason: "unknown duration unit".to_string(),
         })?;
@@ -314,7 +312,7 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     // §7.3.21: fields present on the argument override the receiver's;
     // absent fields are inherited unchanged. The argument's keys are
     // read in alphabetical order (ToTemporalPartialDurationRecord).
-    let mut p = temporal_rs::partial::PartialDuration {
+    let mut p = temporal::partial::PartialDuration {
         years: Some(dur.years()),
         months: Some(dur.months()),
         weeks: Some(dur.weeks()),
@@ -376,19 +374,19 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
         });
     }
     let result =
-        temporal_rs::Duration::from_partial_duration(p).map_err(|e| temporal_err(e, CLASS))?;
+        temporal::Duration::from_partial_duration(p).map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::Duration(result))
 }
 
 /// Parse the `relativeTo` option from a rounding/total options
-/// argument into a [`temporal_rs::options::RelativeTo`]. Accepts a
+/// argument into a [`temporal::options::RelativeTo`]. Accepts a
 /// `Temporal.PlainDate`/`PlainDateTime`/`ZonedDateTime`, an ISO
 /// string, or a property bag (`timeZone` present → zoned).
 fn parse_relative_to(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
     index: usize,
-) -> Result<Option<temporal_rs::options::RelativeTo>, NativeError> {
+) -> Result<Option<temporal::options::RelativeTo>, NativeError> {
     let v = arg_or_undef(args, index);
     if !v.is_object_type() {
         return Ok(None);
@@ -403,7 +401,7 @@ fn parse_relative_to(
 fn parse_relative_to_value(
     ctx: &mut NativeCtx<'_>,
     rel: Value,
-) -> Result<Option<temporal_rs::options::RelativeTo>, NativeError> {
+) -> Result<Option<temporal::options::RelativeTo>, NativeError> {
     if rel.is_undefined() {
         return Ok(None);
     }
@@ -419,7 +417,7 @@ fn parse_relative_to_value(
         };
     }
     if let Some(s) = rel.as_string(ctx.heap()) {
-        return temporal_rs::options::RelativeTo::try_from_str(&s.to_lossy_string(ctx.heap()))
+        return temporal::options::RelativeTo::try_from_str(&s.to_lossy_string(ctx.heap()))
             .map(Some)
             .map_err(|e| temporal_err(e, CLASS));
     }
@@ -432,19 +430,19 @@ fn parse_relative_to_value(
         let (fields, offset, time_zone) =
             crate::temporal::helpers::parse_relative_fields(ctx, rel, &calendar, CLASS)?;
         if time_zone.is_undefined() {
-            let partial = temporal_rs::partial::PartialDate {
+            let partial = temporal::partial::PartialDate {
                 calendar_fields: fields.calendar_fields,
                 calendar,
             };
-            let pd = temporal_rs::PlainDate::from_partial(
+            let pd = temporal::PlainDate::from_partial(
                 partial,
-                Some(temporal_rs::options::Overflow::Constrain),
+                Some(temporal::options::Overflow::Constrain),
             )
             .map_err(|e| temporal_err(e, CLASS))?;
             return Ok(Some(pd.into()));
         }
         let tz = crate::temporal::helpers::parse_time_zone(&time_zone, ctx.heap(), CLASS)?;
-        let mut partial = temporal_rs::partial::PartialZonedDateTime::new()
+        let mut partial = temporal::partial::PartialZonedDateTime::new()
             .with_calendar_fields(fields.calendar_fields)
             .with_time(fields.time)
             .with_timezone(Some(tz));
@@ -452,11 +450,11 @@ fn parse_relative_to_value(
         if let Some(o) = offset {
             partial = partial.with_offset(o);
         }
-        let zdt = temporal_rs::ZonedDateTime::from_partial(
+        let zdt = temporal::ZonedDateTime::from_partial(
             partial,
             None,
             None,
-            Some(temporal_rs::options::OffsetDisambiguation::Reject),
+            Some(temporal::options::OffsetDisambiguation::Reject),
         )
         .map_err(|e| temporal_err(e, CLASS))?;
         return Ok(Some(zdt.into()));
@@ -478,24 +476,23 @@ fn parse_duration_round_options(
     index: usize,
 ) -> Result<
     (
-        temporal_rs::options::RoundingOptions,
-        Option<temporal_rs::options::RelativeTo>,
+        temporal::options::RoundingOptions,
+        Option<temporal::options::RelativeTo>,
     ),
     NativeError,
 > {
     use crate::temporal::helpers::{read_option_string, read_rounding_increment};
     use core::str::FromStr;
     let v = arg_or_undef(args, index);
-    let mut options = temporal_rs::options::RoundingOptions::default();
+    let mut options = temporal::options::RoundingOptions::default();
     if let Some(s) = v.as_string(ctx.heap()) {
         let name = s.to_lossy_string(ctx.heap());
-        options.smallest_unit =
-            Some(temporal_rs::options::Unit::from_str(&name).map_err(|_| {
-                NativeError::RangeError {
-                    name: CLASS,
-                    reason: "invalid smallest-unit shorthand".to_string(),
-                }
-            })?);
+        options.smallest_unit = Some(temporal::options::Unit::from_str(&name).map_err(|_| {
+            NativeError::RangeError {
+                name: CLASS,
+                reason: "invalid smallest-unit shorthand".to_string(),
+            }
+        })?);
         return Ok((options, None));
     }
     // round() requires its argument — `undefined` is a TypeError.
@@ -508,7 +505,7 @@ fn parse_duration_round_options(
     let mut largest_given = false;
     if let Some(name) = read_option_string(ctx, v, "largestUnit", CLASS)? {
         largest_given = true;
-        options.largest_unit = Some(temporal_rs::options::Unit::from_str(&name).map_err(|_| {
+        options.largest_unit = Some(temporal::options::Unit::from_str(&name).map_err(|_| {
             NativeError::RangeError {
                 name: CLASS,
                 reason: "invalid `largestUnit`".to_string(),
@@ -521,7 +518,7 @@ fn parse_duration_round_options(
         options.increment = Some(incr);
     }
     if let Some(name) = read_option_string(ctx, v, "roundingMode", CLASS)? {
-        options.rounding_mode = Some(temporal_rs::options::RoundingMode::from_str(&name).map_err(
+        options.rounding_mode = Some(temporal::options::RoundingMode::from_str(&name).map_err(
             |_| NativeError::RangeError {
                 name: CLASS,
                 reason: "invalid `roundingMode`".to_string(),
@@ -529,17 +526,16 @@ fn parse_duration_round_options(
         )?);
     }
     if let Some(name) = read_option_string(ctx, v, "smallestUnit", CLASS)? {
-        options.smallest_unit =
-            Some(temporal_rs::options::Unit::from_str(&name).map_err(|_| {
-                NativeError::RangeError {
-                    name: CLASS,
-                    reason: "invalid `smallestUnit`".to_string(),
-                }
-            })?);
+        options.smallest_unit = Some(temporal::options::Unit::from_str(&name).map_err(|_| {
+            NativeError::RangeError {
+                name: CLASS,
+                reason: "invalid `smallestUnit`".to_string(),
+            }
+        })?);
     }
     // §7.3.22 step 10 — an options bag with neither `largestUnit` nor
     // `smallestUnit` is a RangeError (after every read fired). The
-    // temporal_rs default carries `largest_unit: Auto`, so explicit
+    // temporal default carries `largest_unit: Auto`, so explicit
     // presence is tracked separately.
     if options.smallest_unit.is_none() && !largest_given {
         return Err(NativeError::RangeError {
@@ -560,7 +556,7 @@ fn impl_round(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
     make_temporal(ctx, TemporalPayload::Duration(result))
 }
 
-fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Duration, NativeError> {
+fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal::Duration, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         match t.payload_clone(ctx.heap()) {
             TemporalPayload::Duration(d) => Ok(d),
@@ -572,7 +568,7 @@ fn duration_arg(ctx: &mut NativeCtx<'_>, v: &Value) -> Result<temporal_rs::Durat
     } else if v.is_object_type() {
         partial_from_object(ctx, *v)
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        temporal_rs::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        temporal::Duration::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))
     } else {
         Err(NativeError::TypeError {

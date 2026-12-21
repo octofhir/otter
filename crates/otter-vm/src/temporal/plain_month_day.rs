@@ -32,11 +32,11 @@ pub fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     };
     let month = clamp_to_u8(month_f, CLASS, "isoMonth")?;
     let day = clamp_to_u8(day_f, CLASS, "isoDay")?;
-    let pmd = temporal_rs::PlainMonthDay::new_with_overflow(
+    let pmd = temporal::PlainMonthDay::new_with_overflow(
         month,
         day,
         calendar,
-        temporal_rs::options::Overflow::Reject,
+        temporal::options::Overflow::Reject,
         ref_year,
     )
     .map_err(|e| temporal_err(e, CLASS))?;
@@ -51,7 +51,7 @@ fn from(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
 fn parse_pmd_arg(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
-) -> Result<temporal_rs::PlainMonthDay, NativeError> {
+) -> Result<temporal::PlainMonthDay, NativeError> {
     parse_pmd_arg_with_overflow(ctx, v, None)
 }
 
@@ -59,7 +59,7 @@ fn parse_pmd_arg_with_overflow(
     ctx: &mut NativeCtx<'_>,
     v: &Value,
     overflow_opts: Option<ValueWindow<'_>>,
-) -> Result<temporal_rs::PlainMonthDay, NativeError> {
+) -> Result<temporal::PlainMonthDay, NativeError> {
     if let Some(t) = v.as_temporal(ctx.heap()) {
         // A date-bearing Temporal instance re-resolves through its
         // calendar slot and slot-backed fields — the spec reads run
@@ -86,20 +86,19 @@ fn parse_pmd_arg_with_overflow(
             Some(args) => parse_overflow(ctx, args, 1)?,
             None => None,
         };
-        let mut fields = temporal_rs::fields::CalendarFields::new();
+        let mut fields = temporal::fields::CalendarFields::new();
         fields.year = Some(date.year());
         fields.month_code = Some(date.month_code());
         fields.day = Some(date.day());
         fields.era = date
             .era()
-            .and_then(|e| temporal_rs::TinyAsciiStr::<19>::try_from_str(e.as_str()).ok());
+            .and_then(|e| temporal::TinyAsciiStr::<19>::try_from_str(e.as_str()).ok());
         fields.era_year = date.era_year();
-        let partial = temporal_rs::partial::PartialDate {
+        let partial = temporal::partial::PartialDate {
             calendar_fields: fields,
             calendar: date.calendar().clone(),
         };
-        temporal_rs::PlainMonthDay::from_partial(partial, overflow)
-            .map_err(|e| temporal_err(e, CLASS))
+        temporal::PlainMonthDay::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
     } else if v.is_object_type() {
         let calendar = read_calendar_field(ctx, *v, CLASS)?;
         let fields = parse_calendar_fields(ctx, *v, &calendar, CLASS)?;
@@ -107,14 +106,13 @@ fn parse_pmd_arg_with_overflow(
             Some(args) => parse_overflow(ctx, args, 1)?,
             None => None,
         };
-        let partial = temporal_rs::partial::PartialDate {
+        let partial = temporal::partial::PartialDate {
             calendar_fields: fields,
             calendar,
         };
-        temporal_rs::PlainMonthDay::from_partial(partial, overflow)
-            .map_err(|e| temporal_err(e, CLASS))
+        temporal::PlainMonthDay::from_partial(partial, overflow).map_err(|e| temporal_err(e, CLASS))
     } else if let Some(s) = v.as_string(ctx.heap()) {
-        let pmd = temporal_rs::PlainMonthDay::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
+        let pmd = temporal::PlainMonthDay::from_utf8(s.to_lossy_string(ctx.heap()).as_bytes())
             .map_err(|e| temporal_err(e, CLASS))?;
         if let Some(args) = overflow_opts {
             parse_overflow(ctx, args, 1)?;
@@ -216,10 +214,10 @@ fn impl_to_plain_date(
     let calendar = pmd.calendar().clone();
     // §PrepareCalendarFields with only the year unit: era, eraYear
     // (era-bearing calendars), and year — nothing else is read.
-    let mut year_fields = temporal_rs::fields::CalendarFields::default();
+    let mut year_fields = temporal::fields::CalendarFields::default();
     if !calendar.is_iso() {
         if let Some(era) = crate::temporal::helpers::read_option_string(ctx, arg, "era", CLASS)? {
-            let era = temporal_rs::TinyAsciiStr::<19>::try_from_str(&era).map_err(|_| {
+            let era = temporal::TinyAsciiStr::<19>::try_from_str(&era).map_err(|_| {
                 NativeError::RangeError {
                     name: CLASS,
                     reason: "invalid era".to_string(),

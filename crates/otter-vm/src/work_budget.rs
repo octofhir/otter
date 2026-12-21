@@ -4,10 +4,10 @@
 //! accounting: work units, turn latency, allocation pressure, host-op enqueue
 //! counts, and major call-shape counters. Observe mode records them without
 //! changing execution; Reject mode turns a crossing into a structural error;
-//! Yield mode closes the current slice and resumes the same isolate turn.
+//! Yield rotates slices but rejects cumulative and external memory overruns.
 //!
 //! # Contents
-//! - [`WorkBudget`] — optional per-turn policy limits and enforcement mode.
+//! - [`WorkBudget`] — optional isolate and per-slice policy limits and enforcement mode.
 //! - [`WorkBudgetExceededAction`] — outcome policy when a limit is crossed.
 //! - [`WorkBudgetStats`] — aggregate counters exposed for diagnostics.
 //! - [`WorkBudgetTelemetry`] — the shareable cell an embedder reads the
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Optional execution budget policy for one contiguous VM work slice.
+/// Execution policy for an isolate and its individual work slices.
 ///
 /// Interpreter dispatch checks enforcing budgets before every instruction.
 /// Native JIT loops decrement an inline fuel counter and re-enter the same
@@ -49,6 +49,11 @@ use std::time::Duration;
 pub struct WorkBudget {
     /// Outcome policy when a configured limit is crossed.
     pub on_exceeded: WorkBudgetExceededAction,
+    /// Cumulative work allowance since bootstrap or an explicit statistics reset.
+    /// Across yields and separate guest entries this counter keeps advancing.
+    /// Reject and Yield both stop at the first checkpoint above the limit.
+    /// Observe only counts over-budget slices. Each worker has its own counter.
+    pub max_total_work_units: Option<u64>,
     /// Maximum unified work units per contiguous isolate slice.
     pub max_work_units_per_turn: Option<u64>,
     /// Maximum GC-cell allocation bytes per isolate work slice.
@@ -74,10 +79,20 @@ impl WorkBudget {
 
     #[must_use]
     pub(crate) const fn needs_heap_checkpoint(self) -> bool {
-        self.max_work_units_per_turn.is_some()
+        self.max_total_work_units.is_some()
+            || self.max_work_units_per_turn.is_some()
             || self.max_allocated_bytes_per_turn.is_some()
             || self.max_external_bytes.is_some()
     }
+}
+
+/// Isolate-side admission for the next slice of one managed command.
+///
+/// The runner calls this with a closed slice and no telemetry lock held.
+/// Keep the wait interruptible. Returning false aborts the command.
+pub trait WorkSliceGate: Send {
+    /// Wait for permission to continue the same turn.
+    fn resume(&self, stats: WorkBudgetStats, interrupt: &crate::InterruptFlag) -> bool;
 }
 
 /// Result of a cooperative work-budget checkpoint.
@@ -97,7 +112,7 @@ pub enum WorkBudgetExceededAction {
     Reject,
     /// Cooperatively rotate the current isolate work slice, then resume the
     /// same ECMAScript turn before any later macrotask. A non-resettable
-    /// external-memory overage still rejects rather than yield-loop forever.
+    /// external-memory or cumulative work overage always rejects.
     Yield,
 }
 
@@ -236,14 +251,7 @@ impl WorkBudgetStats {
         self.max_turn_host_ops = self.max_turn_host_ops.max(self.current_turn_host_ops);
         let nanos = duration_nanos(elapsed);
         self.max_turn_nanos = self.max_turn_nanos.max(nanos);
-        if budget_exceeded(
-            turn_work_units,
-            self.current_turn_allocated_bytes,
-            self.current_turn_host_ops,
-            nanos,
-            self.current_external_bytes,
-            budget,
-        ) {
+        if self.limit_exceeded(nanos, budget).is_some() {
             self.budget_limit_observations = self.budget_limit_observations.saturating_add(1);
         }
         self.turn_start_work_units = self.work_units_executed;
@@ -386,33 +394,48 @@ fn duration_nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-pub(crate) fn budget_exceeded(
-    work_units: u64,
-    allocated_bytes: u64,
-    host_ops: u64,
-    nanos: u64,
-    external_bytes: u64,
-    budget: WorkBudget,
-) -> bool {
-    budget
-        .max_work_units_per_turn
-        .is_some_and(|limit| work_units > limit)
-        || budget
-            .max_allocated_bytes_per_turn
-            .is_some_and(|limit| allocated_bytes > limit)
-        || budget
-            .max_host_ops_per_turn
-            .is_some_and(|limit| host_ops > limit)
-        || budget.max_turn_nanos.is_some_and(|limit| nanos > limit)
-        || budget
-            .max_external_bytes
-            .is_some_and(|limit| external_bytes > limit)
+/// Only slice-local limits can be resolved by starting a new slice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkLimit {
+    Slice,
+    ExternalMemory,
+    TotalWork,
 }
 
-pub(crate) fn external_budget_exceeded(external_bytes: u64, budget: WorkBudget) -> bool {
-    budget
-        .max_external_bytes
-        .is_some_and(|limit| external_bytes > limit)
+impl WorkBudgetStats {
+    /// Remaining cumulative allowance at this reading, or None if unbounded.
+    #[must_use]
+    pub fn remaining_work_units(&self, budget: WorkBudget) -> Option<u64> {
+        budget
+            .max_total_work_units
+            .map(|limit| limit.saturating_sub(self.work_units_executed))
+    }
+
+    pub(crate) fn limit_exceeded(&self, nanos: u64, budget: WorkBudget) -> Option<WorkLimit> {
+        if budget
+            .max_total_work_units
+            .is_some_and(|limit| self.work_units_executed > limit)
+        {
+            return Some(WorkLimit::TotalWork);
+        }
+        if budget
+            .max_external_bytes
+            .is_some_and(|limit| self.current_external_bytes > limit)
+        {
+            return Some(WorkLimit::ExternalMemory);
+        }
+        let exceeded = budget
+            .max_work_units_per_turn
+            .is_some_and(|limit| self.current_turn_work_units() > limit)
+            || budget
+                .max_allocated_bytes_per_turn
+                .is_some_and(|limit| self.current_turn_allocated_bytes > limit)
+            || budget
+                .max_host_ops_per_turn
+                .is_some_and(|limit| self.current_turn_host_ops > limit)
+            || budget.max_turn_nanos.is_some_and(|limit| nanos > limit);
+        exceeded.then_some(WorkLimit::Slice)
+    }
 }
 
 #[cfg(test)]
@@ -434,6 +457,31 @@ mod tests {
     }
 
     #[test]
+    fn total_is_inclusive_and_a_double_crossing_counts_once() {
+        let budget = WorkBudget {
+            max_total_work_units: Some(10),
+            max_work_units_per_turn: Some(5),
+            ..WorkBudget::default()
+        };
+        let mut stats = WorkBudgetStats::default();
+        for _ in 0..2 {
+            stats.begin_turn();
+            stats.record_work(5);
+            stats.finish_turn(Duration::ZERO, budget);
+        }
+        assert_eq!(stats.remaining_work_units(budget), Some(0));
+        assert_eq!(stats.budget_limit_observations, 0);
+        stats.begin_turn();
+        stats.record_work(6);
+        assert!(matches!(
+            stats.limit_exceeded(0, budget),
+            Some(WorkLimit::TotalWork)
+        ));
+        stats.finish_turn(Duration::ZERO, budget);
+        assert_eq!(stats.budget_limit_observations, 1);
+    }
+
+    #[test]
     fn observe_mode_records_exceedance_without_rejection() {
         let budget = WorkBudget {
             on_exceeded: WorkBudgetExceededAction::Observe,
@@ -442,6 +490,7 @@ mod tests {
             max_host_ops_per_turn: None,
             max_turn_nanos: None,
             max_external_bytes: None,
+            max_total_work_units: None,
         };
         let mut stats = WorkBudgetStats::default();
         stats.begin_turn();

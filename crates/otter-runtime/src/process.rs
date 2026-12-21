@@ -36,6 +36,8 @@
 //!   host service each run inserts afresh, so no program can see or change
 //!   it, and for a run that changed no terminal the hand-back allocates
 //!   nothing, calls no JavaScript and makes no system call.
+//! - Only a successfully resolved executable path is shared for the process.
+//!   Parent identity, capabilities and environment are refreshed per run.
 //! - Default arguments are declarative absence until installation. One host
 //!   snapshot supplies the default argv, execPath and pid/ppid; `uptime()`
 //!   and `hrtime()` count from the start recorded in the run's
@@ -2011,14 +2013,21 @@ struct RuntimeProcessSnapshot {
 }
 
 fn runtime_process_snapshot() -> RuntimeProcessSnapshot {
-    // Node's `process.execPath` is the fully resolved binary path
-    // (`fs.realpathSync(process.execPath)` is an identity); a relative or
-    // symlinked spawn path must not leak through.
-    let exec_path = std::env::current_exe()
-        .ok()
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
-        .map(|path| path.to_string_lossy().to_string())
-        .unwrap_or_else(|| "otter".to_string());
+    // Keep the first resolved executable path for the life of this
+    // process. Failed lookups remain retryable on the next isolate.
+    static EXEC_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let exec_path = match EXEC_PATH.get() {
+        Some(path) => path.clone(),
+        None => match std::env::current_exe() {
+            Ok(path) => match std::fs::canonicalize(&path) {
+                Ok(resolved) => EXEC_PATH
+                    .get_or_init(|| resolved.to_string_lossy().into_owned())
+                    .clone(),
+                Err(_) => path.to_string_lossy().into_owned(),
+            },
+            Err(_) => "otter".to_string(),
+        },
+    };
     RuntimeProcessSnapshot {
         pid: std::process::id(),
         ppid: crate::process_info::parent_pid(),

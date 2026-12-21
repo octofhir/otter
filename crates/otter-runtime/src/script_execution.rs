@@ -4,6 +4,7 @@
 //! Classic scripts, linked bytecode, bootstrap modules and checkpoint handling.
 //!
 //! # Invariants
+//! The template donor can prepare direct handlers before its image is captured.
 //! Completion is rooted through the microtask checkpoint.
 //!
 //! # See also
@@ -21,9 +22,20 @@ impl Runtime {
         source: SourceInput,
         specifier: &str,
     ) -> Result<ExecutionResult, OtterError> {
+        self.run_script_with_policy(source, specifier, LAZY_FUNCTIONS)
+    }
+
+    pub(super) fn run_script_with_policy(
+        &mut self,
+        source: SourceInput,
+        specifier: &str,
+        policy: otter_compiler::CompileOptions,
+    ) -> Result<ExecutionResult, OtterError> {
         self.interp.begin_jit_debug_capture();
-        self.run_script_with_context(source, specifier)
-            .map(|(result, _)| self.attach_jit_debug_report(result))
+        self.with_direct_timeout(move |runtime| {
+            runtime.run_script_with_context_unbounded(source, specifier, policy)
+        })
+        .map(|(result, _)| self.attach_jit_debug_report(result))
     }
 
     /// Run a script while retaining partial JIT diagnostics on abrupt failure.
@@ -53,17 +65,18 @@ impl Runtime {
         specifier: &str,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
         self.with_direct_timeout(move |runtime| {
-            runtime.run_script_with_context_unbounded(source, specifier)
+            runtime.run_script_with_context_unbounded(source, specifier, LAZY_FUNCTIONS)
         })
     }
 
-    pub(super) fn run_script_with_context_unbounded(
+    fn run_script_with_context_unbounded(
         &mut self,
         source: SourceInput,
         specifier: &str,
+        policy: otter_compiler::CompileOptions,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
         let start = std::time::Instant::now();
-        let compiled = self.compile_source(&source, specifier)?;
+        let compiled = self.compile_source_with_policy(&source, specifier, policy)?;
         let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
         self.run_compiled_script_with_context_since(module, sources, start)
     }

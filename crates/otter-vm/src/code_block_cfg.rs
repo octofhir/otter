@@ -14,8 +14,8 @@
 //! - Handler entries keep the verified table order, innermost first, so the
 //!   first entry covering a PC is the handler a throw there lands in. Every
 //!   handler target starts a basic block.
-//! - Fresh isolate copies prepare each fixed array fallibly against the owning
-//!   CodeBlock lease; allocator refusal leaves the original tables unchanged.
+//! - Each isolate prepares the fixed arrays on first use under the owning
+//!   CodeBlock lease. A refused allocation publishes no block.
 //!
 //! # See also
 //! - [`crate::CodeBlock`]
@@ -204,20 +204,6 @@ impl CodeBlockControlFlow {
             .saturating_add(std::mem::size_of_val::<[u32]>(&self.loop_headers) as u64)
             .saturating_add(std::mem::size_of_val::<[(u32, u32)]>(&self.loop_latches) as u64)
             .saturating_add(std::mem::size_of_val::<[ExceptionHandler]>(&self.handlers) as u64)
-    }
-
-    /// Copy fixed admitted tables into a different isolate without a new CFG walk.
-    pub(crate) fn fresh_copy(
-        &self,
-        lease: &mut otter_resource::ResourceLease,
-    ) -> Result<Self, otter_resource::ResourceError> {
-        use super::allocation::try_copy;
-        Ok(Self {
-            block_starts: try_copy(&self.block_starts, lease)?,
-            loop_headers: try_copy(&self.loop_headers, lease)?,
-            loop_latches: try_copy(&self.loop_latches, lease)?,
-            handlers: try_copy(&self.handlers, lease)?,
-        })
     }
 
     pub(crate) fn block_starts(&self) -> &[u32] {

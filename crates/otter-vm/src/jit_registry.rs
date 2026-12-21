@@ -236,28 +236,20 @@ impl JitCodeRegistry {
         registry
     }
 
-    /// Publish permanent linkage for a bytecode function at module linking.
-    ///
-    /// The cell is built from the function's admitted header alone, so
-    /// linking never verifies or builds a body; the first call does.
-    /// Give the entry of lazy record `function_id` the layout of the body
-    /// its first call compiled.
+    /// Give the existing lazy record the register window and flags of its
+    /// compiled body. The same header is available for dormant snapshots.
     pub(crate) fn relink_lazy_body(
         &mut self,
         function_id: u32,
-        function: &otter_bytecode::Function,
+        header: crate::code_space::FunctionHeader,
     ) {
         if let Some(cell) = self.function_entry_cells.get_mut(function_id) {
-            debug_assert_eq!(cell.param_count, function.param_count);
-            cell.relayout_lazy_body(
-                function
-                    .register_count()
-                    .expect("admitted function header has a register window"),
-                crate::executable::bytecode_call_flags(function),
-            );
+            debug_assert_eq!(cell.param_count, header.param_count);
+            cell.relayout_lazy_body(header.register_count, header.call_flags);
         }
     }
 
+    /// Publish permanent linkage without building a function body.
     pub(crate) fn link_function(&mut self, function: &otter_bytecode::Function, realm_id: u32) {
         self.link_function_header(crate::code_space::FunctionHeader::of(function), realm_id);
     }

@@ -280,10 +280,11 @@ impl PreparedScript {
         let key = script_key(&source);
         let prepared = match cache.and_then(|bytes| decode(bytes, &key, &source.text)) {
             Some(decoded) => Ok(Prepared::Cached(decoded)),
-            None => crate::compile_classic_script(&source, specifier).and_then(|compiled| {
-                let top = encode(&compiled.bytecode, &key, specifier)?;
-                Ok(Prepared::Fresh { compiled, top })
-            }),
+            None => crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+                .and_then(|compiled| {
+                    let top = encode(&compiled.bytecode, &key, specifier)?;
+                    Ok(Prepared::Fresh { compiled, top })
+                }),
         };
         Self {
             source,

@@ -272,6 +272,7 @@ impl Interpreter {
             work_budget: WorkBudget::default(),
             work_budget_stats: WorkBudgetStats::default(),
             work_budget_telemetry: WorkBudgetTelemetry::default(),
+            work_slice_gate: None,
             work_budget_depth: 0,
             work_budget_slice_started_at: None,
             work_budget_clock_due: 0,

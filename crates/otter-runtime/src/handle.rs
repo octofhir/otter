@@ -20,7 +20,8 @@
 //!   isolate thread.
 //! - Script and module commands carry opaque realm ids; async settlement and
 //!   disposal are routed on the owning isolate.
-//! - Command replies carry only owned public data.
+//! - Command replies carry only owned public data. Managed yield decisions
+//!   bypass the command inbox while the runner holds the current stack.
 //! - Remote discovery is advisory: source parse/request diagnostics belong to
 //!   canonical graph preparation, which preserves dynamic-import rejection timing.
 //! - Process lifecycle listeners run inside the current diagnostics batch
@@ -1430,6 +1431,7 @@ enum RuntimeCommand {
     },
     RunScript {
         id: CommandId,
+        gate: Option<Box<dyn otter_vm::work_budget::WorkSliceGate>>,
         source: SourceInput,
         specifier: String,
         reply: RunReply,
@@ -1692,12 +1694,53 @@ impl RuntimeHandle {
         source: SourceInput,
         specifier: impl Into<String>,
     ) -> ExecutionAttempt {
+        self.run_script_command(source, specifier.into(), None)
+            .await
+    }
+
+    /// Run a script with asynchronous host admission at each cooperative yield.
+    ///
+    /// Configure [`crate::WorkBudgetExceededAction::Yield`] and a per-slice
+    /// limit first. The first slice runs immediately. The callback receives
+    /// cumulative stats at each yield and grants one more slice or stops the
+    /// command. Hard limits still take precedence. The command timeout covers
+    /// host waits. Dropping this future stops execution at the next yield.
+    ///
+    /// The dedicated isolate thread retains its stack while waiting. Do not
+    /// await another command on this isolate from the callback.
+    pub async fn run_script_with_yields<F, Fut>(
+        &self,
+        source: SourceInput,
+        specifier: impl Into<String>,
+        decide: F,
+    ) -> Result<ExecutionResult, OtterError>
+    where
+        F: FnMut(crate::WorkBudgetStats) -> Fut,
+        Fut: Future<Output = crate::WorkSliceDecision>,
+    {
+        let (gate, decisions) = crate::work_slices::Decisions::new(self.inner.budget_limits)?;
+        let run = self.run_script_command(source, specifier.into(), Some(gate));
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            attempt = &mut run => attempt.into_result(),
+            () = decisions.serve(decide) => run.await.into_result(),
+        }
+    }
+
+    async fn run_script_command(
+        &self,
+        source: SourceInput,
+        specifier: String,
+        gate: Option<Box<dyn otter_vm::work_budget::WorkSliceGate>>,
+    ) -> ExecutionAttempt {
         let (reply, rx) = oneshot::channel();
         let id = self.next_command_id();
         if let Err(error) = self.submit(RuntimeCommand::RunScript {
             id,
+            gate,
             source,
-            specifier: specifier.into(),
+            specifier,
             reply,
         }) {
             return ExecutionAttempt::from_result(Err(error), None, None);
@@ -3428,14 +3471,17 @@ impl IsolateRunner {
                 send_run_reply(reply, attempt, &self.counters);
             }
             RuntimeCommand::RunScript {
+                gate,
                 source,
                 specifier,
                 reply,
                 ..
             } => {
+                self.runtime.interp.set_work_slice_gate(gate);
                 let result = self.runtime.run_script(source, &specifier);
                 let result = self.drive_event_loop_to_idle(result);
                 let (result, exit_override) = self.finalize_process_exit(result);
+                self.runtime.interp.set_work_slice_gate(None);
                 let attempt = self
                     .runtime
                     .finish_jit_debug_attempt(result)
@@ -4932,6 +4978,7 @@ mod shutdown_tests {
         let id = handle.next_command_id();
         handle
             .submit(RuntimeCommand::RunScript {
+                gate: None,
                 id,
                 source: SourceInput::from_javascript(source),
                 specifier: specifier.to_string(),
@@ -5009,6 +5056,7 @@ mod shutdown_tests {
         let (reply, _reply_rx) = oneshot::channel();
         let error = handle
             .submit(RuntimeCommand::RunScript {
+                gate: None,
                 id: handle.next_command_id(),
                 source: SourceInput::from_javascript("1;"),
                 specifier: "<queued-task-zero-limit>".to_string(),

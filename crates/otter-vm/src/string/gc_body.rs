@@ -531,6 +531,7 @@ unsafe fn copy_payload(src: *const u8, dst: *mut u8, len: usize) {
 }
 
 impl otter_gc::SafeTraceable for JsStringBody {
+    const IMAGE_TRACE_ONCE: bool = true;
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(JS_STRING_BODY_TYPE_TAG);
     const TYPE_TAG: u8 = JS_STRING_BODY_TYPE_TAG;

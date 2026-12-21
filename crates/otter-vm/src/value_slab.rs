@@ -142,6 +142,7 @@ const _: () =
     assert!(std::mem::size_of::<ValueSlabBody>().is_multiple_of(std::mem::align_of::<Value>()));
 
 impl otter_gc::SafeTraceable for ValueSlabBody {
+    const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = VALUE_SLAB_BODY_TYPE_TAG;
 
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {

@@ -94,6 +94,54 @@ fn runtime_diagnostic_hook_receives_emit() {
 }
 
 #[test]
+fn sandbox_env_is_writable_and_private_after_restore() {
+    let template = Runtime::builder()
+        .process_env([("OTTER_ENV_FIXTURE", "hidden")])
+        .build_template(SourceInput::from_javascript("0"), "env.js")
+        .unwrap();
+    let mut a = template.build().unwrap();
+    let mut b = template.build().unwrap();
+    let read = || SourceInput::from_javascript("Object.keys(process.env).length");
+    assert_eq!(a.eval(read()).unwrap().completion_string(), "0");
+    let write = SourceInput::from_javascript(
+        "process.env.OTTER_ENV_FIXTURE = 42; process.env.OTTER_ENV_FIXTURE === '42'",
+    );
+    assert_eq!(a.eval(write).unwrap().completion_string(), "true");
+    assert_eq!(b.eval(read()).unwrap().completion_string(), "0");
+}
+
+#[test]
+fn sandbox_hook_can_grant_overlay_but_cannot_expose_secret_names() {
+    struct GrantEnv;
+    impl RuntimeCapabilityHook for GrantEnv {
+        fn check_capability(
+            &self,
+            _: &CapabilitySet,
+            capability: RuntimeCapability,
+            request: &CapabilityRequest<'_>,
+        ) -> bool {
+            capability == RuntimeCapability::Env
+                && matches!(
+                    request,
+                    CapabilityRequest::EnvVar("OTTER_ENV_HOOK_FIXTURE" | "OTTER_ENV_HOOK_SECRET")
+                )
+        }
+    }
+    let mut runtime = Runtime::builder()
+        .process_env([
+            ("OTTER_ENV_HOOK_FIXTURE", "allowed"),
+            ("OTTER_ENV_HOOK_SECRET", "hidden"),
+        ])
+        .capability_hook(GrantEnv)
+        .build()
+        .unwrap();
+    let read = SourceInput::from_javascript(
+        "process.env.OTTER_ENV_HOOK_FIXTURE === 'allowed' && process.env.OTTER_ENV_HOOK_SECRET === undefined",
+    );
+    assert_eq!(runtime.eval(read).unwrap().completion_string(), "true");
+}
+
+#[test]
 fn runtime_capability_hook_can_override_default_policy() {
     struct AllowExampleNetAndEnv;
 
@@ -404,4 +452,35 @@ fn run_module_allocates_records_before_evaluation() {
     );
     assert!(runtime.interp.module_env(&entry_url).is_some());
     assert!(runtime.interp.module_env(&dep_url).is_some());
+}
+
+#[test]
+fn template_shares_direct_handler_bytecode_and_defers_nested_bodies() {
+    let template = Runtime::builder()
+        .build_template(
+            SourceInput::from_javascript(
+                r#"
+                let calls = 0;
+                function handler(x) { calls++; return x + calls; }
+                function factory() { return x => x + calls; }
+                const nested = factory();
+                "#,
+            ),
+            "handlers.js",
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let mut runtime = template.build().unwrap();
+        let before = runtime.interp.lazy_bodies_compiled();
+        let result = runtime
+            .eval(SourceInput::from_javascript("handler(41)"))
+            .unwrap();
+        assert_eq!(result.completion_string(), "42");
+        assert_eq!(runtime.interp.lazy_bodies_compiled(), before);
+        let result = runtime
+            .eval(SourceInput::from_javascript("nested(40)"))
+            .unwrap();
+        assert_eq!(result.completion_string(), "41");
+        assert_eq!(runtime.interp.lazy_bodies_compiled(), before + 1);
+    }
 }

@@ -142,12 +142,16 @@ impl GcHeap {
         std::sync::Arc::clone(&self.external_refs)
     }
 
-    /// Rebuild the external-reference table from a same-process captured
-    /// address list, preserving indices. See
-    /// [`ExternalRefTable::restore_from_addrs`].
-    pub fn restore_external_refs(&mut self, addrs: impl IntoIterator<Item = usize>) {
-        self.external_refs
-            .with_mut(|table| table.restore_from_addrs(addrs));
+    /// Install a captured index before the first registration in this heap.
+    /// The compiler read lock belongs to this heap even while entries are shared.
+    pub fn restore_external_refs(&mut self, captured: &ExternalRefTable) {
+        self.external_refs.with_mut(|table| {
+            assert!(
+                table.is_empty(),
+                "external-ref restore requires an empty table"
+            );
+            *table = captured.clone();
+        });
     }
 
     /// Store an owned host payload and return its index. See

@@ -15,7 +15,8 @@
 //! same process could not have them anyway. Relocation is therefore a
 //! uniform per-page delta added to every pointer slot, and the trace
 //! table already knows where every pointer slot is — one linear pass over
-//! the restored objects, no per-type fixup code.
+//! the restored objects. Bodies that may cache derived addresses get a
+//! second visit after every edge has moved.
 //!
 //! # Contents
 //!
@@ -31,7 +32,7 @@
 //! # Invariants
 //!
 //! - A capture is only meaningful when the nursery is empty: the image is
-//!   old space, and a pointer from it into a young object would not
+//!   ordinary and large old-generation pages. A pointer into a young object would not
 //!   survive. [`GcHeap::capture_old_space`] rejects a non-empty nursery
 //!   rather than producing an image that restores to a dangling edge.
 //! - Every pointer slot reachable by the trace table is relocated exactly
@@ -44,6 +45,8 @@
 //!   walks. Ordinary GC and mutator pointer validation stay unchanged.
 //! - An in-process capture owns its page bytes. A decoded executable image
 //!   borrows its static section until restore copies each page into the cage.
+//! - Large in-process regions on macOS can use private copy-on-write pages.
+//!   All restores own independent writable bytes and pay full logical usage.
 //! - Restored pages are old-generation and unmarked. The image carries no
 //!   mark state; a restore starts a fresh collection cycle.
 //! - An image never crosses an executable or type-layout boundary. It
@@ -51,8 +54,8 @@
 //!   wrote it ([`HeapImage::encode`] / [`HeapImage::decode`]); static
 //!   pointers then move with the executable as one unit, and the VM slides
 //!   them by the image anchor's displacement after the page restore.
-//! - **Bodies are self-contained or explicitly severed.** An image carries
-//!   page bytes and nothing else, so a body that owns storage outside the heap
+//! - Each page records offsets of all bodies with sever hooks in walk order.
+//!   A body that owns storage outside the heap
 //!   would otherwise restore as a second owner. A registered sever hook must
 //!   replace such fields without reading or dropping the copied value before
 //!   the first trace; the safe VM wrapper then rebuilds semantic side state.
@@ -61,6 +64,9 @@
 //!
 //! - [`crate::census`] — what a runtime actually leaves in old space.
 //! - [`crate::external_refs`] — how bodies name non-GC addresses.
+
+#[cfg(all(target_os = "macos", not(miri)))]
+mod darwin;
 
 use std::borrow::Cow;
 
@@ -76,7 +82,7 @@ pub enum ImageError {
     /// Capture ran against a heap whose nursery still held objects, so
     /// the old-space image would not have been the whole live graph.
     NurseryNotEmpty {
-        /// Live objects found outside old space.
+        /// Live objects found in the nursery.
         objects: u64,
     },
     /// Restore ran against a heap that already owns old-space pages.
@@ -123,10 +129,7 @@ impl std::fmt::Display for ImageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NurseryNotEmpty { objects } => {
-                write!(
-                    f,
-                    "cannot capture: {objects} live objects outside old space"
-                )
+                write!(f, "cannot capture: {objects} live objects in the nursery")
             }
             Self::OldSpaceNotEmpty { pages } => {
                 write!(f, "cannot restore into a heap holding {pages} old pages")
@@ -187,6 +190,17 @@ struct PageImage {
     /// Bytes `[0, bump_cursor)` of the region — its header followed by
     /// every object it had bump-allocated.
     bytes: Cow<'static, [u8]>,
+    /// Page-relative u32 offsets in little-endian order. Startup images
+    /// borrow these bytes directly even if the section is unaligned.
+    sever_offsets: Cow<'static, [u8]>,
+}
+
+fn sever_offsets(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&word| u32::from_le_bytes(word) as usize)
 }
 
 /// A captured old generation.
@@ -194,6 +208,7 @@ struct PageImage {
 pub struct HeapImage {
     /// Cage base whose full-width addresses the captured bodies contain.
     source_cage_base: u64,
+    // Sorted, disjoint source spans, preserved by encode/decode.
     pages: Vec<PageImage>,
     /// Live objects captured, for diagnostics and for sizing a restore.
     object_count: u64,
@@ -202,6 +217,19 @@ pub struct HeapImage {
 }
 
 impl HeapImage {
+    // Only the last span starting before the candidate end can overlap
+    // if any do. Use page numbers to include the final page of the cage.
+    fn overlaps(&self, offset: u32, span_pages: u32) -> bool {
+        let start = offset as usize / PAGE_SIZE;
+        let end = start + span_pages as usize;
+        let count = self
+            .pages
+            .partition_point(|p| p.cage_offset as usize / PAGE_SIZE < end);
+        self.pages[..count]
+            .last()
+            .is_some_and(|p| p.cage_offset as usize / PAGE_SIZE + p.span_pages as usize > start)
+    }
+
     /// Pages in the image.
     #[must_use]
     pub fn page_count(&self) -> usize {
@@ -223,7 +251,10 @@ impl HeapImage {
     /// Bytes the image occupies at rest.
     #[must_use]
     pub fn byte_len(&self) -> usize {
-        self.pages.iter().map(|p| p.bytes.len()).sum()
+        self.pages
+            .iter()
+            .map(|p| p.bytes.len() + p.sever_offsets.len())
+            .sum()
     }
 
     /// Append the image's pages and counts to `out`.
@@ -236,6 +267,7 @@ impl HeapImage {
             out.u32(page.cage_offset);
             out.u32(page.span_pages);
             out.bytes(&page.bytes);
+            out.bytes(&page.sever_offsets);
         }
     }
 
@@ -261,7 +293,23 @@ impl HeapImage {
             if span_pages == 0 || bytes.len() > span_pages as usize * PAGE_SIZE {
                 return None;
             }
+            let offsets = input.bytes()?;
+            if !offsets.len().is_multiple_of(4) {
+                return None;
+            }
+            let mut previous = 0;
+            for offset in sever_offsets(offsets) {
+                if offset <= previous
+                    || offset < crate::page::PAGE_HEADER_SIZE
+                    || !offset.is_multiple_of(crate::page::CELL_SIZE)
+                    || offset + size_of::<crate::header::GcHeader>() > bytes.len()
+                {
+                    return None;
+                }
+                previous = offset;
+            }
             pages.push(PageImage {
+                sever_offsets: Cow::Borrowed(offsets),
                 cage_offset,
                 span_pages,
                 bytes: Cow::Borrowed(bytes),
@@ -280,12 +328,36 @@ impl HeapImage {
 /// were holding outside the heap.
 #[derive(Debug, Clone)]
 pub struct Relocation {
-    /// `(captured page base, restored page base)`, ascending by captured
-    /// base so a lookup can binary-search.
-    pages: Vec<(u32, u32)>,
+    /// Lowest captured base, in bytes. Each slot names a destination
+    /// page number or MISSING. Only region starts can own object headers.
+    first: u32,
+    destinations: Vec<u16>,
 }
 
 impl Relocation {
+    const MISSING: u16 = u16::MAX;
+
+    fn new(pages: impl DoubleEndedIterator<Item = (u32, u32)> + Clone) -> Self {
+        // A 32-bit cage has at most 16K pages. Even maximally sparse
+        // placement costs just 32 KiB while the isolate is being restored.
+        const { assert!(u32::MAX as usize / PAGE_SIZE < Self::MISSING as usize) };
+        let Some((first, _)) = pages.clone().next() else {
+            return Self {
+                first: 0,
+                destinations: Vec::new(),
+            };
+        };
+        let (last, _) = pages.clone().next_back().unwrap();
+        let mut destinations = vec![Self::MISSING; (last - first) as usize / PAGE_SIZE + 1];
+        for (from, to) in pages {
+            destinations[(from - first) as usize / PAGE_SIZE] = (to as usize / PAGE_SIZE) as u16;
+        }
+        Self {
+            first,
+            destinations,
+        }
+    }
+
     /// `true` when `offset` already lies inside a restored page — the
     /// mark of a slot a previous tracer on the same walk relocated.
     /// Object bodies and their backing-store bodies intentionally trace
@@ -293,8 +365,8 @@ impl Relocation {
     /// image walk must tolerate the second visit.
     #[must_use]
     pub fn already_relocated(&self, offset: u32) -> bool {
-        let base = offset & !(PAGE_SIZE as u32 - 1);
-        self.pages.iter().any(|(_, to)| *to == base)
+        let page = (offset as usize / PAGE_SIZE) as u16;
+        self.destinations.contains(&page)
     }
 
     /// Rewrite one captured cage offset to where it now lives.
@@ -307,13 +379,13 @@ impl Relocation {
         if offset == 0 {
             return None;
         }
-        let base = offset & !(PAGE_SIZE as u32 - 1);
-        let index = self
-            .pages
-            .binary_search_by_key(&base, |(from, _)| *from)
-            .ok()?;
-        let (from, to) = self.pages[index];
-        Some(offset - from + to)
+        // Subtraction wraps below the first page into an out-of-range
+        // index. Holes and already-relocated offsets must pass unchanged.
+        let index = offset.wrapping_sub(self.first) as usize / PAGE_SIZE;
+        let &to = self.destinations.get(index)?;
+        (to != Self::MISSING).then_some(
+            (u32::from(to) << PAGE_SIZE.trailing_zeros()) | (offset & (PAGE_SIZE as u32 - 1)),
+        )
     }
 
     /// Rewrite a captured handle in place, reporting whether it named a
@@ -346,27 +418,66 @@ impl Relocation {
 }
 
 impl GcHeap {
+    // Both capture and admission visit exactly the same tenured regions.
+    fn image_pages(&self) -> impl Iterator<Item = &Page> {
+        self.census_spaces()
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, SpaceKind::Old | SpaceKind::Large))
+            .flat_map(|(_, pages)| pages)
+    }
+
+    // Use the same selector for exact admission and capture. The captured
+    // trace registrations are part of the unsafe restore contract.
+    fn visit_sever_offsets(&self, page: &Page, mut visit: impl FnMut(u32)) {
+        // SAFETY: capture visits initialized headers in quiescent old space.
+        unsafe {
+            page.for_each_object(|header, offset| {
+                let tag = (*header).type_tag();
+                if tag != FREE_TAG && self.trace_table().get_sever_restored(tag).is_some() {
+                    visit(u32::try_from(offset).expect("page offset fits the cage"));
+                }
+            });
+        }
+    }
+
+    /// Exact byte length of the page buffers and sever lists for the next capture,
+    /// provided the heap is unchanged. Includes headers and bump-space gaps.
+    #[must_use]
+    pub fn old_space_image_bytes(&self) -> u64 {
+        self.image_pages()
+            .map(|page| {
+                let mut bytes = page.header().bump_cursor as u64;
+                self.visit_sever_offsets(page, |_| bytes += 4);
+                bytes
+            })
+            .sum()
+    }
+
     /// Capture the old generation as a relocatable page image.
     ///
     /// # Errors
     ///
-    /// [`ImageError::NurseryNotEmpty`] when live objects sit outside old
-    /// space; the image would then describe only part of the graph.
+    /// [`ImageError::NurseryNotEmpty`] when live objects sit in the nursery.
+    /// The image would then describe only part of the graph.
     pub fn capture_old_space(&self) -> Result<HeapImage, ImageError> {
         let census = self.census();
-        let stray =
-            census.young.object_count + census.large.object_count + census.young_large.object_count;
+        let stray = census.young.object_count + census.young_large.object_count;
         if stray != 0 {
             return Err(ImageError::NurseryNotEmpty { objects: stray });
         }
         let mut pages = Vec::new();
-        for page in self.census_spaces()[0].1 {
+        for page in self.image_pages() {
             let header = page.header();
             let len = header.bump_cursor;
             // SAFETY: `[0, bump_cursor)` is initialised page memory — the
             // header plus every object bump-allocated into it.
             let bytes = unsafe { std::slice::from_raw_parts(page.base_ptr(), len) }.to_vec();
+            let mut offsets = Vec::new();
+            self.visit_sever_offsets(page, |offset| {
+                offsets.extend_from_slice(&offset.to_le_bytes())
+            });
             pages.push(PageImage {
+                sever_offsets: Cow::Owned(offsets.into_boxed_slice().into_vec()),
                 cage_offset: page.cage_offset(),
                 span_pages: header.span_pages,
                 bytes: Cow::Owned(bytes),
@@ -376,8 +487,8 @@ impl GcHeap {
         Ok(HeapImage {
             source_cage_base: crate::cage_base() as u64,
             pages,
-            object_count: census.old.object_count,
-            live_bytes: census.old.live_bytes,
+            object_count: census.old.object_count + census.large.object_count,
+            live_bytes: census.old.live_bytes + census.large.live_bytes,
         })
     }
 
@@ -405,10 +516,9 @@ impl GcHeap {
         &mut self,
         image: &HeapImage,
     ) -> Result<Relocation, ImageError> {
-        if self.old_space_page_count() != 0 {
-            return Err(ImageError::OldSpaceNotEmpty {
-                pages: self.old_space_page_count(),
-            });
+        let pages = self.image_pages().count();
+        if pages != 0 {
+            return Err(ImageError::OldSpaceNotEmpty { pages });
         }
         // Restored cells are ordinary heap usage. Reject the complete image
         // before allocating or copying a page so a failed capped restore has
@@ -435,35 +545,30 @@ impl GcHeap {
         // an already-relocated slot value can never look like a captured
         // offset, so a slot shared between an owner and its
         // backing-store body tolerates the second visit.
-        let mut captured: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for p in &image.pages {
-            for i in 0..p.span_pages {
-                captured.insert(p.cage_offset + i * crate::page::PAGE_SIZE as u32);
-            }
-        }
         let mut held_back: Vec<Page> = Vec::new();
         let mut placed: Vec<(u32, Page)> = Vec::with_capacity(image.pages.len());
         for entry in &image.pages {
             let page = loop {
                 let candidate = Page::new_spanning(SpaceKind::Old, entry.span_pages)
                     .ok_or(OutOfMemory::CageExhausted)?;
-                let overlaps = (0..entry.span_pages).any(|i| {
-                    captured
-                        .contains(&(candidate.cage_offset() + i * crate::page::PAGE_SIZE as u32))
-                });
-                if overlaps {
+                if image.overlaps(candidate.cage_offset(), entry.span_pages) {
                     held_back.push(candidate);
                     continue;
                 }
                 break candidate;
             };
-            // SAFETY: `page` is a live cage page of `PAGE_SIZE` bytes and
+            // SAFETY: `page` is a live region of `span_pages * PAGE_SIZE` bytes and
             // `entry.bytes` is at most that long; the two never overlap.
             unsafe {
+                #[cfg(all(target_os = "macos", not(miri)))]
+                let copied = darwin::copy_prefix(entry, page.base_ptr());
+                #[cfg(not(all(target_os = "macos", not(miri))))]
+                let copied = 0;
+                let tail = &entry.bytes[copied..];
                 std::ptr::copy_nonoverlapping(
-                    entry.bytes.as_ptr(),
-                    page.base_ptr(),
-                    entry.bytes.len(),
+                    tail.as_ptr(),
+                    page.base_ptr().add(copied),
+                    tail.len(),
                 );
             }
             // The copied header still names the capturing page. The span
@@ -471,37 +576,39 @@ impl GcHeap {
             // allocated the same number of consecutive pages).
             let header = page.header_mut();
             header.cage_offset = page.cage_offset();
-            header.space = SpaceKind::Old;
+            // Preserve the captured space even for single-page large bodies.
+            debug_assert!(matches!(header.space, SpaceKind::Old | SpaceKind::Large));
             debug_assert_eq!(header.span_pages, entry.span_pages);
             placed.push((entry.cage_offset, page));
         }
-        let mut relocation = Relocation {
-            pages: placed
+        let relocation = Relocation::new(
+            placed
                 .iter()
-                .map(|(from, page)| (*from, page.cage_offset()))
-                .collect(),
-        };
-        relocation.pages.sort_by_key(|(from, _)| *from);
+                .map(|(from, page)| (*from, page.cage_offset())),
+        );
 
         // 2) Sever foreign ownership BEFORE the first trace: a body
         // whose trace impl dereferences capture-process pointers (a
         // host-data vtable, a malloc'd table) would crash the very
         // relocation walk below. Registered hooks overwrite those
         // fields with process-local state, without reading them.
-        for (_, page) in &placed {
-            // SAFETY: the copied bytes are a faithful page prefix, so
-            // every header up to `bump_cursor` precedes a payload of
-            // its tag's registered type.
-            unsafe {
-                page.for_each_object(|header, _| {
+        for (entry, (_, page)) in image.pages.iter().zip(&placed) {
+            for offset in sever_offsets(&entry.sever_offsets) {
+                // SAFETY: capture recorded only live registered headers at
+                // these offsets. Placement preserves the entire page prefix,
+                // and the restore contract requires identical registrations.
+                unsafe {
+                    let header = page
+                        .base_ptr()
+                        .add(offset)
+                        .cast::<crate::header::GcHeader>();
                     let tag = (*header).type_tag();
-                    if tag == FREE_TAG {
-                        return;
-                    }
-                    if let Some(sever) = self.trace_table().get_sever_restored(tag) {
-                        sever(header);
-                    }
-                });
+                    let sever = self
+                        .trace_table()
+                        .get_sever_restored(tag)
+                        .ok_or(ImageError::UnregisteredTypeTag { type_tag: tag })?;
+                    sever(header);
+                }
             }
         }
 
@@ -523,6 +630,9 @@ impl GcHeap {
         let mut failure: Option<ImageError> = None;
         // Per type tag: the restored bodies and their bytes, for the heap's
         // statistics, which count allocations and would otherwise miss them.
+        // Keep only headers, never slot pointers (which may be temporary).
+        // Pages stay pinned and unpublished until the entire queue is drained.
+        let mut retrace = Vec::new();
         let mut restored = vec![(0usize, 0usize); 256];
         for (_, page) in &placed {
             // SAFETY: the copied bytes are a faithful page prefix, so every
@@ -544,8 +654,10 @@ impl GcHeap {
                         crate::page::CELL_SIZE,
                     );
                     // A restored generation starts a fresh cycle.
-                    (*header).clear_mark();
-                    let Some(trace) = self.trace_table().get(tag) else {
+                    if (*header).is_marked() {
+                        (*header).clear_mark();
+                    }
+                    let Some(trace) = self.trace_table().image_trace(tag) else {
                         failure = Some(ImageError::UnregisteredTypeTag { type_tag: tag });
                         return;
                     };
@@ -559,15 +671,9 @@ impl GcHeap {
                         }
                     };
                     trace(header, &mut relocate);
-                    // A weak table's keys and values are references too:
-                    // they move with the pages like every strong slot. The
-                    // body's strong trace above already relocated the
-                    // handles this walk follows to reach its entries.
-                    self.trace_table()
-                        .trace_ephemerons(header, &mut |key, values| {
-                            relocate(key);
-                            values(&mut relocate);
-                        });
+                    if self.trace_table().needs_image_retrace(tag) {
+                        retrace.push(header);
+                    }
                 });
             }
         }
@@ -576,23 +682,17 @@ impl GcHeap {
         }
         drop(held_back);
 
-        // 3b) Re-run every trace once more, discarding the slots: some
-        // bodies recompute a cached absolute address (a slab's element
-        // pointer, a closure's upvalue base) as a side effect of their
-        // trace impl, and that recomputation must observe the
-        // relocated handles written above.
-        for (_, page) in &placed {
-            // SAFETY: same contract as the collection walk above.
+        // 3b) Recompute derived addresses in the original walk order, now
+        // that even references reached through another body are relocated.
+        for header in retrace {
+            // SAFETY: each header is in a still-owned placed page and was
+            // successfully traced above. No collection or tag change intervenes.
             unsafe {
-                page.for_each_object(|header, _| {
-                    let tag = (*header).type_tag();
-                    if tag == FREE_TAG {
-                        return;
-                    }
-                    if let Some(trace) = self.trace_table().get(tag) {
-                        trace(header, &mut |_slot: *mut RawGc| {});
-                    }
-                });
+                let trace = self
+                    .trace_table()
+                    .get((*header).type_tag())
+                    .expect("registered image body");
+                trace(header, &mut |_| {});
             }
         }
 
@@ -612,6 +712,57 @@ mod tests {
     use super::*;
     use crate::compressed::{CAGE_TEST_LOCK, Gc};
     use crate::test_support::{OpaqueLeaf, OpaquePair};
+
+    #[test]
+    fn sparse_spans_and_adjacent_pages_keep_relocation_disjoint() {
+        let size = PAGE_SIZE as u32;
+        let image = HeapImage {
+            source_cage_base: 0,
+            pages: [(2, 1), (3, 2), (7, 1)]
+                .into_iter()
+                .map(|(i, span_pages)| PageImage {
+                    cage_offset: i * size,
+                    span_pages,
+                    bytes: Cow::Borrowed(&[]),
+                    sever_offsets: Cow::Borrowed(&[]),
+                })
+                .collect(),
+            object_count: 0,
+            live_bytes: 0,
+        };
+        assert!(!image.overlaps(size, 1));
+        assert!(image.overlaps(size, 2));
+        assert!(image.overlaps(4 * size, 1));
+        assert!(!image.overlaps(5 * size, 2));
+        assert!(image.overlaps(5 * size, 3));
+        assert!(!image.overlaps(8 * size, 1));
+        let pages = [
+            (2 * size, 10 * size),
+            (3 * size, 12 * size),
+            (7 * size, 9 * size),
+        ];
+        let map = Relocation::new(pages.into_iter());
+        for (from, to) in &pages {
+            assert_eq!(map.relocate(from + 16), Some(to + 16));
+            assert_eq!(map.relocate(to + 16), None);
+        }
+        assert_eq!(map.relocate(5 * size), None);
+        assert_eq!(map.relocate(size), None);
+    }
+
+    #[test]
+    fn relocation_handles_top_of_cage_gaps_and_empty_images() {
+        let page = PAGE_SIZE as u32;
+        let last = u32::MAX - (page - 1);
+        let map = Relocation::new([(page, 2 * page), (last, 3 * page)].into_iter());
+        assert_eq!(map.relocate(0), None);
+        assert_eq!(map.relocate(page - 1), None);
+        assert_eq!(map.relocate(last - 1), None);
+        assert_eq!(map.relocate(u32::MAX), Some(4 * page - 1));
+        assert!(map.already_relocated(4 * page - 1));
+        assert!(!map.already_relocated(last));
+        assert_eq!(Relocation::new(std::iter::empty()).relocate(1), None);
+    }
 
     /// Build a heap holding a small pointer-bearing graph in old space.
     fn tenured_heap() -> (GcHeap, Gc<OpaquePair>) {
@@ -680,6 +831,129 @@ mod tests {
     }
 
     #[test]
+    fn sever_index_survives_encoding_and_runs_before_any_trace() {
+        struct Owned(u64);
+        impl crate::SafeTraceable for Owned {
+            const TYPE_TAG: u8 = 1;
+            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {
+                // The donor is never traced with this sentinel until after
+                // capture. Every restored visit must see the replacement.
+                assert_ne!(self.0, 99);
+            }
+        }
+        impl crate::trace::SeverRestoredPayload for Owned {
+            fn sever_restored_payload(&mut self) {
+                self.0 = 0;
+            }
+        }
+        let _guard = CAGE_TEST_LOCK.lock().unwrap();
+        let mut source = GcHeap::new().unwrap();
+        source.register_sever_restored::<Owned>();
+        source.set_tenure_all(true);
+        let owned = source.alloc(Owned(0)).unwrap();
+        let leaf = source.alloc(OpaqueLeaf { payload: 19 }).unwrap();
+        let other = source.alloc(Owned(0)).unwrap();
+        source.with_payload(owned, |body| body.0 = 99);
+        source.with_payload(other, |body| body.0 = 99);
+        let image = source.capture_old_space().unwrap();
+        assert_eq!(image.byte_len() as u64, source.old_space_image_bytes());
+        let page_bytes: usize = image.pages.iter().map(|p| p.bytes.len()).sum();
+        assert_eq!(image.byte_len(), page_bytes + 8);
+
+        let mut out = crate::image_codec::ImageWriter::new();
+        image.encode(&mut out);
+        let bytes = Box::leak(out.into_bytes().into_boxed_slice());
+        let mut reader = crate::image_codec::ImageReader::new(bytes);
+        // SAFETY: encoded above with this executable and identical layouts.
+        let decoded = unsafe { HeapImage::decode(&mut reader) }.unwrap();
+        assert!(reader.is_empty());
+        for snapshot in [&image, &decoded] {
+            let mut target = GcHeap::new().unwrap();
+            target.register_traceable::<Owned>();
+            target.register_sever_restored::<Owned>();
+            target.register_traceable::<OpaqueLeaf>();
+            // SAFETY: identical trace and sever registrations on both heaps.
+            let map = unsafe { target.restore_old_space(snapshot) }.unwrap();
+            for handle in [owned, other] {
+                assert_eq!(
+                    target.read_payload(map.relocate_gc(handle).unwrap(), |v| v.0),
+                    0
+                );
+                assert_eq!(source.read_payload(handle, |v| v.0), 99);
+            }
+            assert_eq!(
+                target.read_payload(map.relocate_gc(leaf).unwrap(), |v| v.payload),
+                19
+            );
+        }
+    }
+
+    #[test]
+    fn restore_retraces_only_bodies_that_may_need_derived_addresses() {
+        struct Direct {
+            edge: RawGc,
+            visits: u32,
+        }
+        impl crate::SafeTraceable for Direct {
+            const TYPE_TAG: u8 = 1;
+            const IMAGE_TRACE_ONCE: bool = true;
+
+            fn trace_slots_safe(&mut self, visit: &mut crate::trace::SlotVisitor<'_>) {
+                self.visits += 1;
+                visit(&mut self.edge);
+            }
+        }
+        struct Derived {
+            edge: RawGc,
+            cached: RawGc,
+        }
+        impl crate::SafeTraceable for Derived {
+            const TYPE_TAG: u8 = 2;
+
+            fn trace_slots_safe(&mut self, visit: &mut crate::trace::SlotVisitor<'_>) {
+                // Mirrors an address computed before the visitor rewrites a slot.
+                self.cached = self.edge;
+                visit(&mut self.edge);
+            }
+        }
+
+        let _guard = CAGE_TEST_LOCK.lock().unwrap();
+        let mut source = GcHeap::new().unwrap();
+        source.set_tenure_all(true);
+        let leaf = source.alloc(OpaqueLeaf { payload: 42 }).unwrap();
+        let direct = source
+            .alloc(Direct {
+                edge: leaf.raw(),
+                visits: 0,
+            })
+            .unwrap();
+        let derived = source
+            .alloc(Derived {
+                edge: direct.raw(),
+                cached: RawGc::NULL,
+            })
+            .unwrap();
+        let before = source.read_payload(direct, |body| body.visits);
+        let image = source.capture_old_space().unwrap();
+        let mut target = GcHeap::new().unwrap();
+        target.register_traceable::<OpaqueLeaf>();
+        target.register_traceable::<Direct>();
+        target.register_traceable::<Derived>();
+        // SAFETY: both heaps use the same three self-contained body layouts.
+        let map = unsafe { target.restore_old_space(&image) }.unwrap();
+        let direct = map.relocate_gc(direct).unwrap();
+        let derived = map.relocate_gc(derived).unwrap();
+        target.read_payload(direct, |body| {
+            assert_eq!(body.visits, before + 1);
+            assert_eq!(body.edge, map.relocate_raw(leaf.raw()).unwrap());
+        });
+        target.read_payload(derived, |body| {
+            assert_eq!(body.edge, direct.raw());
+            assert_eq!(body.cached, direct.raw());
+        });
+    }
+
+    #[test]
     fn restore_refuses_a_heap_that_already_holds_old_pages() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         let (source, _pair) = tenured_heap();
@@ -732,17 +1006,19 @@ mod self_contained_tests {
     /// cell restores completely: the array travels with the object, and
     /// relocation rewrites every element.
     ///
-    /// This is the property the VM's own bodies do not yet have. An
-    /// object that keeps its overflow slab in a `Vec` restores as a
-    /// second owner of the original buffer; this one owns nothing
-    /// outside the heap, so the image is the whole truth about it.
+    /// Cover ordinary storage and both single-page and spanning large regions.
     #[test]
     fn a_body_with_trailing_storage_restores_whole() {
+        check_trailing_storage::<64>(false);
+        check_trailing_storage::<{ PAGE_SIZE / 5 }>(true);
+        check_trailing_storage::<{ PAGE_SIZE / 2 }>(true);
+    }
+
+    fn check_trailing_storage<const LEN: usize>(large: bool) {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         let mut source = GcHeap::new().expect("heap");
         source.set_tenure_all(true);
 
-        const LEN: usize = 64;
         let mut leaves = Vec::with_capacity(LEN);
         for payload in 0..LEN as u64 {
             leaves.push(source.alloc(OpaqueLeaf { payload }).expect("leaf"));
@@ -770,6 +1046,13 @@ mod self_contained_tests {
         // registered test body layouts.
         let relocation = unsafe { target.restore_old_space(&image) }.expect("restore");
 
+        assert_eq!(image.byte_len() as u64, source.old_space_image_bytes());
+        assert_eq!(image.object_count(), LEN as u64 + 1);
+        assert_eq!(target.census().large.object_count, u64::from(large));
+        assert_eq!(
+            target.census().large.live_bytes,
+            source.census().large.live_bytes
+        );
         let restored = relocation.relocate_gc(vector).expect("vector was captured");
         assert_eq!(target.read_payload(restored, OpaqueVector::len), LEN);
         for (index, source_leaf) in leaves.iter().enumerate() {

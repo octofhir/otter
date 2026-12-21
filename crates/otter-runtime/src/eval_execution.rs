@@ -256,6 +256,15 @@ impl Runtime {
         source: &SourceInput,
         specifier: &str,
     ) -> Result<CompiledModule, OtterError> {
+        self.compile_source_with_policy(source, specifier, LAZY_FUNCTIONS)
+    }
+
+    pub(super) fn compile_source_with_policy(
+        &self,
+        source: &SourceInput,
+        specifier: &str,
+        policy: otter_compiler::CompileOptions,
+    ) -> Result<CompiledModule, OtterError> {
         self.scripts_compiled.set(self.scripts_compiled.get() + 1);
         let compiled = if let Some(hook) = self.config.hooks.compile_hook() {
             let text = module_loader::admit_source(
@@ -272,7 +281,7 @@ impl Runtime {
             };
             hook.compile(RuntimeCompileRequest { source: &resolved })?
         } else {
-            compile_classic_script(source, specifier)?
+            compile_classic_script(source, specifier, policy)?
         };
         self.source_maps
             .record_compiled_metadata(&compiled.metadata);

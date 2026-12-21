@@ -3,6 +3,7 @@
 //! # Contents
 //! - [`RuntimeSnapshot`] pairs an in-process VM image with its donor runtime
 //!   configuration.
+//! - [`RuntimeTemplate`] shares a prepared script image across isolate threads.
 //! - [`RuntimeSnapshotDiagnostics`] copies deterministic structural metadata.
 //! - [`SnapshotRuntimeOptions`] carries per-isolate restore configuration.
 //!
@@ -20,9 +21,14 @@
 //! - [`crate::Runtime::capture_isolate_snapshot`] creates an in-process image.
 //! - [`crate::Runtime::from_isolate_snapshot`] restores one.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{JitSelection, ResourceAccount, RuntimeConfig};
+use crate::admission::{AdmittedRuntimeConfig, RuntimeAdmissionKind};
+use crate::{
+    ConfigError, DiagnosticCode, JitSelection, OtterError, ResourceAccount, Runtime,
+    RuntimeBuilder, RuntimeConfig, RuntimeHandle, SourceInput,
+};
 
 /// A runtime-owned in-process isolate image and its donor configuration.
 ///
@@ -115,4 +121,125 @@ pub struct SnapshotRuntimeOptions {
     pub allow_blocking_atomics_wait: bool,
     /// JIT tier selection.
     pub jit_selection: JitSelection,
+}
+
+/// A reusable, process-local initialization of the default realm.
+///
+/// Each build restores a new isolate with independent JavaScript objects,
+/// closure cells, JIT feedback and work counters. The resource ledger, host
+/// hooks and any state captured by shared Rust callbacks stay shared.
+/// Cloning the template does not copy heap pages or reserve an isolate.
+#[derive(Clone)]
+pub struct RuntimeTemplate {
+    image: Arc<otter_vm::snapshot::SharedIsolateSnapshot>,
+    config: Arc<RuntimeConfig>,
+}
+
+impl RuntimeBuilder {
+    /// Run a trusted, synchronous initialization script once and retain its
+    /// default realm for independent restores. The temporary donor is dropped
+    /// before this returns. Use ordinary globals or closures for request state.
+    /// The default classic-script compiler emits direct function bodies
+    /// during setup so first requests share their bytecode. Nested functions
+    /// remain eligible for lazy compilation. Custom hooks keep their policy.
+    ///
+    /// # Errors
+    /// Propagates setup, script, GC and capture errors. Pending callbacks,
+    /// unsupported foreign payloads and thread-local native functions prevent
+    /// template creation. Host I/O and module loader state are not captured.
+    pub fn build_template(
+        self,
+        source: SourceInput,
+        specifier: &str,
+    ) -> Result<RuntimeTemplate, OtterError> {
+        let mut donor = self.build()?;
+        // Like bootstrap, template initialization creates the long-lived
+        // graph of the image. A normal collection can leave young survivors.
+        // The donor is private and dropped on every exit from this method.
+        donor.interp.gc_heap_mut().set_tenure_all(true);
+        let result = donor.run_script_with_policy(
+            source,
+            specifier,
+            otter_compiler::CompileOptions::LazyNested,
+        )?;
+        if result.explicit_exit() {
+            return Err(OtterError::Config {
+                reason: ConfigError::TemplateExited {
+                    code: result.exit_code(),
+                },
+            });
+        }
+        drop(result);
+        donor.force_gc()?;
+        if donor.has_pending_work()
+            || donor.has_pending_web_imports()
+            || !donor.interp.dynamic_import_registry_mut().is_empty()
+        {
+            return Err(OtterError::Config {
+                reason: ConfigError::PendingTemplateWork,
+            });
+        }
+        let image = donor
+            .interp
+            .capture_isolate_snapshot()
+            .and_then(otter_vm::snapshot::IsolateSnapshot::into_shared)
+            .map_err(|error| match error {
+                otter_gc::ImageError::Resource(error) => OtterError::Resource { error },
+                otter_gc::ImageError::OutOfMemory(error) => crate::string_oom_to_error(error),
+                other => OtterError::Internal {
+                    code: DiagnosticCode::IsolateStart.as_str().to_owned(),
+                    message: format!("runtime template capture failed: {other}"),
+                },
+            })?;
+        Ok(RuntimeTemplate {
+            image: Arc::new(image),
+            config: Arc::new(donor.config.clone()),
+        })
+    }
+}
+
+impl RuntimeTemplate {
+    /// Heap pages and their sever offsets, charged once to the donor's external budget.
+    /// Excludes code and VM side tables. Each restore owns its own live heap.
+    #[must_use]
+    pub fn heap_image_bytes(&self) -> u64 {
+        self.image.heap_image_bytes()
+    }
+
+    fn admit(&self, kind: RuntimeAdmissionKind) -> Result<AdmittedRuntimeConfig, OtterError> {
+        let mut admitted = Runtime::admit_config((*self.config).clone(), kind)?;
+        admitted.template = Some(Arc::clone(&self.image));
+        Ok(admitted)
+    }
+
+    /// Restore a fresh, thread-pinned runtime on the calling thread.
+    pub fn build(&self) -> Result<Runtime, OtterError> {
+        Runtime::from_config_with_task_spawner(self.admit(RuntimeAdmissionKind::Direct)?, None)
+    }
+
+    /// Restore a fresh isolate, call a global handler and drop the isolate
+    /// before returning its owned completion. Arguments are data, never JS
+    /// source. This synchronous turn drains microtasks and does not wait for
+    /// timers or promise settlement. Use [`Self::build`] to retain state.
+    ///
+    /// # Errors
+    /// Propagates admission and restore errors from [`Self::build`] and
+    /// lookup or execution errors from [`Runtime::call_global`].
+    pub fn call(
+        &self,
+        name: &str,
+        arguments: &[crate::CallArgument<'_>],
+    ) -> Result<crate::ExecutionResult, OtterError> {
+        self.build()?.call_global(name, arguments)
+    }
+
+    /// Restore a fresh managed isolate and wait for its runner to start.
+    pub fn build_handle(&self) -> Result<RuntimeHandle, OtterError> {
+        RuntimeHandle::spawn_admitted(self.admit(RuntimeAdmissionKind::HandleThread)?)
+    }
+
+    /// Restore a fresh managed isolate off the async caller's thread.
+    pub async fn build_handle_async(&self) -> Result<RuntimeHandle, OtterError> {
+        RuntimeHandle::spawn_admitted_async(self.admit(RuntimeAdmissionKind::HandleThread)?).await
+    }
 }

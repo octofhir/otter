@@ -356,7 +356,7 @@ impl OtterBuilder {
         self
     }
 
-    /// Set the work-slice budget the managed isolate runs under.
+    /// Set the cumulative and per-slice budget the managed isolate runs under.
     ///
     /// The policy is installed before the isolate's first turn and is readable
     /// with its counters through [`Otter::budget_report`].

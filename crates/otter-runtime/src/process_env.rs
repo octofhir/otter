@@ -10,6 +10,7 @@
 //! - Proxy `defineProperty` validation for Node's descriptor restrictions.
 //!
 //! # Invariants
+//! - Unconditional denial skips host enumeration and overlay reads.
 //! - Host values cross the boundary only after `RuntimeCapability::Env` checks.
 //! - Built-in secret-name filters cannot be overridden by custom hooks.
 //! - All JS values are built and mutated through [`NativeCtx`] handle scopes.
@@ -47,33 +48,34 @@ pub(crate) fn build<'s>(
         }
         .to_flags(),
     )?;
-    let mut inherited = std::collections::BTreeSet::new();
-    for (name, value) in std::env::vars() {
-        inherited.insert(name.clone());
-        if crate::hooks::check_capability_with_hooks(
-            hooks,
-            capabilities,
-            RuntimeCapability::Env,
-            &CapabilityRequest::EnvVar(&name),
-        ) {
-            let value = scope.string(&value)?;
-            scope.set(target, &name, value)?;
+    // A hook can grant an otherwise denied name, so only skip the host
+    // snapshot when denial is unconditional. Always install the JS proxy.
+    if !matches!(capabilities.env, crate::Permission::Deny) || hooks.capability_hook().is_some() {
+        let mut overridden = std::collections::BTreeSet::new();
+        let mut install = |name: &str, value: &str| -> Result<(), NativeError> {
+            if crate::hooks::check_capability_with_hooks(
+                hooks,
+                capabilities,
+                RuntimeCapability::Env,
+                &CapabilityRequest::EnvVar(name),
+            ) {
+                let value = scope.string(value)?;
+                scope.set(target, name, value)?;
+            }
+            Ok(())
+        };
+        for (name, value) in std::env::vars() {
+            // Host names take precedence even when a hook denies the value.
+            // Track only collisions, borrowing the overlay's stable keys.
+            if let Some((key, _)) = overlay.get_key_value(&name) {
+                overridden.insert(key);
+            }
+            install(&name, &value)?;
         }
-    }
-    // Host-supplied variables fill gaps; a name the process already carries is
-    // the more specific answer and is left alone.
-    for (name, value) in overlay {
-        if inherited.contains(name) {
-            continue;
-        }
-        if crate::hooks::check_capability_with_hooks(
-            hooks,
-            capabilities,
-            RuntimeCapability::Env,
-            &CapabilityRequest::EnvVar(name),
-        ) {
-            let value = scope.string(value)?;
-            scope.set(target, name, value)?;
+        for (name, value) in overlay {
+            if !overridden.contains(name) {
+                install(name, value)?;
+            }
         }
     }
 

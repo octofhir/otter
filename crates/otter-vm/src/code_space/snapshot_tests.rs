@@ -2,14 +2,14 @@
 //!
 //! # Contents
 //! - Snapshot retention excludes donor mutable payload/executable/atom owners.
-//! - Fresh restore tables have independent feedback, work counters and atoms.
+//! - Restores allocate independent feedback and work counters on first use.
 //! - Rejected admissions preserve donor topology and release unpublished bytes.
 //! - Escaped blocks and source-work cells retain their exact individual leases.
 //! - An image chunk restores dormant and wakes on its first resolution.
 //!
 //! # Invariants
 //! - Every observed charge belongs to the actual allocation's resource account.
-//! - Donor compiler/source storage is shared once; mutable tables are copied.
+//! - Donor compiler, source and decoded spelling storage is shared once. IDs are local.
 //! - Final owner drops release the remaining physical charge exactly once.
 //!
 //! # See also
@@ -55,22 +55,6 @@ fn module() -> BytecodeModule {
     module
 }
 
-/// The module and execution copy of a captured linked chunk.
-struct Linked<'a> {
-    module: &'a Arc<LinkedBytecode>,
-    executable: &'a Arc<ExecutableModule>,
-}
-
-fn linked(payload: &CapturedPayload) -> Linked<'_> {
-    let CapturedPayload::Linked {
-        module, executable, ..
-    } = payload
-    else {
-        panic!("a linked capture")
-    };
-    Linked { module, executable }
-}
-
 fn payload(space: &CodeSpace) -> Arc<ChunkPayload> {
     let ChunkResolution::Live { payload, .. } = space.resolve_chunk(0) else {
         panic!("live first payload")
@@ -104,37 +88,20 @@ fn captured_code_shares_compiler_but_not_donor_execution_and_restores_independen
     let old_atoms = Arc::downgrade(&original.atoms);
     let compiler_bytes = original.module.retained_bytes();
     let snapshot = donor.capture(&capture_account).unwrap();
-    let captured = linked(snapshot.chunks[0].payload.as_ref().unwrap());
-    assert!(Arc::ptr_eq(captured.module, &original.module));
-    assert!(!Arc::ptr_eq(captured.executable, &original.executable));
-    assert!(
-        captured
-            .executable
-            .function(0)
-            .unwrap()
-            .code
-            .wordcode()
-            .shares_storage(&original.module.functions[0].code)
-    );
-    assert_eq!(
-        captured
-            .executable
-            .function(0)
-            .unwrap()
-            .property_feedback_at(1, crate::property_ic::PropertyIcKind::Load)
-            .unwrap()
-            .entry_count(),
-        0
-    );
-    assert_eq!(
-        captured
-            .executable
-            .function(0)
-            .unwrap()
-            .source_work()
-            .total(),
-        0
-    );
+    let CapturedPayload::Linked { module, .. } = snapshot.chunks[0].payload.as_ref().unwrap()
+    else {
+        panic!("linked module");
+    };
+    assert!(Arc::ptr_eq(module, &original.module));
+    let source = original.executable.function_arc(0).unwrap();
+    let jit = source.jit_compile_snapshot(None);
+    assert!(Arc::ptr_eq(
+        source.source_work(),
+        jit.code_block.source_work()
+    ));
+    assert_eq!(jit.code_block.source_work().total(), 37);
+    drop(jit);
+    drop(source);
     assert!(current(&capture_account) > 0);
     drop(original);
     drop(context);
@@ -168,13 +135,35 @@ fn captured_code_shares_compiler_but_not_donor_execution_and_restores_independen
     assert!(Arc::ptr_eq(&a.module, &b.module));
     assert!(!Arc::ptr_eq(&a.executable, &b.executable));
     assert!(!Arc::ptr_eq(&a.atoms, &b.atoms));
+    let a_key = a.atoms.property_atom(0).unwrap();
+    let b_key = b.atoms.property_atom(0).unwrap();
+    assert_eq!(a_key.name(), "payload");
+    assert!(std::ptr::eq(a_key.name(), b_key.name()));
+    assert_eq!(a_key.atom().id(), first_names.lookup("payload"));
+    assert_eq!(b_key.atom().id(), second_names.lookup("payload"));
     assert_ne!(
         first_names.lookup("payload"),
         second_names.lookup("payload")
     );
     let a_context = ExecutionContext::from_chunk_payload(Arc::clone(&a), 0, Arc::clone(&first));
     let b_context = ExecutionContext::from_chunk_payload(Arc::clone(&b), 0, Arc::clone(&second));
+    let a_before = current(&first_account);
+    let b_before = current(&second_account);
     assert_eq!(property_slot(&a_context).entry_count(), 0);
+    assert!(
+        current(&first_account) > a_before,
+        "first use admits the block"
+    );
+    assert_eq!(current(&second_account), b_before);
+    assert!(
+        a.executable
+            .function(0)
+            .unwrap()
+            .code
+            .wordcode()
+            .shares_storage(&module.functions[0].code)
+    );
+    let a_after = current(&first_account);
     assert_eq!(property_slot(&b_context).entry_count(), 0);
     property_slot(&a_context).install(crate::property_ic::IcHandler::fixture_load(8));
     a.executable.function(0).unwrap().source_work().charge(11);
@@ -182,14 +171,11 @@ fn captured_code_shares_compiler_but_not_donor_execution_and_restores_independen
     assert_eq!(property_slot(&b_context).entry_count(), 0);
     assert_eq!(b.executable.function(0).unwrap().source_work().total(), 0);
     assert_eq!(
-        captured
-            .executable
-            .function(0)
-            .unwrap()
-            .source_work()
-            .total(),
-        0
+        current(&first_account),
+        a_after,
+        "second lookup reuses the block"
     );
+    assert!(current(&second_account) > b_before);
     drop(snapshot);
     assert_eq!(current(&capture_account), 0);
     assert_eq!(
@@ -355,7 +341,10 @@ fn an_image_chunk_restores_dormant_and_wakes_with_its_recorded_atoms() {
         .unwrap();
     let chunk = Arc::clone(&restored.chunks()[0]);
     let mut headers = Vec::new();
-    restored.visit_function_headers(|header| headers.push(header.id));
+    restored.visit_function_headers(|header, alias| {
+        assert_eq!(alias, None);
+        headers.push(header.id)
+    });
     assert_eq!(headers, [0]);
     assert!(
         chunk.payload.read().unwrap().is_none(),
@@ -368,4 +357,44 @@ fn an_image_chunk_restores_dormant_and_wakes_with_its_recorded_atoms() {
         Arc::ptr_eq(&woken, &payload(&restored)),
         "a chunk wakes once"
     );
+}
+
+#[test]
+fn donor_warmup_costs_no_snapshot_bytes_and_failed_first_use_can_retry() {
+    let donor = Arc::new(CodeSpace::default());
+    let account = ResourceAccount::default();
+    let context = donor
+        .link_module(module(), SourceRegistry::default(), &account)
+        .unwrap();
+    let cold_account = ResourceAccount::default();
+    let hot_account = ResourceAccount::default();
+    let cold = donor.capture(&cold_account).unwrap();
+    let _ = context.exec_function(0).unwrap();
+    let hot = donor.capture(&hot_account).unwrap();
+    assert_eq!(current(&cold_account), current(&hot_account));
+    drop(cold);
+    let probe = ResourceAccount::default();
+    let space = hot.restore(&mut NameInterner::default(), &probe).unwrap();
+    let minimum = current(&probe);
+    let _ = payload(&space).executable.function_arc(0).unwrap();
+    let body_bytes = current(&probe) - minimum;
+    assert!(body_bytes > 0);
+    drop(space);
+    assert_eq!(current(&probe), 0);
+
+    let capped = limited(minimum + body_bytes);
+    let pressure = capped
+        .reserve_exact(ResourceClass::SourceModuleBytes, body_bytes)
+        .unwrap();
+    let space = hot.restore(&mut NameInterner::default(), &capped).unwrap();
+    let restored = payload(&space);
+    assert!(restored.executable.function_arc(0).is_none());
+    assert_eq!(current(&capped), minimum + body_bytes);
+    drop(pressure);
+    let block = restored.executable.function_arc(0).unwrap();
+    assert_eq!(current(&capped), minimum + body_bytes);
+    assert!(Arc::ptr_eq(
+        &block,
+        &restored.executable.function_arc(0).unwrap()
+    ));
 }

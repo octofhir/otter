@@ -648,6 +648,7 @@ fn restored_indexed_readonly_flags_refresh_guard_after_metadata_rebuild() {
         .expect("indexed flag metadata is capturable");
     assert!(
         snapshot
+            .data
             .array_indexed_records
             .iter()
             .flat_map(|(_, record)| &record.property_flags)

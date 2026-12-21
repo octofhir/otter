@@ -53,7 +53,7 @@
 //!   that was never linked.
 //! - Physical compiler modules, function tables, escaped CodeBlocks and
 //!   source-work cells own their inseparable `SourceModuleBytes` leases. A
-//!   payload owns only its local metadata/atom bytes; snapshots share the
+//!   payload owns its local metadata and atom IDs. Snapshots share the
 //!   immutable compiler owner and admit fresh mutable execution state. Its immutable source
 //!   registry owns admitted text/indexes with their exact separate leases;
 //!   contexts and snapshots share that owner without a mutable URL registry.
@@ -66,7 +66,7 @@
 //! - IC-site bases keep dense property-IC ids globally unique, so two
 //!   chunks never alias one interpreter IC slot.
 //! - Snapshot restore owns a new directory and fresh mutable execution state.
-//!   Only immutable compiler bytecode may be shared across isolates.
+//!   Compiler bytecode and decoded name spellings share immutable owners.
 //! - A chunk restored from the startup image is dormant until a function id
 //!   in it is first resolved: its module bytes stay in the executable's image
 //!   section and are decoded then, with the atom ids the image recorded,
@@ -88,7 +88,7 @@ use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLeas
 
 use crate::ExecutionContext;
 use crate::executable::ExecutableModule;
-use crate::property_atom::{AtomTable, AtomTableLayout};
+use crate::property_atom::{AtomSpellings, AtomTable};
 use crate::source_registry::SourceRegistry;
 
 #[path = "code_space_snapshot.rs"]
@@ -166,42 +166,17 @@ impl DormantChunk {
         let account = &self.account;
         let verified =
             otter_bytecode::binary::decode_startup_image_module(self.bytes, function_base).ok()?;
-        let module = LinkedBytecode::new(verified, account).ok()?;
-        let mut executable =
-            ExecutableModule::lazy(Arc::clone(&module), property_ic_site_base, account).ok()?;
-        if let Some(alias) = alias {
-            executable = executable.with_alias(alias);
-        }
-        for (index, &base) in self.forwards.iter().enumerate() {
-            if base != u32::MAX {
-                executable.set_forward(index as u32, base);
-            }
-        }
-        let executable = Arc::new(executable);
-        let atom_layout = AtomTableLayout::for_constants(&module.constants);
-        let metadata_bytes = (std::mem::size_of::<ChunkPayload>() as u64)
-            .saturating_add(std::mem::size_of::<AtomTable>() as u64)
-            .saturating_add(atom_layout.bytes());
-        let mut retained_lease = account
-            .reserve_exact(ResourceClass::SourceModuleBytes, metadata_bytes)
-            .ok()?;
-        let atoms =
-            AtomTable::from_constants(&module.constants, atom_layout, &mut retained_lease).ok()?;
-        atoms.adopt_ids(&self.atom_ids);
-        let atoms = Arc::new(atoms);
-        let metadata_bytes = payload_metadata_bytes(&atoms);
-        retained_lease.resize(metadata_bytes).ok()?;
-        let retained_bytes = metadata_bytes
-            .saturating_add(module.retained_bytes())
-            .saturating_add(executable.retained_bytes());
-        Some(Arc::new(ChunkPayload {
+        let module = LinkedBytecode::new(verified, property_ic_site_base, account).ok()?;
+        let executable =
+            ExecutableModule::lazy(Arc::clone(&module), alias, &self.forwards, account).ok()?;
+        ChunkPayload::new(
             module,
-            executable,
-            atoms,
-            sources: self.sources.clone(),
-            retained_bytes,
-            _retained_lease: retained_lease,
-        }))
+            Arc::new(executable),
+            self.sources.clone(),
+            Some(&self.atom_ids),
+            account,
+        )
+        .ok()
     }
 }
 
@@ -211,6 +186,12 @@ impl DormantChunk {
 #[derive(Debug)]
 pub(crate) struct LinkedBytecode {
     verified: VerifiedBytecodeModule,
+    /// Dense IC numbering is fixed when linking and shared by all restores.
+    pub(crate) ic_bases: Box<[u32]>,
+    pub(crate) property_ic_site_end: u32,
+    /// Modules without lazy records need no private forward slots.
+    pub(crate) forward_count: usize,
+    spellings: Arc<AtomSpellings>,
     wordcode_bytes: u64,
     _lease: ResourceLease,
 }
@@ -218,8 +199,9 @@ pub(crate) struct LinkedBytecode {
 impl LinkedBytecode {
     pub(crate) fn new(
         mut verified: VerifiedBytecodeModule,
+        property_ic_base: u32,
         account: &ResourceAccount,
-    ) -> Result<Arc<Self>, ResourceError> {
+    ) -> Result<Arc<Self>, BytecodeLinkError> {
         let wordcode_bytes = verified.admit_wordcode(account)?;
         let bytes = (std::mem::size_of::<Self>() as u64).saturating_add(
             verified
@@ -227,8 +209,40 @@ impl LinkedBytecode {
                 .retained_bytes()
                 .saturating_sub(wordcode_bytes),
         );
-        let lease = account.reserve_exact(ResourceClass::SourceModuleBytes, bytes)?;
+        let functions = &verified.module().functions;
+        let bytes = bytes.saturating_add(crate::executable::allocation::array_bytes::<u32>(
+            functions.len(),
+        ));
+        let mut lease = account.reserve_exact(ResourceClass::SourceModuleBytes, bytes)?;
+        let mut ic_bases = crate::executable::allocation::try_vec(functions.len(), &mut lease)?;
+        let mut next = property_ic_base;
+        let mut forward_count = 0;
+        for function in functions {
+            if function.lazy.is_some() {
+                forward_count = functions.len();
+            }
+            ic_bases.push(next);
+            let sites = function
+                .code
+                .iter()
+                .filter(|instruction| crate::executable::has_property_ic_site(instruction.op))
+                .count();
+            next = u32::try_from(sites)
+                .ok()
+                .and_then(|sites| next.checked_add(sites))
+                .ok_or(BytecodeLinkError::PropertyIcCapacity {
+                    base: property_ic_base,
+                    site_count: ((next - property_ic_base) as usize).saturating_add(sites),
+                })?;
+        }
+        let ic_bases = ic_bases.into_boxed_slice();
+        lease.resize(bytes)?;
+        let spellings = AtomSpellings::new(&verified.module().constants, account)?;
         Ok(Arc::new(Self {
+            spellings,
+            ic_bases,
+            property_ic_site_end: next,
+            forward_count,
             verified,
             wordcode_bytes,
             _lease: lease,
@@ -237,7 +251,10 @@ impl LinkedBytecode {
 
     /// Metadata owned here plus the immutable body owners this table retains.
     fn retained_bytes(&self) -> u64 {
-        self._lease.amount().saturating_add(self.wordcode_bytes)
+        self._lease
+            .amount()
+            .saturating_add(self.wordcode_bytes)
+            .saturating_add(self.spellings.retained_bytes())
     }
 
     /// The admitted module with its per-function proofs.
@@ -521,12 +538,33 @@ struct CodeChunk {
     _directory_node_lease: ResourceLease,
 }
 
-/// Exact physical metadata/atom bytes local to one payload. Compiler,
-/// execution/function tables and escaped blocks each own separate leases.
-fn payload_metadata_bytes(atoms: &AtomTable) -> u64 {
-    (std::mem::size_of::<ChunkPayload>() as u64)
-        .saturating_add(std::mem::size_of::<AtomTable>() as u64)
-        .saturating_add(atoms.retained_bytes())
+impl ChunkPayload {
+    /// Admit only this payload and its private IDs. The linked module already
+    /// retains the decoded text and endpoints under their original charge.
+    fn new(
+        module: Arc<LinkedBytecode>,
+        executable: Arc<ExecutableModule>,
+        sources: SourceRegistry,
+        captured_ids: Option<&[u32]>,
+        account: &ResourceAccount,
+    ) -> Result<Arc<Self>, ResourceError> {
+        let metadata_bytes =
+            (size_of::<Self>() as u64).saturating_add(AtomTable::local_bytes(&module.spellings));
+        let mut lease = account.reserve_exact(ResourceClass::SourceModuleBytes, metadata_bytes)?;
+        let atoms = Arc::new(AtomTable::new(&module.spellings, captured_ids, &mut lease)?);
+        lease.resize(metadata_bytes)?;
+        let retained_bytes = metadata_bytes
+            .saturating_add(module.retained_bytes())
+            .saturating_add(executable.retained_bytes());
+        Ok(Arc::new(Self {
+            module,
+            executable,
+            atoms,
+            sources,
+            retained_bytes,
+            _retained_lease: lease,
+        }))
+    }
 }
 
 fn ensure_function_id_capacity(base: u32, function_count: usize) -> Result<u32, BytecodeLinkError> {
@@ -556,38 +594,9 @@ fn build_chunk(
     // `<main>` runs as soon as the chunk links, so its proof is established
     // here; every other function is verified when it is first built.
     verified.function(0)?;
-    let module = LinkedBytecode::new(verified, account)?;
-    let mut executable = ExecutableModule::lazy(Arc::clone(&module), property_ic_base, account)?;
-    if let Some(alias) = alias {
-        executable = executable.with_alias(alias);
-    }
-    let executable = Arc::new(executable);
-    let atom_layout = AtomTableLayout::for_constants(&module.constants);
-    let metadata_bytes = (std::mem::size_of::<ChunkPayload>() as u64)
-        .saturating_add(std::mem::size_of::<AtomTable>() as u64)
-        .saturating_add(atom_layout.bytes());
-    let mut retained_lease =
-        account.reserve_exact(ResourceClass::SourceModuleBytes, metadata_bytes)?;
-    let atoms = Arc::new(AtomTable::from_constants(
-        &module.constants,
-        atom_layout,
-        &mut retained_lease,
-    )?);
-    let metadata_bytes = payload_metadata_bytes(&atoms);
-    retained_lease.resize(metadata_bytes)?;
-    let retained_bytes = metadata_bytes
-        .saturating_add(module.retained_bytes())
-        .saturating_add(executable.retained_bytes());
-    // Retained-bytes admission: a rejected budget declines the link before
-    // publication and the rejection is visible on the ledger.
-    let payload = Arc::new(ChunkPayload {
-        module,
-        executable,
-        atoms,
-        sources,
-        retained_bytes,
-        _retained_lease: retained_lease,
-    });
+    let module = LinkedBytecode::new(verified, property_ic_base, account)?;
+    let executable = ExecutableModule::lazy(Arc::clone(&module), alias, &[], account)?;
+    let payload = ChunkPayload::new(module, Arc::new(executable), sources, None, account)?;
     let property_ic_site_end = payload.executable.property_ic_site_end();
     Ok(Arc::new(CodeChunk {
         function_base,
@@ -927,8 +936,21 @@ impl CodeSpace {
     /// Visit the header of every function of a live or dormant chunk while
     /// the linked directory is held. The visitor must neither enter
     /// JavaScript nor mutate this code space.
-    pub(crate) fn visit_function_headers(&self, mut visitor: impl FnMut(FunctionHeader)) {
+    /// Function zero of a compiled lazy body updates the earlier record's
+    /// entry cell. Its standalone chunk ID is not a second callable entry.
+    pub(crate) fn visit_function_headers(
+        &self,
+        mut visitor: impl FnMut(FunctionHeader, Option<u32>),
+    ) {
         for chunk in self.chunks().iter() {
+            let mut visit = |header: FunctionHeader| {
+                let alias = if header.id == chunk.function_base {
+                    chunk.alias
+                } else {
+                    None
+                };
+                visitor(header, alias);
+            };
             let payload = chunk
                 .payload
                 .read()
@@ -938,14 +960,14 @@ impl CodeSpace {
                     .module
                     .functions
                     .iter()
-                    .for_each(|function| visitor(FunctionHeader::of(function)));
+                    .for_each(|function| visit(FunctionHeader::of(function)));
             } else if let Some(dormant) = chunk
                 .dormant
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
             {
-                dormant.headers.iter().copied().for_each(&mut visitor);
+                dormant.headers.iter().copied().for_each(visit);
             }
         }
     }

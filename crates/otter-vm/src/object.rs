@@ -1205,6 +1205,9 @@ impl otter_gc::trace::SeverRestoredPayload for ExoticSlots {
 }
 
 impl otter_gc::SafeTraceable for ExoticSlots {
+    // Host payloads are severed before relocation. The remaining fields
+    // contain only slots, with no addresses derived from another body.
+    const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = EXOTIC_SLOTS_TYPE_TAG;
 
     fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
@@ -2506,6 +2509,7 @@ impl ObjectBody {
 }
 
 impl otter_gc::SafeTraceable for ObjectBody {
+    const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = OBJECT_BODY_TYPE_TAG;
     const MAP_WORD: otter_gc::cell_map::MapWord = otter_gc::cell_map::MapWord::Shape;
 

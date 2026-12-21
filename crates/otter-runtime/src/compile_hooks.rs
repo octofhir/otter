@@ -46,6 +46,7 @@ pub(crate) enum CommonJsRouting {
 pub(crate) fn compile_classic_script(
     source: &SourceInput,
     specifier: &str,
+    policy: otter_compiler::CompileOptions,
 ) -> Result<CompiledModule, OtterError> {
     if source.allow_top_level_await {
         // Embedder snippet APIs opt into module-grade top-level `await`
@@ -60,7 +61,7 @@ pub(crate) fn compile_classic_script(
         &source.text,
         source.kind,
         specifier,
-        LAZY_FUNCTIONS,
+        policy,
     )
     .map_err(|err| map_compile_error(err, specifier))
 }

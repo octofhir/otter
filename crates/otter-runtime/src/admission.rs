@@ -80,6 +80,8 @@ pub(crate) struct AdmittedRuntimeConfig {
     pub(crate) config: RuntimeConfig,
     pub(crate) resource_leases: ResourceLeaseSet,
     pub(crate) kind: RuntimeAdmissionKind,
+    /// Consumed at construction, never inherited by workers or later restores.
+    pub(crate) template: Option<std::sync::Arc<otter_vm::snapshot::SharedIsolateSnapshot>>,
 }
 
 impl AdmittedRuntimeConfig {
@@ -96,6 +98,7 @@ impl AdmittedRuntimeConfig {
             config,
             resource_leases,
             kind,
+            template: None,
         })
     }
 }

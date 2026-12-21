@@ -72,6 +72,7 @@ pub(crate) struct FeedbackLayout {
 }
 
 impl FeedbackLayout {
+    #[cfg(test)]
     pub(crate) fn for_ops(ops: impl IntoIterator<Item = Op>) -> Self {
         let mut result = Self::default();
         for op in ops {

@@ -1,18 +1,18 @@
 //! Accounted frozen code directories for independent isolate restores.
 //!
 //! # Contents
-//! - Capture immutable ranges/compiler owners and freshly copied execution.
-//! - Restore fresh local feedback/atoms on the supplied resource account.
+//! - Capture immutable module ranges, name IDs and lazy-body destinations.
+//! - Restore private atom IDs and empty function slots on the supplied account.
 //! - Encode/decode the directory as part of the executable's startup image;
 //!   a decoded chunk stays dormant until a function in it is resolved.
 //!
 //! # Invariants
 //! - Captured directories never observe later donor links or evictions.
-//! - Compiler bytecode/source text share one immutable physical lease owner.
+//! - Compiler bytecode, constant spellings and source text each retain their original lease.
 //!   Capture retains no donor payload, mutable executable or atom table.
 //! - Every fresh execution/block/counter/table and directory owns its admitted
 //!   physical bytes. Refusal drops the unpublished copy without publishing IDs.
-//! - Restore resolves atom IDs only after all code admissions succeed.
+//! - Restore validates captured IDs against the target interner after all admissions succeed.
 //! - Function/property-site ranges, including charged tombstones, are preserved.
 //!
 //! # See also
@@ -36,12 +36,12 @@ struct CapturedChunk {
 }
 
 enum CapturedPayload {
-    /// A linked chunk: its immutable module, a fresh execution copy, and
-    /// the atom ids its constants resolved to.
+    /// Only immutable code and link decisions survive capture. No CodeBlock,
+    /// feedback vector or source-work cell is created on the snapshot account.
     Linked {
         module: Arc<LinkedBytecode>,
-        executable: Arc<ExecutableModule>,
-        atom_ids: Arc<[u32]>,
+        forwards: Box<[u32]>,
+        atom_ids: Box<[u32]>,
         sources: crate::source_registry::SourceRegistry,
     },
     /// A startup-image chunk no function of which was resolved yet.
@@ -54,7 +54,7 @@ impl CodeSpace {
         account: &ResourceAccount,
     ) -> Result<CodeSpaceSnapshot, ResourceError> {
         let chunks = self.chunks();
-        let bytes = (std::mem::size_of::<CodeSpaceSnapshot>() as u64).saturating_add(
+        let mut bytes = (std::mem::size_of::<CodeSpaceSnapshot>() as u64).saturating_add(
             (chunks.len() as u64).saturating_mul(std::mem::size_of::<CapturedChunk>() as u64),
         );
         let mut lease = account.reserve_exact(ResourceClass::SourceModuleBytes, bytes)?;
@@ -65,12 +65,27 @@ impl CodeSpace {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let payload = match guard.as_ref() {
-                Some(payload) => Some(CapturedPayload::Linked {
-                    module: Arc::clone(&payload.module),
-                    executable: Arc::new(payload.executable.fresh_isolate_copy(account)?),
-                    atom_ids: payload.atoms.ids().collect(),
-                    sources: payload.sources.clone(),
-                }),
+                Some(payload) => {
+                    let ids = payload.atoms.ids();
+                    let links = payload.executable.snapshot_forwards();
+                    let id_bytes = crate::executable::allocation::array_bytes::<u32>(
+                        ids.len().saturating_add(links.len()),
+                    );
+                    bytes = bytes.saturating_add(id_bytes);
+                    lease.resize(lease.amount().saturating_add(id_bytes))?;
+                    let mut atom_ids =
+                        crate::executable::allocation::try_vec(ids.len(), &mut lease)?;
+                    atom_ids.extend(ids);
+                    let mut forwards =
+                        crate::executable::allocation::try_vec(links.len(), &mut lease)?;
+                    forwards.extend(links);
+                    Some(CapturedPayload::Linked {
+                        module: Arc::clone(&payload.module),
+                        forwards: forwards.into_boxed_slice(),
+                        atom_ids: atom_ids.into_boxed_slice(),
+                        sources: payload.sources.clone(),
+                    })
+                }
                 None => chunk
                     .dormant
                     .lock()
@@ -108,35 +123,23 @@ impl CodeSpaceSnapshot {
             let (payload, dormant) = match &chunk.payload {
                 Some(CapturedPayload::Linked {
                     module,
-                    executable,
+                    forwards,
                     sources,
-                    ..
+                    atom_ids,
                 }) => {
-                    let executable = Arc::new(executable.fresh_isolate_copy(account)?);
-                    let atom_layout = AtomTableLayout::for_constants(&module.constants);
-                    let metadata_bytes = (std::mem::size_of::<ChunkPayload>() as u64)
-                        .saturating_add(std::mem::size_of::<AtomTable>() as u64)
-                        .saturating_add(atom_layout.bytes());
-                    let mut retained_lease =
-                        account.reserve_exact(ResourceClass::SourceModuleBytes, metadata_bytes)?;
-                    let atoms = Arc::new(AtomTable::from_constants(
-                        &module.constants,
-                        atom_layout,
-                        &mut retained_lease,
+                    let executable = Arc::new(ExecutableModule::lazy(
+                        Arc::clone(module),
+                        chunk.alias,
+                        forwards,
+                        account,
                     )?);
-                    let metadata_bytes = payload_metadata_bytes(&atoms);
-                    retained_lease.resize(metadata_bytes)?;
-                    let retained_bytes = metadata_bytes
-                        .saturating_add(module.retained_bytes())
-                        .saturating_add(executable.retained_bytes());
-                    let payload = Arc::new(ChunkPayload {
-                        module: Arc::clone(module),
+                    let payload = ChunkPayload::new(
+                        Arc::clone(module),
                         executable,
-                        atoms,
-                        sources: sources.clone(),
-                        retained_bytes,
-                        _retained_lease: retained_lease,
-                    });
+                        sources.clone(),
+                        Some(atom_ids),
+                        account,
+                    )?;
                     (Some(payload), None)
                 }
                 // The restoring isolate's account charges what it decodes.
@@ -192,7 +195,7 @@ impl CodeSpaceSnapshot {
             match payload {
                 CapturedPayload::Linked {
                     module,
-                    executable,
+                    forwards,
                     atom_ids,
                     sources,
                 } => {
@@ -200,10 +203,8 @@ impl CodeSpaceSnapshot {
                         module.verified().module(),
                     ));
                     let count = module.functions.len();
-                    out.len(count);
-                    for index in 0..count {
-                        out.u32(executable.forward(index as u32).unwrap_or(u32::MAX));
-                    }
+                    out.len(forwards.len());
+                    forwards.iter().for_each(|&base| out.u32(base));
                     out.len(atom_ids.len());
                     atom_ids.iter().for_each(|&id| out.u32(id));
                     out.len(count);

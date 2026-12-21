@@ -1,7 +1,7 @@
 //! Global installation and calls from the embedder into JavaScript.
 //!
 //! # Contents
-//! Native globals, rooted callable handles and reentrant host calls.
+//! Native globals, named calls, rooted callable handles and reentrant host calls.
 //!
 //! # Invariants
 //! A kept function resolves in its issuing isolate before JavaScript runs.
@@ -11,6 +11,18 @@
 //! - [`crate::Runtime`] owns the isolate session.
 
 use crate::*;
+
+enum CallTarget<'a> {
+    Kept(RuntimeFunction),
+    Global(&'a str),
+}
+
+fn not_callable(name: &str) -> OtterError {
+    OtterError::Internal {
+        code: DiagnosticCode::NotCallable.as_str().to_string(),
+        message: format!("`{name}` is not a callable global"),
+    }
+}
 
 impl Runtime {
     /// Install `value` as a `globalThis.<name>` data property.
@@ -251,10 +263,7 @@ impl Runtime {
         )
         .map_err(map_native_error)?;
         root.map(|root| RuntimeFunction { root })
-            .ok_or_else(|| OtterError::Internal {
-                code: DiagnosticCode::NotCallable.as_str().to_string(),
-                message: format!("`{name}` is not a callable global"),
-            })
+            .ok_or_else(|| not_callable(name))
     }
 
     /// Stop keeping a function [`Self::global_function`] returned.
@@ -279,12 +288,32 @@ impl Runtime {
         function: RuntimeFunction,
         arguments: &[CallArgument<'_>],
     ) -> Result<ExecutionResult, OtterError> {
-        self.with_direct_timeout(move |runtime| runtime.call_unbounded(function, arguments))
+        self.with_direct_timeout(move |runtime| {
+            runtime.call_unbounded(CallTarget::Kept(function), arguments)
+        })
     }
 
-    pub(super) fn call_unbounded(
+    /// Resolve a callable property of the global object and invoke it with
+    /// `this` undefined. The name is a literal key. Each call observes the
+    /// current binding and runs the same checkpoint as [`Self::call`].
+    /// Use [`Self::global_function`] to retain one identity across calls.
+    ///
+    /// # Errors
+    /// Returns the lookup error of [`Self::global_function`] for a missing
+    /// or non-callable property, or the execution errors of [`Self::call`].
+    pub fn call_global(
         &mut self,
-        function: RuntimeFunction,
+        name: &str,
+        arguments: &[CallArgument<'_>],
+    ) -> Result<ExecutionResult, OtterError> {
+        self.with_direct_timeout(move |runtime| {
+            runtime.call_unbounded(CallTarget::Global(name), arguments)
+        })
+    }
+
+    fn call_unbounded(
+        &mut self,
+        function: CallTarget<'_>,
         arguments: &[CallArgument<'_>],
     ) -> Result<ExecutionResult, OtterError> {
         let start = std::time::Instant::now();
@@ -296,11 +325,19 @@ impl Runtime {
                 otter_vm::NativeCallInfo::call(global),
                 context.as_ref(),
                 |ctx| {
-                    let target = ctx.persistent_root_get(function.root)?;
-                    Some(ctx.scope(|mut scope| {
-                        let target = scope.value(target);
+                    ctx.scope(|mut scope| {
+                        let target = match function {
+                            CallTarget::Kept(handle) => scope.persistent_root_get(handle.root),
+                            CallTarget::Global(name) => {
+                                scope.global(name).filter(|value| scope.is_callable(*value))
+                            }
+                        };
+                        let Some(target) = target else {
+                            return Ok(None);
+                        };
                         let receiver = scope.undefined();
-                        let mut locals = Vec::with_capacity(arguments.len());
+                        let mut locals =
+                            smallvec::SmallVec::<[_; 8]>::with_capacity(arguments.len());
                         for argument in arguments {
                             locals.push(match *argument {
                                 CallArgument::Undefined => scope.undefined(),
@@ -311,12 +348,16 @@ impl Runtime {
                             });
                         }
                         let result = scope.call(target, receiver, &locals)?;
-                        Ok(scope.persistent_root_insert(result))
-                    }))
+                        Ok(Some(scope.persistent_root_insert(result)))
+                    })
+                    .transpose()
                 },
             )
-            .ok_or_else(|| OtterError::Usage {
-                message: "function handle is not live in this runtime".into(),
+            .ok_or_else(|| match function {
+                CallTarget::Global(name) => not_callable(name),
+                CallTarget::Kept(_) => OtterError::Usage {
+                    message: "function handle is not live in this runtime".into(),
+                },
             })?;
         let completion_root = match called {
             Ok(root) => Some(root),

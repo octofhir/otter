@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`PropertyActionCache`] owns one fixed set-associative scalar table.
+//! - [`Rows`] owns private, cache-line-aligned storage for the isolate.
 //! - Independent load and store facts share each key and retained proof owners.
 //! - [`jit`] describes the same entries to all generated property probes.
 //!
@@ -281,10 +282,13 @@ pub(crate) enum PropertyLoad {
     Other,
 }
 
+mod rows;
+use rows::Rows;
+
 /// One fixed key table for independent property read and write actions.
 #[derive(Debug)]
 pub(crate) struct PropertyActionCache {
-    entries: Box<[Cell<PropertyActionEntry>]>,
+    entries: Rows,
     /// Next replacement for each full set. Unrelated inserts preserve the
     /// addresses cached by sites, and replace at most one key and its owners.
     victims: Box<[Cell<u8>]>,
@@ -294,13 +298,8 @@ pub(crate) struct PropertyActionCache {
 
 impl Default for PropertyActionCache {
     fn default() -> Self {
-        // SAFETY: every field of a row is an integer, a compressed handle, a
-        // `bool` or a `u8` enum whose zero is a variant, so all-zero bits are
-        // a valid row: the empty one, whose unassigned shape id no receiver
-        // has. The zeroed allocation commits pages only as rows are written.
-        let entries = unsafe { Box::new_zeroed_slice(SETS * WAYS).assume_init() };
         Self {
-            entries,
+            entries: Rows::new(),
             victims: vec![Cell::new(0); SETS].into_boxed_slice(),
             owners: RefCell::new(rustc_hash::FxHashMap::default()),
         }

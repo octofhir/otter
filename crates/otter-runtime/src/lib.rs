@@ -141,6 +141,7 @@ mod uncaught;
 pub mod web_fetch_host;
 pub mod web_modules;
 pub mod web_structured_clone;
+mod work_slices;
 pub mod worker;
 
 use capabilities::env_name_is_builtin_denied;
@@ -266,7 +267,10 @@ pub use otter_vm::{
 };
 pub use process::{define_stdio_natives, node_platform};
 pub use realm::{RuntimeExtensionContext, RuntimeGlobalValue, RuntimeRealmContext, RuntimeRealmId};
-pub use runtime_snapshot::{RuntimeSnapshot, RuntimeSnapshotDiagnostics, SnapshotRuntimeOptions};
+pub use runtime_snapshot::{
+    RuntimeSnapshot, RuntimeSnapshotDiagnostics, RuntimeTemplate, SnapshotRuntimeOptions,
+};
+pub use work_slices::WorkSliceDecision;
 // Embedder-driven event loop. `Runtime::install_timer_scheduler`,
 // `install_host_completion_sink`, and `install_dynamic_import_loader`
 // are public, so the types naming their arguments must be reachable
@@ -500,12 +504,21 @@ impl std::fmt::Debug for TracerFactory {
 /// picture instead of correlating two surfaces by hand.
 #[derive(Debug, Clone)]
 pub struct WorkBudgetReport {
-    /// Per-slice execution policy in force for this isolate.
+    /// Cumulative and per-slice execution policy in force for this isolate.
     pub limits: WorkBudget,
     /// Counters published at the isolate's most recent slice boundary.
     pub execution: WorkBudgetStats,
     /// Current, peak, rejection, and limit counters of the shared ledger.
     pub resources: ResourceSnapshot,
+}
+
+impl WorkBudgetReport {
+    /// Cumulative allowance left at the published checkpoint. Returns
+    /// `None` for an unlimited isolate and zero once the allowance is spent.
+    #[must_use]
+    pub fn remaining_work_units(&self) -> Option<u64> {
+        self.execution.remaining_work_units(self.limits)
+    }
 }
 
 /// Runtime configuration.

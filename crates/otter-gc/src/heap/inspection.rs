@@ -78,10 +78,13 @@ impl GcHeap {
     /// Take ownership of a page already filled by
     /// [`crate::heap_image::GcHeap::restore_old_space`].
     ///
-    /// The page's objects are live and relocated; the sweeper treats it
-    /// like any other old page from here.
+    /// Keep dedicated large regions out of the ordinary free-list sweeper.
     pub(crate) fn adopt_restored_old_page(&mut self, page: crate::page::Page) {
-        self.old_space.adopt_page(page);
+        match page.header().space {
+            crate::page::SpaceKind::Old => self.old_space.adopt_page(page),
+            crate::page::SpaceKind::Large => self.large_space.adopt_page(page),
+            _ => unreachable!("only tenured pages enter an image"),
+        }
         self.marks_white = false;
     }
 

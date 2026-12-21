@@ -114,6 +114,7 @@ impl SlotSlabBody {
 }
 
 impl otter_gc::SafeTraceable for SlotSlabBody {
+    const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = SLOT_SLAB_BODY_TYPE_TAG;
 
     fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {

@@ -14,11 +14,12 @@
 //! # Contents
 //! - [`AtomId`] — isolate-global property-key id: a string spelling's, or
 //!   from [`SYMBOL_ATOM_BASE`] on, a symbol's.
-//! - [`NameInterner`] — append-only name → id map owned by one isolate.
+//! - [`NameIndex`] — spellings and their lookup table, frozen together on capture.
+//! - [`NameInterner`] — an optional shared prefix and isolate-local additions.
 //! - [`PropertyAtom`] — compact identity for one property name.
 //! - [`AtomizedPropertyKey`] — borrowed runtime view: atom id plus text.
-//! - [`AtomTableLayout`] and [`AtomTable`] — admitted spelling geometry and
-//!   frozen execution table for decoded strings and named-property atoms.
+//! - [`AtomSpellings`] — immutable decoded constants shared by linked code.
+//! - [`AtomTable`] — isolate-local IDs indexed by the same constant slots.
 //!
 //! # Invariants
 //! - Atom ids are global within one isolate: two chunks that spell the same
@@ -27,15 +28,15 @@
 //!   isolate's life, which is what lets shapes and caches store bare ids.
 //! - The interner is keyed by a hash of UTF-16 code units, so a runtime
 //!   string's atom is found from its Latin-1 or wide units in place. Its one
-//!   owner is the isolate's heap ([`crate::isolate_names`]); no lock guards
-//!   it.
+//!   writer is the isolate's heap ([`crate::isolate_names`]). Restores share
+//!   immutable names and hashes. No lock guards a lookup or insertion.
 //! - Each interned spelling has one backing allocation shared by the name-to-id
 //!   map and the id-to-name table.
 //! - A chunk's atom table starts unresolved and is resolved by the interpreter
 //!   that links or adopts it. Resolution is idempotent, so a code space adopted
 //!   by a different interpreter re-keys to that interpreter's interner instead
 //!   of carrying foreign ids into its shapes.
-//! - Each slot stores the end of its spelling in the chunk’s single UTF-8
+//! - Each shared slot stores the end of its spelling in the chunk’s single UTF-8
 //!   buffer. Slot order is constant order, including non-string constants.
 //!   Every endpoint is a character boundary.
 //! - A symbol mints its atom the first time it keys a hidden-class slot and
@@ -50,7 +51,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::executable::allocation::{array_bytes, try_string_buffer, try_vec};
 use otter_bytecode::Constant;
+use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLease};
 
 /// Isolate-global atom id for a string property key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,15 +104,45 @@ pub(crate) const SYMBOL_ATOM_BASE: u32 = 1 << 31;
 /// ([`crate::isolate_names::IsolateNames`]): no lock guards any read or mint.
 #[derive(Debug, Default)]
 pub(crate) struct NameInterner {
-    /// Atom ids by content hash; equality reads the id's spelling.
-    table: hashbrown::HashTable<u32>,
-    /// Id → spelling. Append-only: index equals the atom's id.
-    names: Vec<Arc<str>>,
+    /// Frozen at capture. Contains no heap handles or symbol state.
+    prefix: Option<Arc<NameIndex>>,
+    /// Local indices start at zero. Their global ids follow the prefix.
+    local: NameIndex,
     /// Id → content hash, so growing the table rehashes no spelling.
     hashes: Vec<u64>,
     /// Symbol atoms minted so far; the next is `SYMBOL_ATOM_BASE` plus this.
     /// A symbol keeps its atom in its own body.
     symbols: u32,
+}
+
+/// One flat spelling index. Each table entry indexes this index's own names.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NameIndex {
+    table: hashbrown::HashTable<u32>,
+    names: Vec<Arc<str>>,
+}
+
+impl NameIndex {
+    /// Build once when decoding a startup image or flattening a recapture.
+    pub(crate) fn from_names(names: Vec<Arc<str>>) -> Self {
+        let mut table = hashbrown::HashTable::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            table.insert_unique(NameInterner::hash_str(name), i as u32, |&id| {
+                NameInterner::hash_str(&names[id as usize])
+            });
+        }
+        Self { table, names }
+    }
+
+    pub(crate) fn names(&self) -> &[Arc<str>] {
+        &self.names
+    }
+
+    fn find(&self, hash: u64, matches: impl Fn(&str) -> bool) -> Option<u32> {
+        self.table
+            .find(hash, |&id| matches(&self.names[id as usize]))
+            .copied()
+    }
 }
 
 /// One code-unit view of a candidate spelling.
@@ -168,22 +201,37 @@ impl NameInterner {
     #[must_use]
     pub(crate) fn intern(&mut self, name: &str) -> AtomId {
         let hash = Self::hash_str(name);
-        let names = &self.names;
-        if let Some(&id) = self.table.find(hash, |&id| *names[id as usize] == *name) {
-            return AtomId(id);
+        let existing = self.find(hash, |candidate| candidate == name);
+        if existing != AtomId::NONE {
+            return existing;
         }
-        let id = u32::try_from(self.names.len()).expect("isolate exhausted the atom id range");
-        assert_ne!(
-            id,
-            AtomId::UNRESOLVED,
+        let id = self.len();
+        assert!(
+            id < SYMBOL_ATOM_BASE as usize,
             "isolate exhausted the atom id range"
         );
-        self.names.push(Arc::from(name));
+        let local = self.local.names.len() as u32;
+        self.local.names.push(Arc::from(name));
         self.hashes.push(hash);
         let hashes = &self.hashes;
-        self.table
-            .insert_unique(hash, id, |&id| hashes[id as usize]);
-        AtomId(id)
+        self.local
+            .table
+            .insert_unique(hash, local, |&i| hashes[i as usize]);
+        AtomId(id as u32)
+    }
+
+    fn find(&self, hash: u64, matches: impl Fn(&str) -> bool) -> AtomId {
+        let base = if let Some(prefix) = &self.prefix {
+            if let Some(id) = prefix.find(hash, &matches) {
+                return AtomId(id);
+            }
+            prefix.names.len() as u32
+        } else {
+            0
+        };
+        self.local
+            .find(hash, matches)
+            .map_or(AtomId::NONE, |id| AtomId(base + id))
     }
 
     /// A fresh symbol atom.
@@ -204,26 +252,42 @@ impl NameInterner {
         self.symbols
     }
 
-    /// Rebuild the lookup index for the snapshot's unique spellings. Their
-    /// position already is their atom id; each isolate owns its mutable index.
-    pub(crate) fn from_snapshot(names: &[Arc<str>], symbols: u32) -> Self {
-        let hashes: Vec<_> = names.iter().map(|name| Self::hash_str(name)).collect();
-        let mut table = hashbrown::HashTable::with_capacity(names.len());
-        for (id, &hash) in hashes.iter().enumerate() {
-            table.insert_unique(hash, id as u32, |&id| hashes[id as usize]);
+    /// Keep recaptures flat: a lookup never walks a chain of ancestors.
+    pub(crate) fn snapshot(&self) -> Arc<NameIndex> {
+        let Some(prefix) = &self.prefix else {
+            return Arc::new(self.local.clone());
+        };
+        if self.local.names.is_empty() {
+            return Arc::clone(prefix);
         }
+        let names = prefix
+            .names
+            .iter()
+            .chain(&self.local.names)
+            .cloned()
+            .collect();
+        Arc::new(NameIndex::from_names(names))
+    }
+
+    pub(crate) fn from_snapshot(prefix: &Arc<NameIndex>, symbols: u32) -> Self {
         Self {
-            table,
-            names: names.to_vec(),
-            hashes,
+            prefix: Some(Arc::clone(prefix)),
             symbols,
+            ..Self::default()
         }
     }
 
     /// The spelling `atom` was minted for.
     #[must_use]
     pub(crate) fn spelling(&self, atom: AtomId) -> Option<&Arc<str>> {
-        self.names.get(atom.raw() as usize)
+        let mut index = atom.raw() as usize;
+        if let Some(prefix) = &self.prefix {
+            if let Some(name) = prefix.names.get(index) {
+                return Some(name);
+            }
+            index -= prefix.names.len();
+        }
+        self.local.names.get(index)
     }
 
     /// `name`'s atom id when some shape, chunk or cache has interned it, or
@@ -232,31 +296,17 @@ impl NameInterner {
     /// never-interned spelling names no own string-keyed property.
     #[must_use]
     pub(crate) fn lookup(&self, name: &str) -> AtomId {
-        let names = &self.names;
-        self.table
-            .find(Self::hash_str(name), |&id| *names[id as usize] == *name)
-            .map_or(AtomId::NONE, |&id| AtomId(id))
+        self.find(Self::hash_str(name), |candidate| candidate == name)
     }
 
     /// [`Self::lookup`] of a string's code units, read in place.
     #[must_use]
     pub(crate) fn lookup_units(&self, units: NameUnits<'_>) -> AtomId {
-        let names = &self.names;
-        self.table
-            .find(units.hash(), |&id| units.spells(&names[id as usize]))
-            .map_or(AtomId::NONE, |&id| AtomId(id))
+        self.find(units.hash(), |candidate| units.spells(candidate))
     }
 
-    /// Immutable spelling owners, in permanent atom-id order.
-    pub(crate) fn names(&self) -> &[Arc<str>] {
-        &self.names
-    }
-
-    /// Number of distinct property names this isolate has interned.
-    #[cfg(test)]
-    #[must_use]
     pub(crate) fn len(&self) -> usize {
-        self.names.len()
+        self.prefix.as_ref().map_or(0, |prefix| prefix.names.len()) + self.local.names.len()
     }
 }
 
@@ -337,62 +387,48 @@ impl<'a> AtomizedPropertyKey<'a> {
     }
 }
 
-/// One constant-pool slot as dispatch reads it: the decoded spelling of a
-/// string constant and its global atom id, side by side so resolving a named
-/// property touches one entry rather than two parallel arrays.
+/// The low bit distinguishes an empty string from a non-string constant.
+/// A String's byte length cannot exceed isize::MAX, leaving one bit free.
 #[derive(Debug)]
-struct AtomSlot {
-    /// End of this spelling in the blob, or the preceding end for a
-    /// non-string constant. Empty strings still carry a string slot.
-    end: usize,
-    is_string: bool,
-    id: AtomicU32,
+struct AtomSlot(usize);
+
+impl AtomSlot {
+    fn end(&self) -> usize {
+        self.0 >> 1
+    }
+
+    fn is_string(&self) -> bool {
+        self.0 & 1 != 0
+    }
 }
 
-/// Exact initial allocation requested before any spelling is decoded.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AtomTableLayout {
-    slots: usize,
-    text_bytes: usize,
+/// Shared constant text and endpoints. No isolate IDs or GC handles live here.
+#[derive(Debug)]
+pub(crate) struct AtomSpellings {
+    slots: Box<[AtomSlot]>,
+    text: String,
+    lease: ResourceLease,
 }
 
-impl AtomTableLayout {
-    pub(crate) fn for_constants(constants: &[Constant]) -> Self {
+impl AtomSpellings {
+    pub(crate) fn new(
+        constants: &[Constant],
+        account: &ResourceAccount,
+    ) -> Result<Arc<Self>, ResourceError> {
         let text_bytes = constants.iter().fold(0usize, |total, constant| {
             total.saturating_add(match constant {
                 Constant::String { utf16 } => crate::wtf16_escape::encoded_len(utf16),
                 _ => 0,
             })
         });
-        Self {
-            slots: constants.len(),
-            text_bytes,
-        }
-    }
-
-    pub(crate) fn bytes(self) -> u64 {
-        crate::executable::allocation::array_bytes::<AtomSlot>(self.slots)
-            .saturating_add(self.text_bytes as u64)
-    }
-}
-
-/// Frozen string spellings and isolate-resolved names, in constant order.
-#[derive(Debug)]
-pub(crate) struct AtomTable {
-    slots: Box<[AtomSlot]>,
-    text: String,
-}
-
-impl AtomTable {
-    /// Prepare the spelling buffer once; every slot borrows a range of it.
-    pub(crate) fn from_constants(
-        constants: &[Constant],
-        layout: AtomTableLayout,
-        lease: &mut otter_resource::ResourceLease,
-    ) -> Result<Self, otter_resource::ResourceError> {
-        use crate::executable::allocation::{try_string_buffer, try_vec};
-        let mut slots = try_vec(layout.slots, lease)?;
-        let mut text = try_string_buffer(layout.text_bytes, lease)?;
+        let fixed =
+            (size_of::<Self>() as u64).saturating_add(array_bytes::<AtomSlot>(constants.len()));
+        let mut lease = account.reserve_exact(
+            ResourceClass::SourceModuleBytes,
+            fixed.saturating_add(text_bytes as u64),
+        )?;
+        let mut slots = try_vec(constants.len(), &mut lease)?;
+        let mut text = try_string_buffer(text_bytes, &mut lease)?;
         for constant in constants {
             let is_string = if let Constant::String { utf16 } = constant {
                 text.extend(crate::wtf16_escape::escaped_chars(utf16));
@@ -400,77 +436,90 @@ impl AtomTable {
             } else {
                 false
             };
-            slots.push(AtomSlot {
-                end: text.len(),
-                is_string,
-                id: AtomicU32::new(AtomId::UNRESOLVED),
-            });
+            slots.push(AtomSlot((text.len() << 1) | usize::from(is_string)));
         }
-        debug_assert_eq!(text.len(), layout.text_bytes);
+        debug_assert_eq!(text.len(), text_bytes);
+        let slots = slots.into_boxed_slice();
+        lease.resize(fixed.saturating_add(text.capacity() as u64))?;
+        Ok(Arc::new(Self { slots, text, lease }))
+    }
+
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        self.lease.amount()
+    }
+
+    fn spelling(&self, index: usize) -> Option<&str> {
+        let slot = self.slots.get(index)?;
+        if !slot.is_string() {
+            return None;
+        }
+        let start = self.slots[..index].last().map_or(0, AtomSlot::end);
+        Some(&self.text[start..slot.end()])
+    }
+}
+
+/// IDs are private to the adopting isolate, even when the text is shared.
+#[derive(Debug)]
+pub(crate) struct AtomTable {
+    spellings: Arc<AtomSpellings>,
+    ids: Box<[AtomicU32]>,
+}
+
+impl AtomTable {
+    pub(crate) fn local_bytes(spellings: &AtomSpellings) -> u64 {
+        (size_of::<Self>() as u64).saturating_add(array_bytes::<AtomicU32>(spellings.slots.len()))
+    }
+
+    pub(crate) fn new(
+        spellings: &Arc<AtomSpellings>,
+        captured: Option<&[u32]>,
+        lease: &mut ResourceLease,
+    ) -> Result<Self, ResourceError> {
+        let count = spellings.slots.len();
+        let mut ids = try_vec(count, lease)?;
+        if let Some(captured) = captured {
+            assert_eq!(captured.len(), count, "snapshot constant slot count");
+            ids.extend(captured.iter().copied().map(AtomicU32::new));
+        } else {
+            ids.resize_with(count, || AtomicU32::new(AtomId::UNRESOLVED));
+        }
         Ok(Self {
-            slots: slots.into_boxed_slice(),
-            text,
+            spellings: Arc::clone(spellings),
+            ids: ids.into_boxed_slice(),
         })
     }
 
-    /// Heap bytes retained by the slot and spelling buffers.
-    #[must_use]
-    pub(crate) fn retained_bytes(&self) -> u64 {
-        (std::mem::size_of_val(&*self.slots) as u64).saturating_add(self.text.capacity() as u64)
-    }
-
-    /// The atom id of every slot, in constant order.
     pub(crate) fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
-        self.slots
-            .iter()
-            .map(|slot| slot.id.load(Ordering::Relaxed))
+        self.ids.iter().map(|id| id.load(Ordering::Relaxed))
     }
 
-    /// Install the captured slot ids of a startup-image chunk. The restored
-    /// isolate's name interner already uses the same spelling order.
-    pub(crate) fn adopt_ids(&self, ids: &[u32]) {
-        for (slot, &id) in self.slots.iter().zip(ids) {
-            slot.id.store(id, Ordering::Relaxed);
-        }
-    }
-
-    /// Resolve names in constant order against the linking or adopting
-    /// isolate's interner.
+    /// A snapshot normally has the same name index. Check the spelling
+    /// before reusing an ID, since code can also enter another interner.
     pub(crate) fn resolve(&self, names: &mut NameInterner) {
         let mut start = 0;
-        for slot in &self.slots {
-            if slot.is_string {
-                let text = &self.text[start..slot.end];
-                slot.id.store(names.intern(text).raw(), Ordering::Relaxed);
+        for (slot, id) in self.spellings.slots.iter().zip(&self.ids) {
+            let end = slot.end();
+            if slot.is_string() {
+                let text = &self.spellings.text[start..end];
+                let old = AtomId(id.load(Ordering::Relaxed));
+                if old == AtomId::NONE || names.spelling(old).map(AsRef::as_ref) != Some(text) {
+                    id.store(names.intern(text).raw(), Ordering::Relaxed);
+                }
             }
-            start = slot.end;
+            start = end;
         }
     }
 
-    fn spelling(&self, index: usize, slot: &AtomSlot) -> Option<&str> {
-        if !slot.is_string {
-            return None;
-        }
-        let start = self.slots[..index]
-            .last()
-            .map_or(0, |previous| previous.end);
-        Some(&self.text[start..slot.end])
-    }
-
-    /// Borrow the spelling of a constant used as a name.
     #[must_use]
     pub(crate) fn string_constant_str(&self, idx: u32) -> Option<&str> {
-        let index = idx as usize;
-        self.spelling(index, self.slots.get(index)?)
+        self.spellings.spelling(idx as usize)
     }
 
-    /// Resolve a string constant as an atomized property key.
     #[must_use]
     pub(crate) fn property_atom(&self, idx: u32) -> Option<AtomizedPropertyKey<'_>> {
         let index = idx as usize;
-        let slot = self.slots.get(index)?;
-        let text = self.spelling(index, slot)?;
-        let id = slot.id.load(Ordering::Relaxed);
+        let text = self.spellings.spelling(index)?;
+        let id = self.ids[index].load(Ordering::Relaxed);
         // Every named-property dispatch passes here, so the check that the
         // chunk was linked or adopted is a debug-build invariant. In release
         // an unresolved id simply matches no shape and no cache entry, which
@@ -492,20 +541,60 @@ mod tests {
     use super::*;
 
     fn atom_table(constants: &[Constant]) -> AtomTable {
-        let layout = AtomTableLayout::for_constants(constants);
-        let mut lease = otter_resource::ResourceAccount::default()
+        let account = ResourceAccount::default();
+        let spellings = AtomSpellings::new(constants, &account).unwrap();
+        let mut lease = account
             .reserve_exact(
-                otter_resource::ResourceClass::SourceModuleBytes,
-                layout.bytes(),
+                ResourceClass::SourceModuleBytes,
+                AtomTable::local_bytes(&spellings),
             )
-            .expect("admit atom fixture metadata");
-        AtomTable::from_constants(constants, layout, &mut lease).expect("prepare atom fixture")
+            .unwrap();
+        AtomTable::new(&spellings, None, &mut lease).unwrap()
     }
 
     static_assertions::assert_impl_all!(NameInterner: Send, Sync);
 
     fn utf16(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn snapshot_names_have_one_shared_index_and_independent_suffixes() {
+        let mut donor = NameInterner::default();
+        let latin = donor.intern("café");
+        let wide = donor.intern("鍵");
+        let _ = donor.mint_symbol();
+        let frozen = donor.snapshot();
+        let mut a = NameInterner::from_snapshot(&frozen, donor.symbol_atom_count());
+        let mut b = NameInterner::from_snapshot(&frozen, donor.symbol_atom_count());
+        let _ = donor.intern("later");
+        drop(donor);
+        assert!(Arc::ptr_eq(&a.snapshot(), &frozen));
+        assert_eq!(a.lookup("later"), AtomId::NONE);
+        assert_eq!(a.lookup_units(NameUnits::Latin1(b"caf\xe9")), latin);
+        assert_eq!(b.lookup_units(NameUnits::Utf16(&utf16("鍵"))), wide);
+        assert_eq!(a.intern("鍵"), wide);
+        assert!(a.local.names.is_empty());
+        let first = a.intern("left");
+        assert_eq!(first, b.intern("right"));
+        assert_eq!(b.lookup("left"), AtomId::NONE);
+        assert_eq!(a.lookup("right"), AtomId::NONE);
+        assert_eq!(a.mint_symbol(), b.mint_symbol());
+        for id in 0..512 {
+            let _ = a.intern(&format!("追加{id}"));
+        }
+        assert!(Arc::ptr_eq(b.prefix.as_ref().unwrap(), &frozen));
+        let next = a.snapshot();
+        let restored = NameInterner::from_snapshot(&next, a.symbol_atom_count());
+        for (i, name) in next.names().iter().enumerate() {
+            let id = AtomId(i as u32);
+            assert_eq!(a.spelling(id), Some(name));
+            assert_eq!(restored.lookup(name), id);
+            assert_eq!(a.lookup_units(NameUnits::Utf16(&utf16(name))), id);
+        }
+        assert!(restored.spelling(AtomId::NONE).is_none());
+        assert_eq!(restored.lookup("left"), first);
+        assert!(Arc::ptr_eq(&next, &restored.snapshot()));
     }
 
     #[test]
@@ -534,6 +623,41 @@ mod tests {
         assert_eq!(key.name(), "name");
         assert_eq!(key.atom().id(), names.intern("name"));
         assert!(table.property_atom(0).is_none());
+    }
+
+    #[test]
+    fn shared_endpoints_preserve_empty_names_and_wtf16_boundaries() {
+        let constants = [
+            Constant::String { utf16: vec![] },
+            Constant::StringLiteral {
+                utf16: utf16("value only"),
+            },
+            Constant::String {
+                utf16: vec![0xd800],
+            },
+            Constant::Number { bits: 0 },
+            Constant::String { utf16: vec![] },
+            Constant::String {
+                utf16: utf16("東京🦦"),
+            },
+        ];
+        let table = atom_table(&constants);
+        let mut names = NameInterner::default();
+        table.resolve(&mut names);
+        assert_eq!(table.string_constant_str(0), Some(""));
+        assert_eq!(table.string_constant_str(1), None);
+        assert_eq!(
+            crate::wtf16_escape::units(table.string_constant_str(2).unwrap()).collect::<Vec<_>>(),
+            [0xd800]
+        );
+        assert_eq!(table.string_constant_str(3), None);
+        assert_eq!(table.string_constant_str(4), Some(""));
+        assert_eq!(table.string_constant_str(5), Some("東京🦦"));
+        assert_eq!(table.string_constant_str(6), None);
+        assert_eq!(
+            table.property_atom(0).unwrap().atom(),
+            table.property_atom(4).unwrap().atom()
+        );
     }
 
     #[test]

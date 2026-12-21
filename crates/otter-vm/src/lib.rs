@@ -1243,6 +1243,8 @@ pub struct Interpreter {
     /// Cell the counters above are published to at every slice boundary,
     /// so a holder outside this isolate's thread can read them.
     work_budget_telemetry: WorkBudgetTelemetry,
+    /// Command-local host admission. Never captured in an isolate image.
+    work_slice_gate: Option<Box<dyn work_budget::WorkSliceGate>>,
     /// Nested dispatch loops share one ECMAScript-turn accounting window.
     work_budget_depth: u32,
     work_budget_slice_started_at: Option<std::time::Instant>,

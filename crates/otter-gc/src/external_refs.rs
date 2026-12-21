@@ -31,6 +31,8 @@
 //!   always returns the same index, and indices are handed out in
 //!   ascending first-intern order.
 //! - Entries are never removed or reordered. The table only grows.
+//! - A snapshot shares both lookup directions until a new address is
+//!   interned. Each heap keeps its own compiler-reader lock.
 //!
 //! # See also
 //!
@@ -38,14 +40,20 @@
 //!   this mirrors.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Reserved index meaning "no external reference". A body whose index
 /// field is zero holds none.
 pub const NO_EXTERNAL_REF: u32 = 0;
 
 /// Isolate-local interner mapping external addresses to dense indices.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ExternalRefTable {
+    entries: Arc<Entries>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Entries {
     /// Address at index `i + 1`; index 0 is [`NO_EXTERNAL_REF`].
     addrs: Vec<usize>,
     index_of: HashMap<usize, u32>,
@@ -55,10 +63,7 @@ impl ExternalRefTable {
     /// Empty table.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            addrs: Vec::new(),
-            index_of: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// Index for `addr`, assigning the next one on first sight.
@@ -69,12 +74,13 @@ impl ExternalRefTable {
         if addr == 0 {
             return NO_EXTERNAL_REF;
         }
-        if let Some(&index) = self.index_of.get(&addr) {
+        if let Some(&index) = self.entries.index_of.get(&addr) {
             return index;
         }
-        self.addrs.push(addr);
-        let index = self.addrs.len() as u32;
-        self.index_of.insert(addr, index);
+        let entries = Arc::make_mut(&mut self.entries);
+        entries.addrs.push(addr);
+        let index = entries.addrs.len() as u32;
+        entries.index_of.insert(addr, index);
         index
     }
 
@@ -84,7 +90,7 @@ impl ExternalRefTable {
         if addr == 0 {
             return None;
         }
-        self.index_of.get(&addr).copied()
+        self.entries.index_of.get(&addr).copied()
     }
 
     /// Address behind `index`, or `None` for [`NO_EXTERNAL_REF`] and
@@ -94,43 +100,25 @@ impl ExternalRefTable {
         if index == NO_EXTERNAL_REF {
             return None;
         }
-        self.addrs.get(index as usize - 1).copied()
-    }
-
-    /// Rebuild the table from a captured address list (already moved to this
-    /// process for a startup image), preserving
-    /// indices. The table must be empty — restore precedes any interning in a
-    /// restored isolate.
-    ///
-    /// # Panics
-    /// When the table already holds entries; that is a caller
-    /// sequencing bug, not an input problem.
-    pub fn restore_from_addrs(&mut self, addrs: impl IntoIterator<Item = usize>) {
-        assert!(
-            self.addrs.is_empty(),
-            "external-ref restore requires an empty table"
-        );
-        for addr in addrs {
-            self.intern(addr);
-        }
+        self.entries.addrs.get(index as usize - 1).copied()
     }
 
     /// Number of distinct addresses interned.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.addrs.len()
+        self.entries.addrs.len()
     }
 
     /// Whether no address has been interned yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.addrs.is_empty()
+        self.entries.addrs.is_empty()
     }
 
     /// Interned addresses in index order (index `i + 1` is `addrs[i]`).
     #[must_use]
     pub fn addresses(&self) -> &[usize] {
-        &self.addrs
+        &self.entries.addrs
     }
 }
 
@@ -166,6 +154,25 @@ mod tests {
         assert_eq!(table.lookup(0xdead_beef), Some(index));
         assert_eq!(table.address(index + 1), None);
         assert_eq!(table.lookup(0x1234), None);
+    }
+
+    #[test]
+    fn only_new_addresses_detach_the_shared_index() {
+        let mut donor = ExternalRefTable::new();
+        donor.intern(10);
+        let snapshot = donor.clone();
+        let mut sibling = snapshot.clone();
+        assert_eq!(sibling.intern(10), 1);
+        assert_eq!(sibling.intern(0), NO_EXTERNAL_REF);
+        assert!(Arc::ptr_eq(&snapshot.entries, &sibling.entries));
+
+        assert_eq!(donor.intern(20), 2);
+        assert_eq!(sibling.intern(30), 2);
+        assert_eq!(snapshot.addresses(), [10]);
+        assert_eq!(donor.lookup(30), None);
+        assert_eq!(sibling.lookup(20), None);
+        assert_eq!(sibling.address(2), Some(30));
+        assert_eq!(donor.address(2), Some(20));
     }
 
     #[test]

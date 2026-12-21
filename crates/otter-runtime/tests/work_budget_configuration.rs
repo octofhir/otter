@@ -314,3 +314,176 @@ async fn a_handle_reports_its_isolate_budget_without_a_command() {
 
     otter.handle().shutdown_and_wait().await;
 }
+
+fn assert_budget_error(error: OtterError) {
+    match error {
+        OtterError::Runtime { diagnostic } => assert_eq!(diagnostic.code, "BUDGET_EXCEEDED"),
+        other => panic!("expected a budget diagnostic, got {other:?}"),
+    }
+}
+
+#[test]
+fn cumulative_limit_stops_yielding_loops_in_every_tier() {
+    for selection in [
+        JitSelection::InterpreterOnly,
+        JitSelection::Template,
+        JitSelection::ProductionTiered,
+    ] {
+        let mut rt = Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(selection)
+            .work_budget(WorkBudget {
+                on_exceeded: WorkBudgetExceededAction::Yield,
+                max_work_units_per_turn: Some(1024),
+                max_total_work_units: Some(100_000),
+                ..WorkBudget::default()
+            })
+            .build()
+            .unwrap();
+        let error = rt
+            .run_script(
+                SourceInput::from_javascript(
+                    "let n = 0; for (let i = 0; i < 500000; i++) n += i; n;",
+                ),
+                "<total-loop>",
+            )
+            .unwrap_err();
+        assert_budget_error(error);
+        let report = rt.budget_report();
+        assert_eq!(report.remaining_work_units(), Some(0));
+        assert!(report.execution.work_units_executed > 100_000);
+        assert!(report.execution.forced_yields > 0);
+        assert_eq!(report.execution.budget_rejections, 1);
+        if selection != JitSelection::InterpreterOnly {
+            assert!(rt.execution_stats().jit_leaf_stub_transitions > 0);
+        }
+    }
+}
+
+#[test]
+fn changing_the_limit_preserves_previous_charges_until_explicit_reset() {
+    let mut rt = Runtime::builder()
+        .jit_compile_threads(0)
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .unwrap();
+    assert_eq!(rt.budget_report().remaining_work_units(), None);
+    let run = |rt: &mut Runtime| rt.run_script(SourceInput::from_javascript("1 + 2;"), "<total>");
+    run(&mut rt).unwrap();
+    let spent = rt.work_budget_stats().work_units_executed;
+    assert!(spent > 0);
+    rt.set_work_budget(WorkBudget {
+        max_total_work_units: Some(spent),
+        on_exceeded: WorkBudgetExceededAction::Reject,
+        ..WorkBudget::default()
+    });
+    assert_eq!(rt.budget_report().remaining_work_units(), Some(0));
+    assert_budget_error(run(&mut rt).unwrap_err());
+    rt.reset_work_budget_stats();
+    assert_eq!(rt.budget_report().remaining_work_units(), Some(spent));
+    assert_eq!(run(&mut rt).unwrap().completion_string(), "3");
+}
+
+#[test]
+fn regexp_respects_cumulative_limit_even_when_slice_policy_yields() {
+    let mut rt = Runtime::builder()
+        .jit_compile_threads(0)
+        .work_budget(WorkBudget {
+            on_exceeded: WorkBudgetExceededAction::Yield,
+            max_total_work_units: Some(10_000),
+            ..WorkBudget::default()
+        })
+        .build()
+        .unwrap();
+    let error = rt
+        .run_script(
+            SourceInput::from_javascript(r#"/(a+)+$/.test("aaaaaaaaaaaaaaaa!");"#),
+            "<total-regexp>",
+        )
+        .unwrap_err();
+    assert_budget_error(error);
+    let stats = rt.work_budget_stats();
+    assert!(
+        (1..=10_001).contains(&stats.regex_backtrack_steps),
+        "{stats:?}"
+    );
+    assert_eq!(stats.forced_yields, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_budget_persists_between_commands() {
+    use otter_runtime::embedding::{Otter, WorkBudget, WorkBudgetExceededAction, WorkBudgetReport};
+    let otter = Otter::builder()
+        .jit_compile_threads(0)
+        .work_budget(WorkBudget {
+            on_exceeded: WorkBudgetExceededAction::Reject,
+            max_total_work_units: Some(1024),
+            ..WorkBudget::default()
+        })
+        .build()
+        .unwrap();
+    let before: WorkBudgetReport = otter.budget_report();
+    assert_eq!(before.remaining_work_units(), Some(1024));
+    otter.eval("1 + 2").await.unwrap();
+    assert!(otter.budget_report().remaining_work_units().unwrap() < 1024);
+    assert_budget_error(otter.eval("for(let i=0;i<20000;i++){}").await.unwrap_err());
+    assert_eq!(otter.budget_report().remaining_work_units(), Some(0));
+    assert_budget_error(otter.eval("42").await.unwrap_err());
+    otter.handle().shutdown_and_wait().await;
+}
+
+#[test]
+fn cumulative_limit_reaches_nested_microtasks() {
+    let mut rt = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .work_budget(WorkBudget {
+            on_exceeded: WorkBudgetExceededAction::Yield,
+            max_work_units_per_turn: Some(128),
+            max_total_work_units: Some(4096),
+            ..WorkBudget::default()
+        })
+        .build()
+        .unwrap();
+    let error = rt.run_script(
+        SourceInput::from_javascript(
+            "let calls = 0; function again() { if (++calls < 1000) queueMicrotask(again); } queueMicrotask(again);"
+        ), "<total-microtask>",
+    ).unwrap_err();
+    assert_budget_error(error);
+    let stats = rt.work_budget_stats();
+    assert!(stats.work_units_executed > 4096);
+    assert!(stats.bytecode_calls > 1, "{stats:?}");
+}
+
+#[test]
+fn cumulative_limit_takes_precedence_over_a_simultaneous_slice_crossing() {
+    for action in [
+        WorkBudgetExceededAction::Yield,
+        WorkBudgetExceededAction::Observe,
+    ] {
+        let mut rt = Runtime::builder()
+            .jit_selection(JitSelection::InterpreterOnly)
+            .work_budget(WorkBudget {
+                on_exceeded: action,
+                max_work_units_per_turn: Some(0),
+                max_total_work_units: Some(0),
+                ..WorkBudget::default()
+            })
+            .build()
+            .unwrap();
+        let result = rt.run_script(SourceInput::from_javascript("42"), "<zero>");
+        if action == WorkBudgetExceededAction::Yield {
+            assert_budget_error(result.unwrap_err());
+        } else {
+            assert_eq!(result.unwrap().completion_string(), "42");
+        }
+        let stats = rt.work_budget_stats();
+        assert_eq!(stats.forced_yields, 0);
+        // A single script can finish several slices, including job drains.
+        assert!((1..=stats.turns_finished).contains(&stats.budget_limit_observations));
+        assert_eq!(
+            stats.budget_rejections,
+            u64::from(action == WorkBudgetExceededAction::Yield)
+        );
+    }
+}

@@ -25,6 +25,9 @@
 //! - `#[pelt(value_cell)]` declares a value cell: the body must keep a
 //!   `map` field at offset 0 (checked at compile time) holding
 //!   `CellMap::of_type(tag)`, and the impl declares that map word.
+//! - `#[pelt(image_trace_once)]` opts into a single image relocation pass.
+//!   All traced fields must only rewrite their own slots, without rebuilding
+//!   cached state from the contents of other bodies.
 //! - The expansion never references items outside `::otter_gc::*` and
 //!   `::otter_vm::__macro_support::pelt::*`, so downstream crates do not need to import
 //!   anything beyond the derive itself.
@@ -63,6 +66,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         }
     };
 
+    let image_trace_once = args.image_trace_once;
     let body_ident = derive_input.ident;
     let trace_body = match derive_input.data {
         Data::Struct(DataStruct { fields, .. }) => {
@@ -117,6 +121,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
         impl ::otter_gc::SafeTraceable for #body_ident {
             const TYPE_TAG: u8 = #tag;
+            const IMAGE_TRACE_ONCE: bool = #image_trace_once;
             #map_word
 
             fn trace_slots_safe(
@@ -135,6 +140,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 fn parse_top_attrs(attrs: &[Attribute]) -> Result<Args> {
     let mut tag: Option<Expr> = None;
     let mut ephemeron_via: Option<Path> = None;
+    let mut image_trace_once = false;
     let mut value_cell = false;
     for attr in attrs {
         if !attr.path().is_ident("pelt") {
@@ -149,6 +155,11 @@ fn parse_top_attrs(attrs: &[Attribute]) -> Result<Args> {
                         return Err(syn::Error::new(key.span(), "duplicate `tag`"));
                     }
                     tag = Some(input.parse()?);
+                } else if key == "image_trace_once" {
+                    if image_trace_once {
+                        return Err(syn::Error::new(key.span(), "duplicate `image_trace_once`"));
+                    }
+                    image_trace_once = true;
                 } else if key == "value_cell" {
                     value_cell = true;
                 } else if key == "ephemeron_via" {
@@ -173,6 +184,7 @@ fn parse_top_attrs(attrs: &[Attribute]) -> Result<Args> {
     Ok(Args {
         tag,
         ephemeron_via,
+        image_trace_once,
         value_cell,
     })
 }
@@ -183,6 +195,7 @@ struct Args {
     /// The body is a value cell whose `map` field, at offset 0, holds its
     /// type map word.
     value_cell: bool,
+    image_trace_once: bool,
 }
 
 /// Build the body of `trace_slots_safe` for an `enum` body. The

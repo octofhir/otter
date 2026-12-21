@@ -30,7 +30,7 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Set the per-slice work budget the isolate runs under.
+    /// Set the cumulative and per-slice work budget the isolate runs under.
     ///
     /// This is the CPU half of the same budget model the resource ledger owns
     /// for memory and queue depth. Bytecode, generated backedges, native calls,
@@ -559,6 +559,14 @@ impl RuntimeBuilder {
     /// configuration is invalid, or isolate startup fails.
     pub async fn build_handle_async(self) -> Result<RuntimeHandle, OtterError> {
         let admitted = Runtime::admit_config(self.config, RuntimeAdmissionKind::HandleThread)?;
+        RuntimeHandle::spawn_admitted_async(admitted).await
+    }
+}
+
+impl RuntimeHandle {
+    pub(crate) async fn spawn_admitted_async(
+        admitted: admission::AdmittedRuntimeConfig,
+    ) -> Result<Self, OtterError> {
         let host_handle = match admitted.config.runtime_host() {
             Some(host) => host.handle(),
             None => {

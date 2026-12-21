@@ -270,6 +270,18 @@ struct ErrorEnvelope<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ConfigError {
+    /// Initialization stopped before the script completed.
+    #[error("runtime template initialization exited with status {code}")]
+    TemplateExited {
+        /// Status requested by the script.
+        code: u8,
+    },
+    /// The initialization script left work that cannot move to a new isolate.
+    #[error("runtime template initialization left pending work")]
+    PendingTemplateWork,
+    /// Host-controlled slices require an enabled, renewable yield limit.
+    #[error("host-controlled slices require Yield with a per-slice limit")]
+    MissingYieldLimit,
     /// `max_heap_bytes` could not be honored.
     #[error("invalid heap limit: {message}")]
     InvalidHeapLimit {

@@ -101,6 +101,7 @@ impl Runtime {
             config,
             resource_leases,
             kind,
+            ..
         } = Self::admit_config(config, RuntimeAdmissionKind::Direct)?;
         let mut runtime = Self::assemble_restored(&snapshot.isolate, config, None)?;
         runtime.attach_run_state(None)?;
@@ -230,14 +231,18 @@ impl Runtime {
             config,
             resource_leases,
             kind,
+            template,
         } = admitted;
-        let snapshot = config
-            .startup_image
-            .then(otter_vm::startup_image::StartupImage::of_this_executable)
-            .flatten()
-            .and_then(|image| {
-                image.snapshot(surface_fingerprint(&config)?, &config.resource_account)
-            });
+        let snapshot = match template {
+            Some(template) => Some(template.for_restore()),
+            None => config
+                .startup_image
+                .then(otter_vm::startup_image::StartupImage::of_this_executable)
+                .flatten()
+                .and_then(|image| {
+                    image.snapshot(surface_fingerprint(&config)?, &config.resource_account)
+                }),
+        };
         let runtime = match snapshot {
             Some(snapshot) => {
                 let mut runtime =

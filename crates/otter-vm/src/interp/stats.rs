@@ -7,7 +7,7 @@
 //!
 //! # Invariants
 //! - Every enforcing checkpoint either continues, rejects, or rotates exactly
-//!   one isolate-owned work slice.
+//!   one isolate-owned work slice. Cumulative charges survive rotations.
 //! - A cooperative yield never exposes a JavaScript completion and never lets
 //!   a later macrotask overtake the current turn.
 //! - Native iteration checkpoints observe interruption even with an observing
@@ -17,7 +17,7 @@
 //! - [`crate::work_budget`] owns the unified counter and enforcement policy.
 //! - [`crate::array_prototype`] checkpoints complete generic callback walks.
 #![allow(unused_imports)]
-use crate::work_budget::WorkBudgetCheckpoint;
+use crate::work_budget::{WorkBudgetCheckpoint, WorkLimit};
 use crate::*;
 
 /// Turn work units between two clock reads of a work-budget checkpoint.
@@ -65,7 +65,7 @@ impl Interpreter {
         self.work_budget_telemetry.publish(self.work_budget_stats);
     }
 
-    /// Reset aggregate work-budget/resource counters.
+    /// Reset aggregate counters and restart the cumulative work allowance.
     pub fn reset_work_budget_stats(&mut self) {
         self.work_budget_stats = WorkBudgetStats::default();
         self.work_budget_depth = 0;
@@ -133,35 +133,32 @@ impl Interpreter {
             self.work_budget_elapsed_nanos =
                 u64::try_from(started_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
         }
-        let elapsed_nanos = self.work_budget_elapsed_nanos;
-        if work_budget::budget_exceeded(
-            self.work_budget_stats.current_turn_work_units(),
-            self.work_budget_stats.current_turn_allocated_bytes,
-            self.work_budget_stats.current_turn_host_ops,
-            elapsed_nanos,
-            self.work_budget_stats.current_external_bytes,
-            self.work_budget,
-        ) {
-            // Outstanding external memory is not reset by rotating a CPU work
-            // slice, so yielding on that limit would livelock forever.
-            if self.work_budget.yields_on_exceedance()
-                && !work_budget::external_budget_exceeded(
-                    self.work_budget_stats.current_external_bytes,
-                    self.work_budget,
-                )
-            {
+        if let Some(limit) = self
+            .work_budget_stats
+            .limit_exceeded(self.work_budget_elapsed_nanos, self.work_budget)
+        {
+            if limit == WorkLimit::Slice && self.work_budget.yields_on_exceedance() {
                 return Ok(WorkBudgetCheckpoint::Yield);
             }
             self.work_budget_stats.record_budget_rejection();
             self.publish_work_budget_telemetry();
-            return Err(self.err_budget(("work budget exceeded".to_string()).into()));
+            let message = match limit {
+                WorkLimit::TotalWork => "cumulative work budget exceeded",
+                _ => "work budget exceeded",
+            };
+            return Err(self.err_budget(message.to_string().into()));
         }
         Ok(WorkBudgetCheckpoint::Continue)
     }
 
-    fn rotate_work_budget_slice(&mut self) {
+    /// Set the dedicated runner's admission gate for the active command.
+    pub fn set_work_slice_gate(&mut self, gate: Option<Box<dyn work_budget::WorkSliceGate>>) {
+        self.work_slice_gate = gate;
+    }
+
+    fn rotate_work_budget_slice(&mut self) -> Result<(), VmError> {
         let Some(started_at) = self.work_budget_slice_started_at.take() else {
-            return;
+            return Ok(());
         };
         if let Some(start_heap) = self.work_budget_heap_start.take() {
             let end_heap = RuntimeHeapSnapshot::from_heap(&mut self.gc_heap);
@@ -173,22 +170,31 @@ impl Interpreter {
             .finish_turn(started_at.elapsed(), self.work_budget);
         self.publish_work_budget_telemetry();
 
-        // The isolate retains ownership of the current ECMAScript turn. This
-        // gives peer OS threads a scheduling point without letting a later
-        // macrotask on this isolate overtake its microtask checkpoint.
-        std::thread::yield_now();
+        // No guest work or telemetry lock spans the wait. The same stack
+        // remains live and no later macrotask may overtake this one.
+        if let Some(gate) = &self.work_slice_gate {
+            if self.interrupt.is_set()
+                || !gate.resume(self.work_budget_stats, &self.interrupt)
+                || self.interrupt.is_set()
+            {
+                return Err(VmError::Interrupted);
+            }
+        } else {
+            std::thread::yield_now();
+        }
 
         self.work_budget_stats.begin_turn();
         self.work_budget_slice_started_at = Some(std::time::Instant::now());
         self.work_budget_clock_due = 0;
         self.work_budget_elapsed_nanos = 0;
         self.work_budget_heap_start = Some(RuntimeHeapSnapshot::from_heap(&mut self.gc_heap));
+        Ok(())
     }
 
     #[inline]
     pub(crate) fn enforce_work_budget_checkpoint(&mut self) -> Result<(), VmError> {
         if self.poll_work_budget_checkpoint()? == WorkBudgetCheckpoint::Yield {
-            self.rotate_work_budget_slice();
+            self.rotate_work_budget_slice()?;
         }
         Ok(())
     }
@@ -234,20 +240,24 @@ impl Interpreter {
         crate::regexp::RegexSearch::new(self.regex_step_limit(), &self.regex_scratch)
     }
 
-    /// Backtrack points one RegExp search may explore before a rejecting work
-    /// budget would end the slice; unbounded under any other policy, since a
-    /// search cannot yield midway and an unbudgeted search runs to its answer.
+    /// A synchronous matcher cannot yield inside a search. Bound it by the
+    /// tighter rejecting limit, allowing one step to register the crossing.
     pub(crate) fn regex_step_limit(&self) -> u64 {
-        match self.work_budget.max_work_units_per_turn {
-            Some(max)
-                if self.work_budget.enforces_on_exceedance()
-                    && !self.work_budget.yields_on_exceedance() =>
-            {
-                max.saturating_sub(self.work_budget_stats.current_turn_work_units())
-                    .saturating_add(1)
-            }
-            _ => u64::MAX,
+        let budget = self.work_budget;
+        if !budget.enforces_on_exceedance() {
+            return u64::MAX;
         }
+        let mut remaining = self
+            .work_budget_stats
+            .remaining_work_units(budget)
+            .unwrap_or(u64::MAX);
+        if !budget.yields_on_exceedance()
+            && let Some(max) = budget.max_work_units_per_turn
+        {
+            remaining =
+                remaining.min(max.saturating_sub(self.work_budget_stats.current_turn_work_units()));
+        }
+        remaining.saturating_add(1)
     }
 
     /// Charge one completed RegExp engine attempt to the current root turn.
@@ -295,7 +305,7 @@ impl Interpreter {
         self.install_finished_optimized_compiles();
         let checkpoint = self.poll_work_budget_checkpoint()?;
         if checkpoint == WorkBudgetCheckpoint::Yield {
-            self.rotate_work_budget_slice();
+            self.rotate_work_budget_slice()?;
         }
         Ok(checkpoint)
     }

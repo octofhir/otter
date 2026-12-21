@@ -161,17 +161,21 @@ impl ShapeInterner {
             is_accessor,
         };
         tables.handles_by_id.insert(id, child);
-        if let Some(existing) = tables.transitions.get(&key) {
-            assert_eq!(*existing, child, "one canonical child per transition");
-        } else {
-            tables.transitions.insert(key, child);
-            tables.children.entry(parent).or_default().push(child);
-            if provisional {
-                tables
-                    .provisional_children
-                    .entry(parent)
-                    .or_default()
-                    .push(child);
+        use std::collections::hash_map::Entry;
+        match tables.transitions.entry(key) {
+            Entry::Occupied(existing) => {
+                assert_eq!(*existing.get(), child, "one canonical child per transition")
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(child);
+                tables.children.entry(parent).or_default().push(child);
+                if provisional {
+                    tables
+                        .provisional_children
+                        .entry(parent)
+                        .or_default()
+                        .push(child);
+                }
             }
         }
     }
@@ -608,7 +612,19 @@ impl ShapeInterner {
     /// Derived source-to-state associations start empty; structural child identity does not.
     pub(crate) fn rebuild_restored(heap: &mut GcHeap, shapes: Vec<ShapeHandle>) {
         let mut tables = WeakShapeTables::default();
-        let mut keys = Vec::new();
+        // Dictionary partners have no ordinary id. Count actual transitions
+        // before sizing the indexes to avoid growing them during each restore.
+        let children = shapes
+            .iter()
+            .filter(|&&shape| {
+                !shape_body::is_dictionary_of(shape)
+                    && !heap.read_payload(shape, ShapeBody::is_root)
+            })
+            .count();
+        tables.handles_by_id.reserve(shapes.len());
+        tables.transitions.reserve(children);
+        tables.children.reserve(children);
+        let mut keys = Vec::with_capacity(children);
         for shape in shapes {
             if shape_body::is_dictionary_of(shape) {
                 continue;

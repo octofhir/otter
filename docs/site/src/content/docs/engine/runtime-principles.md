@@ -37,6 +37,222 @@ language semantics or actor API.
 - Do not add a JIT before the interpreter has compact bytecode, inline
   caches, and reliable resource accounting.
 
+## Preparing an isolate template
+
+Use `RuntimeBuilder::build_template` to run a trusted initialization script
+once. Each restore creates a new isolate with a private copy of the prepared
+default realm. The template is process-local, cloneable and safe to share
+between threads.
+
+```rust
+use otter_runtime::embedding::{CallArgument, Runtime, SourceInput};
+
+let template = Runtime::builder().build_template(
+    SourceInput::from_javascript(
+        "let count = 0; function next(step) { return count += step; }",
+    ),
+    "initialize.js",
+)?;
+let args = [CallArgument::Number(2.0)];
+assert_eq!(template.call("next", &args)?.completion_string(), "2");
+assert_eq!(template.call("next", &args)?.completion_string(), "2");
+
+let mut session = template.build()?;
+assert_eq!(session.call_global("next", &args)?.completion_string(), "2");
+assert_eq!(session.call_global("next", &args)?.completion_string(), "4");
+```
+
+`RuntimeTemplate::call` restores one isolate per request and drops it
+before returning the owned result. Use `Runtime::call_global` for a
+stateful session. Both take a literal global property name and primitive
+arguments. Declare the handler with a function declaration or assign it
+to `globalThis`. A top-level `const` alone creates a lexical binding.
+Strings pass as data without compiling a call expression. These calls run
+the microtask checkpoint but do not await a returned promise or run timers.
+To keep the original callable across global replacements, use
+`session.global_function("next")`, `session.call(handle, &args)` and
+`session.release_function(handle)` within the same session.
+
+For dedicated isolate threads use `template.build_handle()`, or
+`template.build_handle_async().await` from Tokio. Each instance starts
+with fresh execution counters and JIT feedback. It inherits the builder's
+capabilities, work limits and shared resource account. The temporary
+initialization runtime releases its isolate slot before the template returns.
+In-process snapshots reserve `ResourceClass::ExternalBytes` on the donor
+account before copying heap pages. Cloning a template shares that reservation
+until the final image owner drops. `template.heap_image_bytes()` reports these
+buffers including page headers, gaps and four bytes per body with a
+registered hook to detach donor-owned state. Capture records the offsets
+of these bodies on each page. Restore runs their hooks before tracing
+any references. Large arrays can occupy multiple
+contiguous pages. Their backing storage counts toward both the retained
+image and each restored heap's admission check. Code and VM side tables are excluded
+from this number. Restoring copies and relocates the heap, so allow memory
+for each live instance. Startup images borrow their static page bytes.
+
+During restore, the collector maps captured page numbers to destination
+page numbers in a temporary table. The table spans the lowest to highest
+captured page starts, at two bytes per page and at most 32 KiB per restore.
+Gaps have no destination. A body updates strong slots before its weak
+entries so the weak table can find its relocated backing store. The collector
+then revisits bodies that may derive addresses from other relocated cells.
+New GC types get both visits by default. Set `IMAGE_TRACE_ONCE` only if
+the first visit completes all updates, including any cached addresses.
+This setting does not change tracing during ordinary collections.
+
+Each isolate reserves a private 4 MiB property action table. On macOS,
+Otter requests anonymous writable pages so that repeatedly creating
+isolates can avoid clearing a recycled allocation. Other platforms and
+failed mapping requests use the zeroed Rust allocation. Both paths keep
+the same row layout and stable table address for generated code.
+
+The process keeps the first successfully resolved executable path for
+`process.execPath` and the default argv. Later isolates reuse that path
+even if the executable is renamed. Failed lookups are retried. Each
+instance receives a fresh writable `process.env` proxy. With
+`Permission::Deny` for the environment and no capability hook, building
+the proxy skips host enumeration and ignores the builder's overlay.
+A hook can grant individual names, so installing one enables filtering
+at construction time. The built-in secret filters still take precedence.
+Writes affect only the instance's JavaScript object.
+
+A template shares the table of static native entry addresses and its
+reverse index across restores. Looking up an existing address keeps that
+storage shared. Registering a new address copies both tables into the
+requesting isolate on its first write. Compiler threads read through their
+own isolate's lock. Startup images rebuild the index once at decode time
+after adjusting addresses for the current process.
+
+Restored isolates share the immutable property-name index captured by the
+template, including the names of built-in methods. A new name gets an ID
+after that shared range in the requesting isolate. The JavaScript objects,
+prototype mutations, symbol counters and cached key strings remain local.
+A new snapshot reuses the existing index if no names were added. Otherwise
+it stores a single combined index in the original ID order, keeping lookup
+cost independent of how many times an isolate has been captured.
+
+Linked modules decode property-name constants once. In-process snapshots
+share those bytes and their offsets under the original module account.
+Each restore owns an ID per constant slot and checks the captured IDs
+against its own name index before reuse. Feedback, inline caches and
+execution counters stay private. Startup-image chunks still decode on
+first use. Strings used only as JavaScript values keep their existing
+representation.
+
+For a classic initialization script, `build_template` uses the default
+compiler's `LazyNested` policy. It prepares bytecode for direct functions
+such as a top-level request handler without invoking them. This moves
+compilation and its memory charge into template creation, including for
+unused direct functions. Nested bodies can still compile on first call.
+Custom compile hooks and top-level await keep their own compilation paths.
+Ordinary scripts run after restore retain their normal lazy policy.
+
+A snapshot keeps the linked bytecode, the numbering of property cache
+sites and the destinations of lazy functions compiled during setup. Each
+restore starts with empty function slots, including functions called in
+setup. A function's first execution or compilation request builds its local
+control-flow tables, feedback and work counters. Functions compiled during
+setup keep the compiled register layout and call flags. A later call can
+reuse that bytecode without running the source compiler again.
+
+Leave headroom in `SourceModuleBytes` for functions first used after
+restoration. The initial restore pays for the directory and private slots.
+A rejected block allocation leaves its slot empty and releases any partial
+charge. A subsequent lookup can build the block once capacity is available.
+
+On macOS, restoring a large in-process object that spans several GC pages
+can share physical storage with its image until a write. Otter uses Mach
+copy semantics for aligned 16 KiB blocks. Partial tails, unaligned buffers,
+static startup images and other platforms use ordinary copies. If Mach
+declines the copy, Otter copies the whole region directly. This is transparent
+to JavaScript and the host. Heap limits always charge the full live size.
+
+Large numeric tables are good candidates. Relocation writes into pages
+containing references, and overwriting a table can make all its pages private.
+The kernel decides how many physical pages to share.
+
+Keep initialization synchronous and store reusable state in JavaScript
+objects and closures. The script's microtask checkpoint runs before capture.
+Pending timers, queued jobs, pending imports, explicit process exit and
+thread-local native callbacks can prevent capture. Open I/O, suspended
+execution and loader caches are outside the template. Shared Rust callbacks
+retain their own host state across restores. Initialization side effects
+occur once and are not rolled back on capture failure.
+
+### Measuring template reuse
+
+Run from the workspace root on macOS or Linux. The runner builds the release
+benchmark by default. Pass two previously built executables as positional
+arguments to interleave their measurements.
+
+```sh
+python3 benchmarks/embedding.py --rows 0 1024 4096 --threads 1 4 > /tmp/embedding.json
+python3 benchmarks/embedding.py --direct --rows 0 1024 --threads 1 4 > /tmp/direct.json
+```
+
+With `--direct` both modes restore the same template. The `template`
+scenario runs `lookup()` as a script and `direct` calls `call_global`.
+`turn_p50_ns` measures the call after restoration, including name lookup.
+`response_p50_ns` includes restoration and the call. The separate
+`teardown_p50_ns` measures dropping the runtime. Throughput includes all
+three stages. These percentiles are computed independently.
+
+Each process runs one scenario. The fresh path initializes the table in every
+new isolate. The template path pays `prepare_ns` once per process. After three
+warmups the runner times 100 requests per worker, each in its own new isolate.
+Response latency includes construction and a checked lookup. Throughput also
+includes teardown. Peak RSS covers the entire process including initialization
+and warmup. Compare medians across the five rounds and inspect individual
+samples for noise. These numbers describe direct embedding in a warm process.
+Dedicated handle threads and process launch are outside the timed requests.
+
+To measure the property-name index, keep 16 restored isolates alive and
+read two properties in each. The setup script generates the keys before
+capture. The batch timer covers restore and the first script in each isolate.
+Peak RSS includes preparation and the shared index, which lives outside
+the GC page buffers measured by `heap_image_bytes()`.
+
+```sh
+python3 benchmarks/embedding.py --properties 16 --rows 1 1024 4096
+```
+
+To measure static bytecode names, initialize a catalog with distinct
+Unicode property keys written directly in the source. Each isolate reads
+the last key. The runner records the batch time, peak RSS and
+`source_bytes`, the shared account's current `SourceModuleBytes` charge
+with the template and all instances still live. This charge includes
+code and metadata outside the spelling table.
+
+```sh
+python3 benchmarks/embedding.py --constants 16 --rows 1 1024 4096 16384
+```
+
+To measure a library that runs many functions during setup, use the
+library scenario. The donor calls each generated function once. Each
+restored isolate calls one separate handler that reads the library length.
+The timer includes the first use of that handler. The setup calls are
+outside the timed batch. `source_bytes` includes the shared module
+and the private state of all live isolates.
+
+```sh
+python3 benchmarks/embedding.py --library 16 --rows 1 64 256 1024
+```
+
+To measure a cohort of eight live isolates, each with a million numeric
+entries, run the following commands. The second command is an optional
+macOS diagnostic that queries private copies in an 8 MiB GC test region.
+
+```sh
+python3 benchmarks/embedding.py --resident 8 --rows 1048576 --strides 0 16384 1
+cargo test -p otter-gc --lib measure_private_pages_after_restore_and_write -- --ignored --nocapture
+```
+
+Resident mode builds isolates sequentially and retains them through the end
+of the batch. Stride zero reads the first slot, stride 16384 writes every
+16384th slot and stride one fills the table. Batch time includes restoration
+and script execution. Peak RSS may count a shared page in multiple mappings.
+Use the Mach diagnostic to check actual page copying separately.
+
 ## Resource Budgets
 
 Every runtime turn can run under a `WorkBudget` policy. One monotonic work
@@ -75,6 +291,104 @@ The yielded turn retains ownership of its isolate and stays ahead of later
 macrotasks, timers, and host completions. This preserves the required
 microtask checkpoint. Peer isolate threads can run at the host scheduling
 point; Otter does not introduce a second event loop.
+
+### Bounding a whole embedding session
+
+Give each isolate a cumulative allowance when repeated calls or cooperative
+yields must share one budget. For example, this host yields every time a
+slice exceeds 10,000 units and stops execution once the isolate exceeds
+one million units.
+
+```rust
+use otter_runtime::embedding::{
+    Runtime, SourceInput, WorkBudget, WorkBudgetExceededAction,
+};
+
+let mut runtime = Runtime::builder()
+    .work_budget(WorkBudget {
+        on_exceeded: WorkBudgetExceededAction::Yield,
+        max_work_units_per_turn: Some(10_000),
+        max_total_work_units: Some(1_000_000),
+        ..WorkBudget::default()
+    })
+    .build()?;
+runtime.run_script(SourceInput::from_javascript("1 + 2"), "request.js")?;
+let remaining = runtime.budget_report().remaining_work_units();
+```
+
+The allowance starts after bootstrap and spans realms, commands, and
+microtasks on that isolate. Workers inherit the policy with separate counters.
+Both Yield and Reject return `BUDGET_EXCEEDED` at the first enforcing checkpoint
+above the total. Observe only records over-budget slices. Native operations
+and compiled loops can charge batches, so allow for overshoot and set a
+separate wall-clock timeout.
+
+The report returns `None` for an unlimited budget and clamps the remaining
+units to zero. Managed hosts can read it through `Otter::budget_report()`
+at the latest published boundary. On a direct runtime, `set_work_budget`
+changes the absolute ceiling while preserving previous charges.
+`reset_work_budget_stats()` starts a new accounting period and restores the
+allowance. Raising the ceiling allows subsequent calls. A rejected script
+has already stopped and its earlier effects remain visible.
+
+### Letting an async host decide when to resume
+
+Use `RuntimeHandle::run_script_with_yields` for a managed script whose next
+slice depends on an external scheduler. The first slice starts immediately.
+At each cooperative yield the host can await a permit on Tokio. For example,
+a scheduler can grant a permit for each additional slice and close the
+semaphore to stop the script.
+
+```rust
+use otter_runtime::embedding::{
+    Otter, SourceInput, WorkBudget, WorkBudgetExceededAction, WorkSliceDecision,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
+
+let engine = Otter::builder()
+    .timeout(Duration::from_secs(5))
+    .work_budget(WorkBudget {
+        on_exceeded: WorkBudgetExceededAction::Yield,
+        max_work_units_per_turn: Some(10_000),
+        max_total_work_units: Some(1_000_000),
+        ..WorkBudget::default()
+    })
+    .build()?;
+let permits = Arc::new(Semaphore::new(0));
+let scheduler = Arc::clone(&permits);
+tokio::spawn(async move {
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        scheduler.add_permits(1);
+    }
+    scheduler.close();
+});
+let source = SourceInput::from_javascript("let i = 0; while (i < 2000) i++; i");
+let result = engine.handle().run_script_with_yields(source, "job.js", |_| {
+    let permits = Arc::clone(&permits);
+    async move {
+        match permits.acquire_owned().await {
+            Ok(permit) => {
+                permit.forget();
+                WorkSliceDecision::Resume
+            }
+            Err(_) => WorkSliceDecision::Stop,
+        }
+    }
+}).await?;
+```
+
+The callback receives cumulative `WorkBudgetStats` for the completed slice.
+Resume preserves the JS stack and earlier effects. Stop returns
+`OtterError::Interrupted`. Dropping the future disconnects a pending decision
+or stops the command at its next yield. The command timeout includes the wait.
+The cumulative limit and external memory limit still take precedence.
+
+While paused, the dedicated thread retains the isolate, stack and heap.
+Other commands on this isolate wait in order. Awaiting one of them from
+the decision callback would deadlock. Use another isolate for independent
+work. Ordinary script calls keep automatic cooperative yielding.
 
 ## Work Units
 

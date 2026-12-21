@@ -247,7 +247,9 @@ impl std::fmt::Debug for NativeCall {
 
 /// Heap payload for [`Value::NativeFunction`].
 #[derive(otter_macros::Pelt)]
-#[pelt(tag = NATIVE_FUNCTION_BODY_TYPE_TAG, value_cell)]
+// Tracing only rewrites handles and tagged slots. Static entry sliding is
+// independent of GC relocation and runs after the heap has been restored.
+#[pelt(tag = NATIVE_FUNCTION_BODY_TYPE_TAG, value_cell, image_trace_once)]
 #[repr(C)]
 pub struct NativeFunctionBody {
     /// Map word: this value cell's type, at body offset 0.

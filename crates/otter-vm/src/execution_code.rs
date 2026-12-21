@@ -153,17 +153,6 @@ impl ExecutableCode {
         }
     }
 
-    pub(super) fn fresh_copy(&self, lease: &mut ResourceLease) -> Result<Self, ResourceError> {
-        Ok(Self {
-            body: self.body.clone(),
-            function_id: self.function_id,
-            property_sites: PropertySites {
-                first: self.property_sites.first,
-                rest: allocation::try_copy(&self.property_sites.rest, lease)?,
-            },
-        })
-    }
-
     pub(super) fn retained_bytes(&self) -> u64 {
         std::mem::size_of_val(&*self.property_sites.rest) as u64
     }

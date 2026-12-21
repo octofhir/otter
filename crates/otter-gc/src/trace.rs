@@ -27,6 +27,9 @@
 //!   must visit every strong [`crate::compressed::RawGc`] / `Gc<T>`
 //!   slot. Ephemeron tracing must expose weak keys separately from
 //!   conditionally-strong values.
+//! - Image relocation visits strong edges before ephemerons in one dispatch.
+//! - Image restore retraces bodies after relocation unless their type declares
+//!   that visiting the slots once completes all address updates.
 //! - Remembered-parent tracing may restrict its walk to mutated slots, but
 //!   must visit every young edge and retain slots whose targets remain young
 //!   after the visitor returns. Full tracing never consumes that bookkeeping.
@@ -112,6 +115,11 @@ pub trait Traceable: 'static {
 
     /// What this body keeps in its first word; see [`crate::cell_map`].
     const MAP_WORD: crate::cell_map::MapWord = crate::cell_map::MapWord::Internal;
+
+    /// Set only for bodies whose trace updates slots without deriving any
+    /// state from other bodies. By default restore repeats the trace after
+    /// all strong and weak edges in the image have reached their final homes.
+    const IMAGE_TRACE_ONCE: bool = false;
 
     /// Walk every outgoing GC reference held by `self`, yielding
     /// the slot's address (`*mut RawGc`) to the visitor.
@@ -278,6 +286,11 @@ pub trait SafeTraceable: 'static {
     /// What this body keeps in its first word; see [`crate::cell_map`].
     const MAP_WORD: crate::cell_map::MapWord = crate::cell_map::MapWord::Internal;
 
+    /// Set only for bodies whose trace updates slots without deriving any
+    /// state from other bodies. By default restore repeats the trace after
+    /// all strong and weak edges in the image have reached their final homes.
+    const IMAGE_TRACE_ONCE: bool = false;
+
     /// Walk every outgoing GC reference owned by `self`,
     /// yielding the slot's address (`*mut RawGc`) to `visitor`.
     /// Must not allocate or retain the visitor (same contract
@@ -329,6 +342,7 @@ pub trait SafeTraceable: 'static {
 
 impl<T: SafeTraceable> Traceable for T {
     const TYPE_TAG: u8 = <Self as SafeTraceable>::TYPE_TAG;
+    const IMAGE_TRACE_ONCE: bool = <Self as SafeTraceable>::IMAGE_TRACE_ONCE;
     const MAP_WORD: crate::cell_map::MapWord = <Self as SafeTraceable>::MAP_WORD;
 
     /// Bridge from the safe trait to the unsafe-fn `Traceable`.
@@ -394,6 +408,8 @@ pub struct TraceTable {
     /// Whether a tag has any of the drop, finalize or host-release hooks.
     cleanup_table: [bool; 256],
     sever_restored_table: [Option<SeverRestoredFn>; 256],
+    image_trace_once: [bool; 256],
+    image_trace: [Option<TraceFn>; 256],
     /// Sweep-time finalizers for bodies that impl [`SafeFinalize`].
     /// `None` for every other tag. Fires *before* `drop_table`.
     finalize_table: [Option<unsafe fn(*mut GcHeader)>; 256],
@@ -424,6 +440,8 @@ impl TraceTable {
             host_release_table: [None; 256],
             cleanup_table: [false; 256],
             sever_restored_table: [None; 256],
+            image_trace_once: [false; 256],
+            image_trace: [None; 256],
             name_table: [None; 256],
             map_word_table: [crate::cell_map::MapWord::Internal; 256],
         }
@@ -508,6 +526,20 @@ impl TraceTable {
                 T::trace_ephemeron_slots(payload, visitor);
             }
         }
+        // Unlike marking, relocation must update *all* ephemeron edges.
+        // A single typed dispatch lets types without weak entries compile
+        // away the second visit. Strong slots must move before following
+        // backing-store handles to their weak entries.
+        unsafe fn image_wrapper<T: Traceable>(header: *mut GcHeader, visit: &mut SlotVisitor<'_>) {
+            // SAFETY: both registered wrappers operate on this same live T.
+            unsafe {
+                trace_wrapper::<T>(header, visit);
+                ephemeron_wrapper::<T>(header, &mut |key, values| {
+                    visit(key);
+                    values(visit);
+                });
+            }
+        }
         let tag = T::TYPE_TAG as usize;
         if let Some(existing) = self.table[tag] {
             assert!(
@@ -516,6 +548,8 @@ impl TraceTable {
             );
         }
         self.table[tag] = Some(trace_wrapper::<T>);
+        self.image_trace_once[tag] = T::IMAGE_TRACE_ONCE;
+        self.image_trace[tag] = Some(image_wrapper::<T>);
         self.remembered_table[tag] = Some(remembered_wrapper::<T>);
         self.concurrent_table[tag] =
             T::CONCURRENT_MARKING.then_some((concurrent_wrapper::<T>, T::LAYOUT_LOCKED));
@@ -528,6 +562,14 @@ impl TraceTable {
             self.drop_table[tag] = Some(drop_wrapper::<T>);
             self.cleanup_table[tag] = true;
         }
+    }
+
+    pub(crate) fn image_trace(&self, tag: u8) -> Option<TraceFn> {
+        self.image_trace[tag as usize]
+    }
+
+    pub(crate) fn needs_image_retrace(&self, tag: u8) -> bool {
+        !self.image_trace_once[tag as usize]
     }
 
     /// Whether a dead body of `tag` has a reclamation hook — drop, finalize

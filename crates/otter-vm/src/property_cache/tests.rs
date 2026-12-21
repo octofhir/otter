@@ -467,6 +467,10 @@ fn rows_reserve_a_bounded_table_and_start_empty_with_no_owners() {
         "reserved rows {bytes} exceed their {budget}-byte budget"
     );
     let table = PropertyActionCache::default();
+    assert_eq!(table.entries.len(), entries);
+    let addr = table.jit_layout().table_addr;
+    assert_eq!(addr, table.entries.as_ptr() as usize);
+    assert!(addr.is_multiple_of(align_of::<PropertyActionEntry>()));
     assert!(table.entries.iter().all(|row| {
         let row = row.get();
         row.receiver_shape_id == ShapeId::UNASSIGNED

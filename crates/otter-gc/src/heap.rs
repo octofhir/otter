@@ -36,6 +36,7 @@
 //!
 //! # Invariants
 //!
+//! - Terminal disposal walks every page but only visits cells with cleanup hooks.
 //! - Outside a marking cycle every cell is white: the sweep whitens each
 //!   survivor, and only a cycle shades or allocates black. A cycle skips the
 //!   whole-heap color reset unless an unswept cycle or a restored image left
@@ -731,7 +732,11 @@ impl Drop for GcHeap {
             unsafe {
                 page.for_each_object(|header, _| {
                     let tag = (*header).type_tag();
-                    if tag == crate::header::FREE_TAG
+                    // This is the final walk. There is no later sweep to
+                    // consume a swept bit on a cell without cleanup. Leave
+                    // those headers untouched, including on shared pages.
+                    if !self.trace_table.needs_cleanup(tag)
+                        || tag == crate::header::FREE_TAG
                         || (*header).is_swept()
                         || (*header).is_forwarded()
                     {
@@ -779,6 +784,42 @@ mod allocation_group_tests;
 mod tests {
     use super::*;
     use crate::test_support::OpaqueLeaf;
+
+    #[test]
+    fn terminal_disposal_finalizes_and_drops_mixed_pages_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Resource(Arc<AtomicUsize>);
+        impl crate::SafeTraceable for Resource {
+            const TYPE_TAG: u8 = 1;
+            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+        }
+        impl crate::trace::SafeFinalize for Resource {
+            fn finalize_safe(&mut self) {
+                assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 0);
+            }
+        }
+        impl Drop for Resource {
+            fn drop(&mut self) {
+                assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 1);
+            }
+        }
+        let old = Arc::new(AtomicUsize::new(0));
+        let young = Arc::new(AtomicUsize::new(0));
+        let mut heap = GcHeap::new().unwrap();
+        heap.register_traceable::<Resource>();
+        heap.register_finalize::<Resource>();
+        for (tenure, counter) in [(true, &old), (false, &young)] {
+            heap.set_tenure_all(tenure);
+            heap.alloc(OpaqueLeaf { payload: 1 }).unwrap();
+            heap.alloc(Resource(Arc::clone(counter))).unwrap();
+            heap.alloc(OpaqueLeaf { payload: 2 }).unwrap();
+        }
+        drop(heap);
+        assert_eq!(old.load(Ordering::Relaxed), 2);
+        assert_eq!(young.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn no_collect_allocation_returns_payload_on_cap_miss() {

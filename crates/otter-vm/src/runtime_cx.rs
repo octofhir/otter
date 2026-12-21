@@ -1892,6 +1892,14 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         self.ctx.cx.interp.scoped_value(self.token, value)
     }
 
+    /// Borrow a live persistent root as a scoped handle without consuming it.
+    /// A foreign, released or collected root has no value in this isolate.
+    #[must_use]
+    pub fn persistent_root_get(&mut self, id: crate::PersistentRootId) -> Option<Local<'scope>> {
+        let value = self.ctx.persistent_root_get(id)?;
+        Some(self.value(value))
+    }
+
     /// Remove a persistent root and immediately park its value in this scope.
     ///
     /// No allocating operation occurs between the interpreter-owned root-table

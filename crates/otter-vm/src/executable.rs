@@ -36,8 +36,8 @@
 //! - A tier-neutral [`crate::feedback::FeedbackVector`] owns both dense
 //!   instruction cells and their monotonic material-transition epoch. JIT
 //!   snapshots freeze the observed bits and name live cells from this owner.
-//! - Execution feedback belongs to one isolate. Snapshot copies preserve
-//!   admitted code while creating empty feedback through `executable_snapshot`.
+//! - Snapshot restore starts with empty function slots. Even functions built
+//!   by the donor acquire feedback and source-work leases only on first use.
 //! - A lazy record's slot holds a placeholder body until its first call
 //!   compiles the real one into a chunk of its own; the slot's forward then
 //!   names that chunk, whose function 0 answers to the record's id
@@ -60,10 +60,7 @@ pub(crate) mod allocation;
 pub(crate) mod code_block_cfg;
 #[path = "code_block_prepare.rs"]
 mod code_block_prepare;
-#[path = "executable_snapshot.rs"]
-mod executable_snapshot;
 
-use crate::BytecodeLinkError;
 use otter_bytecode::{
     ArgumentBindingStorage, ArgumentsObjectKind, Function, FunctionCodeBuilder, Op, Operand,
     VerifiedFunction, encoding::measure_wordcode_function,
@@ -80,9 +77,6 @@ use code_block_prepare::{CodeBlockLayout, PreparedTables};
 pub(crate) struct ExecutableModule {
     functions: Box<[OnceLock<Arc<CodeBlock>>]>,
     bytecode: Arc<crate::code_space::LinkedBytecode>,
-    /// First dense property-IC site id of each function.
-    ic_bases: Box<[u32]>,
-    property_ic_site_end: u32,
     /// For each function linked as a lazy record, the base id of the chunk
     /// its first call compiled the body into. Empty when the module has no
     /// lazy record.
@@ -115,70 +109,51 @@ impl ExecutableModule {
         let verified = otter_bytecode::VerifiedBytecodeModule::new(module.clone())
             .expect("executable test fixture must be valid bytecode");
         let account = ResourceAccount::default();
-        let linked = crate::code_space::LinkedBytecode::new(verified, &account)
+        let linked = crate::code_space::LinkedBytecode::new(verified, 0, &account)
             .expect("admit executable fixture bytecode");
-        Self::lazy(linked, 0, &account).expect("admit executable fixture table")
+        Self::lazy(linked, None, &[], &account).expect("admit executable fixture table")
     }
 
-    /// The execution view of an admitted module whose dense property-IC
-    /// site ids start at `property_ic_base`. Every function's sites are
-    /// counted now, so ids stay stable however the functions are built.
+    /// Install only the private slots and any existing lazy-body links.
+    /// The shared module already fixes the IC numbering for every body.
     pub(crate) fn lazy(
         bytecode: Arc<crate::code_space::LinkedBytecode>,
-        property_ic_base: u32,
+        alias: Option<u32>,
+        captured_forwards: &[u32],
         account: &ResourceAccount,
-    ) -> Result<Self, BytecodeLinkError> {
+    ) -> Result<Self, ResourceError> {
         let count = bytecode.functions.len();
-        let has_lazy = bytecode
-            .functions
-            .iter()
-            .any(|function| function.lazy.is_some());
-        let forward_count = if has_lazy { count } else { 0 };
+        let forward_count = bytecode.forward_count;
         let mut table_lease = account.reserve_exact(
             ResourceClass::SourceModuleBytes,
-            (std::mem::size_of::<ExecutableModule>() as u64)
+            (size_of::<Self>() as u64)
                 .saturating_add(allocation::array_bytes::<OnceLock<Arc<CodeBlock>>>(count))
-                .saturating_add(allocation::array_bytes::<u32>(count))
                 .saturating_add(allocation::array_bytes::<OnceLock<u32>>(forward_count)),
         )?;
-        let mut next = property_ic_base;
-        let mut ic_bases = allocation::try_vec(count, &mut table_lease)?;
-        for function in &bytecode.functions {
-            ic_bases.push(next);
-            let sites = function
-                .code
-                .iter()
-                .filter(|instruction| has_property_ic_site(instruction.op))
-                .count();
-            next = u32::try_from(sites)
-                .ok()
-                .and_then(|sites| next.checked_add(sites))
-                .ok_or(BytecodeLinkError::PropertyIcCapacity {
-                    base: property_ic_base,
-                    site_count: ((next - property_ic_base) as usize).saturating_add(sites),
-                })?;
-        }
         let mut functions = allocation::try_vec(count, &mut table_lease)?;
         functions.resize_with(count, OnceLock::new);
         let mut forwards = allocation::try_vec(forward_count, &mut table_lease)?;
         forwards.resize_with(forward_count, OnceLock::new);
+        for (slot, &base) in forwards.iter().zip(captured_forwards) {
+            if base != u32::MAX {
+                let _ = slot.set(base);
+            }
+        }
         Ok(Self {
             functions: functions.into_boxed_slice(),
             bytecode,
-            ic_bases: ic_bases.into_boxed_slice(),
-            property_ic_site_end: next,
             forwards: forwards.into_boxed_slice(),
-            alias: None,
+            alias,
             account: account.clone(),
             _table_lease: table_lease,
         })
     }
 
-    /// Make function 0 answer to `alias`, the id its lazy record has in the
-    /// chunk that created it.
-    pub(crate) fn with_alias(mut self, alias: u32) -> Self {
-        self.alias = Some(alias);
-        self
+    /// Freeze lazy-record destinations without inspecting or building a body.
+    pub(crate) fn snapshot_forwards(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.forwards
+            .iter()
+            .map(|slot| slot.get().copied().unwrap_or(u32::MAX))
     }
 
     /// The id function 0 also answers to, when this chunk holds a lazily
@@ -263,7 +238,7 @@ impl ExecutableModule {
             &self.bytecode.functions[index],
             proof,
             &self.bytecode.module,
-            self.ic_bases[index],
+            self.bytecode.ic_bases[index],
             &self.account,
         )
         .ok()?;
@@ -284,8 +259,8 @@ impl ExecutableModule {
     /// One past the highest dense named-property IC site id in this
     /// module (equals the site count when the IC base is zero).
     #[must_use]
-    pub(crate) const fn property_ic_site_end(&self) -> u32 {
-        self.property_ic_site_end
+    pub(crate) fn property_ic_site_end(&self) -> u32 {
+        self.bytecode.property_ic_site_end
     }
 
     /// Exact physical leases retained by this view and its shared block/counter
@@ -303,11 +278,12 @@ impl ExecutableModule {
     #[cfg(test)]
     pub(crate) fn property_ic_sites(&self) -> std::ops::Range<usize> {
         let start = self
+            .bytecode
             .ic_bases
             .first()
             .copied()
-            .unwrap_or(self.property_ic_site_end);
-        start as usize..self.property_ic_site_end as usize
+            .unwrap_or(self.property_ic_site_end());
+        start as usize..self.property_ic_site_end() as usize
     }
 
     /// Full-collector weak pass over every property IC of these functions.

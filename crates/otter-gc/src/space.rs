@@ -841,8 +841,7 @@ impl LargeObjectSpace {
             let bytes = page.header().allocated_bytes;
             if promoted(&page) {
                 page.set_space(SpaceKind::Large);
-                old.allocated_bytes += bytes;
-                old.pages.push(page);
+                old.adopt_page(page);
             } else {
                 released += bytes;
             }
@@ -875,6 +874,13 @@ impl LargeObjectSpace {
         self.pages.push(page);
         self.allocated_bytes += size_aligned;
         Ok(offset)
+    }
+
+    /// Adopt a complete promoted or restored region without copying its body.
+    pub(crate) fn adopt_page(&mut self, page: Page) {
+        debug_assert_eq!(page.header().space, self.kind);
+        self.allocated_bytes += page.header().allocated_bytes;
+        self.pages.push(page);
     }
 
     /// Total LOS pages.

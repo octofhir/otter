@@ -181,8 +181,10 @@ impl Interpreter {
                 realms.insert(function.id, realm_id);
             }
         }
-        self.jit_code_registry
-            .relink_lazy_body(function_id, &linked[0]);
+        self.jit_code_registry.relink_lazy_body(
+            function_id,
+            crate::code_space::FunctionHeader::of(&linked[0]),
+        );
         context.set_lazy_forward(function_id, body_base);
         self.owner_cache.borrow_mut().forget(function_id);
         Ok(())

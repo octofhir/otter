@@ -58,7 +58,8 @@ impl Runtime {
         self.interp.work_budget()
     }
 
-    /// Replace the per-slice work budget of a built runtime.
+    /// Replace the work budget without clearing prior charges.
+    /// A new cumulative limit is absolute, including work already executed.
     ///
     /// [`RuntimeBuilder::work_budget`] is the configured form and is in
     /// force before the first turn; this retunes a live isolate. Observe mode
@@ -263,7 +264,8 @@ impl Runtime {
         self.interp.take_jit_artifacts()
     }
 
-    /// Reset VM work-budget/resource counters.
+    /// Reset VM work counters and restore the full cumulative work allowance.
+    /// Read [`Self::budget_report`] without resetting for monitoring.
     pub fn reset_work_budget_stats(&mut self) {
         self.interp.reset_work_budget_stats();
     }

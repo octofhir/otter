@@ -29,7 +29,9 @@
 //! - Host payloads are severed; the host's run services give the declared
 //!   bootstrap host objects fresh ones.
 //! - Supplied account admission precedes page restoration and shape-floor publication.
-//! - Each restored code directory owns fresh feedback and atom tables.
+//! - Each restored code directory owns private atom IDs. Function slots
+//!   start empty. Headers restore compiled lazy bodies' entry layouts before
+//!   their first call, including when their chunks remain dormant.
 //!   IC shapes and validity cells never refer to the donor's heap.
 //! - The fixed root walk must consume exactly the captured sequence;
 //!   a length mismatch is a layout drift between capture and restore
@@ -93,6 +95,8 @@ impl Interpreter {
         max_heap_bytes: u64,
         account: &otter_resource::ResourceAccount,
     ) -> Result<Self, otter_gc::ImageError> {
+        let dynamic_natives = &snapshot.dynamic_natives;
+        let snapshot = &snapshot.data;
         // Admit code before touching heap pages or the process-wide shape floor.
         // No externally visible owner is published if any fresh table refuses.
         let mut names = crate::property_atom::NameInterner::from_snapshot(
@@ -121,9 +125,9 @@ impl Interpreter {
         // no process-global side effect, and before any later code can mint a
         // shape that would collide with restored bodies.
         object::bump_next_shape_id_to(snapshot.next_shape_id);
-        // Static entry points rebuild at identical indices; a startup image
+        // Static entry points share their captured indices; a startup image
         // read in another process already moved them by the image slide.
-        gc_heap.restore_external_refs(snapshot.external_ref_addrs.iter().copied());
+        gc_heap.restore_external_refs(&snapshot.external_refs);
 
         // Keyed side state uses the same atom ids as the admitted directory.
         let shape_runtime = object::ShapeRuntime::restored_shell(&mut gc_heap, names);
@@ -223,6 +227,7 @@ impl Interpreter {
             work_budget: crate::WorkBudget::default(),
             work_budget_stats: crate::WorkBudgetStats::default(),
             work_budget_telemetry: crate::WorkBudgetTelemetry::default(),
+            work_slice_gate: None,
             work_budget_depth: 0,
             work_budget_slice_started_at: None,
             work_budget_clock_due: 0,
@@ -293,8 +298,12 @@ impl Interpreter {
         };
 
         interp.jit_code_registry.set_account(account.clone());
-        interp.code_space.visit_function_headers(|header| {
-            interp.jit_code_registry.link_function_header(header, 0)
+        interp.code_space.visit_function_headers(|header, alias| {
+            if let Some(record) = alias {
+                interp.jit_code_registry.relink_lazy_body(record, header);
+            } else {
+                interp.jit_code_registry.link_function_header(header, 0);
+            }
         });
         // Host events run their callbacks against the realm's host-script
         // context, which a restored isolate never ran a script to set.
@@ -365,7 +374,7 @@ impl Interpreter {
                 .symbol_registry
                 .restore_entry(key, crate::JsSymbol::from_handle(&interp.gc_heap, handle));
         }
-        for (index, payload) in &snapshot.dynamic_natives {
+        for (index, payload) in dynamic_natives {
             crate::native_function::install_dynamic_native(&mut interp.gc_heap, *index, payload);
         }
         // Rebuild the one payload the page image cannot carry: every
@@ -416,6 +425,35 @@ mod tests {
     use super::Interpreter;
 
     #[test]
+    fn restored_compiler_readers_see_only_their_heaps_registrations() {
+        let donor = Interpreter::new().expect("bootstrap");
+        let snapshot = donor.capture_isolate_snapshot().expect("capture");
+        let account = otter_resource::ResourceAccount::default();
+        let restore = || Interpreter::from_isolate_snapshot(&snapshot, &account).expect("restore");
+        let mut first = restore();
+        let second = restore();
+        let a = first.gc_heap.shared_external_refs();
+        let b = second.gc_heap.shared_external_refs();
+        let entries = snapshot.data.external_refs.addresses();
+        assert!(std::ptr::eq(
+            entries,
+            first.gc_heap.external_refs().addresses()
+        ));
+        assert!(std::ptr::eq(
+            entries,
+            second.gc_heap.external_refs().addresses()
+        ));
+        let marker = std::ptr::from_ref(&snapshot).addr();
+        let next = first.gc_heap.intern_external_ref(marker);
+        assert_eq!(next as usize, entries.len() + 1);
+        assert_eq!(a.try_lookup(marker), Ok(Some(next)));
+        assert_eq!(b.try_lookup(marker), Ok(None));
+        assert_eq!(snapshot.data.external_refs.lookup(marker), None);
+        assert_eq!(a.try_lookup(entries[0]), Ok(Some(1)));
+        assert_eq!(b.try_lookup(entries[0]), Ok(Some(1)));
+    }
+
+    #[test]
     fn an_encoded_image_restores_and_runs() {
         let mut source = Interpreter::new().expect("fixture interpreter bootstrap");
         // A registration lives in the registry, beside the page image.
@@ -438,8 +476,15 @@ mod tests {
         }
         .expect("decode");
         assert!(input.is_empty());
-        assert_eq!(decoded.atom_names, snapshot.atom_names);
+        assert_eq!(decoded.atom_names(), snapshot.atom_names());
         let restored = Interpreter::from_isolate_snapshot(&decoded, &account).expect("restore");
+        let entries = decoded.data.external_refs.addresses();
+        assert!(!entries.is_empty());
+        assert_eq!(entries, snapshot.data.external_refs.addresses());
+        assert!(std::ptr::eq(
+            entries,
+            restored.gc_heap.external_refs().addresses()
+        ));
         assert!(restored.array_iterator_prototype.get().is_some());
         let registered = restored.symbol_registry().snapshot_entries();
         assert_eq!(registered.len(), 1);
@@ -462,7 +507,7 @@ mod tests {
         let snapshot = source
             .capture_isolate_snapshot()
             .expect("fresh isolate must be capturable");
-        let exact_cap = snapshot.image.live_bytes();
+        let exact_cap = snapshot.data.image.live_bytes();
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Interpreter::from_isolate_snapshot_capped(

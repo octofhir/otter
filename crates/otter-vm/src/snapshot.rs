@@ -31,6 +31,7 @@
 //! # Contents
 //!
 //! - [`IsolateSnapshot`] — the opaque capture-produced carrier.
+//! - [`SharedIsolateSnapshot`] — a reusable image without thread-local natives.
 //! - [`crate::Interpreter::capture_isolate_snapshot`] — capture entry point.
 //! - [`crate::Interpreter::from_isolate_snapshot`] — safe restore entry point.
 //!
@@ -38,8 +39,8 @@
 //!
 //! - Capture requires an empty nursery; a full build ends with one, and
 //!   the underlying page capture rejects anything else.
-//! - `atom_names` shares immutable spellings in id order. Rebuilding the
-//!   lookup index preserves the captured [`crate::property_atom::AtomId`]s.
+//! - `atom_names` shares one immutable spelling index in captured atom-id
+//!   order. New names and symbol counters are local to each restore.
 //! - `global_lexicals` is sorted by name so two captures of the same
 //!   build compare equal.
 //! - `registered_symbols` keeps registration order, so `Symbol.for` and
@@ -64,6 +65,7 @@
 //! - `otter-gc/src/external_refs.rs` — process-local static addresses.
 
 use otter_gc::raw::RawGc;
+use std::sync::Arc;
 
 pub(crate) const ITERATOR_PROTOTYPE_ROOT_COUNT: usize = 14;
 
@@ -83,13 +85,44 @@ pub(crate) enum DynamicNativePayload {
 /// private outside the VM so embedders cannot forge raw roots, page contents,
 /// or side-state records.
 pub struct IsolateSnapshot {
+    pub(crate) data: Arc<SnapshotData>,
+    pub(crate) dynamic_natives: Vec<(u32, DynamicNativePayload)>,
+}
+
+/// An immutable in-process image suitable for concurrent restoration.
+/// The heap and code are shared. Only Send + Sync native closures may enter.
+pub struct SharedIsolateSnapshot {
+    data: Arc<SnapshotData>,
+    natives: Vec<(u32, Arc<crate::native_function::NativeFn>)>,
+}
+
+impl SharedIsolateSnapshot {
+    /// Bytes retained by shared heap page buffers and their sever offsets.
+    #[must_use]
+    pub fn heap_image_bytes(&self) -> u64 {
+        self.data.image.byte_len() as u64
+    }
+
+    /// Bind the captured host references on the restoring thread.
+    #[must_use]
+    pub fn for_restore(&self) -> IsolateSnapshot {
+        IsolateSnapshot {
+            data: Arc::clone(&self.data),
+            dynamic_natives: self
+                .natives
+                .iter()
+                .map(|(index, native)| (*index, DynamicNativePayload::Shared(Arc::clone(native))))
+                .collect(),
+        }
+    }
+}
+
+pub(crate) struct SnapshotData {
     /// The old generation, verbatim.
     pub(crate) image: otter_gc::HeapImage,
     /// Frozen admitted code and ranges. Restores own fresh execution state;
     /// captured closures retain their function IDs within that directory.
     pub(crate) code_space: crate::code_space::snapshot::CodeSpaceSnapshot,
-    /// Dynamic-native closures at their host-ref indices.
-    pub(crate) dynamic_natives: Vec<(u32, DynamicNativePayload)>,
     /// Heap handles from the fixed-shape root walk, in walk order.
     pub(crate) fixed_roots: Vec<RawGc>,
     /// Active and default-realm iterator prototype handles, in field order.
@@ -97,11 +130,10 @@ pub struct IsolateSnapshot {
     /// Function-kind constructor/prototype handles, in field order.
     pub(crate) function_kind_prototype_roots:
         [RawGc; crate::function_kind::FunctionKindPrototypes::SNAPSHOT_ROOT_COUNT],
-    /// Every external-reference address in index order, so a restore
-    /// rebuilds the table with identical indices.
-    pub(crate) external_ref_addrs: Vec<usize>,
+    /// Shared static entry addresses and their dense reverse index.
+    pub(crate) external_refs: otter_gc::ExternalRefTable,
     /// The property-name atom table, in id order.
-    pub(crate) atom_names: Vec<std::sync::Arc<str>>,
+    pub(crate) atom_names: Arc<crate::property_atom::NameIndex>,
     /// Symbol atoms the image's symbols already hold.
     pub(crate) symbol_atoms: u32,
     /// Global lexical bindings: name, cell handle, `is_const`.
@@ -127,6 +159,8 @@ pub struct IsolateSnapshot {
     /// this process's: what every program-image address in the image moved
     /// by. Zero for an in-process capture.
     pub(crate) image_slide: isize,
+    // Released after the last shared page buffer. Startup images borrow static bytes.
+    _page_lease: Option<otter_resource::ResourceLease>,
 }
 
 /// The function every startup-image displacement is measured from: the
@@ -152,21 +186,43 @@ pub struct StartupNativeName {
 }
 
 impl IsolateSnapshot {
+    /// Move a capture into a shareable template without copying its pages.
+    /// Reject isolate-local callbacks before any thread can see the image.
+    pub fn into_shared(self) -> Result<SharedIsolateSnapshot, otter_gc::ImageError> {
+        let natives = self
+            .dynamic_natives
+            .into_iter()
+            .map(|(index, payload)| match payload {
+                DynamicNativePayload::Shared(native) => Ok((index, native)),
+                DynamicNativePayload::Local(_) => {
+                    Err(otter_gc::ImageError::ForeignPayloadNotCapturable {
+                        type_name: "isolate-local native function",
+                    })
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(SharedIsolateSnapshot {
+            data: self.data,
+            natives,
+        })
+    }
+
     /// Borrow captured atom names in atom-id order.
     #[must_use]
     pub fn atom_names(&self) -> &[std::sync::Arc<str>] {
-        &self.atom_names
+        self.data.atom_names.names()
     }
 
     /// Number of handles captured by the fixed root walk.
     #[must_use]
-    pub const fn fixed_root_count(&self) -> usize {
-        self.fixed_roots.len()
+    pub fn fixed_root_count(&self) -> usize {
+        self.data.fixed_roots.len()
     }
 
     /// Iterate global lexical names in deterministic name order.
     pub fn global_lexical_names(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.global_lexicals
+        self.data
+            .global_lexicals
             .iter()
             .map(|(name, _, _)| name.as_ref())
     }
@@ -174,7 +230,7 @@ impl IsolateSnapshot {
     /// Number of heap bodies captured in the image.
     #[must_use]
     pub fn object_count(&self) -> u64 {
-        self.image.object_count()
+        self.data.image.object_count()
     }
 }
 
@@ -218,7 +274,12 @@ impl crate::Interpreter {
         if let Some(type_name) = undeclared_host_data {
             return Err(otter_gc::ImageError::ForeignPayloadNotCapturable { type_name });
         }
+        let bytes = self.gc_heap().old_space_image_bytes();
+        let page_lease = self
+            .resource_account()
+            .reserve_exact(otter_resource::ResourceClass::ExternalBytes, bytes)?;
         let image = self.capture_heap_image()?;
+        debug_assert_eq!(image.byte_len() as u64, bytes);
         let code_space = self.snapshot_code_space()?;
         let dynamic_natives = crate::native_function::snapshot_dynamic_natives(self.gc_heap());
         let fixed_roots = self.capture_snapshot_roots();
@@ -241,7 +302,7 @@ impl crate::Interpreter {
             *slot = root.get().map_or(RawGc::NULL, crate::object::JsObject::raw);
         }
         let function_kind_prototype_roots = self.function_kind_prototypes.snapshot_roots();
-        let external_ref_addrs = self.gc_heap().external_refs().addresses().to_vec();
+        let external_refs = self.gc_heap().external_refs().clone();
         let mut regexp_payloads: Vec<(RawGc, Vec<u16>, String, u8)> = Vec::new();
         let mut array_sidecar_with_content = false;
         let mut array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)> =
@@ -275,7 +336,7 @@ impl crate::Interpreter {
             .realm_context
             .as_ref()
             .map(crate::ExecutionContext::function_base);
-        let atom_names = crate::isolate_names::names(&self.gc_heap).names().to_vec();
+        let atom_names = crate::isolate_names::names(&self.gc_heap).snapshot();
         let symbol_atoms = crate::isolate_names::names(&self.gc_heap).symbol_atom_count();
         let mut global_lexicals: Vec<(Box<str>, RawGc, bool)> = self
             .snapshot_global_lexicals()
@@ -285,22 +346,25 @@ impl crate::Interpreter {
         global_lexicals.sort_by(|a, b| a.0.cmp(&b.0));
         let registered_symbols = self.symbol_registry().snapshot_entries();
         Ok(IsolateSnapshot {
-            image_slide: 0,
-            image,
-            code_space,
             dynamic_natives,
-            fixed_roots,
-            iterator_prototype_roots,
-            function_kind_prototype_roots,
-            external_ref_addrs,
-            atom_names,
-            symbol_atoms,
-            global_lexicals,
-            registered_symbols,
-            regexp_payloads,
-            array_indexed_records,
-            next_shape_id,
-            realm_context_base,
+            data: Arc::new(SnapshotData {
+                image_slide: 0,
+                _page_lease: Some(page_lease),
+                image,
+                code_space,
+                fixed_roots,
+                iterator_prototype_roots,
+                function_kind_prototype_roots,
+                external_refs,
+                atom_names,
+                symbol_atoms,
+                global_lexicals,
+                registered_symbols,
+                regexp_payloads,
+                array_indexed_records,
+                next_shape_id,
+                realm_context_base,
+            }),
         })
     }
 }
@@ -343,8 +407,8 @@ impl IsolateSnapshot {
     ) {
         let anchor = anchor_address();
         out.u64(anchor as u64);
-        self.image.encode(out);
-        self.code_space.encode(out, anchor);
+        self.data.image.encode(out);
+        self.data.code_space.encode(out, anchor);
         out.len(natives.len());
         for native in natives {
             out.u32(native.index);
@@ -357,38 +421,38 @@ impl IsolateSnapshot {
                 out.u32(raw.0);
             }
         };
-        raw_list(out, &self.fixed_roots);
-        raw_list(out, &self.iterator_prototype_roots);
-        raw_list(out, &self.function_kind_prototype_roots);
-        out.len(self.external_ref_addrs.len());
-        for &address in &self.external_ref_addrs {
+        raw_list(out, &self.data.fixed_roots);
+        raw_list(out, &self.data.iterator_prototype_roots);
+        raw_list(out, &self.data.function_kind_prototype_roots);
+        out.len(self.data.external_refs.len());
+        for &address in self.data.external_refs.addresses() {
             out.u64(address.wrapping_sub(anchor) as u64);
         }
-        out.len(self.atom_names.len());
-        for name in &self.atom_names {
+        out.len(self.atom_names().len());
+        for name in self.atom_names() {
             out.str(name);
         }
-        out.u32(self.symbol_atoms);
-        out.len(self.global_lexicals.len());
-        for (name, cell, is_const) in &self.global_lexicals {
+        out.u32(self.data.symbol_atoms);
+        out.len(self.data.global_lexicals.len());
+        for (name, cell, is_const) in &self.data.global_lexicals {
             out.str(name);
             out.u32(cell.0);
             out.u8(u8::from(*is_const));
         }
-        out.len(self.registered_symbols.len());
-        for (key, symbol) in &self.registered_symbols {
+        out.len(self.data.registered_symbols.len());
+        for (key, symbol) in &self.data.registered_symbols {
             out.str(key);
             out.u32(symbol.0);
         }
-        out.len(self.regexp_payloads.len());
-        for (cell, pattern, source, flags) in &self.regexp_payloads {
+        out.len(self.data.regexp_payloads.len());
+        for (cell, pattern, source, flags) in &self.data.regexp_payloads {
             out.u32(cell.0);
             out.units(pattern);
             out.str(source);
             out.u8(*flags);
         }
-        out.len(self.array_indexed_records.len());
-        for (sidecar, record) in &self.array_indexed_records {
+        out.len(self.data.array_indexed_records.len());
+        for (sidecar, record) in &self.data.array_indexed_records {
             out.u32(sidecar.0);
             out.u8(u8::from(record.length_writable));
             out.len(record.property_flags.len());
@@ -397,8 +461,8 @@ impl IsolateSnapshot {
                 out.u8(flags.bits());
             }
         }
-        out.u64(self.next_shape_id);
-        out.u32(self.realm_context_base.unwrap_or(u32::MAX));
+        out.u64(self.data.next_shape_id);
+        out.u32(self.data.realm_context_base.unwrap_or(u32::MAX));
     }
 
     /// Read back an image [`Self::encode`] wrote, its dynamic natives
@@ -448,17 +512,20 @@ impl IsolateSnapshot {
         let iterator_prototype_roots = raw_list(input)?.try_into().ok()?;
         let function_kind_prototype_roots = raw_list(input)?.try_into().ok()?;
         let len = input.len()?;
-        let external_ref_addrs = (0..len)
-            .map(|_| {
-                input
-                    .u64()
-                    .map(|offset| anchor.wrapping_add(offset as usize))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        // Rebuild once after applying this executable's slide. Duplicate or
+        // null addresses would shift every subsequent heap index.
+        let mut external_refs = otter_gc::ExternalRefTable::new();
+        for index in 1..=len {
+            let address = anchor.wrapping_add(input.u64()? as usize);
+            if external_refs.intern(address) as usize != index {
+                return None;
+            }
+        }
         let len = input.len()?;
         let atom_names = (0..len)
             .map(|_| input.str().map(std::sync::Arc::<str>::from))
             .collect::<Option<Vec<_>>>()?;
+        let atom_names = Arc::new(crate::property_atom::NameIndex::from_names(atom_names));
         let symbol_atoms = input.u32()?;
         let len = input.len()?;
         let mut global_lexicals = Vec::with_capacity(len);
@@ -508,22 +575,44 @@ impl IsolateSnapshot {
         let next_shape_id = input.u64()?;
         let realm_context_base = Some(input.u32()?).filter(|&base| base != u32::MAX);
         Some(Self {
-            image,
-            code_space,
             dynamic_natives,
-            fixed_roots,
-            iterator_prototype_roots,
-            function_kind_prototype_roots,
-            external_ref_addrs,
-            atom_names,
-            symbol_atoms,
-            global_lexicals,
-            registered_symbols,
-            regexp_payloads,
-            array_indexed_records,
-            next_shape_id,
-            realm_context_base,
-            image_slide,
+            data: Arc::new(SnapshotData {
+                _page_lease: None,
+                image,
+                code_space,
+                fixed_roots,
+                iterator_prototype_roots,
+                function_kind_prototype_roots,
+                external_refs,
+                atom_names,
+                symbol_atoms,
+                global_lexicals,
+                registered_symbols,
+                regexp_payloads,
+                array_indexed_records,
+                next_shape_id,
+                realm_context_base,
+                image_slide,
+            }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_image_rejects_a_local_native_instead_of_losing_its_slot() {
+        let vm = crate::Interpreter::new().unwrap();
+        let mut snapshot = vm.capture_isolate_snapshot().unwrap();
+        snapshot.dynamic_natives.push((
+            1,
+            DynamicNativePayload::Local(Arc::new(|_, _, _| Ok(crate::Value::undefined()))),
+        ));
+        assert!(matches!(
+            snapshot.into_shared(),
+            Err(otter_gc::ImageError::ForeignPayloadNotCapturable { .. })
+        ));
     }
 }

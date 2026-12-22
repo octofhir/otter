@@ -1,35 +1,19 @@
-//! GC root-tracing scaffolding.
-//!
-//! Every GC-managed value-model type implements [`GcTrace`] here.
-//! The trait fires from [`crate::runtime_state::RuntimeState::trace_roots`]
-//! during a full GC. Bodies are intentionally empty today —
-//! Early phase entries started as stubs while the value model was
-//! still `Rc`-shared. As each migration task lands, the matching
-//! body is filled in so roots expose real `Gc<…>` slots without
-//! adding new wiring points.
+//! Root storage and tracing for values owned by the VM.
 //!
 //! # Contents
-//!
-//! - [`GcTrace`] — the trait every traceable VM type
-//!   implements.
-//! - [`GcRootVisitor`] — visitor type alias mirroring the
-//!   `otter-gc` slot-pointer contract (`*mut RawGc`).
+//! - [RootCell] stores collector-writable words behind a shared borrow.
+//! - [GcTrace] enumerates the outgoing slots of a root owner.
+//! - [GcRootVisitor] receives slots for marking and relocation.
 //!
 //! # Invariants
-//!
-//! - A migrated implementation must visit its own `Gc<…>` slot and
-//!   delegate to nested VM containers that own additional slots.
-//! - A still-unmigrated implementation may remain an empty stub
-//!   only when the type genuinely holds no active GC handles yet.
-//! - The visitor receives `*mut RawGc` (slot pointer, not
-//!   value) so the scavenger can rewrite the slot when an
-//!   object moves — matches the
-//!   [`otter_gc::heap::RootSlotVisitor`] contract.
+//! - Root walks run with the mutator stopped. A moving collection must see
+//!   the actual storage that dispatch reads after resuming.
+//! - Root cells expose values by copy. Their storage stays in place for the
+//!   duration of the collector visit.
 //!
 //! # See also
-//!
-//! - GC architecture plan §4 (root sources + walker).
-//! - Task 75 — root enumeration.
+//! - [crate::runtime_state::RuntimeState::trace_roots].
+//! - [otter_gc::heap::RootSlotVisitor].
 
 use crate::array::JsArray;
 use crate::collections::{JsMap, JsSet, JsWeakMap, JsWeakSet};
@@ -53,31 +37,33 @@ use otter_gc::raw::RawGc;
 /// can rewrite the slot in place when an object moves.
 pub type GcRootVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
 
-/// Stable-address interior-mutable storage for interpreter-owned root slots.
-///
-/// Some root walks process slots immediately, while fallback allocation paths
-/// retain their pointers until the walk returns. `UnsafeCell` makes collector
-/// rewrites through `&Interpreter` legal without moving the slot off-owner.
-pub(crate) struct RootCell<T: Copy>(std::cell::UnsafeCell<T>);
+/// A single mutable root word owned by an interpreter, arena or call.
+#[derive(Debug, Clone)]
+pub(crate) struct RootCell<T: Copy>(std::cell::Cell<T>);
 
 impl<T: Copy> RootCell<T> {
     pub(crate) const fn new(value: T) -> Self {
-        Self(std::cell::UnsafeCell::new(value))
+        Self(std::cell::Cell::new(value))
     }
 
+    #[inline]
     pub(crate) fn get(&self) -> T {
-        // SAFETY: `T: Copy`; each isolate has one mutator and root rewrites run
-        // only during a stop-the-world collection.
-        unsafe { *self.0.get() }
+        self.0.get()
     }
 
+    #[inline]
     pub(crate) fn set(&self, value: T) {
-        // SAFETY: same single-mutator/STW invariant as [`Self::get`].
-        unsafe { *self.0.get() = value };
+        self.0.set(value);
     }
 
     pub(crate) fn as_mut_ptr(&self) -> *mut T {
-        self.0.get()
+        self.0.as_ptr()
+    }
+}
+
+impl RootCell<crate::Value> {
+    pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
+        crate::Value::trace_root_cell(&self.0, visitor);
     }
 }
 
@@ -99,11 +85,6 @@ pub trait GcTrace {
 
 // ---------------------------------------------------------------------------
 // Root adapters.
-//
-// Each migrated impl yields the slot pointer for its own `Gc<T>`
-// handle. Still-parked value shapes keep explicit stubs until the
-// matching migration task replaces their storage.
-// ---------------------------------------------------------------------------
 
 // `UpvalueCell` (global-lexical cells) and context bodies are foreign
 // `otter_gc::Gc` types: their outgoing references are walked by the GC's own

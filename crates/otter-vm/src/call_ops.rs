@@ -54,7 +54,8 @@
 mod constructor;
 
 use crate::ValueWindow;
-use std::cell::UnsafeCell;
+use crate::gc_trace::RootCell;
+use std::cell::RefCell;
 
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
@@ -76,69 +77,41 @@ use crate::{
 /// registered provider therefore rewrites the exact cells the dispatch loop
 /// reads after any moving collection, rather than merely keeping duplicate
 /// handle-arena entries alive.
-struct JsCallRootSlot(UnsafeCell<Value>);
-
-impl JsCallRootSlot {
-    fn new(value: Value) -> Self {
-        Self(UnsafeCell::new(value))
-    }
-
-    #[inline]
-    fn get(&self) -> Value {
-        // SAFETY: VM re-entry and GC run on one mutator thread. This short read
-        // never spans a VM call or safepoint.
-        unsafe { *self.0.get() }
-    }
-
-    #[inline]
-    fn set(&self, value: Value) {
-        // SAFETY: same single-mutator contract as `get`; no reference into the
-        // slot escapes this non-allocating store.
-        unsafe { *self.0.get() = value };
-    }
-
-    fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: the collector is the only writer while this callback runs;
-        // all ordinary state operations are short and cannot trigger GC.
-        unsafe { (&mut *self.0.get()).trace_value_slot_mut(visitor) };
-    }
-}
-
 pub(crate) struct SyncJsCallRoots {
-    current: JsCallRootSlot,
-    receiver: JsCallRootSlot,
-    new_target: JsCallRootSlot,
-    proxy_target: JsCallRootSlot,
-    args: UnsafeCell<SmallVec<[Value; 8]>>,
-    scratch_0: JsCallRootSlot,
-    scratch_1: JsCallRootSlot,
-    construct_layout: UnsafeCell<crate::constructor_layout::ConstructorLayout>,
+    current: RootCell<Value>,
+    receiver: RootCell<Value>,
+    new_target: RootCell<Value>,
+    proxy_target: RootCell<Value>,
+    args: RefCell<SmallVec<[Value; 8]>>,
+    scratch_0: RootCell<Value>,
+    scratch_1: RootCell<Value>,
+    construct_layout: RootCell<crate::constructor_layout::ConstructorLayout>,
 }
 
 impl SyncJsCallRoots {
     pub(crate) fn call(current: Value, receiver: Value, args: SmallVec<[Value; 8]>) -> Self {
         Self {
-            current: JsCallRootSlot::new(current),
-            receiver: JsCallRootSlot::new(receiver),
-            new_target: JsCallRootSlot::new(Value::undefined()),
-            proxy_target: JsCallRootSlot::new(Value::undefined()),
-            args: UnsafeCell::new(args),
-            scratch_0: JsCallRootSlot::new(Value::undefined()),
-            scratch_1: JsCallRootSlot::new(Value::undefined()),
-            construct_layout: UnsafeCell::new(crate::constructor_layout::ConstructorLayout::null()),
+            current: RootCell::new(current),
+            receiver: RootCell::new(receiver),
+            new_target: RootCell::new(Value::undefined()),
+            proxy_target: RootCell::new(Value::undefined()),
+            args: RefCell::new(args),
+            scratch_0: RootCell::new(Value::undefined()),
+            scratch_1: RootCell::new(Value::undefined()),
+            construct_layout: RootCell::new(crate::constructor_layout::ConstructorLayout::null()),
         }
     }
 
     fn construct(current: Value, new_target: Value, args: SmallVec<[Value; 8]>) -> Self {
         Self {
-            current: JsCallRootSlot::new(current),
-            receiver: JsCallRootSlot::new(Value::undefined()),
-            new_target: JsCallRootSlot::new(new_target),
-            proxy_target: JsCallRootSlot::new(Value::undefined()),
-            args: UnsafeCell::new(args),
-            scratch_0: JsCallRootSlot::new(Value::undefined()),
-            scratch_1: JsCallRootSlot::new(Value::undefined()),
-            construct_layout: UnsafeCell::new(crate::constructor_layout::ConstructorLayout::null()),
+            current: RootCell::new(current),
+            receiver: RootCell::new(Value::undefined()),
+            new_target: RootCell::new(new_target),
+            proxy_target: RootCell::new(Value::undefined()),
+            args: RefCell::new(args),
+            scratch_0: RootCell::new(Value::undefined()),
+            scratch_1: RootCell::new(Value::undefined()),
+            construct_layout: RootCell::new(crate::constructor_layout::ConstructorLayout::null()),
         }
     }
 
@@ -175,53 +148,40 @@ impl SyncJsCallRoots {
         &self,
         layout: crate::constructor_layout::ConstructorLayout,
     ) {
-        // SAFETY: a short single-mutator nonallocating assignment.
-        unsafe {
-            *self.construct_layout.get() = layout;
-        }
+        self.construct_layout.set(layout);
     }
+
     pub(crate) fn construct_layout(&self) -> crate::constructor_layout::ConstructorLayout {
-        // SAFETY: no reference escapes and this scalar read cannot collect.
-        unsafe { *self.construct_layout.get() }
+        self.construct_layout.get()
     }
 
     pub(crate) fn args_len(&self) -> usize {
-        // SAFETY: this short read cannot allocate or overlap root tracing.
-        unsafe { (&*self.args.get()).len() }
+        self.args.borrow().len()
     }
 
     pub(crate) fn replace_args(&self, args: SmallVec<[Value; 8]>) {
-        // SAFETY: short single-mutator write with no VM allocation.
-        unsafe { *self.args.get() = args };
+        self.args.replace(args);
     }
 
+    /// Transfer into traced frame storage or another call before collecting.
     pub(crate) fn take_args(&self) -> SmallVec<[Value; 8]> {
-        // SAFETY: moving the SmallVec itself cannot run GC. The caller must
-        // transfer it into traced frame storage or install a slice provider
-        // before the next possible collection.
-        unsafe { std::mem::take(&mut *self.args.get()) }
+        self.args.take()
     }
 }
 
 impl otter_gc::ExtraRootSource for SyncJsCallRoots {
     fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
         self.current.trace(visitor);
-        // SAFETY: the registered provider owns this initialized canonical slot
-        // during collection. A layout is a strong old-space handle.
-        if !unsafe { (*self.construct_layout.get()).is_null() } {
-            visitor(self.construct_layout.get().cast::<RawGc>());
+        if !self.construct_layout.get().is_null() {
+            visitor(self.construct_layout.as_mut_ptr().cast::<RawGc>());
         }
         self.receiver.trace(visitor);
         self.new_target.trace(visitor);
         self.proxy_target.trace(visitor);
         self.scratch_0.trace(visitor);
         self.scratch_1.trace(visitor);
-        // SAFETY: root tracing is the only operation active on this state while
-        // GC runs; ordinary reads/writes never hold a borrow across safepoints.
-        let args = self.args.get();
-        let (ptr, len) = unsafe { ((*args).as_mut_ptr(), (*args).len()) };
-        for index in 0..len {
-            unsafe { (&mut *ptr.add(index)).trace_value_slot_mut(visitor) };
+        for value in self.args.borrow_mut().iter_mut() {
+            value.trace_value_slot_mut(visitor);
         }
     }
 }

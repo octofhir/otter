@@ -102,25 +102,7 @@ impl ObjectLayout {
     }
 }
 
-/// Collector-writable word. The root walker only has a shared borrow of
-/// the interpreter. Derive its write address from the cell, never from
-/// a shared reference to the tagged word.
-#[derive(Debug)]
-pub(crate) struct RootSlot(std::cell::Cell<Value>);
-
-impl RootSlot {
-    pub(crate) fn new(value: Value) -> Self {
-        Self(std::cell::Cell::new(value))
-    }
-
-    pub(crate) fn get(&self) -> Value {
-        self.0.get()
-    }
-
-    pub(crate) fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        Value::trace_root_cell(&self.0, visitor);
-    }
-}
+use crate::gc_trace::RootCell;
 
 /// One identity per interpreter, including restores. Keeping the owner and
 /// index at 32 bits apiece makes a local fit in a machine word.
@@ -151,7 +133,7 @@ pub(crate) struct LocalIndex {
 #[derive(Debug, Default)]
 pub struct HandleArena {
     owner: HandleOwner,
-    slots: Vec<RootSlot>,
+    slots: Vec<RootCell<Value>>,
     pending: Vec<crate::persistent_roots::PersistentRoots>,
 }
 
@@ -172,7 +154,7 @@ impl HandleArena {
     /// owning scope.
     pub(crate) fn push(&mut self, v: Value) -> LocalIndex {
         let idx = u32::try_from(self.slots.len()).expect("scope slot capacity exceeded");
-        self.slots.push(RootSlot::new(v));
+        self.slots.push(RootCell::new(v));
         LocalIndex {
             owner: self.owner,
             slot: idx,
@@ -188,7 +170,7 @@ impl HandleArena {
     }
 
     pub(crate) fn stack_set(&mut self, idx: usize, value: Value) {
-        self.slots[idx].0.set(value);
+        self.slots[idx].set(value);
     }
 
     /// Read the (possibly relocated) value parked at `idx`.

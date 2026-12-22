@@ -182,9 +182,10 @@ impl<'rt> RuntimeTurn<'rt> {
 /// them into async work. Construct calls additionally preserve the provenance
 /// of the VM-created receiver's prototype fallback so intrinsic constructors
 /// can substitute their own default without repeating an observable lookup.
+#[derive(Clone)]
 pub struct NativeCallInfo {
     this_value: RootCell<Value>,
-    new_target: RootCell<Option<Value>>,
+    new_target: Option<RootCell<Value>>,
     /// The construct boundary created `this` with `%Object.prototype%`
     /// because `new.target.prototype` was missing or non-object. Builtins with
     /// a different intrinsic default (Error subclasses in particular) replace
@@ -196,22 +197,11 @@ pub struct NativeCallInfo {
     new_target_is_callee: bool,
 }
 
-impl Clone for NativeCallInfo {
-    fn clone(&self) -> Self {
-        Self {
-            this_value: RootCell::new(self.this_value.get()),
-            new_target: RootCell::new(self.new_target.get()),
-            used_object_prototype_fallback: self.used_object_prototype_fallback,
-            new_target_is_callee: self.new_target_is_callee,
-        }
-    }
-}
-
 impl std::fmt::Debug for NativeCallInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeCallInfo")
             .field("this_value", &self.this_value.get())
-            .field("new_target", &self.new_target.get())
+            .field("new_target", &self.new_target.as_ref().map(RootCell::get))
             .field(
                 "used_object_prototype_fallback",
                 &self.used_object_prototype_fallback,
@@ -234,7 +224,7 @@ impl NativeCallInfo {
     pub fn call(this_value: Value) -> Self {
         Self {
             this_value: RootCell::new(this_value),
-            new_target: RootCell::new(None),
+            new_target: None,
             used_object_prototype_fallback: false,
             new_target_is_callee: false,
         }
@@ -245,7 +235,7 @@ impl NativeCallInfo {
     pub fn construct(this_value: Value, new_target: Option<Value>) -> Self {
         Self {
             this_value: RootCell::new(this_value),
-            new_target: RootCell::new(new_target),
+            new_target: new_target.map(RootCell::new),
             used_object_prototype_fallback: false,
             new_target_is_callee: false,
         }
@@ -262,7 +252,7 @@ impl NativeCallInfo {
     ) -> Self {
         Self {
             this_value: RootCell::new(this_value),
-            new_target: RootCell::new(new_target),
+            new_target: new_target.map(RootCell::new),
             used_object_prototype_fallback,
             new_target_is_callee,
         }
@@ -277,13 +267,9 @@ impl NativeCallInfo {
 
 impl otter_gc::ExtraRootSource for NativeCallInfo {
     fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: the registered call owns these interior-mutable slots. The
-        // single mutator is stopped; no NativeCtx getter borrow spans collection.
-        unsafe {
-            (&mut *self.this_value.as_mut_ptr()).trace_value_slot_mut(visitor);
-            if let Some(new_target) = &mut *self.new_target.as_mut_ptr() {
-                new_target.trace_value_slot_mut(visitor);
-            }
+        self.this_value.trace(visitor);
+        if let Some(new_target) = &self.new_target {
+            new_target.trace(visitor);
         }
     }
 }
@@ -617,13 +603,16 @@ impl<'rt> NativeCtx<'rt> {
     #[must_use]
     pub fn new_target(&self) -> Option<&Value> {
         // SAFETY: as for this_value; a collection requires a mutable context.
-        unsafe { (&*self.call_info.new_target.as_mut_ptr()).as_ref() }
+        self.call_info
+            .new_target
+            .as_ref()
+            .map(|slot| unsafe { &*slot.as_mut_ptr() })
     }
 
     /// Whether this native call is executing as a constructor.
     #[must_use]
     pub fn is_construct_call(&self) -> bool {
-        self.call_info.new_target.get().is_some()
+        self.call_info.new_target.is_some()
     }
 
     /// Whether this construct call's `new.target` is the running native
@@ -1977,7 +1966,8 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         self.ctx
             .call_info
             .new_target
-            .get()
+            .as_ref()
+            .map(RootCell::get)
             .map(|value| self.value(value))
     }
 

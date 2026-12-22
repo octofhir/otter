@@ -22,7 +22,7 @@
 //! # See also
 //! - [`crate::timers`] for callback-specific traced state.
 
-use crate::handles::RootSlot;
+use crate::gc_trace::RootCell;
 use crate::{JsWeakRef, Value, weak_refs};
 use otter_gc::root_arena::{RootArena, RootArenaId, RootKey};
 
@@ -46,8 +46,8 @@ impl PersistentRootId {
 
 #[derive(Debug)]
 enum PersistentRootValue {
-    Strong(RootSlot),
-    Weak(RootSlot),
+    Strong(RootCell<Value>),
+    Weak(RootCell<Value>),
 }
 
 impl PersistentRootValue {
@@ -86,7 +86,7 @@ impl PersistentRoots {
     pub fn insert(&mut self, value: Value) -> PersistentRootId {
         PersistentRootId(
             self.entries
-                .insert(PersistentRootValue::Strong(RootSlot::new(value))),
+                .insert(PersistentRootValue::Strong(RootCell::new(value))),
         )
     }
 
@@ -95,7 +95,7 @@ impl PersistentRoots {
     /// The cell itself remains rooted so its target slot can be forwarded or
     /// cleared by moving/full GC. The target is not made strongly reachable.
     pub fn insert_weak(&mut self, weak_ref: JsWeakRef) -> PersistentRootId {
-        PersistentRootId(self.entries.insert(PersistentRootValue::Weak(RootSlot::new(
+        PersistentRootId(self.entries.insert(PersistentRootValue::Weak(RootCell::new(
             Value::weak_ref(weak_ref),
         ))))
     }

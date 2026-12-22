@@ -9,7 +9,9 @@
 //! - Array-seed validation and entry insertion.
 //!
 //! # Invariants
-//! - Inputs are decoded from executable operands.
+//! - The seed array stays in its source register until the final write.
+//!   Insertion does not call user code. Reload the array after every possible
+//!   collection without keeping a second vector of its elements.
 //! - Helpers advance the current frame PC exactly once on success.
 //! - Weak collection keys are validated by the collection backend and surface
 //!   as VM type errors.
@@ -34,127 +36,93 @@ impl Interpreter {
         let kind = context
             .string_constant_str(kind_idx)
             .ok_or(VmError::InvalidOperand)?;
-        let frame = &stack[top_idx];
-        let seed = *read_register(frame, iter_reg)?;
-        let value = self.build_collection_with_stack_roots(kind, &seed, stack)?;
-        let frame = &mut stack[top_idx];
-        write_register(frame, dst, value)?;
-        frame.advance_pc()?;
-        Ok(())
-    }
-
-    fn build_collection_with_stack_roots(
-        &mut self,
-        kind: &str,
-        seed: &Value,
-        stack: &ActivationStack,
-    ) -> Result<Value, VmError> {
-        self.with_allocation_roots(stack, |vm| {
-            let seed_entries = if seed_is_present(seed) {
-                seed_array(seed, &vm.gc_heap)?
+        let value = self.with_allocation_roots(stack, |vm| {
+            let seed = read_register(&stack[top_idx], iter_reg)?;
+            let count = if seed.is_undefined() || seed.is_null() {
+                0
             } else {
-                Vec::new()
+                let array = seed.as_array().ok_or(VmError::TypeMismatch)?;
+                vm.gc_heap.read_payload(array, |body| body.dense_len())
+            };
+            let entry = |heap: &otter_gc::GcHeap, index: usize| {
+                let array = read_register(&stack[top_idx], iter_reg)?
+                    .as_array()
+                    .ok_or(VmError::TypeMismatch)?;
+                heap.read_payload(array, |body| body.dense_value(index))
+                    .ok_or(VmError::TypeMismatch)
+            };
+            let pair = |heap: &otter_gc::GcHeap, index: usize| -> Result<_, VmError> {
+                let pair = entry(heap, index)?
+                    .as_array()
+                    .ok_or(VmError::TypeMismatch)?;
+                if crate::array::len(pair, heap) < 2 {
+                    return Err(VmError::TypeMismatch);
+                }
+                Ok((
+                    crate::array::get(pair, heap, 0),
+                    crate::array::get(pair, heap, 1),
+                ))
             };
             match kind {
                 "Map" => {
-                    let mut external_visit =
-                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                            seed.trace_value_slots(visitor);
-                            for entry in &seed_entries {
-                                entry.trace_value_slots(visitor);
-                            }
-                        };
-                    let mut m = crate::collections::alloc_map_with_roots(
-                        &mut vm.gc_heap,
-                        &mut external_visit,
-                    )?;
-                    for entry in &seed_entries {
-                        let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
-                        if crate::array::len(pair, &vm.gc_heap) < 2 {
-                            return Err(VmError::TypeMismatch);
-                        }
-                        let key = crate::array::get(pair, &vm.gc_heap, 0);
-                        let value = crate::array::get(pair, &vm.gc_heap, 1);
+                    let mut m =
+                        crate::collections::alloc_map_with_roots(&mut vm.gc_heap, &mut |_| {})?;
+                    for index in 0..count {
+                        let (key, value) = pair(&vm.gc_heap, index)?;
                         crate::collections::map_set_with_roots(
                             &mut m,
                             &mut vm.gc_heap,
                             key,
                             value,
-                            &mut external_visit,
+                            &mut |_| {},
                         )?;
                     }
                     Ok(Value::map(m))
                 }
                 "Set" => {
-                    let mut external_visit =
-                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                            seed.trace_value_slots(visitor);
-                            for entry in &seed_entries {
-                                entry.trace_value_slots(visitor);
-                            }
-                        };
-                    let mut s = crate::collections::alloc_set_with_roots(
-                        &mut vm.gc_heap,
-                        &mut external_visit,
-                    )?;
-                    for v in &seed_entries {
+                    let mut s =
+                        crate::collections::alloc_set_with_roots(&mut vm.gc_heap, &mut |_| {})?;
+                    for index in 0..count {
+                        let value = entry(&vm.gc_heap, index)?;
                         crate::collections::set_add_with_roots(
                             &mut s,
                             &mut vm.gc_heap,
-                            *v,
-                            &mut external_visit,
+                            value,
+                            &mut |_| {},
                         )?;
                     }
                     Ok(Value::set(s))
                 }
                 "WeakMap" => {
-                    let mut external_visit =
-                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                            seed.trace_value_slots(visitor);
-                            for entry in &seed_entries {
-                                entry.trace_value_slots(visitor);
-                            }
-                        };
                     let mut m = crate::collections::alloc_weak_map_with_roots(
                         &mut vm.gc_heap,
-                        &mut external_visit,
+                        &mut |_| {},
                     )?;
-                    for entry in &seed_entries {
-                        let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
-                        if crate::array::len(pair, &vm.gc_heap) < 2 {
-                            return Err(VmError::TypeMismatch);
-                        }
-                        let key = crate::array::get(pair, &vm.gc_heap, 0);
-                        let value = crate::array::get(pair, &vm.gc_heap, 1);
+                    for index in 0..count {
+                        let (key, value) = pair(&vm.gc_heap, index)?;
                         crate::collections::weak_map_set_with_roots(
                             &mut m,
                             &mut vm.gc_heap,
                             key,
                             value,
-                            &mut external_visit,
+                            &mut |_| {},
                         )
                         .map_err(weak_collection_to_vm_error)?;
                     }
                     Ok(Value::weak_map(m))
                 }
                 "WeakSet" => {
-                    let mut external_visit =
-                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                            seed.trace_value_slots(visitor);
-                            for entry in &seed_entries {
-                                entry.trace_value_slots(visitor);
-                            }
-                        };
                     let mut s = crate::collections::alloc_weak_set_with_roots(
                         &mut vm.gc_heap,
-                        &mut external_visit,
+                        &mut |_| {},
                     )?;
-                    for v in &seed_entries {
+                    for index in 0..count {
+                        let value = entry(&vm.gc_heap, index)?;
                         crate::collections::weak_set_add_with_roots(
                             &mut s,
                             &mut vm.gc_heap,
-                            *v,
-                            &mut external_visit,
+                            value,
+                            &mut |_| {},
                         )
                         .map_err(weak_collection_to_vm_error)?;
                     }
@@ -162,19 +130,12 @@ impl Interpreter {
                 }
                 _ => Err(vm.err_unknown_intrinsic(format!("new {kind}").into())),
             }
-        })
+        })?;
+        let frame = &mut stack[top_idx];
+        write_register(frame, dst, value)?;
+        frame.advance_pc()?;
+        Ok(())
     }
-}
-
-fn seed_is_present(v: &Value) -> bool {
-    !v.is_undefined() && !v.is_null()
-}
-
-fn seed_array(seed: &Value, gc_heap: &otter_gc::GcHeap) -> Result<Vec<Value>, VmError> {
-    let arr = seed.as_array().ok_or(VmError::TypeMismatch)?;
-    Ok(crate::array::with_elements(arr, gc_heap, |elements| {
-        elements.to_vec()
-    }))
 }
 
 fn weak_collection_to_vm_error(err: crate::collections::CollectionError) -> VmError {

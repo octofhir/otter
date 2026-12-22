@@ -52,7 +52,7 @@ use crate::{
 
 /// The runtime owns interpreter roots separately from each fast call.
 struct FastDispatchRoots<'a> {
-    recv: Value,
+    recv: crate::gc_trace::RootCell<Value>,
     args: ValueWindow<'a>,
 }
 
@@ -62,7 +62,7 @@ impl otter_gc::ExtraRootSource for FastDispatchRoots<'_> {
         _: otter_gc::RootSet,
         visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
     ) {
-        self.recv.trace_value_slots(visitor);
+        self.recv.trace(visitor);
         self.args.trace_slots(visitor);
     }
 }
@@ -1745,7 +1745,10 @@ impl Interpreter {
         recv: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, VmError> {
-        let roots = FastDispatchRoots { recv, args };
+        let roots = FastDispatchRoots {
+            recv: crate::gc_trace::RootCell::new(recv),
+            args,
+        };
         self.with_runtime_roots(|vm| {
             vm.with_call_roots(&roots, |vm| {
                 // Flatten the string key once so stored keys stay flat and lookups
@@ -1758,12 +1761,12 @@ impl Interpreter {
                 let key = roots.args.first().copied().unwrap_or_else(Value::undefined);
                 match op {
                     CollectionFastOp::MapGet => {
-                        let map = roots.recv.as_map().ok_or(VmError::InvalidOperand)?;
+                        let map = roots.recv.get().as_map().ok_or(VmError::InvalidOperand)?;
                         Ok(crate::collections::map_get(map, &vm.gc_heap, &key)
                             .unwrap_or_else(Value::undefined))
                     }
                     CollectionFastOp::MapHas => {
-                        let map = roots.recv.as_map().ok_or(VmError::InvalidOperand)?;
+                        let map = roots.recv.get().as_map().ok_or(VmError::InvalidOperand)?;
                         Ok(Value::boolean(crate::collections::map_has(
                             map,
                             &vm.gc_heap,
@@ -1771,7 +1774,7 @@ impl Interpreter {
                         )))
                     }
                     CollectionFastOp::MapDelete => {
-                        let map = roots.recv.as_map().ok_or(VmError::InvalidOperand)?;
+                        let map = roots.recv.get().as_map().ok_or(VmError::InvalidOperand)?;
                         Ok(Value::boolean(crate::collections::map_delete(
                             map,
                             &mut vm.gc_heap,
@@ -1779,14 +1782,14 @@ impl Interpreter {
                         )))
                     }
                     CollectionFastOp::MapSet => {
-                        let map = roots.recv.as_map().ok_or(VmError::InvalidOperand)?;
+                        let map = roots.recv.get().as_map().ok_or(VmError::InvalidOperand)?;
                         let value = roots.args.get(1).copied().unwrap_or_else(Value::undefined);
                         crate::collections::map_set(map, &mut vm.gc_heap, key, value)
                             .map_err(VmError::from)?;
-                        Ok(roots.recv)
+                        Ok(roots.recv.get())
                     }
                     CollectionFastOp::SetHas => {
-                        let set = roots.recv.as_set().ok_or(VmError::InvalidOperand)?;
+                        let set = roots.recv.get().as_set().ok_or(VmError::InvalidOperand)?;
                         Ok(Value::boolean(crate::collections::set_has(
                             set,
                             &vm.gc_heap,
@@ -1794,7 +1797,7 @@ impl Interpreter {
                         )))
                     }
                     CollectionFastOp::SetDelete => {
-                        let set = roots.recv.as_set().ok_or(VmError::InvalidOperand)?;
+                        let set = roots.recv.get().as_set().ok_or(VmError::InvalidOperand)?;
                         Ok(Value::boolean(crate::collections::set_delete(
                             set,
                             &mut vm.gc_heap,
@@ -1802,10 +1805,10 @@ impl Interpreter {
                         )))
                     }
                     CollectionFastOp::SetAdd => {
-                        let set = roots.recv.as_set().ok_or(VmError::InvalidOperand)?;
+                        let set = roots.recv.get().as_set().ok_or(VmError::InvalidOperand)?;
                         crate::collections::set_add(set, &mut vm.gc_heap, key)
                             .map_err(VmError::from)?;
-                        Ok(roots.recv)
+                        Ok(roots.recv.get())
                     }
                 }
             })
@@ -1858,10 +1861,20 @@ impl Interpreter {
         recv: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let roots = FastDispatchRoots { recv, args };
+        let roots = FastDispatchRoots {
+            recv: crate::gc_trace::RootCell::new(recv),
+            args,
+        };
         self.with_runtime_roots(|vm| {
             vm.with_call_roots(&roots, |vm| {
-                vm.array_live_method_dispatch(stack, context, tag, roots.recv, roots.args, &mut [])
+                vm.array_live_method_dispatch(
+                    stack,
+                    context,
+                    tag,
+                    roots.recv.get(),
+                    roots.args,
+                    &mut [],
+                )
             })
         })
     }

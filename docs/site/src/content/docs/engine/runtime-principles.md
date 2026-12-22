@@ -132,6 +132,14 @@ This limit measures input size. Use separate limits for retained sources,
 generated code and execution work. Compiler scratch memory and elapsed
 compile time can vary for inputs of the same size.
 
+For embedded startup images, the decoder checks whether every table's
+minimum encoded size fits the remaining bytes before allocating its
+directory. Heap page spans must be aligned, sorted, disjoint and inside
+the cage. Dormant code tables count against `SourceModuleBytes` from
+decoding until the last dormant owner releases them. The executable
+must still supply the trusted image. These checks do not make external
+heap bytes safe to load.
+
 Fresh VM heaps share an immutable table of GC tracing and cleanup functions.
 An isolate that registers another type or hook gets a private copy. A running
 background sweep retains its original table until completion. Allocation

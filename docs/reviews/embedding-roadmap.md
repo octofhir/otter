@@ -50,6 +50,13 @@ can deliver pending async native settlements in admission order. Timer
 and worker ordering remain independent. Portable state across processes
 remains open.
 
+The executable startup image decoder checks minimum record widths,
+page ordering, span overlap and cage bounds. Dormant function headers,
+forwarding tables and atom IDs retain a shared source/module charge until
+the last dormant owner releases them. This decoder still trusts the same
+executable's native pointers and heap layouts. External checkpoint files
+need independent validation and explicit bindings before any restoration.
+
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)
 for the reference execution model.

@@ -398,3 +398,49 @@ fn donor_warmup_costs_no_snapshot_bytes_and_failed_first_use_can_retry() {
         &restored.executable.function_arc(0).unwrap()
     ));
 }
+
+#[test]
+fn dormant_image_admission_rolls_back_and_tables_outlive_directory() {
+    let account = ResourceAccount::default();
+    let donor = Arc::new(CodeSpace::default());
+    donor
+        .link_module(module(), SourceRegistry::default(), &account)
+        .unwrap();
+    donor.resolve_atoms(&mut NameInterner::default());
+    let mut out = otter_gc::image_codec::ImageWriter::new();
+    donor.capture(&account).unwrap().encode(&mut out, 0);
+    let bytes: &'static [u8] = Box::leak(out.into_bytes().into_boxed_slice());
+    let decode = |ledger: &ResourceAccount| {
+        let mut input = otter_gc::image_codec::ImageReader::new(bytes);
+        // SAFETY: the donor just encoded this directory with no external source references.
+        unsafe { CodeSpaceSnapshot::decode(&mut input, 0, ledger) }
+    };
+    let probe = ResourceAccount::default();
+    let image = decode(&probe).unwrap();
+    let peak = probe
+        .snapshot()
+        .get(ResourceClass::SourceModuleBytes)
+        .peak();
+    let held = current(&probe);
+    drop(image);
+    assert_eq!(current(&probe), 0);
+    let small = limited(peak - 1);
+    assert!(decode(&small).is_none());
+    assert_eq!(current(&small), 0);
+    let exact = limited(peak);
+    let image = decode(&exact).unwrap();
+    let restored = image
+        .restore(&mut NameInterner::default(), &account)
+        .unwrap();
+    let sibling = image
+        .restore(&mut NameInterner::default(), &account)
+        .unwrap();
+    assert_eq!(current(&exact), held);
+    drop(image);
+    let shared = current(&exact);
+    assert!(shared > 0 && shared < held);
+    drop(restored);
+    assert_eq!(current(&exact), shared);
+    drop(sibling);
+    assert_eq!(current(&exact), 0);
+}

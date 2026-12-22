@@ -509,7 +509,7 @@ impl IsolateSnapshot {
         let code_space = unsafe {
             crate::code_space::snapshot::CodeSpaceSnapshot::decode(input, anchor, account)
         }?;
-        let count = input.len()?;
+        let count = input.record_count(9)?;
         let mut dynamic_natives = Vec::with_capacity(count);
         for _ in 0..count {
             let index = input.u32()?;
@@ -524,12 +524,12 @@ impl IsolateSnapshot {
             dynamic_natives.push((index, payload));
         }
         let raw_list = |input: &mut otter_gc::image_codec::ImageReader<'static>| {
-            let len = input.len()?;
+            let len = input.record_count(4)?;
             (0..len)
                 .map(|_| input.u32().map(RawGc))
                 .collect::<Option<Vec<_>>>()
         };
-        let count = input.len()?;
+        let count = input.record_count(16)?;
         let mut children = ShapeChildren::allocate(count, account).ok()?;
         for _ in 0..count {
             children.edges.push((
@@ -544,7 +544,7 @@ impl IsolateSnapshot {
         let fixed_roots = raw_list(input)?;
         let iterator_prototype_roots = raw_list(input)?.try_into().ok()?;
         let function_kind_prototype_roots = raw_list(input)?.try_into().ok()?;
-        let len = input.len()?;
+        let len = input.record_count(8)?;
         // Rebuild once after applying this executable's slide. Duplicate or
         // null addresses would shift every subsequent heap index.
         let mut external_refs = otter_gc::ExternalRefTable::new();
@@ -554,27 +554,27 @@ impl IsolateSnapshot {
                 return None;
             }
         }
-        let len = input.len()?;
+        let len = input.record_count(4)?;
         let atom_names = (0..len)
             .map(|_| input.str().map(std::sync::Arc::<str>::from))
             .collect::<Option<Vec<_>>>()?;
         let atom_names = Arc::new(crate::property_atom::NameIndex::from_names(atom_names));
         let symbol_atoms = input.u32()?;
-        let len = input.len()?;
+        let len = input.record_count(9)?;
         let mut global_lexicals = Vec::with_capacity(len);
         for _ in 0..len {
             global_lexicals.push((
                 Box::<str>::from(input.str()?),
                 RawGc(input.u32()?),
-                input.u8()? != 0,
+                input.boolean()?,
             ));
         }
-        let len = input.len()?;
+        let len = input.record_count(8)?;
         let mut registered_symbols = Vec::with_capacity(len);
         for _ in 0..len {
             registered_symbols.push((Box::<str>::from(input.str()?), RawGc(input.u32()?)));
         }
-        let len = input.len()?;
+        let len = input.record_count(9)?;
         let mut regexp_payloads = Vec::with_capacity(len);
         for _ in 0..len {
             let cell = RawGc(input.u32()?);
@@ -583,12 +583,12 @@ impl IsolateSnapshot {
             let regex = otter_regex::Regex::compile_utf16(&units, flags).ok()?;
             regexp_payloads.push((cell, crate::regexp::RegExpPattern::new(regex, &units)));
         }
-        let len = input.len()?;
+        let len = input.record_count(9)?;
         let mut array_indexed_records = Vec::with_capacity(len);
         for _ in 0..len {
             let sidecar = RawGc(input.u32()?);
-            let length_writable = input.u8()? != 0;
-            let flags = input.len()?;
+            let length_writable = input.boolean()?;
+            let flags = input.record_count(5)?;
             let mut property_flags = Vec::with_capacity(flags);
             for _ in 0..flags {
                 property_flags.push((

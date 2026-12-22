@@ -286,15 +286,19 @@ impl HeapImage {
         }
         let object_count = input.u64()?;
         let live_bytes = input.u64()?;
-        let page_count = input.len()?;
-        let mut pages = Vec::with_capacity(page_count);
+        // Four u32 fields per page, including both byte-string lengths.
+        let page_count = input.record_count(16 + crate::page::PAGE_HEADER_SIZE)?;
+        if page_count as u64 > (1u64 << 32) / PAGE_SIZE as u64 {
+            return None;
+        }
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(page_count).ok()?;
+        let mut previous_end = 0;
         for _ in 0..page_count {
             let cage_offset = input.u32()?;
             let span_pages = input.u32()?;
             let bytes = input.bytes()?;
-            if span_pages == 0 || bytes.len() > span_pages as usize * PAGE_SIZE {
-                return None;
-            }
+            previous_end = checked_page_end(previous_end, cage_offset, span_pages, bytes.len())?;
             let offsets = input.bytes()?;
             if !offsets.len().is_multiple_of(4) {
                 return None;
@@ -324,6 +328,21 @@ impl HeapImage {
             live_bytes,
         })
     }
+}
+
+// Relocation subtracts the first page base from every subsequent base.
+// Keep the exclusive end wide enough for a span ending exactly at 4 GiB.
+fn checked_page_end(previous_end: u64, base: u32, pages: u32, len: usize) -> Option<u64> {
+    let start = u64::from(base);
+    let capacity = u64::from(pages) * PAGE_SIZE as u64;
+    let end = start + capacity;
+    (start >= previous_end
+        && start.is_multiple_of(PAGE_SIZE as u64)
+        && end <= 1u64 << 32
+        && pages != 0
+        && len >= crate::page::PAGE_HEADER_SIZE
+        && len as u64 <= capacity)
+        .then_some(end)
 }
 
 /// The mapping a restore produced, so callers can rewrite handles they
@@ -728,6 +747,25 @@ mod tests {
     use super::*;
     use crate::compressed::{CAGE_TEST_LOCK, Gc};
     use crate::test_support::{OpaqueLeaf, OpaquePair};
+
+    #[test]
+    fn decoded_page_ranges_are_sorted_disjoint_and_inside_the_cage() {
+        let size = PAGE_SIZE as u32;
+        let first = checked_page_end(0, size, 2, PAGE_SIZE + 1).unwrap();
+        assert_eq!(first, u64::from(3 * size));
+        assert!(checked_page_end(first, 3 * size, 1, PAGE_SIZE).is_some());
+        assert!(checked_page_end(first, 2 * size, 1, PAGE_SIZE).is_none());
+        assert!(checked_page_end(first, 3 * size + 1, 1, PAGE_SIZE).is_none());
+        assert!(checked_page_end(first, 4 * size, 1, 0).is_none());
+        assert!(checked_page_end(first, 4 * size, 1, PAGE_SIZE + 1).is_none());
+        let last = u32::MAX - size + 1;
+        assert_eq!(
+            checked_page_end(first, last, 1, PAGE_SIZE),
+            Some(1u64 << 32)
+        );
+        assert!(checked_page_end(first, last, 2, PAGE_SIZE).is_none());
+        assert!(checked_page_end(first, last, u32::MAX, PAGE_SIZE).is_none());
+    }
 
     #[test]
     fn sparse_spans_and_adjacent_pages_keep_relocation_disjoint() {

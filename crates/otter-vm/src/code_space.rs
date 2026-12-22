@@ -144,14 +144,21 @@ impl FunctionHeader {
 #[derive(Debug, Clone)]
 pub(crate) struct DormantChunk {
     pub(crate) bytes: &'static [u8],
-    /// Per function, the base of the lazy body that replaced it, or
-    /// `u32::MAX`.
-    pub(crate) forwards: Arc<[u32]>,
-    /// The atom ids of the module's constant slots, in constant order.
-    pub(crate) atom_ids: Arc<[u32]>,
-    pub(crate) headers: Arc<[FunctionHeader]>,
+    tables: Arc<DormantTables>,
     pub(crate) sources: SourceRegistry,
     pub(crate) account: ResourceAccount,
+}
+
+/// Immutable tables and their one physical charge outlive the image while
+/// any restored code space still has this chunk asleep.
+#[derive(Debug)]
+struct DormantTables {
+    /// Replacement base per lazy function, or `u32::MAX`.
+    forwards: Vec<u32>,
+    /// Atoms in module constant order.
+    atom_ids: Vec<u32>,
+    headers: Vec<FunctionHeader>,
+    _lease: ResourceLease,
 }
 
 impl DormantChunk {
@@ -168,12 +175,13 @@ impl DormantChunk {
             otter_bytecode::binary::decode_startup_image_module(self.bytes, function_base).ok()?;
         let module = LinkedBytecode::new(verified, property_ic_site_base, account).ok()?;
         let executable =
-            ExecutableModule::lazy(Arc::clone(&module), alias, &self.forwards, account).ok()?;
+            ExecutableModule::lazy(Arc::clone(&module), alias, &self.tables.forwards, account)
+                .ok()?;
         ChunkPayload::new(
             module,
             Arc::new(executable),
             self.sources.clone(),
-            Some(&self.atom_ids),
+            Some(&self.tables.atom_ids),
             account,
         )
         .ok()
@@ -967,7 +975,7 @@ impl CodeSpace {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
             {
-                dormant.headers.iter().copied().for_each(visit);
+                dormant.tables.headers.iter().copied().for_each(visit);
             }
         }
     }

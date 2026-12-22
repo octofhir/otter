@@ -8,8 +8,8 @@
 //! # Invariants
 //! - Scalars are fixed-width little-endian; byte strings and strings are a
 //!   `u32` length followed by their bytes.
-//! - A reader never panics on input and never allocates more than the bytes
-//!   it was given hold.
+//! - Counts are bounded by the remaining bytes and the minimum encoded
+//!   record width before callers reserve storage. This checks framing only.
 //!
 //! # See also
 //! - [`crate::heap_image`] — the page image these encode.
@@ -122,11 +122,20 @@ impl<'a> ImageReader<'a> {
             .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
     }
 
-    /// A length, bounded by the bytes left so a corrupt count cannot ask
-    /// for more elements than could follow.
-    pub fn len(&mut self) -> Option<usize> {
-        let len = self.u32()? as usize;
-        (len <= self.bytes.len()).then_some(len)
+    /// Read a count only if even the shortest records fit the remaining bytes.
+    /// Include length prefixes and discriminants in `minimum_width`.
+    pub fn record_count(&mut self, minimum_width: usize) -> Option<usize> {
+        let count = self.u32()? as usize;
+        (count <= self.bytes.len().checked_div(minimum_width)?).then_some(count)
+    }
+
+    /// Decode the canonical one-byte representation of a boolean.
+    pub fn boolean(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     /// A length-prefixed byte string.
@@ -158,6 +167,26 @@ impl<'a> ImageReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_require_complete_records_and_flags_are_canonical() {
+        for width in [1, 4, 8, 9, 13, 16, 22] {
+            let mut input = 2u32.to_le_bytes().to_vec();
+            input.resize(4 + 2 * width, 0);
+            assert_eq!(ImageReader::new(&input).record_count(width), Some(2));
+            input.pop();
+            assert_eq!(ImageReader::new(&input).record_count(width), None);
+        }
+        assert_eq!(ImageReader::new(&[0; 4]).record_count(0), None);
+        assert_eq!(ImageReader::new(&[255; 8]).record_count(usize::MAX), None);
+        assert_eq!(ImageReader::new(&[0; 4]).record_count(16), Some(0));
+        let mut input = ImageReader::new(&[0, 1, 2, 255]);
+        assert_eq!(input.boolean(), Some(false));
+        assert_eq!(input.boolean(), Some(true));
+        assert_eq!(input.boolean(), None);
+        assert_eq!(input.boolean(), None);
+        assert_eq!(input.boolean(), None);
+    }
 
     #[test]
     fn fields_round_trip_and_a_short_stream_reads_none() {

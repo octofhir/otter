@@ -215,12 +215,17 @@ impl CodeSpaceSnapshot {
                 }
                 CapturedPayload::Dormant(dormant) => {
                     out.bytes(dormant.bytes);
-                    out.len(dormant.forwards.len());
-                    dormant.forwards.iter().for_each(|&base| out.u32(base));
-                    out.len(dormant.atom_ids.len());
-                    dormant.atom_ids.iter().for_each(|&id| out.u32(id));
-                    out.len(dormant.headers.len());
+                    out.len(dormant.tables.forwards.len());
                     dormant
+                        .tables
+                        .forwards
+                        .iter()
+                        .for_each(|&base| out.u32(base));
+                    out.len(dormant.tables.atom_ids.len());
+                    dormant.tables.atom_ids.iter().for_each(|&id| out.u32(id));
+                    out.len(dormant.tables.headers.len());
+                    dormant
+                        .tables
                         .headers
                         .iter()
                         .for_each(|&header| encode_header(out, header));
@@ -242,8 +247,14 @@ impl CodeSpaceSnapshot {
         anchor: usize,
         account: &ResourceAccount,
     ) -> Option<Self> {
-        let count = input.len()?;
-        let mut chunks = Vec::with_capacity(count);
+        let count = input.record_count(22)?;
+        let bytes = (std::mem::size_of::<CodeSpaceSnapshot>() as u64).saturating_add(
+            crate::executable::allocation::array_bytes::<CapturedChunk>(count),
+        );
+        let mut lease = account
+            .reserve_exact(ResourceClass::SourceModuleBytes, bytes)
+            .ok()?;
+        let mut chunks = crate::executable::allocation::try_vec(count, &mut lease).ok()?;
         for _ in 0..count {
             let function_base = input.u32()?;
             let function_count = input.u32()?;
@@ -261,20 +272,10 @@ impl CodeSpaceSnapshot {
                     // The module stays encoded until a function in it is
                     // first resolved.
                     let bytes = input.bytes()?;
-                    let forwards = decode_u32s(input)?;
-                    let atom_ids = decode_u32s(input)?;
-                    let headers = (0..input.len()?)
-                        .map(|_| {
-                            Some(FunctionHeader {
-                                id: input.u32()?,
-                                param_count: u16::try_from(input.u32()?).ok()?,
-                                register_count: u16::try_from(input.u32()?).ok()?,
-                                call_flags: input.u32()?,
-                            })
-                        })
-                        .collect::<Option<Arc<[FunctionHeader]>>>()?;
-                    let entries = input.len()?;
-                    let mut sources = Vec::with_capacity(entries);
+                    let tables = DormantTables::decode(input, account)?;
+                    let entries = input.record_count(13)?;
+                    let mut sources = Vec::new();
+                    sources.try_reserve_exact(entries).ok()?;
                     for _ in 0..entries {
                         let url = input.str()?.to_owned();
                         let prologue = input.u32()?;
@@ -307,9 +308,7 @@ impl CodeSpaceSnapshot {
                             .ok()?;
                     Some(CapturedPayload::Dormant(DormantChunk {
                         bytes,
-                        forwards,
-                        atom_ids,
-                        headers,
+                        tables,
                         sources,
                         account: account.clone(),
                     }))
@@ -326,12 +325,7 @@ impl CodeSpaceSnapshot {
                 payload,
             });
         }
-        let bytes = (std::mem::size_of::<CodeSpaceSnapshot>() as u64).saturating_add(
-            (chunks.len() as u64).saturating_mul(std::mem::size_of::<CapturedChunk>() as u64),
-        );
-        let lease = account
-            .reserve_exact(ResourceClass::SourceModuleBytes, bytes)
-            .ok()?;
+        lease.resize(bytes).ok()?;
         Some(Self {
             chunks: chunks.into_boxed_slice(),
             _directory_lease: lease,
@@ -372,8 +366,52 @@ fn encode_sources(
     }
 }
 
-fn decode_u32s(input: &mut otter_gc::image_codec::ImageReader<'static>) -> Option<Arc<[u32]>> {
-    (0..input.len()?).map(|_| input.u32()).collect()
+impl DormantTables {
+    fn decode(
+        input: &mut otter_gc::image_codec::ImageReader<'_>,
+        account: &ResourceAccount,
+    ) -> Option<Arc<Self>> {
+        let mut lease = account
+            .reserve_exact(
+                ResourceClass::SourceModuleBytes,
+                std::mem::size_of::<Self>() as u64,
+            )
+            .ok()?;
+        let forwards = decode_table(input, 4, &mut lease, |reader| reader.u32())?;
+        let atom_ids = decode_table(input, 4, &mut lease, |reader| reader.u32())?;
+        let headers = decode_table(input, 16, &mut lease, |reader| {
+            Some(FunctionHeader {
+                id: reader.u32()?,
+                param_count: u16::try_from(reader.u32()?).ok()?,
+                register_count: u16::try_from(reader.u32()?).ok()?,
+                call_flags: reader.u32()?,
+            })
+        })?;
+        Some(Arc::new(Self {
+            forwards,
+            atom_ids,
+            headers,
+            _lease: lease,
+        }))
+    }
+}
+
+fn decode_table<T>(
+    input: &mut otter_gc::image_codec::ImageReader<'_>,
+    width: usize,
+    lease: &mut ResourceLease,
+    mut read: impl FnMut(&mut otter_gc::image_codec::ImageReader<'_>) -> Option<T>,
+) -> Option<Vec<T>> {
+    use crate::executable::allocation::{array_bytes, try_vec};
+    let count = input.record_count(width)?;
+    lease
+        .resize(lease.amount().checked_add(array_bytes::<T>(count))?)
+        .ok()?;
+    let mut table = try_vec(count, lease).ok()?;
+    for _ in 0..count {
+        table.push(read(input)?);
+    }
+    Some(table)
 }
 
 #[cfg(test)]

@@ -151,6 +151,19 @@ impl RejectionTracker {
 }
 
 impl Interpreter {
+    /// Pending notifications and finalizer scans live outside the FIFO.
+    /// An embedder deferring a checkpoint must still service these when
+    /// the explicit microtask queue is empty.
+    #[must_use]
+    pub fn has_pending_checkpoint_effects(&self) -> bool {
+        self.gc_heap().weak_cleanup_due()
+            || !self.rejection_tracker.pending.is_empty()
+            || self
+                .extra_realms
+                .iter()
+                .any(|realm| !realm.rejection_tracker.pending.is_empty())
+    }
+
     /// Feed a settle result's unhandled-rejection notification into the tracker.
     /// Called at every reject site right beside the job enqueue.
     pub(crate) fn note_settle_rejection(

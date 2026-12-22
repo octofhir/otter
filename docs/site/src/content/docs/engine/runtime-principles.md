@@ -70,6 +70,54 @@ Limits are 8 MiB, 65,536 total values including holes, 1–256 roots and
 256 keys per record. The target charges input bytes to
 `SnapshotRestoreBytes` during validation and installation.
 
+## Transfer named microtasks between processes
+
+Use `run_script_deferred` when the host owns the next checkpoint. It runs
+the script, discards its completion value and leaves queued jobs for
+`run_microtasks`. An ordinary `run_script` performs its own checkpoint.
+
+```rust
+use otter_runtime::embedding::{Runtime, SourceInput, OtterError};
+
+fn transfer() -> Result<(), OtterError> {
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(SourceInput::from_javascript(
+        "globalThis.n = 1; function inc(){ n++ } queueMicrotask(inc);"
+    ), "donor.js")?;
+    let data = &["n"];
+    let callbacks = &["inc"];
+    let bytes = donor.context().global_object()?
+        .snapshot_with_microtasks(data, callbacks)?;
+
+    // The receiving process provides its own trusted implementation.
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript("function inc(){ n++ }"), "handlers.js"
+    )?;
+    let mut target = template.build_from_checkpoint(data, callbacks, &bytes)?;
+    drop(donor);
+    target.run_microtasks()?;
+    Ok(())
+}
+```
+
+The donor keeps its queue, even on capture failure. Choose one owner to
+continue. A successful restore queues the named functions in FIFO order and
+does no callback work until the host drives the checkpoint. Drain before
+starting another script. If a callback threw, the remaining queue includes
+the unexecuted tail followed by jobs created during the failed drain.
+
+Both hosts select callback names independently. Each must refer to a callable
+own data property. The donor rejects ambiguous aliases. The receiver authorizes
+up to 4,096 calls, including repeats, to the listed functions in any order.
+Protect checkpoint integrity and prevent duplicate delivery where effects matter.
+
+Only zero-argument calls in the default realm with undefined receiver and
+empty async context are transferable. Captured closures and code stay local.
+Promise reactions, suspended frames, outstanding imports, timers, atomic waits,
+pending rejection notifications and finalizer scans prevent capture. Use
+`run_microtasks` to service a local checkpoint, including pending rejection
+notifications when the FIFO itself is empty.
+
 ## Goals
 
 - Minimize allocations on hot paths.

@@ -52,8 +52,10 @@ selected global data in a fresh process under a new host configuration.
 The bounded decoder validates names, descriptors and graph references before
 installation. Cumulative work survives repeated data restores under the
 receiving host's budget. Templates and global snapshots refuse parked
-atomic waits and outstanding imports. Whole-realm persistence, suspended
-frames and jobs remain open.
+atomic waits and outstanding imports. The `microtask_checkpoint` tests transfer a
+pending FIFO of named, zero-argument calls across processes. They verify
+target-side rebinding and recovery of the unexecuted tail after a throw.
+Whole-realm persistence, suspended frames and promise reactions remain open.
 
 The executable startup image decoder checks minimum record widths,
 page ordering, span overlap and cage bounds. Dormant function headers,

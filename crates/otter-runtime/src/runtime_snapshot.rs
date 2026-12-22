@@ -138,7 +138,12 @@ pub struct RuntimeTemplate {
 impl Runtime {
     /// Pending effects that an idle image cannot carry into another isolate.
     pub(crate) fn has_pending_snapshot_work(&self) -> bool {
-        self.has_pending_work()
+        self.microtask_stats().pending || self.has_pending_external_snapshot_work()
+    }
+
+    pub(crate) fn has_pending_external_snapshot_work(&self) -> bool {
+        self.interp.has_pending_checkpoint_effects()
+            || self.has_pending_timer_callbacks()
             || self.has_pending_web_imports()
             || !self.interp.dynamic_import_registry().is_empty()
             || self.interp.has_pending_atomic_waits()
@@ -222,6 +227,29 @@ impl RuntimeTemplate {
     /// Restore a fresh, thread-pinned runtime on the calling thread.
     pub fn build(&self) -> Result<Runtime, OtterError> {
         Runtime::from_config_with_task_spawner(self.admit(RuntimeAdmissionKind::Direct)?, None)
+    }
+
+    /// Restore selected data and rebind pending named microtasks to this
+    /// template's own global functions in FIFO order. Call
+    /// [`Runtime::run_microtasks`] before the next guest entry.
+    ///
+    /// # Errors
+    /// Rejects unknown callback names, missing functions, data collisions,
+    /// malformed snapshots and exhausted restore or execution budgets.
+    pub fn build_from_checkpoint(
+        &self,
+        names: &[&str],
+        callbacks: &[&str],
+        bytes: &[u8],
+    ) -> Result<Runtime, OtterError> {
+        crate::runtime_context::restore_globals(
+            &self.config.resource_account,
+            self.config.work_budget,
+            names,
+            callbacks,
+            bytes,
+            || self.build(),
+        )
     }
 
     /// Restore a fresh isolate, call a global handler and drop the isolate

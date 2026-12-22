@@ -39,8 +39,8 @@ impl Runtime {
         self.interp.cancel_timer(token)
     }
 
-    /// `true` when the isolate still owes observable local work: queued
-    /// microtasks or live timer entries.
+    /// Whether the host still needs to drive microtasks, notifications,
+    /// queued direct imports or live timer entries.
     ///
     /// This is the idle predicate for an embedder that drives the
     /// isolate from its own event loop. A `false` result means the
@@ -49,11 +49,14 @@ impl Runtime {
     /// liveness through the installed host sink rather than a raw Promise-id
     /// registry.
     ///
-    /// Cheap: two counter reads, no heap walk. Safe to call every
-    /// loop turn.
+    /// Checks per-realm notification flags without walking the heap.
+    /// Only checks the import queue lock when an import is outstanding.
     #[must_use]
     pub fn has_pending_work(&self) -> bool {
-        self.microtask_stats().pending || self.has_pending_timer_callbacks()
+        self.microtask_stats().pending
+            || self.has_pending_timer_callbacks()
+            || self.interp.has_pending_checkpoint_effects()
+            || self.has_queued_direct_imports()
     }
 
     /// Fire the timer identified by `token`. Routes through

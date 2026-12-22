@@ -14,9 +14,8 @@ use crate::*;
 impl Runtime {
     /// Drain the microtask queue manually. Embedders that want to
     /// step the queue between script runs (or in response to
-    /// host-side events) call this directly. Foundation slices
-    /// run `run_script` / `eval` always drain after the script,
-    /// so manual draining is rarely needed today.
+    /// host-side events) call this directly. Use this after
+    /// [`Self::run_script_deferred`] or restoring a microtask checkpoint.
     ///
     /// # Errors
     /// Any `VmError` raised by a microtask propagates as
@@ -26,7 +25,9 @@ impl Runtime {
     }
 
     pub(super) fn run_microtasks_unbounded(&mut self) -> Result<(), OtterError> {
-        if self.interp.microtasks().has_any_pending() {
+        if self.interp.microtasks().has_any_pending()
+            || self.interp.has_pending_checkpoint_effects()
+        {
             // The host loop drains between turns, and a task that throws here
             // is as uncaught as one thrown during evaluation: it gets the same
             // offer to `process` and to any active domain.
@@ -35,15 +36,19 @@ impl Runtime {
         }
         // An `import()` made by a timer or an event the host dispatched is
         // owed the same pump a script turn gives it.
-        if !self
-            .layer_a_dynamic_imports
-            .lock()
-            .expect("layer-a dynamic import queue poisoned")
-            .is_empty()
-        {
+        if self.has_queued_direct_imports() {
             self.pump_layer_a_dynamic_imports()?;
         }
         Ok(())
+    }
+
+    pub(crate) fn has_queued_direct_imports(&self) -> bool {
+        !self.interp.dynamic_import_registry().is_empty()
+            && !self
+                .layer_a_dynamic_imports
+                .lock()
+                .expect("layer-a dynamic import queue poisoned")
+                .is_empty()
     }
 
     /// Convenience: run an expression for tooling.

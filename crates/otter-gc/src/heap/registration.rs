@@ -260,6 +260,12 @@ impl GcHeap {
         }
     }
 
+    /// Inspect the cleanup flag without consuming the next checkpoint.
+    #[must_use]
+    pub fn weak_cleanup_due(&self) -> bool {
+        self.weak_cleanup_due
+    }
+
     /// Whether a collection since the last call may have emptied a
     /// finalization cell. Resets the flag.
     pub fn take_weak_cleanup_due(&mut self) -> bool {

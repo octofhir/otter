@@ -179,11 +179,29 @@ impl RuntimeGlobalObject<'_> {
     /// Rejects pending work, missing or duplicate names, unsupported values,
     /// cancellation and graphs exceeding the portable data limits.
     pub fn snapshot(&self, names: &[&str]) -> Result<Vec<u8>, OtterError> {
+        self.snapshot_with_microtasks(names, &[])
+    }
+
+    /// Copy data plus pending zero-argument microtasks whose callees are
+    /// named by own global data properties. The donor retains its queue.
+    /// Drop it after a successful handoff to avoid duplicate effects.
+    ///
+    /// # Errors
+    /// Rejects external work, unlisted callbacks, promise reactions, async
+    /// frames, non-default job realms and captured async contexts.
+    pub fn snapshot_with_microtasks(
+        &self,
+        names: &[&str],
+        callbacks: &[&str],
+    ) -> Result<Vec<u8>, OtterError> {
         self.runtime.context().global_object()?;
-        if self.runtime.has_pending_snapshot_work() {
-            return Err(snapshot_error("global snapshot requires an idle runtime"));
+        if self.runtime.has_pending_external_snapshot_work() {
+            return Err(snapshot_error(
+                "global snapshot requires no pending external work",
+            ));
         }
-        otter_vm::snapshot::data::capture(&self.runtime.interp, names).map_err(snapshot_error)
+        otter_vm::snapshot::data::capture(&self.runtime.interp, names, callbacks)
+            .map_err(snapshot_error)
     }
 }
 
@@ -196,23 +214,39 @@ impl crate::RuntimeBuilder {
     /// # Errors
     /// Rejects malformed data, binding collisions and resource exhaustion.
     pub fn build_from_globals(self, names: &[&str], bytes: &[u8]) -> Result<Runtime, OtterError> {
-        let _lease = self
-            .config
-            .resource_account
-            .reserve_exact(
-                crate::ResourceClass::SnapshotRestoreBytes,
-                bytes.len() as u64,
-            )
-            .map_err(|error| OtterError::Resource { error })?;
-        let graph =
-            otter_vm::snapshot::data::GlobalData::decode(bytes, names).map_err(snapshot_error)?;
-        if !graph.fits_budget(self.config.work_budget) {
-            return Err(snapshot_error("snapshot exceeds cumulative work budget"));
-        }
-        let mut runtime = self.build()?;
-        graph
-            .install(&mut runtime.interp)
-            .map_err(map_native_error)?;
-        Ok(runtime)
+        restore_globals(
+            &self.config.resource_account.clone(),
+            self.config.work_budget,
+            names,
+            &[],
+            bytes,
+            || self.build(),
+        )
     }
+}
+
+pub(crate) fn restore_globals(
+    account: &crate::ResourceAccount,
+    budget: crate::WorkBudget,
+    names: &[&str],
+    callbacks: &[&str],
+    bytes: &[u8],
+    build: impl FnOnce() -> Result<Runtime, OtterError>,
+) -> Result<Runtime, OtterError> {
+    let _lease = account
+        .reserve_exact(
+            crate::ResourceClass::SnapshotRestoreBytes,
+            bytes.len() as u64,
+        )
+        .map_err(|error| OtterError::Resource { error })?;
+    let graph = otter_vm::snapshot::data::GlobalData::decode(bytes, names, callbacks)
+        .map_err(snapshot_error)?;
+    if !graph.fits_budget(budget) {
+        return Err(snapshot_error("snapshot exceeds cumulative work budget"));
+    }
+    let mut runtime = build()?;
+    graph
+        .install(&mut runtime.interp)
+        .map_err(map_native_error)?;
+    Ok(runtime)
 }

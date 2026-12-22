@@ -1,0 +1,207 @@
+//! Host-controlled microtask checkpoint transfer.
+//!
+//! # Contents
+//! Fresh-process callback rebinding, queue order and refusal boundaries.
+//!
+//! # Invariants
+//! Neither capture nor restore executes jobs. Refusal preserves the donor.
+
+use otter_runtime::embedding::{OtterError, Runtime, RuntimeGlobalValue as G, SourceInput};
+
+#[test]
+fn named_jobs_cross_process() -> Result<(), Box<dyn std::error::Error>> {
+    const INPUT: &str = "OTTER_TEST_JOB_CHECKPOINT";
+    let names = &["log"];
+    let callbacks = &["a", "b"];
+    if let Some(path) = std::env::var_os(INPUT) {
+        let bytes = std::fs::read(path)?;
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(
+                "function a(){log+='A'; queueMicrotask(()=>log+='!')}
+             function b(){log+='B'}",
+            ),
+            "target.js",
+        )?;
+        assert!(
+            Runtime::builder()
+                .build_from_globals(names, &bytes)
+                .is_err()
+        );
+        assert!(
+            template
+                .build_from_checkpoint(names, &["a"], &bytes)
+                .is_err()
+        );
+        let mut rt = template.build_from_checkpoint(names, &["b", "a"], &bytes)?;
+        assert!(rt.has_pending_work());
+        assert_eq!(
+            rt.context().global_object()?.get("log")?,
+            Some(G::String("start".into()))
+        );
+        let before = rt.work_budget_stats().work_units_executed;
+        assert!(before > 0);
+        rt.force_gc()?;
+        rt.run_microtasks()?;
+        rt.run_microtasks()?;
+        assert!(!rt.has_pending_work());
+        assert!(rt.work_budget_stats().work_units_executed > before);
+        assert_eq!(
+            rt.context().global_object()?.get("log")?,
+            Some(G::String("startABA!!".into()))
+        );
+        return Ok(());
+    }
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.log='start';
+         function a(){log+='donor'}
+         function b(){log+='donor'}
+         queueMicrotask(a);queueMicrotask(b);queueMicrotask(a);",
+        ),
+        "donor.js",
+    )?;
+    rt.force_gc()?;
+    let global = rt.context().global_object()?;
+    assert!(global.snapshot(names).is_err());
+    assert!(global.snapshot_with_microtasks(names, &["b"]).is_err());
+    let bytes = global.snapshot_with_microtasks(names, callbacks)?;
+    assert!(rt.has_pending_work());
+    drop(rt);
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("queue.bin");
+    std::fs::write(&path, bytes)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "named_jobs_cross_process", "--nocapture"])
+        .env(INPUT, path)
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
+    Ok(())
+}
+
+#[test]
+fn refusal_preserves_jobs_and_async_frames() -> Result<(), OtterError> {
+    for code in [
+        "Promise.resolve(1).then(inc)",
+        "(async()=>{await 1;inc()})()",
+        "queueMicrotask(()=>inc())",
+        "queueMicrotask(inc); globalThis.inc = function(){}",
+    ] {
+        let mut rt = Runtime::new();
+        let source = format!("globalThis.n=0;function inc(){{n++}};{code}");
+        rt.run_script_deferred(SourceInput::from_javascript(source), "async.js")?;
+        assert!(
+            rt.context()
+                .global_object()?
+                .snapshot_with_microtasks(&["n"], &["inc"])
+                .is_err()
+        );
+        rt.force_gc()?;
+        rt.run_microtasks()?;
+        assert_eq!(
+            rt.context().global_object()?.get("n")?,
+            Some(G::Number(1.)),
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_drain_transfers_only_the_remaining_fifo() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.log='';
+         function tail(){log+='t'}
+         function nested(){log+='n'}
+         queueMicrotask(()=>{log+='x';queueMicrotask(nested);throw Error('stop')});
+         queueMicrotask(tail)",
+        ),
+        "error.js",
+    )?;
+    assert!(rt.run_microtasks().is_err());
+    let names = &["log"];
+    let callbacks = &["tail", "nested"];
+    let bytes = rt
+        .context()
+        .global_object()?
+        .snapshot_with_microtasks(names, callbacks)?;
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript("function tail(){log+='T'} function nested(){log+='N'}"),
+        "resume.js",
+    )?;
+    let mut restored = template.build_from_checkpoint(names, callbacks, &bytes)?;
+    restored.run_microtasks()?;
+    assert_eq!(
+        restored.context().global_object()?.get("log")?,
+        Some(G::String("xTN".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_ambiguous_and_oversized_queues() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.n=0; function inc(){n++} globalThis.alias=inc;queueMicrotask(inc)",
+        ),
+        "alias.js",
+    )?;
+    assert!(
+        rt.context()
+            .global_object()?
+            .snapshot_with_microtasks(&["n"], &["alias", "inc"])
+            .is_err()
+    );
+    rt.run_microtasks()?;
+    rt.run_script_deferred(
+        SourceInput::from_javascript("for(let i=0;i<4097;i++)queueMicrotask(inc)"),
+        "many.js",
+    )?;
+    assert!(
+        rt.context()
+            .global_object()?
+            .snapshot_with_microtasks(&["n"], &["inc"])
+            .is_err()
+    );
+    rt.run_microtasks()?;
+    assert_eq!(
+        rt.context().global_object()?.get("n")?,
+        Some(G::Number(4098.))
+    );
+    Ok(())
+}
+
+#[test]
+fn rejection_without_fifo_jobs_still_needs_a_checkpoint() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript("globalThis.n = 0; Promise.reject('unhandled')"),
+        "reject.js",
+    )?;
+    assert!(rt.has_pending_work());
+    assert!(rt.context().global_object()?.snapshot(&["n"]).is_err());
+    rt.run_microtasks()?;
+    assert!(!rt.has_pending_work());
+    rt.context().global_object()?.snapshot(&["n"])?;
+    Ok(())
+}
+
+#[test]
+fn deferred_import_is_visible_to_the_host_loop() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.n=0; import('./missing-checkpoint-module.js').catch(()=>n++);",
+        ),
+        "import.js",
+    )?;
+    assert!(rt.has_pending_work());
+    assert!(rt.context().global_object()?.snapshot(&["n"]).is_err());
+    rt.run_microtasks()?;
+    assert!(!rt.has_pending_work());
+    assert_eq!(rt.context().global_object()?.get("n")?, Some(G::Number(1.)));
+    Ok(())
+}

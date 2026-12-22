@@ -251,6 +251,11 @@ impl MicrotaskQueue {
         !self.pending.is_empty()
     }
 
+    /// Borrow a stable FIFO only between drains, including after an error.
+    pub(crate) fn checkpoint_jobs(&self) -> Option<&VecDeque<Microtask>> {
+        (self.drain_depth == 0 && self.in_flight.is_empty()).then_some(&self.pending)
+    }
+
     /// Generation counter — increments once per swap during drain.
     /// Useful for embedder observers (e.g. checkpoint markers).
     #[must_use]

@@ -76,9 +76,38 @@ impl Runtime {
         policy: otter_compiler::CompileOptions,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
         let start = std::time::Instant::now();
+        let context = self.link_classic_script(source, specifier, policy)?;
+        self.run_linked_script_with_context_since(context, start)
+    }
+
+    fn link_classic_script(
+        &mut self,
+        source: SourceInput,
+        specifier: &str,
+        policy: otter_compiler::CompileOptions,
+    ) -> Result<ExecutionContext, OtterError> {
         let compiled = self.compile_source_with_policy(&source, specifier, policy)?;
         let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
-        self.run_compiled_script_with_context_since(module, sources, start)
+        Ok(self.interp.link_module(module, sources)?)
+    }
+
+    /// Execute a classic script up to the host microtask checkpoint. Discard
+    /// the completion value and leave queued jobs and dynamic imports pending
+    /// for [`Self::run_microtasks`], including after a script exception.
+    ///
+    /// # Errors
+    /// Reports compile, execution, interruption and explicit exit errors.
+    pub fn run_script_deferred(
+        &mut self,
+        source: SourceInput,
+        specifier: &str,
+    ) -> Result<(), OtterError> {
+        self.with_direct_timeout(move |runtime| {
+            let context = runtime.link_classic_script(source, specifier, LAZY_FUNCTIONS)?;
+            runtime.interp.run(&context).map(|_| ()).map_err(|error| {
+                enrich_runtime_diagnostic_with_cause(&mut runtime.interp, map_vm_error(error))
+            })
+        })
     }
 
     pub(super) fn run_compiled_script_with_context_since(

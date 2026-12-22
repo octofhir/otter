@@ -95,6 +95,8 @@ impl IntoJs for WasmRealm {
 
 fn realm_config() -> Config {
     let mut config = Config::new();
+    config.consume_fuel(true);
+    config.epoch_interruption(true);
     config.wasm_reference_types(true);
     config.wasm_function_references(true);
     config.wasm_gc(true);

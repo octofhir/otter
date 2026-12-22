@@ -70,7 +70,7 @@ fn match_global(
             .expect("match subject is a string");
         let input_value = scope.raw(input);
         let interp = scope.context().interp_mut();
-        let step_limit = interp.regex_step_limit();
+        let step_limit = interp.synchronous_work_limit();
         // SAFETY: the pattern record is shared, never moves, and the body
         // keeps it alive; nothing collects before the stream has ended.
         let regex = unsafe { &*regexp.regex_ptr(&interp.gc_heap) };

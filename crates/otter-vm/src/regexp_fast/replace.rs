@@ -118,7 +118,7 @@ pub(crate) fn replace_direct(
     let (replacement, template) =
         SubstringSource::with_units(heap, template.as_string(heap)?.handle())?;
     let mut sources = [subject.span(), replacement.span()];
-    let step_limit = interp.regex_step_limit();
+    let step_limit = interp.synchronous_work_limit();
     // SAFETY: the pattern record is shared, never moves, and the body keeps
     // it alive; nothing collects before the stream has ended.
     let regex = unsafe { &*regexp.regex_ptr(heap) };
@@ -233,7 +233,7 @@ pub(crate) fn delete_length_leaf(
     let subject = input.as_string(&interp.gc_heap)?.handle();
     let units = crate::string::gc_body::contiguous_code_units(&interp.gc_heap, subject)?;
     let length = units.len();
-    let limit = interp.regex_step_limit();
+    let limit = interp.synchronous_work_limit();
     // SAFETY: the RegExp owns its nonmoving compiled pattern. The scan
     // borrows only contiguous code units and does not collect.
     let regex = unsafe { &*regexp.regex_ptr(&interp.gc_heap) };

@@ -30,6 +30,7 @@ struct Active {
     target: NonNull<Target>,
     floor: usize,
     top: usize,
+    foreign: bool,
 }
 
 thread_local! {
@@ -47,6 +48,38 @@ struct Restore(Option<Active>);
 impl Drop for Restore {
     fn drop(&mut self) {
         ACTIVE.set(self.0);
+    }
+}
+
+pub(crate) fn defer_yield() -> bool {
+    ACTIVE.get().is_some_and(|active| active.foreign)
+}
+
+impl crate::NativeCtx<'_> {
+    /// Keep thread-local foreign frames on the current stack through re-entry.
+    /// Hard limits and interrupt polls remain active inside the callback.
+    pub fn synchronous_foreign_call<T>(run: impl FnOnce() -> T) -> T {
+        let active = ACTIVE.get();
+        let _restore = Restore(active);
+        ACTIVE.set(active.map(|stack| Active {
+            foreign: true,
+            ..stack
+        }));
+        run()
+    }
+
+    /// Work available to a synchronous guest, including the rejecting step.
+    #[must_use]
+    pub fn synchronous_work_limit(&self) -> u64 {
+        self.cx.interp.synchronous_work_limit()
+    }
+
+    /// Settle a synchronous guest batch before exposing its results to JS.
+    pub fn charge_guest_work(&mut self, units: u64) -> Result<(), crate::NativeError> {
+        let interp = &mut *self.cx.interp;
+        interp.charge_native_loop_work(units).map_err(|error| {
+            crate::native_function::vm_to_native_error(interp, error, "guest work")
+        })
     }
 }
 
@@ -101,6 +134,7 @@ impl<T: 'static> LocalExecution<T> {
                 target: NonNull::from(target),
                 floor,
                 top,
+                foreign: false,
             }));
             run(state, Box::new(Gate(id)))
         });

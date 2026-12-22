@@ -60,3 +60,9 @@ need independent validation and explicit bindings before any restoration.
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)
 for the reference execution model.
+
+WebAssembly starts and exports now consume the calling isolate's work
+budget. The Web API integration tests cover termination of a long Wasm
+loop by host interruption, rejection across repeated imports, and start
+function exhaustion. Synchronous Wasm still occupies the worker until a
+return or trap. Wasm linear memory and compilation need separate accounting.

@@ -160,7 +160,11 @@ impl Interpreter {
             .limit_exceeded(self.work_budget_elapsed_nanos, self.work_budget)
         {
             if limit == WorkLimit::Slice && self.work_budget.yields_on_exceedance() {
-                return Ok(WorkBudgetCheckpoint::Yield);
+                return Ok(if crate::local_execution::defer_yield() {
+                    WorkBudgetCheckpoint::Continue
+                } else {
+                    WorkBudgetCheckpoint::Yield
+                });
             }
             self.work_budget_stats.record_budget_rejection();
             self.publish_work_budget_telemetry();
@@ -246,12 +250,12 @@ impl Interpreter {
     /// One RegExp search's step limit and the isolate's reusable matcher
     /// buffers.
     pub(crate) fn regex_search(&self) -> crate::regexp::RegexSearch<'_> {
-        crate::regexp::RegexSearch::new(self.regex_step_limit(), &self.regex_scratch)
+        crate::regexp::RegexSearch::new(self.synchronous_work_limit(), &self.regex_scratch)
     }
 
-    /// A synchronous matcher cannot yield inside a search. Bound it by the
+    /// A synchronous guest cannot yield inside a batch. Bound it by the
     /// tighter rejecting limit, allowing one step to register the crossing.
-    pub(crate) fn regex_step_limit(&self) -> u64 {
+    pub(crate) fn synchronous_work_limit(&self) -> u64 {
         let budget = self.work_budget;
         if !budget.enforces_on_exceedance() {
             return u64::MAX;

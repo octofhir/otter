@@ -734,3 +734,18 @@ Runtime-resource work is incomplete until it has tests or benchmarks for:
 - [Event Loop And Async Boundary](/otter/engine/event-loop/)
 - [GC API](/otter/engine/gc-api/)
 - [Startup Performance](/otter/performance/startup/)
+
+### WebAssembly work and cancellation
+
+With the Web APIs installed, each unit of Wasmtime fuel consumed by a
+WebAssembly start function or export counts as one VM work unit. The driver
+settles fuel before entering an imported JavaScript callback and grants
+the remaining allowance on return. Traps also consume work. Fuel measures
+engine operations and does not predict elapsed time.
+
+Use a rejecting work limit, a cumulative work cap or a host interrupt to
+stop a runaway loop. An interrupt advances the active realm's Wasmtime epoch
+so a loop can stop without calling a JavaScript import. Local task switching
+is deferred while Wasmtime owns thread-local trap state, including during
+imported callbacks. A yield-only policy cannot preempt a synchronous Wasm
+loop. The fuel counter excludes Wasm compilation, linear memory and asm.js.

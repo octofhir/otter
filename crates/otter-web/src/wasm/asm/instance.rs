@@ -587,9 +587,10 @@ fn export_function<'s>(
                 ctx: std::ptr::from_mut(cx.ctx()) as usize,
                 captures: &captures,
             };
-            instance
-                .call(func, &bridge, &inputs, &mut outputs)
-                .map_err(|error| error.into_native("asm.js export"))?;
+            otter_runtime::RuntimeNativeCtx::synchronous_foreign_call(|| {
+                instance.call(func, &bridge, &inputs, &mut outputs)
+            })
+            .map_err(|error| error.into_native("asm.js export"))?;
             let value = match outputs.first() {
                 None => cx.undefined(),
                 Some(Val::I32(value)) => cx.number(f64::from(*value)),

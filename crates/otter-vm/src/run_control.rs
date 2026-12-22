@@ -100,6 +100,31 @@ struct InterruptState {
     tripped: AtomicBool,
     fuel: AtomicU64,
     suspended: std::sync::Mutex<Option<std::task::Waker>>,
+    guest: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+impl crate::NativeCtx<'_> {
+    /// Route interruption to the currently executing synchronous guest.
+    /// A nested guest temporarily supersedes the suspended outer guest.
+    pub fn with_guest_interrupt<T>(
+        &mut self,
+        waker: std::task::Waker,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        struct Restore(InterruptFlag, Option<std::task::Waker>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                drop(self.0.replace_guest_waker(self.1.take()));
+            }
+        }
+        let flag = self.cx.interp.interrupt.clone();
+        let previous = flag.replace_guest_waker(Some(waker));
+        let _restore = Restore(flag.clone(), previous);
+        if flag.is_set() {
+            flag.interrupt();
+        }
+        run(self)
+    }
 }
 
 impl InterruptFlag {
@@ -109,11 +134,23 @@ impl InterruptFlag {
         Self::default()
     }
 
+    fn replace_guest_waker(&self, next: Option<std::task::Waker>) -> Option<std::task::Waker> {
+        let mut slot = self
+            .0
+            .guest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *slot, next)
+    }
+
     /// Trip the flag from any thread; compiled loops poll at their next
     /// back-edge.
     pub fn interrupt(&self) {
         self.0.tripped.store(true, Ordering::Release);
         self.0.fuel.store(0, Ordering::Release);
+        if let Some(waker) = self.replace_guest_waker(None) {
+            waker.wake();
+        }
         if let Some(waker) = self.take_suspended_waker() {
             waker.wake();
         }

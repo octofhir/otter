@@ -77,6 +77,7 @@
 
 pub(crate) mod asm;
 mod boundary;
+mod fuel;
 mod realm;
 mod references;
 
@@ -110,6 +111,7 @@ use wasmtime::{
 #[derive(Default)]
 struct StoreState {
     bridge: usize,
+    fuel_start: Option<u64>,
     js_refs: Vec<PersistentRootId>,
 }
 
@@ -187,19 +189,13 @@ fn drive_call(
     inputs: &[Val],
     outputs: &mut [Val],
 ) -> Result<(), CallFailure> {
-    let ctx_ptr: *mut NativeCtx<'_> = ctx;
-    let bridge = Bridge {
-        ctx: ctx_ptr as usize,
-    };
     let mut guard = store.try_lock().map_err(|_| {
         CallFailure::Error(wasmtime::Error::new(intrinsic(
             ErrorKind::WasmRuntimeError,
             "re-entrant WebAssembly call is not supported",
         )))
     })?;
-    guard.data_mut().bridge = &bridge as *const Bridge as usize;
-    let result = func.call(&mut *guard, inputs, outputs);
-    guard.data_mut().bridge = 0;
+    let result = fuel::drive(ctx, &mut guard, |store| func.call(store, inputs, outputs));
     match result {
         Ok(()) => Ok(()),
         Err(err) => {
@@ -248,7 +244,8 @@ fn run_import(
     // retained after drive_call/instantiate clears bridge before returning.
     let bridge = unsafe { &*(bridge_addr as *const Bridge) };
     let ctx: &mut NativeCtx<'_> = unsafe { &mut *(bridge.ctx as *mut NativeCtx<'_>) };
-    ctx.scope(|scope| {
+    fuel::settle(ctx, caller.as_context_mut(), false).map_err(ImportFailure::Fatal)?;
+    let result = ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);
         let outcome: Result<Vec<Val>, JsError> = (|| {
             let callback = cx
@@ -284,7 +281,11 @@ fn run_import(
                 Err(error) => Err(ImportFailure::Fatal(wasmtime::Error::new(error))),
             },
         }
-    })
+    });
+    if !matches!(result, Err(ImportFailure::Fatal(_))) {
+        fuel::start(ctx, caller.as_context_mut()).map_err(ImportFailure::Fatal)?;
+    }
+    result
 }
 
 /// Wrap a parked JS value in a fresh `JSTag` exception in the caller's store
@@ -598,19 +599,15 @@ fn instantiate_core<'s>(
     }
 
     let outcome = {
-        let ctx_ptr: *mut NativeCtx<'_> = cx.ctx();
-        let bridge = Bridge {
-            ctx: ctx_ptr as usize,
-        };
         let mut guard = store.try_lock().map_err(|_| {
             intrinsic(
                 ErrorKind::WasmRuntimeError,
                 "re-entrant WebAssembly call is not supported",
             )
         })?;
-        guard.data_mut().bridge = &bridge as *const Bridge as usize;
-        let outcome = linker.instantiate(&mut *guard, &module.module);
-        guard.data_mut().bridge = 0;
+        let outcome = fuel::drive(cx.ctx(), &mut guard, |store| {
+            linker.instantiate(store, &module.module)
+        });
         match outcome {
             Ok(instance) => Ok(instance),
             Err(error) if error.is::<ThrownException>() => match guard.take_pending_exception() {

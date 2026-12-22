@@ -494,3 +494,112 @@ fn wasm_pinned_intrinsics_keep_descriptors_and_realm_identity_after_full_gc() {
         .expect("additional realm trap after collection");
     assert_eq!(additional.completion_string(), "true");
 }
+
+#[test]
+fn wasm_fuel_limits_starts_exports_and_repeated_imports() {
+    use otter_runtime::{WorkBudget, WorkBudgetExceededAction};
+    for (start, callback) in [(true, false), (false, false), (false, true)] {
+        let mut rt = Runtime::builder()
+            .with_web_apis()
+            .work_budget(WorkBudget {
+                on_exceeded: WorkBudgetExceededAction::Reject,
+                max_work_units_per_turn: Some(20_000),
+                ..WorkBudget::default()
+            })
+            .build()
+            .unwrap();
+        let body = if callback { "call $tick" } else { "" };
+        let init = if start { "(start $spin)" } else { "" };
+        let module = bytes(&format!(
+            r#"(module
+            (import "env" "tick" (func $tick))
+            (func $spin (export "spin") (local i32)
+                (loop {body} local.get 0 i32.const 1 i32.add local.tee 0
+                    i32.const 50000 i32.lt_u br_if 0))
+            {init})"#
+        ));
+        let invoke = if start {
+            ""
+        } else {
+            "instance.exports.spin();"
+        };
+        let script = format!(
+            r#"
+            globalThis.ticks = 0;
+            const m = new WebAssembly.Module(new Uint8Array([{module}]));
+            try {{
+                const instance = new WebAssembly.Instance(m, {{env: {{tick() {{ ticks++; }} }} }});
+                {invoke}
+            }} catch (e) {{ ticks = -1; }}
+        "#
+        );
+        let err = rt
+            .run_script(SourceInput::from_javascript(&script), "<wasm-fuel>")
+            .unwrap_err();
+        assert!(
+            matches!(err, OtterError::Runtime {ref diagnostic} if diagnostic.code == "BUDGET_EXCEEDED"),
+            "{err:?}"
+        );
+        assert_eq!(rt.budget_report().execution.budget_rejections, 1);
+        let ticks = eval_string(&mut rt, "ticks").parse::<usize>().unwrap();
+        if callback {
+            assert!((1..50000).contains(&ticks));
+        } else {
+            assert_eq!(ticks, 0);
+        }
+    }
+}
+
+#[test]
+fn interrupt_reaches_a_running_wasm_loop_without_another_import() {
+    use std::time::Duration;
+    let (signal, started) = std::sync::mpsc::channel();
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .extension_installer(RuntimeExtensionInstaller::new(move |realm| {
+            let signal = signal.clone();
+            realm.install_native_global_call(
+                "started",
+                0,
+                RuntimeNativeCall::Dynamic(Arc::new(
+                    move |_: &mut RuntimeNativeCtx<'_>, _: ValueWindow<'_>, _: ValueWindow<'_>| {
+                        let _ = signal.send(());
+                        Ok(RuntimeValue::undefined())
+                    },
+                )),
+            )?;
+            Ok(())
+        }))
+        .build()
+        .unwrap();
+    let module = bytes(
+        r#"(module
+        (import "env" "started" (func $started))
+        (global $completed (mut i32) (i32.const 0))
+        (func (export "completed") (result i32) global.get $completed)
+        (func (export "spin") (local i32)
+            call $started
+            (loop local.get 0 i32.const 1 i32.add local.tee 0 br_if 0)
+            i32.const 1 global.set $completed))"#,
+    );
+    eval_string(
+        &mut rt,
+        &format!(
+            "globalThis.api = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([{module}])), {{env: {{started}}}}).exports; api.completed()"
+        ),
+    );
+    let interrupt = rt.interrupt_handle();
+    let cancel = std::thread::spawn(move || {
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        interrupt.interrupt();
+    });
+    let result = rt.run_script(
+        SourceInput::from_javascript("api.spin()"),
+        "<wasm-interrupt>",
+    );
+    cancel.join().unwrap();
+    assert!(matches!(result, Err(OtterError::Interrupted)), "{result:?}");
+    rt.interrupt_handle().reset();
+    assert_eq!(eval_string(&mut rt, "api.completed()"), "0");
+}

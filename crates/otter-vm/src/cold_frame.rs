@@ -75,9 +75,9 @@ pub struct ColdFrame {
     /// Loop header that initiated the current native OSR entry. Consumed on
     /// compiled completion before interpreter execution resumes.
     pub osr_origin: Option<u32>,
-    /// This OSR poll charged a yield. Rotate once the interpreter owns
+    /// This optimized poll charged a yield. Rotate once the interpreter owns
     /// the reconstructed registers, before executing the loop header.
-    pub(crate) yield_on_osr_exit: bool,
+    pub(crate) yield_on_optimized_exit: bool,
     /// Complete-path evidence for this physical activation in the current
     /// function retraining generation. Recursion owns independent records.
     pub(crate) tier_retraining: Option<crate::tier_policy::RetrainingActivation>,

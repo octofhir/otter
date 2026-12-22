@@ -28,7 +28,7 @@
 //! wired runtime activation, published native frame, and call-scoped VM thread
 //! as baseline entries.
 //! Canonical tier transitions retain one [`Frame`] and register window.
-//! Cooperative OSR exits rotate their slice only after materialization.
+//! Cooperative optimizing exits rotate their slice only after materialization.
 //! The native trampoline owns physical call frames; inline deopt prepares
 //! only descendants that had no physical activation.
 //! Template entry and loop OSR retain one canonical whole-function body per
@@ -187,6 +187,18 @@ impl Interpreter {
         Ok(Some(entry))
     }
 
+    /// The poll already charged the batch. Report a pause only after
+    /// interpreter ownership has been restored on either entry path.
+    pub(crate) fn yield_reconstructed_loop(&mut self, osr: bool) -> Result<(), VmError> {
+        let count = if osr {
+            &mut self.work_budget_stats.optimized_osr_yields
+        } else {
+            &mut self.work_budget_stats.optimized_entry_yields
+        };
+        *count = count.saturating_add(1);
+        self.rotate_work_budget_slice()
+    }
+
     /// Consume a generated result on the same physical frame at the Rust entry.
     pub(crate) fn complete_compiled_entry(
         &mut self,
@@ -205,7 +217,7 @@ impl Interpreter {
             .map(|cold| {
                 (
                     cold.osr_origin.take(),
-                    std::mem::take(&mut cold.yield_on_osr_exit),
+                    std::mem::take(&mut cold.yield_on_optimized_exit),
                 )
             })
             .unwrap_or_default();
@@ -228,16 +240,12 @@ impl Interpreter {
                     return Err(VmError::InvalidOperand);
                 }
                 if yield_on_exit {
-                    if !optimized || osr_origin.is_none() || !Self::is_poll_handoff(exit) {
+                    if !optimized || !Self::is_poll_handoff(exit) {
                         return Err(VmError::InvalidOperand);
                     }
                     // The machine epilogue has restored the canonical homes.
                     // Scheduling must not train failure feedback or disable OSR.
-                    self.work_budget_stats.optimized_osr_yields = self
-                        .work_budget_stats
-                        .optimized_osr_yields
-                        .saturating_add(1);
-                    self.rotate_work_budget_slice()?;
+                    self.yield_reconstructed_loop(osr_origin.is_some())?;
                     return Ok(None);
                 }
                 if optimized {

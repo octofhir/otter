@@ -12,7 +12,7 @@
 //! - Baseline windows and optimizing canonical homes are rooted at the poll;
 //!   optimizing code publishes its exact safepoint before entering this call.
 //!   Invalidated active generations retain those root and deopt records.
-//! - A gated optimizing OSR poll with no inline descendants can release its
+//! - A gated optimizing poll with no inline descendants can release its
 //!   native body before suspension. The owning frame consumes that yield.
 //!
 //! # See also
@@ -42,23 +42,10 @@ impl RuntimeCall<'_> {
         // short operation and retains only a raw descriptor afterwards.
         let context = &self.context;
         let vm = unsafe { &mut *self.vm.as_ptr() };
-        // SAFETY: the polling frame stays published for this call.
-        let (header, code_object_id, osr_slot) = {
+        // SAFETY: copy the published identity before the VM walks the chain.
+        let (header, code_object_id) = {
             let frame = unsafe { self.frame.as_ref() };
-            let osr_slot = if frame.header.kind == NativeFrameKind::Optimizing
-                && vm.work_slice_gate.is_some()
-                && vm
-                    .frame_cold(frame)
-                    .is_some_and(|cold| cold.osr_origin.is_some())
-                && vm
-                    .jit_anchored_safepoint(frame, 0)?
-                    .is_some_and(|map| map.inline_frames.is_empty())
-            {
-                frame.cold
-            } else {
-                None
-            };
-            (frame.header, frame.code_object_id, osr_slot)
+            (frame.header, frame.code_object_id)
         };
         let batch = vm.jit_backedge_fuel_window;
         if header.kind == NativeFrameKind::Baseline
@@ -82,11 +69,19 @@ impl RuntimeCall<'_> {
             vm.cpu_profiler = Some(profiler);
         }
         if checkpoint == WorkBudgetCheckpoint::Yield {
-            if let Some(slot) = osr_slot {
-                // The poll has already charged this batch. A normal resume
-                // exit reconstructs the exact loop state before host code runs.
-                vm.cold_frames.get_mut(slot).yield_on_osr_exit = true;
-                return Ok(BackedgePollOutcome::ResumeInterpreter);
+            if header.kind == NativeFrameKind::Optimizing && vm.work_slice_gate.is_some() {
+                // SAFETY: the stack walk is over. The branded call has
+                // exclusive access to this still-published frame.
+                let frame = unsafe { self.frame.as_mut() };
+                if vm
+                    .jit_anchored_safepoint(frame, 0)?
+                    .is_some_and(|map| map.inline_frames.is_empty())
+                {
+                    // The batch is charged. Resume after the machine epilogue
+                    // has reconstructed the exact interpreter register window.
+                    vm.frame_ensure_cold(frame).yield_on_optimized_exit = true;
+                    return Ok(BackedgePollOutcome::ResumeInterpreter);
+                }
             }
             vm.rotate_work_budget_slice()?;
         }

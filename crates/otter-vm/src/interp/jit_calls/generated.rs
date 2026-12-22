@@ -49,8 +49,16 @@ impl Interpreter {
         }
         // A baseline back-edge poll handing its loop to the interpreter (a
         // relink or an OSR hand-off) is a transition, not a failed operation.
-        let handoff =
-            callee.header.kind == NativeFrameKind::Baseline && Self::is_poll_handoff(exit);
+        let scheduling = self
+            .frame_cold(callee)
+            .is_some_and(|cold| cold.yield_on_optimized_exit);
+        if scheduling
+            && (callee.header.kind != NativeFrameKind::Optimizing || !Self::is_poll_handoff(exit))
+        {
+            return Err(VmError::InvalidOperand);
+        }
+        let handoff = scheduling
+            || (callee.header.kind == NativeFrameKind::Baseline && Self::is_poll_handoff(exit));
         let Some(state) = self.jit_code_registry.generated_exit_state(
             callee_code_object_id,
             callee.header.function_id,
@@ -61,6 +69,12 @@ impl Interpreter {
         };
         if state.function_id != callee.header.function_id || state.tier != callee.header.kind {
             return Err(VmError::InvalidOperand);
+        }
+
+        // The exact generation is verified. An intentional pause must
+        // neither emit a deopt event nor train the optimizing bail policy.
+        if scheduling {
+            return Ok(());
         }
 
         let tier = match state.tier {

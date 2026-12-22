@@ -851,3 +851,94 @@ async fn short_isolate_finishes_while_a_peer_yields_and_another_waits_for_io() {
         0
     );
 }
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn warmed_function_reconstructs_before_pause_without_replaying_caller() {
+    use otter_runtime::embedding::{ResourceClass, Runtime};
+    for stop in [false, true] {
+        let mut rt = Box::new(
+            Runtime::builder()
+                .jit_compile_threads(0)
+                .jit_selection(JitSelection::ProductionTiered)
+                .work_budget(budget())
+                .build()
+                .unwrap(),
+        );
+        // Warm without a host gate so the first reconstructed pause belongs
+        // to the measured invocation, regardless of tier-up timing.
+        rt.eval(SourceInput::from_javascript(
+            r#"
+            var starts=0, finishes=0, cleanups=0;
+            function sum(n, box) {
+                starts++;
+                let total=0;
+                for(let j=0;j<n;j++) total=(total+(j&7))|0;
+                finishes++;
+                return total+box.n;
+            }
+            function outer(n, box) {
+                const saved=box;
+                const value=sum(n,box);
+                if (box!==saved) throw 1;
+                return value+saved.n;
+            }
+            const arg={n:7};
+            for(let i=0;i<2000;i++) outer(32,arg);
+            starts=0;finishes=0;
+        "#,
+        ))
+        .unwrap();
+        let before = rt.execution_stats();
+        let (mut rt, result) = rt
+            .run_script_with_yields(
+                SourceInput::from_javascript(
+                    r#"
+            var answer=0;
+            try { answer=outer(262144,arg); } finally { cleanups++; }
+            answer
+        "#,
+                ),
+                "warm-entry.js",
+                |stats| async move {
+                    if stop && stats.optimized_entry_yields > 0 {
+                        WorkSliceDecision::Stop
+                    } else {
+                        WorkSliceDecision::Resume
+                    }
+                },
+            )
+            .await;
+        let stats = rt.execution_stats();
+        assert!(stats.jit_optimized_entry_yields > 0, "{stats:?} {result:?}");
+        assert_eq!(
+            stats.jit_optimized_deopts, before.jit_optimized_deopts,
+            "{stats:?}"
+        );
+        assert_eq!(
+            stats.jit_generated_optimizing_deopts,
+            before.jit_generated_optimizing_deopts
+        );
+        if stop {
+            assert!(matches!(result, Err(OtterError::Interrupted)), "{result:?}");
+        } else {
+            assert_eq!(result.unwrap().completion_string(), "917518");
+        }
+        assert_eq!(
+            rt.resource_account()
+                .snapshot()
+                .get(ResourceClass::WorkerStackBytes)
+                .current(),
+            0
+        );
+        rt.force_full_gc();
+        assert_eq!(
+            rt.eval(SourceInput::from_javascript(
+                "[starts,finishes,cleanups,sum(8,arg)].join(',')"
+            ))
+            .unwrap()
+            .completion_string(),
+            if stop { "1,0,0,35" } else { "1,1,1,35" }
+        );
+    }
+}

@@ -22,12 +22,19 @@ execution paths. Measure the same workload before and after each change.
 ## Current scope
 
 Rows 1–4, 6–8 and 10–12 have checks for the workloads below. Rows 5
-and 9 support a specific handoff between workers. In a cooperatively
-scheduled loop entered through optimizing OSR, a backedge poll with no
-inline descendants returns to the interpreter before yielding. The VM
-reconstructs the register window and preserves OSR eligibility. The host
-can stop or resume at that point. Outer activations still need the original
-guarded stack until they return.
+and 9 support specific handoffs between workers. A cooperative loop poll
+without inline descendants returns the optimizing body to the interpreter
+before yielding. This applies to both optimized function entry and OSR.
+The VM reconstructs the register window and preserves OSR eligibility.
+The host can stop or resume at that point. Outer activations still need
+the original guarded stack until they return.
+
+The `warmed_function_reconstructs_before_pause_without_replaying_caller`
+regression warms a nested call before enabling the host gate. It checks
+resume and cancellation, preserved object identity, exact effect counts,
+unchanged optimizing deopt counters and stack reservation release.
+It passed alongside the two OSR pause regressions at GC strides 1–16
+on macOS arm64.
 
 Synchronous generators can also move at direct `yield` instructions.
 The `hot_generator_crosses_process_without_replaying_the_loop` regression

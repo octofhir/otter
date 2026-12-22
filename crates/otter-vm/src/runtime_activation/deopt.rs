@@ -40,6 +40,16 @@ impl RuntimeCall<'_> {
         // The canonical window now owns every value needed by continuation.
         let frame = unsafe { self.frame.as_mut() };
         frame.call_site = NO_SAFEPOINT;
-        vm.prepare_deoptimized_frame(&self.context, frame)
+        vm.prepare_deoptimized_frame(&self.context, frame)?;
+        if vm
+            .frame_cold_mut(frame)
+            .is_some_and(|cold| std::mem::take(&mut cold.yield_on_optimized_exit))
+            && let Err(error) = vm.yield_reconstructed_loop(false)
+        {
+            // Cancellation returns directly to assembly without dispatch.
+            vm.frame_release_cold(frame);
+            return Err(error);
+        }
+        Ok(())
     }
 }

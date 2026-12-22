@@ -914,12 +914,19 @@ assert_eq!(a?.completion_string(), "100000");
 assert_eq!(b?.completion_string(), "42");
 ```
 
-When a loop enters optimized code through on-stack replacement (OSR),
-a cooperative backedge poll without inlined frames can reconstruct the
-interpreter register window before calling the host. The
-`WorkBudgetStats::optimized_osr_yields` counter counts these pauses within
-`forced_yields`. The loop remains eligible for OSR on resume. Other active
-callers may still have native frames.
+At an optimizing backedge poll without inlined frames, a cooperative
+pause first returns the active loop to its interpreter register window.
+This works for a function already optimized at call time and for a loop
+that entered through on-stack replacement (OSR). The host can resume at
+the loop header or stop without executing guest cleanup. The poll charges
+the work once. A scheduling pause leaves optimization feedback intact and
+the loop remains eligible for OSR.
+
+`WorkBudgetStats::optimized_entry_yields` counts these pauses for optimized
+function calls, including generated calls. `optimized_osr_yields` counts
+those from OSR. Both contribute to `forced_yields`. An outer caller can
+still own a native frame, and a poll with live inline descendants still
+pauses on its original stack.
 
 Each live run reserves 16 MiB of `WorkerStackBytes` before compilation.
 This is virtual stack capacity. Resident memory depends on stack use.

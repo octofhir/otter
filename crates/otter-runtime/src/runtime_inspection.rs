@@ -136,6 +136,7 @@ impl Runtime {
             jit_generated_optimizing_deopts: jit.generated_optimizing_deopts,
             jit_optimized_entries: jit.optimized_entries,
             jit_optimized_osr_entries: jit.optimized_osr_entries,
+            jit_optimized_entry_yields: budget.optimized_entry_yields,
             jit_optimized_osr_yields: budget.optimized_osr_yields,
             jit_optimized_deopts: jit.optimized_deopts,
             jit_compile_attempts: jit.compile_attempts,

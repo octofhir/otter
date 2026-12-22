@@ -245,7 +245,7 @@ fn capture_frame(
         || cold.pending_get_iterator.is_some()
         || cold.pending_iterator_next.is_some()
         || cold.osr_origin.is_some()
-        || cold.yield_on_osr_exit
+        || cold.yield_on_optimized_exit
         || cold.tier_retraining.is_some()
         || !frame.arguments_object.is_null()
         || !frame.new_target_value.is_undefined()

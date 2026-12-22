@@ -226,8 +226,10 @@ pub struct WorkBudgetStats {
     pub max_stack_depth_observed: u32,
     /// Cooperative yields caused by budget enforcement.
     pub forced_yields: u64,
-    /// Subset of forced yields after restoring an optimized loop to the
-    /// interpreter. Outer callers can still own native frames.
+    /// Yields after reconstructing loops entered through optimized function
+    /// calls. Outer callers can still own native frames.
+    pub optimized_entry_yields: u64,
+    /// Yields after reconstructing loops entered through optimized OSR.
     pub optimized_osr_yields: u64,
     /// Hard budget rejections caused by budget enforcement.
     pub budget_rejections: u64,

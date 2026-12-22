@@ -1075,8 +1075,7 @@ pub(crate) fn regexp_string_iterator_next_runtime(
     let outcome = {
         let rooted_matcher = interp.iteration_anchor(anchor_base + MATCHER);
         let call_info = crate::NativeCallInfo::call(rooted_matcher);
-        let roots = crate::runtime_cx::NativeCallRoots::new(&call_info, &[]);
-        interp.with_call_roots(&roots, |interp| {
+        interp.with_call_roots(&call_info, |interp| {
             let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
             let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, Some(context));
             let ctx = &mut ctx;

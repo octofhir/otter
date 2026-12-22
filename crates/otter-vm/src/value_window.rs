@@ -20,13 +20,13 @@
 //! - The window's slots outlive `'a` and stay at a stable address for it.
 //! - Slots a collector may rewrite reach a window only through
 //!   [`ValueWindow::from_raw_parts`] (frame windows, capture slabs) or a
-//!   slice the caller owns; nothing else writes them while the window lives.
+//!   borrowed cell range. A plain shared slice is read-only.
 //! - A slice borrowed from a window is short-lived: hold the window, not the
 //!   slice, across an allocation.
 //!
 //! # See also
 //! - [`crate::native_function::NativeFastFn`] — the native ABI that takes it.
-//! - [`crate::runtime_cx::NativeCallRoots`] — traces the windows of one call.
+//! - [`crate::runtime_cx::NativeCallRoots`] — owns the writable inputs of one call.
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -86,14 +86,12 @@ impl<'a> ValueWindow<'a> {
         unsafe { Self::from_raw_parts(self.start.as_ptr(), len.min(self.len)) }
     }
 
-    /// Yield every slot to a collector visitor, which may rewrite it.
-    pub(crate) fn trace_slots(self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-        let start = self.start.as_ptr();
-        for index in 0..self.len {
-            // SAFETY: the slots are live for the window and the collector is
-            // the only writer while it traces them.
-            unsafe { (*start.add(index)).trace_value_slot_mut(visitor) };
-        }
+    /// Read a call's borrowed, collector-writable cells. A window never
+    /// grants write access to a caller's shared Rust slice.
+    pub(crate) fn from_cells(cells: &'a [std::cell::Cell<Value>]) -> Self {
+        // SAFETY: Cell is transparent. NativeCallRoots borrows these cells
+        // for the entire call and only collection rewrites their contents.
+        unsafe { Self::from_raw_parts(cells.as_ptr().cast(), cells.len()) }
     }
 }
 

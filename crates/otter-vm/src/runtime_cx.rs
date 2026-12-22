@@ -276,29 +276,42 @@ impl otter_gc::ExtraRootSource for NativeCallInfo {
     }
 }
 
-/// Exact collector-visible state for one native invocation.
-///
-/// The call metadata, argument window, and additional boundary values stay in
-/// their original storage for the whole invoke. Moving collections rewrite
-/// those slots in place, so [`NativeCtx`] and the native `args` slice observe
-/// forwarded handles without a second snapshot or adapter buffer.
+/// Arguments outside a published frame need writable storage during GC.
+/// The exclusive input borrow prevents the caller from keeping an immutable
+/// slice across the call. The collector and native read the same cells.
 pub(crate) struct NativeCallRoots<'a> {
-    call_info: &'a NativeCallInfo,
-    windows: &'a [ValueWindow<'a>],
+    info: NativeCallInfo,
+    args: &'a [std::cell::Cell<Value>],
 }
 
 impl<'a> NativeCallRoots<'a> {
-    #[must_use]
-    pub(crate) fn new(call_info: &'a NativeCallInfo, windows: &'a [ValueWindow<'a>]) -> Self {
-        Self { call_info, windows }
+    pub(crate) fn new(receiver: Value, args: &'a mut [Value]) -> Self {
+        Self {
+            info: NativeCallInfo::call(receiver),
+            args: std::cell::Cell::from_mut(args).as_slice_of_cells(),
+        }
+    }
+
+    pub(crate) fn info(&self) -> &NativeCallInfo {
+        &self.info
+    }
+
+    #[inline]
+    pub(crate) fn receiver(&self) -> Value {
+        self.info.this_value.get()
+    }
+
+    #[inline]
+    pub(crate) fn window(&self) -> ValueWindow<'_> {
+        ValueWindow::from_cells(self.args)
     }
 }
 
 impl otter_gc::ExtraRootSource for NativeCallRoots<'_> {
     fn visit_extra_roots(&self, roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        otter_gc::ExtraRootSource::visit_extra_roots(self.call_info, roots, visitor);
-        for window in self.windows {
-            window.trace_slots(visitor);
+        otter_gc::ExtraRootSource::visit_extra_roots(&self.info, roots, visitor);
+        for slot in self.args {
+            Value::trace_root_cell(slot, visitor);
         }
     }
 }
@@ -417,8 +430,7 @@ impl<'rt> NativeCtx<'rt> {
         body: impl for<'turn> FnOnce(&mut NativeCtx<'turn>) -> R,
     ) -> R {
         let mut activations = ActivationStack::new();
-        let roots = NativeCallRoots::new(&call_info, &[]);
-        interp.with_call_roots(&roots, |vm| {
+        interp.with_call_roots(&call_info, |vm| {
             vm.with_runtime_turn(&mut activations, |turn| {
                 let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
                 body(&mut ctx)

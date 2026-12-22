@@ -212,10 +212,9 @@ pub(crate) fn with_frame_native_ctx<R>(
     body: impl FnOnce(&mut NativeCtx<'_>) -> R,
 ) -> R {
     let call_info = NativeCallInfo::call(this_value);
-    let roots = NativeCallRoots::new(&call_info, &[]);
     // Pushed (not installed) so any outer scope's value/slice roots
     // stay visible to scavenges triggered inside this native.
-    interp.with_call_roots(&roots, |interp| {
+    interp.with_call_roots(&call_info, |interp| {
         debug_assert!(interp.gc_heap.has_frame_root_providers());
         let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
         let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
@@ -360,8 +359,7 @@ impl Interpreter {
         // `this` and `new.target` stay pinned across every collection the
         // constructor triggers; `args` is the published host frame's window,
         // which that frame traces in place.
-        let roots = NativeCallRoots::new(&call_info, &[]);
-        self.with_call_roots(&roots, |vm| {
+        self.with_call_roots(&call_info, |vm| {
             let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
             let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
             let raw = call.invoke(&mut ctx, args);
@@ -944,15 +942,13 @@ impl Interpreter {
         self.enter_sync_reentry()?;
         let call = native.call_target(&self.gc_heap);
         let realm_global = self.native_target_realm_global(&native);
+        let mut args = args;
+        let roots = NativeCallRoots::new(this_value, &mut args);
         let invoke = |vm: &mut Interpreter| {
-            let call_info = NativeCallInfo::call(this_value);
-            let window = ValueWindow::from(args.as_slice());
-            let windows = [window];
-            let roots = NativeCallRoots::new(&call_info, &windows);
             vm.with_call_roots(&roots, |vm| {
                 let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
-                let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
-                let result = call.invoke(&mut ctx, window);
+                let mut ctx = NativeCtx::from_runtime_turn(turn, roots.info(), context);
+                let result = call.invoke(&mut ctx, roots.window());
                 let (vm, stack) = ctx.cx.into_parts();
                 // A failure projects once at this boundary, as a native body's
                 // completion does in its host frame.

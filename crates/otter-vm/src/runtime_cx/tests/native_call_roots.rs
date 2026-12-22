@@ -5,12 +5,12 @@
 //! - Young-state, exact collection-count and post-move payload observations.
 //!
 //! # Invariants
-//! - Only NativeCallInfo owns the marker during the measured allocation.
+//! - The marker lives only in the metadata or the borrowed argument cells.
 //! - No shared Value reference or raw payload borrow crosses collection.
 //! - Offset inequality precedes any post-collection type/header access.
 //!
 //! # See also
-//! - NativeCallRoots registers the call metadata for with_host_context.
+//! - with_host_context registers its NativeCallInfo directly.
 //! - The existing native_call_info_slots_follow_moving_gc covers forced minors.
 
 use super::{NativeCallInfo, NativeCtx};
@@ -86,4 +86,31 @@ fn native_call_receiver_reloads_after_one_allocating_minor() {
 #[test]
 fn native_call_new_target_reloads_after_one_allocating_minor() {
     exercise_metadata_slot::<true>();
+}
+
+#[test]
+fn borrowed_arguments_forward_in_place_across_a_minor() {
+    let mut vm = Interpreter::new().unwrap();
+    vm.gc_heap.set_gc_stress(0, false);
+    let marker = vm.with_handle_scope(|vm, scope| {
+        let value = vm.scoped_value(scope, Value::number_i32(91));
+        let local = vm.scoped_array_from(scope, &[value]).unwrap();
+        vm.escape_scoped(local)
+    });
+    let mut args = [Value::number_i32(8), marker, Value::boolean(false)];
+    let moved = vm.with_runtime_roots(|vm| {
+        let roots = crate::runtime_cx::NativeCallRoots::new(Value::undefined(), &mut args);
+        vm.with_call_roots(&roots, |vm| {
+            let window = roots.window().tail(1).prefix(1);
+            let before = window[0].as_raw_gc().unwrap();
+            vm.collect_minor_tracing_runtime_roots();
+            assert_ne!(window[0].as_raw_gc(), Some(before));
+            assert_eq!(
+                array::get(window[0].as_array().unwrap(), vm.gc_heap(), 0),
+                Value::number_i32(91)
+            );
+            window[0]
+        })
+    });
+    assert_eq!(args, [Value::number_i32(8), moved, Value::boolean(false)]);
 }

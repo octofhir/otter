@@ -127,6 +127,7 @@ mod realm_installers;
 mod runtime_activity;
 mod runtime_bootstrap;
 mod runtime_builder;
+mod runtime_context;
 mod runtime_inspection;
 mod runtime_snapshot;
 mod script_execution;
@@ -269,6 +270,7 @@ pub use otter_vm::{
 };
 pub use process::{define_stdio_natives, node_platform};
 pub use realm::{RuntimeExtensionContext, RuntimeGlobalValue, RuntimeRealmContext, RuntimeRealmId};
+pub use runtime_context::{RuntimeContext, RuntimeGlobalObject};
 pub use runtime_snapshot::{
     RuntimeSnapshot, RuntimeSnapshotDiagnostics, RuntimeTemplate, SnapshotRuntimeOptions,
 };

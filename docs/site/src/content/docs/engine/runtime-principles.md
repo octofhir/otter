@@ -11,6 +11,50 @@ The target is a CLI-oriented and embeddable JS/TS engine that can be used
 in high-load services without forcing the host application to trust user
 code to be polite.
 
+## Access the default realm from Rust
+
+```rust
+use otter_runtime::embedding::{Runtime, RuntimeGlobalValue, OtterError};
+
+fn inspect() -> Result<(), OtterError> {
+    let runtime = Runtime::new();
+    let context = runtime.context();
+    let global = context.global_object()?;
+    assert_eq!(global.get("undefined")?, Some(RuntimeGlobalValue::Undefined));
+    assert_eq!(global.get("missing")?, None);
+    Ok(())
+}
+```
+
+Use `Runtime::builder().build()?` to propagate initialization errors.
+`Runtime::new()` panics if default initialization fails. The borrowed view
+reads own properties by literal key. `has` includes accessors. `get` returns
+owned primitives and rejects getters, objects, symbols, BigInts and invalid
+UTF-16. It never evaluates JavaScript. Use a mutable runtime to write.
+
+```rust
+let mut runtime = Runtime::builder().build()?;
+runtime.define_global("tenant", "demo")?;
+let names = &["tenant"];
+let bytes = runtime.context().global_object()?.snapshot(names)?;
+let restored = Runtime::builder().build_from_globals(names, &bytes)?;
+assert_eq!(restored.context().global_object()?.get("tenant")?,
+           Some(RuntimeGlobalValue::String("demo".into())));
+```
+
+Choose the names on the receiving host in the same order. Existing own
+bindings and global lexical collisions fail restoration. The host supplies
+permissions and code independently. Keep host operations idle before export.
+The runtime checks pending microtasks, timer callbacks and web imports.
+
+Snapshots preserve shared references, cycles, array holes and data attributes
+for supported plain records and ordinary arrays. They exclude functions,
+accessors, symbol keys, custom prototypes, execution frames and jobs.
+This internal format has no cross-release compatibility guarantee.
+Limits are 8 MiB, 65,536 total values including holes, 1–256 roots and
+256 keys per record. The target charges input bytes to
+`SnapshotRestoreBytes` during validation and installation.
+
 ## Goals
 
 - Minimize allocations on hot paths.

@@ -65,6 +65,7 @@
 //! - `otter-gc/src/external_refs.rs` — process-local static addresses.
 
 mod bodies;
+pub mod data;
 pub(crate) use bodies::ShapeChildren;
 
 use otter_gc::raw::RawGc;

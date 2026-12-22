@@ -134,25 +134,7 @@ impl<'a> RuntimeRealmContext<'a> {
         name: &str,
         value: impl Into<RuntimeGlobalValue>,
     ) -> Result<(), OtterError> {
-        let value = match value.into() {
-            RuntimeGlobalValue::Undefined => otter_vm::Value::undefined(),
-            RuntimeGlobalValue::Null => otter_vm::Value::null(),
-            RuntimeGlobalValue::Boolean(value) => otter_vm::Value::boolean(value),
-            RuntimeGlobalValue::Number(value) => otter_vm::Value::number_f64(value),
-            RuntimeGlobalValue::String(value) => {
-                let value = otter_vm::JsString::from_str(&value, self.interp.gc_heap_mut())
-                    .map_err(crate::string_oom_to_error)?;
-                otter_vm::Value::string(value)
-            }
-        };
-        self.interp.set_global(name, value).map_err(|error| {
-            crate::map_vm_error(otter_vm::RunError {
-                error,
-                frames: Vec::new(),
-                detail: None,
-            })
-        })?;
-        Ok(())
+        crate::runtime_context::install(self.interp, name, value.into())
     }
 
     /// Execute a trusted bootstrap script the product build compiled under

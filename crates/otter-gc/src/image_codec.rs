@@ -27,6 +27,12 @@ impl ImageWriter {
         Self::default()
     }
 
+    /// Encoded size so a bounded producer can check its next field.
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// The bytes written so far.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {

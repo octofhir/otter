@@ -8,6 +8,7 @@
 //! cross the boundary. No page, native pointer, bytecode or host authority is
 //! decoded. Every reference resolves before allocation in the target heap.
 //! All restore shells stay in one collector-traced scope until publication.
+//! Only cumulative work travels. The host owns limits and storage integrity.
 //!
 //! # See also
 //! [`super::IsolateSnapshot`] for process-local execution state.
@@ -20,6 +21,9 @@ use otter_gc::{
 use std::collections::{HashMap, HashSet};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+// Keep a full half-range of headroom for the VM's wrapping hot counter.
+// A decoded counter must never start within a few charges of rollover.
+pub(crate) const MAX_SPENT: u64 = u64::MAX / 2;
 const MAX_VALUES: usize = 65536;
 const MAX_KEYS: usize = 256;
 const LIMIT: &str = "global snapshot exceeds data limits";
@@ -179,6 +183,11 @@ fn check_names(names: &[&str]) -> Result<(), &'static str> {
 pub fn capture(vm: &Interpreter, names: &[&str]) -> Result<Vec<u8>, &'static str> {
     check_names(names)?;
     let mut encoder = Encoder::default();
+    let spent = vm.work_budget_stats().work_units_executed;
+    if spent > MAX_SPENT {
+        return Err(LIMIT);
+    }
+    encoder.output.u64(spent);
     encoder.count(names.len())?;
     for key in names {
         encoder.property(vm, *vm.global_this(), key)?;
@@ -208,6 +217,7 @@ struct Node<'a> {
 
 /// A fully checked graph borrowing its strings from the input.
 pub struct GlobalData<'a> {
+    spent: u64,
     roots: Node<'a>,
     nodes: Vec<Node<'a>>,
 }
@@ -287,6 +297,10 @@ impl<'a> GlobalData<'a> {
             remaining: MAX_VALUES,
             discovered: 0,
         };
+        let spent = reader.input.u64().ok_or(INVALID)?;
+        if spent > MAX_SPENT {
+            return Err(LIMIT);
+        }
         let roots = reader.node(OBJECT).ok_or(INVALID)?;
         if !roots
             .fields
@@ -307,7 +321,17 @@ impl<'a> GlobalData<'a> {
         if !reader.input.is_empty() {
             return Err(INVALID);
         }
-        Ok(Self { roots, nodes })
+        Ok(Self {
+            spent,
+            roots,
+            nodes,
+        })
+    }
+
+    /// Preflight the donor's cumulative charges before creating a target.
+    #[must_use]
+    pub fn fits_budget(&self, budget: crate::WorkBudget) -> bool {
+        budget.admits_snapshot_work(self.spent)
     }
 
     /// Install on a fresh, unpublished target. Discard the target on failure.
@@ -342,7 +366,8 @@ impl<'a> GlobalData<'a> {
                 let global = scope.global_this();
                 self.roots.fill(&mut scope, global, &shells)
             })
-        })
+        })?;
+        vm.inherit_snapshot_work(self.spent)
     }
 }
 
@@ -379,11 +404,59 @@ mod tests {
 
     fn root(flags: u8, tag: u8) -> ImageWriter {
         let mut image = ImageWriter::new();
+        image.u64(0);
         image.len(1);
         image.u8(flags);
         image.str("x");
         image.u8(tag);
         image
+    }
+
+    #[test]
+    fn spent_prefix_is_bounded_and_separate_from_graph_framing() {
+        let mut bytes = root(0, NULL).into_bytes();
+        for spent in [0, 1, MAX_SPENT - 1, MAX_SPENT, MAX_SPENT + 1, u64::MAX] {
+            bytes[..8].copy_from_slice(&spent.to_le_bytes());
+            for end in 0..bytes.len() {
+                assert!(GlobalData::decode(&bytes[..end], &["x"]).is_err());
+            }
+            let decoded = GlobalData::decode(&bytes, &["x"]);
+            if spent <= MAX_SPENT {
+                assert_eq!(decoded.unwrap().spent, spent);
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn single_bit_mutations_never_admit_dangling_references() {
+        let mut image = root(0, REFERENCE);
+        image.u32(0);
+        image.u8(ARRAY);
+        image.len(2);
+        for id in [0, 1] {
+            image.u8(REFERENCE);
+            image.u32(id);
+        }
+        image.u8(OBJECT);
+        image.len(0);
+        let mut bytes = image.into_bytes();
+        assert_eq!(GlobalData::decode(&bytes, &["x"]).unwrap().nodes.len(), 2);
+        for bit in 0..bytes.len() * 8 {
+            let mask = 1 << (bit % 8);
+            bytes[bit / 8] ^= mask;
+            if let Ok(graph) = GlobalData::decode(&bytes, &["x"]) {
+                for node in std::iter::once(&graph.roots).chain(&graph.nodes) {
+                    for (_, field) in &node.fields {
+                        if let Field::Ref(id) = field {
+                            assert!(*id < graph.nodes.len());
+                        }
+                    }
+                }
+            }
+            bytes[bit / 8] ^= mask;
+        }
     }
 
     #[test]

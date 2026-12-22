@@ -73,6 +73,13 @@ impl WorkBudget {
     }
 
     #[must_use]
+    pub(crate) fn admits_snapshot_work(self, total: u64) -> bool {
+        total <= crate::snapshot::data::MAX_SPENT
+            && (!self.enforces_on_exceedance()
+                || self.max_total_work_units.is_none_or(|limit| total <= limit))
+    }
+
+    #[must_use]
     pub(crate) const fn yields_on_exceedance(self) -> bool {
         matches!(self.on_exceeded, WorkBudgetExceededAction::Yield)
     }

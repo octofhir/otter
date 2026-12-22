@@ -70,6 +70,27 @@ impl Interpreter {
         self.work_budget_telemetry.publish(self.work_budget_stats);
     }
 
+    /// Import closed-slice work without manufacturing a turn or resetting
+    /// charges incurred by the receiving runtime during initialization.
+    pub(crate) fn inherit_snapshot_work(&mut self, spent: u64) -> Result<(), NativeError> {
+        let total = self
+            .work_budget_stats
+            .work_units_executed
+            .checked_add(spent);
+        let Some(total) = total
+            .filter(|&n| self.work_budget_depth == 0 && self.work_budget.admits_snapshot_work(n))
+        else {
+            return Err(NativeError::TypeError {
+                name: "global snapshot",
+                reason: "cannot import work into active or exhausted budget".into(),
+            });
+        };
+        self.work_budget_stats.work_units_executed = total;
+        self.work_budget_stats.turn_start_work_units = total;
+        self.publish_work_budget_telemetry();
+        Ok(())
+    }
+
     /// Reset aggregate counters and restart the cumulative work allowance.
     pub fn reset_work_budget_stats(&mut self) {
         self.work_budget_stats = WorkBudgetStats::default();

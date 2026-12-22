@@ -135,6 +135,16 @@ pub struct RuntimeTemplate {
     config: Arc<RuntimeConfig>,
 }
 
+impl Runtime {
+    /// Pending effects that an idle image cannot carry into another isolate.
+    pub(crate) fn has_pending_snapshot_work(&self) -> bool {
+        self.has_pending_work()
+            || self.has_pending_web_imports()
+            || !self.interp.dynamic_import_registry().is_empty()
+            || self.interp.has_pending_atomic_waits()
+    }
+}
+
 impl RuntimeBuilder {
     /// Run a trusted, synchronous initialization script once and retain its
     /// default realm for independent restores. The temporary donor is dropped
@@ -171,10 +181,7 @@ impl RuntimeBuilder {
         }
         drop(result);
         donor.force_gc()?;
-        if donor.has_pending_work()
-            || donor.has_pending_web_imports()
-            || !donor.interp.dynamic_import_registry_mut().is_empty()
-        {
+        if donor.has_pending_snapshot_work() {
             return Err(OtterError::Config {
                 reason: ConfigError::PendingTemplateWork,
             });

@@ -180,7 +180,7 @@ impl RuntimeGlobalObject<'_> {
     /// cancellation and graphs exceeding the portable data limits.
     pub fn snapshot(&self, names: &[&str]) -> Result<Vec<u8>, OtterError> {
         self.runtime.context().global_object()?;
-        if self.runtime.has_pending_work() || self.runtime.has_pending_web_imports() {
+        if self.runtime.has_pending_snapshot_work() {
             return Err(snapshot_error("global snapshot requires an idle runtime"));
         }
         otter_vm::snapshot::data::capture(&self.runtime.interp, names).map_err(snapshot_error)
@@ -189,7 +189,9 @@ impl RuntimeGlobalObject<'_> {
 
 impl crate::RuntimeBuilder {
     /// Build a fresh runtime under this host's policy from selected global data.
-    /// The names must match the capture order exactly.
+    /// The names must match the capture order exactly. Spent work carries
+    /// forward under the receiving budget. Keep images in trusted storage
+    /// when relying on their counters for quota enforcement.
     ///
     /// # Errors
     /// Rejects malformed data, binding collisions and resource exhaustion.
@@ -204,6 +206,9 @@ impl crate::RuntimeBuilder {
             .map_err(|error| OtterError::Resource { error })?;
         let graph =
             otter_vm::snapshot::data::GlobalData::decode(bytes, names).map_err(snapshot_error)?;
+        if !graph.fits_budget(self.config.work_budget) {
+            return Err(snapshot_error("snapshot exceeds cumulative work budget"));
+        }
         let mut runtime = self.build()?;
         graph
             .install(&mut runtime.interp)

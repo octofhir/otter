@@ -45,7 +45,22 @@ assert_eq!(restored.context().global_object()?.get("tenant")?,
 Choose the names on the receiving host in the same order. Existing own
 bindings and global lexical collisions fail restoration. The host supplies
 permissions and code independently. Keep host operations idle before export.
-The runtime checks pending microtasks, timer callbacks and web imports.
+Both global data snapshots and reusable templates reject pending microtasks,
+timer callbacks, dynamic imports and poll-driven atomic waits. Rejection leaves
+the direct runtime's waiters intact. The host can notify them, call
+`drive_pending_atomic_waits` and retry.
+
+Global data snapshots carry cumulative work units across processes. The
+receiving host chooses the policy. With Reject or Yield, a saved total above
+the limit fails before runtime construction. At the exact limit, restoration
+succeeds and the next charge crosses the limit. Observe keeps counting.
+Restoring starts with zero current-slice work. Historical timers, peaks and
+call counts remain local to the donor. Reusable templates still give each new
+request its own budget.
+
+Keep snapshots in trusted storage when using the counter for quotas.
+Structural validation cannot detect edits to a plausible counter or prevent
+reuse of an older snapshot. The host must control which image may resume.
 
 Snapshots preserve shared references, cycles, array holes and data attributes
 for supported plain records and ordinary arrays. They exclude functions,

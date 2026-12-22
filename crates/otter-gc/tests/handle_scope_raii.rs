@@ -17,11 +17,11 @@ fn nested_handle_scopes_truncate_on_drop() {
     heap.register_traceable::<Tag>();
 
     let g_outer = heap.alloc(Tag(0)).unwrap();
-    let outer = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let outer = HandleScope::new(heap.handle_stack());
     let _outer_local = outer.local(g_outer);
     assert_eq!(heap.handle_stack().len(), 1);
     {
-        let inner = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let inner = HandleScope::new(heap.handle_stack());
         let g_inner = heap.alloc(Tag(0)).unwrap();
         let _l1 = inner.local(g_inner);
         let _l2 = inner.local(g_inner);
@@ -38,7 +38,7 @@ fn local_clone_creates_new_entry() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Tag>();
     let g = heap.alloc(Tag(0)).unwrap();
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let l1 = scope.local(g);
     let _l2 = l1.clone();
     assert_eq!(heap.handle_stack().len(), 2);

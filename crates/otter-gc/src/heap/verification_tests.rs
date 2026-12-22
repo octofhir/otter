@@ -49,8 +49,7 @@ unsafe fn inject_first(pair: Gc<OpaquePair>, child: RawGc) {
 #[test]
 fn a_heap_referenced_missing_barrier_is_fatal_and_can_be_repaired_before_gc() {
     let mut heap = heap();
-    // SAFETY: the heap and its handle stack outlive all locals in this scope.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let parent = scope.local(heap.alloc_old(empty_pair()).unwrap());
     let owner = scope.local(
         heap.alloc_old(OpaquePair {

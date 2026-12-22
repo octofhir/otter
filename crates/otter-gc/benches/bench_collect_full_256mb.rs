@@ -27,7 +27,7 @@ fn bench(c: &mut Criterion) {
             for _ in 0..iters {
                 let mut heap = GcHeap::new().expect("heap");
                 heap.register_traceable::<Block>();
-                let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+                let scope = HandleScope::new(heap.handle_stack());
                 // 256 MiB / ~1.04 KiB ≈ 256_000 blocks.
                 let mut roots = Vec::with_capacity(256_000);
                 for _ in 0..256_000u32 {

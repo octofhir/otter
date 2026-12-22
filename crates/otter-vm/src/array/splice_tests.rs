@@ -42,14 +42,12 @@ fn splice_moves_young_children_in_both_directions_inside_a_remembered_old_slab()
     for (delete, insert, from, to) in [(0, 2, 8, 10), (2, 0, 10, 8)] {
         let mut heap = GcHeap::new().unwrap();
         heap.set_gc_stress(0, false);
-        // SAFETY: the heap outlives every handle in this scope.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let array = scope.local(old_array(&mut heap, Value::undefined()));
         set_length(array.get(), &mut heap, 16).unwrap();
         let before;
         {
-            // SAFETY: this nested scope closes before the array's scope.
-            let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+            let children = HandleScope::new(heap.handle_stack());
             let child = children.local(heap.alloc(Child { marker: 719 }).unwrap());
             before = child.get().offset();
             set(
@@ -98,8 +96,7 @@ fn splice_regrays_the_actual_old_slab_before_finish_mark() {
     for (delete, insert, to) in [(0, 2, 10), (2, 0, 8)] {
         let mut heap = GcHeap::new().unwrap();
         heap.set_gc_stress(0, false);
-        // SAFETY: the heap outlives the array handle.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let child = heap.alloc_old(Child { marker: 911 }).unwrap();
         let array = scope.local(old_array(&mut heap, Value::from_other_gc(child.raw())));
         set_length(array.get(), &mut heap, 16).unwrap();

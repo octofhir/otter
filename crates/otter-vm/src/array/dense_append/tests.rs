@@ -42,9 +42,7 @@ fn bits(heap: &GcHeap, array: array::JsArray) -> Vec<u64> {
 }
 
 fn append(heap: &mut GcHeap, dst: array::JsArray, src: array::JsArray) {
-    // SAFETY: the heap outlives this nested scope. Its locals, unlike the
-    // incoming Copy handles, are rewritten during the reserve collection.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let dst = scope.local(dst);
     let src = scope.local(src);
     assert!(array::append_plain_dense(dst.get(), src.get(), heap, &mut |_| {}).unwrap());
@@ -81,8 +79,7 @@ fn values(count: usize, kind: usize) -> Vec<Value> {
 #[test]
 fn dense_append_fresh_empty_preserves_numeric_and_tagged_values() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: the heap outlives the handle scope and all of its locals.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     for count in [0, 1, 8, 9, 32, 33, 256] {
         for kind in 0..3 {
             let src = scope.local(old_array(&mut heap, values(count, kind)));
@@ -120,8 +117,7 @@ fn dense_append_fresh_empty_preserves_numeric_and_tagged_values() {
 #[test]
 fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: the heap outlives every local in this scope.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     for source_kind in [0, 2] {
         for target_kind in [0, 2] {
             for capacity in [1, 16] {
@@ -184,8 +180,7 @@ fn dense_append_reused_and_mixed_destinations_keep_semantic_fallbacks() {
 #[test]
 fn dense_append_keeps_shared_source_and_detaches_shared_destination() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: the heap outlives all shared-slab and array roots.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let source_values = values(9, 0);
     let slab = scope.local(
         array::elements::alloc_shared_slab(
@@ -221,8 +216,7 @@ fn dense_append_keeps_shared_source_and_detaches_shared_destination() {
 #[test]
 fn dense_append_refuses_holes_logical_suffix_and_sidecar_before_effects() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: the heap outlives the scope and every rooted array.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     for case in 0..4 {
         let src = scope.local(old_array(
             &mut heap,
@@ -253,8 +247,7 @@ fn dense_append_refuses_holes_logical_suffix_and_sidecar_before_effects() {
 #[test]
 fn dense_append_reservation_relocates_source_and_pending_child() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: all owners stay in this scope through the armed collection.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let dst = scope.local(array::alloc_array_old_for_fixture(&mut heap).unwrap());
     let src = scope.local(
         array::from_values_with_roots(
@@ -321,8 +314,7 @@ fn dense_append_reservation_relocates_source_and_pending_child() {
 #[test]
 fn dense_append_reused_old_tagged_slab_remembers_only_owned_young_child() {
     let mut heap = GcHeap::new().unwrap();
-    // SAFETY: the outer scope retains the destination after other roots drop.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let dst = scope.local(old_array(&mut heap, vec![Value::undefined(); 16]));
     array::set_length(dst.get(), &mut heap, 0).unwrap();
     let slab_before = heap.read_payload(dst.get(), |body| body.slab);
@@ -330,8 +322,7 @@ fn dense_append_reused_old_tagged_slab_remembers_only_owned_young_child() {
     assert!(unsafe { !(*slab_before.as_header_ptr()).is_young() });
     let child_before;
     {
-        // SAFETY: the child scope drops before the outer scope and heap.
-        let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let children = HandleScope::new(heap.handle_stack());
         let src = children.local(old_array(&mut heap, vec![Value::undefined(); 9]));
         let child = children.local(heap.alloc(Child { marker: 419 }).unwrap());
         child_before = child.get().offset();
@@ -361,11 +352,9 @@ fn dense_append_reused_old_tagged_slab_remembers_only_owned_young_child() {
 fn dense_append_fresh_tagged_copy_shades_white_old_children_before_finish_mark() {
     for tenured in [false, true] {
         let mut heap = GcHeap::new().unwrap();
-        // SAFETY: the heap outlives the two source/destination root handles.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let (source, child_offsets) = {
-            // SAFETY: child handles protect construction and drop before marking.
-            let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+            let children = HandleScope::new(heap.handle_stack());
             let child_handles: Vec<_> = (0..9)
                 .map(|index| {
                     children.local(

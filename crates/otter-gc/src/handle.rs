@@ -1,355 +1,305 @@
-//! Rooting handles: `Local<'gc, T>`, `HandleScope<'gc>`,
-//! `EscapableHandleScope<'gc>`, and the internal persistent-handle
-//! table behind branded `Root<'iso, T>`.
-//!
-//! Phase-1 GC is moving (the scavenger relocates young objects).
-//! Native code that holds a `Gc<T>` across a safepoint must root
-//! it through a handle so the GC can rewrite the slot when the
-//! object moves.
+//! Typed local roots for a moving collector and persistent session handles.
 //!
 //! # Contents
-//!
-//! - [`HandleScope`] — RAII scope that bounds the lifetime of
-//!   every [`Local`] created inside it.
-//! - [`EscapableHandleScope`] — nested handle scope with one explicit
-//!   escape slot for returning a local to its parent scope.
-//! - [`Local`] — typed root; backed by an entry on the
-//!   [`HandleStack`].
-//! - `GlobalHandle` — crate-internal explicit-drop root used by
-//!   [`crate::Root`] for long-lived pointers held outside any scope.
-//! - [`HandleStack`] — owned by [`crate::heap::GcHeap`]; walked
-//!   by the scavenger to fix up moved pointers.
+//! - [HandleStack] owns collector-writable root words.
+//! - [HandleScope] bounds each [Local] by a borrow of the scope.
+//! - [EscapableHandleScope] reserves one parent slot for a nested result.
+//! - Global handles use separate dense strong and weak tables.
 //!
 //! # Invariants
-//!
-//! - Every [`Local`] borrows from its [`HandleScope`] at the
-//!   type level; the borrow checker proves it cannot outlive
-//!   its scope.
-//! - On `HandleScope::drop` the stack truncates to the saved
-//!   index — entries from this scope are reclaimed.
-//! - The handle stack is walked as `*mut RawGc` slot pointers,
-//!   so the scavenger updates entries in-place when objects
-//!   move.
+//! - The heap owns the stack. Dropping it closes all surviving scopes.
+//! - Only the current scope appends slots. Closing an outer scope early
+//!   defers truncation until the last nested scope closes.
+//! - Moving GC writes the low-level root words only during a pause.
+//! - A local cannot outlive its scope. Clones share its slot.
 //!
 //! # See also
-//!
-//! - GC architecture plan §4.4 ("Pointer-stored roots survive
-//!   moves").
+//! - [crate::branded] for roots held beyond a local operation.
+//! - [crate::root_arena] for independently released root keys.
 
-use std::cell::UnsafeCell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use crate::compressed::{Gc, RawGc};
 
-/// Handle stack — owned by [`crate::heap::GcHeap`]. Each entry
-/// is a `RawGc`; the scavenger walks every entry as a `*mut
-/// RawGc` slot pointer.
-pub struct HandleStack {
-    entries: UnsafeCell<Vec<RawGc>>,
-    /// One past the last live entry; matches `entries.len()` and
-    /// is bumped/truncated by [`HandleScope`].
-    top: UnsafeCell<u32>,
-    /// Sticky-flag — true while a [`HandleScope`] is open. Used
-    /// in debug assertions; production code path is
-    /// `enter_scope` returning `saved_top`.
-    open_scopes: UnsafeCell<u32>,
+// The common case fits in one allocation with the stack header. Larger
+// scopes keep their overflow capacity for the next operation.
+const INLINE: usize = 64;
+
+struct StackState {
+    live: Cell<bool>,
+    top: Cell<usize>,
+    depth: Cell<usize>,
+    words: [Cell<RawGc>; INLINE],
+    overflow: RefCell<Vec<Cell<RawGc>>>,
+    // Only used when an outer scope is explicitly dropped before its child.
+    closed: RefCell<Vec<(usize, usize)>>,
 }
 
-impl Default for HandleStack {
-    fn default() -> Self {
-        Self::new()
+impl StackState {
+    #[inline]
+    fn write(&self, index: usize, raw: RawGc) {
+        if let Some(slot) = self.words.get(index) {
+            slot.set(raw);
+        } else {
+            self.write_overflow(index - INLINE, raw);
+        }
+    }
+
+    #[cold]
+    fn read_overflow(&self, index: usize) -> RawGc {
+        self.overflow.borrow()[index].get()
+    }
+
+    #[cold]
+    fn write_overflow(&self, index: usize, raw: RawGc) {
+        let mut overflow = self.overflow.borrow_mut();
+        if index == overflow.len() {
+            overflow.push(Cell::new(raw));
+        } else {
+            overflow[index].set(raw);
+        }
+    }
+
+    #[inline]
+    fn close(&self, depth: usize, base: usize) {
+        if depth != self.depth.get() {
+            self.closed.borrow_mut().push((depth, base));
+            return;
+        }
+        self.top.set(base);
+        self.depth.set(depth - 1);
+        if !self.closed.borrow().is_empty() {
+            self.finish_deferred();
+        }
+    }
+
+    #[cold]
+    fn finish_deferred(&self) {
+        let mut closed = self.closed.borrow_mut();
+        while let Some(index) = closed.iter().position(|&(d, _)| d == self.depth.get()) {
+            let (depth, base) = closed.swap_remove(index);
+            self.top.set(base);
+            self.depth.set(depth - 1);
+        }
     }
 }
+
+/// Heap-owned stack of roots. Scopes share the storage so moving the heap
+/// cannot invalidate a stack address.
+pub struct HandleStack(Rc<StackState>);
 
 impl HandleStack {
-    /// Empty stack.
-    pub fn new() -> Self {
-        Self {
-            entries: UnsafeCell::new(Vec::with_capacity(64)),
-            top: UnsafeCell::new(0),
-            open_scopes: UnsafeCell::new(0),
+    pub(crate) fn new() -> Self {
+        Self(Rc::new(StackState {
+            live: Cell::new(true),
+            top: Cell::new(0),
+            depth: Cell::new(0),
+            words: std::array::from_fn(|_| Cell::new(RawGc::NULL)),
+            overflow: RefCell::default(),
+            closed: RefCell::default(),
+        }))
+    }
+
+    pub(crate) fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+        let count = self.len();
+        for entry in &self.0.words[..count.min(INLINE)] {
+            visitor(entry.as_ptr());
         }
-    }
-
-    /// Push a new entry; returns its index.
-    fn push(&self, raw: RawGc) -> u32 {
-        // SAFETY: GcHeap is single-threaded; UnsafeCell access
-        // is uniquely owned at the call site.
-        unsafe {
-            let entries = &mut *self.entries.get();
-            let top = &mut *self.top.get();
-            let idx = *top;
-            // Resize if needed: idx == len => push, idx < len =>
-            // overwrite (slot was vacated by a parent scope's
-            // truncate).
-            if (idx as usize) < entries.len() {
-                entries[idx as usize] = raw;
-            } else {
-                entries.push(raw);
-            }
-            *top += 1;
-            idx
-        }
-    }
-
-    /// Overwrite an existing live entry.
-    fn write(&self, idx: u32, raw: RawGc) {
-        // SAFETY: GcHeap is single-threaded; callers only pass
-        // indices allocated by `push` and still live in the current
-        // scope chain.
-        unsafe {
-            let entries = &mut *self.entries.get();
-            debug_assert!((idx as usize) < entries.len());
-            entries[idx as usize] = raw;
-        }
-    }
-
-    /// Truncate the stack to `new_top` entries.
-    fn truncate(&self, new_top: u32) {
-        // SAFETY: see [`Self::push`].
-        unsafe {
-            let top = &mut *self.top.get();
-            debug_assert!(new_top <= *top);
-            *top = new_top;
-        }
-    }
-
-    /// Read the current top.
-    fn top(&self) -> u32 {
-        // SAFETY: see [`Self::push`].
-        unsafe { *self.top.get() }
-    }
-
-    /// Visit every live entry as a `*mut RawGc`. Called by the
-    /// scavenger.
-    ///
-    /// # Safety
-    ///
-    /// The visitor must run under STW pause; mutating the stack
-    /// concurrently is UB.
-    pub unsafe fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: STW pause.
-        unsafe {
-            let entries = &mut *self.entries.get();
-            let top = *self.top.get();
-            for i in 0..top as usize {
-                visitor(entries.as_mut_ptr().add(i));
+        if count > INLINE {
+            for entry in &self.0.overflow.borrow()[..count - INLINE] {
+                visitor(entry.as_ptr());
             }
         }
     }
 
-    /// Number of live entries.
+    /// Live slots, including reserved escape slots.
     pub fn len(&self) -> usize {
-        self.top() as usize
+        self.0.top.get()
     }
 
-    /// `true` if no live entries.
+    /// Whether the stack has no live slots.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
-/// RAII scope that bounds the lifetime of every [`Local`]
-/// created inside it. Drop truncates the handle stack.
-///
-/// The scope holds the handle stack via a raw pointer, not via
-/// a borrow, so opening a scope does not lock the heap into an
-/// immutable borrow — the user can call mutating heap methods
-/// while the scope is open. Soundness is upheld by the `'gc`
-/// lifetime parameter: callers cannot construct a scope that
-/// outlives its stack.
-pub struct HandleScope<'gc> {
-    stack: *const HandleStack,
-    saved_top: u32,
-    _life: PhantomData<&'gc HandleStack>,
+impl Drop for HandleStack {
+    fn drop(&mut self) {
+        self.0.live.set(false);
+    }
 }
 
-impl<'gc> HandleScope<'gc> {
-    /// Open a new scope on `stack`, borrowing `stack` only for
-    /// the duration of this constructor call. The 'gc lifetime
-    /// of the returned scope is bound to the input borrow — use
-    /// [`HandleScope::from_ptr`] when the caller needs to
-    /// decouple the scope's lifetime from a `&heap` borrow.
-    pub fn new(stack: &'gc HandleStack) -> Self {
-        // SAFETY: from_ptr's safety contract is upheld: stack
-        // is a live borrow whose lifetime is 'gc.
-        unsafe { Self::from_ptr(stack as *const HandleStack) }
-    }
+/// Open a range of roots. The heap may allocate and collect while the
+/// scope exists. A local borrows this scope, so it cannot survive closure.
+///
+/// ```compile_fail
+/// use otter_gc::{GcHeap, HandleScope, test_support::OpaqueLeaf};
+/// let mut heap = GcHeap::new().unwrap();
+/// let gc = heap.alloc(OpaqueLeaf { payload: 42 }).unwrap();
+/// let stale = {
+///     let scope = HandleScope::new(heap.handle_stack());
+///     scope.local(gc)
+/// };
+/// let _ = stale.get();
+/// ```
+pub struct HandleScope {
+    stack: Rc<StackState>,
+    depth: usize,
+    base: usize,
+}
 
-    /// Open a new scope from a raw pointer. The `'gc` lifetime
-    /// is chosen by the caller and is *not* tied to any heap
-    /// borrow.
-    ///
-    /// # Safety
-    ///
-    /// `stack` must outlive every `Local<'gc, T>` produced from
-    /// this scope. In practice the caller takes the pointer
-    /// from `GcHeap::handle_stack_ptr()` and keeps the heap
-    /// alive for the duration of the scope.
-    pub unsafe fn from_ptr(stack: *const HandleStack) -> Self {
-        // SAFETY: caller's contract upholds stack liveness.
-        unsafe {
-            let scopes = &mut *(*stack).open_scopes.get();
-            *scopes += 1;
-            let saved_top = (*stack).top();
-            Self {
-                stack,
-                saved_top,
-                _life: PhantomData,
-            }
-        }
+impl HandleScope {
+    /// Enter a new scope, releasing the heap borrow immediately.
+    #[inline]
+    pub fn new(stack: &HandleStack) -> Self {
+        Self::open(&stack.0)
     }
 
     #[inline]
-    fn stack(&self) -> &HandleStack {
-        // SAFETY: stack outlives 'gc by the lifetime contract.
-        unsafe { &*self.stack }
+    fn open(stack: &Rc<StackState>) -> Self {
+        let depth = stack
+            .depth
+            .get()
+            .checked_add(1)
+            .expect("handle nesting exhausted");
+        stack.depth.set(depth);
+        Self {
+            stack: stack.clone(),
+            depth,
+            base: stack.top.get(),
+        }
     }
 
-    /// Root a `Gc<T>` inside this scope and return a [`Local`].
-    pub fn local<T: ?Sized>(&self, gc: Gc<T>) -> Local<'gc, T> {
-        let idx = self.stack().push(gc.raw());
+    #[inline(always)]
+    fn push(&self, raw: RawGc) -> usize {
+        assert!(self.stack.live.get(), "handle heap was dropped");
+        assert_eq!(
+            self.stack.depth.get(),
+            self.depth,
+            "root in the innermost scope"
+        );
+        let idx = self.stack.top.get();
+        self.stack.write(idx, raw);
+        self.stack.top.set(idx + 1);
+        idx
+    }
+
+    /// Root a typed value until this scope closes. Allocate new handles in
+    /// the innermost scope. Outer handles stay readable in nested scopes.
+    #[inline]
+    pub fn local<T: ?Sized>(&self, gc: Gc<T>) -> Local<'_, T> {
         Local {
-            idx,
-            stack: self.stack,
+            idx: self.push(gc.raw()),
+            scope: self,
             _t: PhantomData,
         }
     }
 }
 
-impl Drop for HandleScope<'_> {
+impl Drop for HandleScope {
+    #[inline]
     fn drop(&mut self) {
-        // SAFETY: stack outlives 'gc by the lifetime contract.
-        unsafe {
-            (*self.stack).truncate(self.saved_top);
-            let scopes = &mut *(*self.stack).open_scopes.get();
-            *scopes = scopes.saturating_sub(1);
-        }
+        self.stack.close(self.depth, self.base);
     }
 }
 
-/// Nested handle scope that can return exactly one [`Local`] to the
-/// parent scope.
-///
-/// The escape slot is reserved before the nested scope starts, so
-/// dropping the nested scope truncates only its temporaries and keeps
-/// the escaped handle live in the parent scope. Raw handle-table
-/// entries are never exposed to native authors.
-///
-/// # Example
+/// A child scope with a single result slot in its borrowed parent.
 ///
 /// ```
-/// use otter_gc::test_support::OpaqueLeaf;
-/// use otter_gc::{EscapableHandleScope, GcHeap};
-///
+/// use otter_gc::{EscapableHandleScope, GcHeap, HandleScope, test_support::OpaqueLeaf};
 /// let mut heap = GcHeap::new().unwrap();
-/// heap.register_traceable::<OpaqueLeaf>();
 /// let gc = heap.alloc(OpaqueLeaf { payload: 94 }).unwrap();
-/// let stack = heap.handle_stack();
-///
+/// let parent = HandleScope::new(heap.handle_stack());
 /// let escaped = {
-///     let mut inner = EscapableHandleScope::new(stack);
-///     let local = inner.local(gc);
-///     inner.escape(&local)
+///     let child = EscapableHandleScope::new(&parent);
+///     let local = child.local(gc);
+///     child.escape(&local)
 /// };
-///
 /// assert_eq!(escaped.get().offset(), gc.offset());
 /// ```
-pub struct EscapableHandleScope<'gc> {
-    scope: HandleScope<'gc>,
-    escape_idx: u32,
-    escaped: bool,
+pub struct EscapableHandleScope<'parent> {
+    scope: HandleScope,
+    parent: &'parent HandleScope,
+    escape_idx: usize,
+    escaped: Cell<bool>,
 }
 
-impl<'gc> EscapableHandleScope<'gc> {
-    /// Open an escapable scope on `stack`.
-    ///
-    /// The returned scope reserves one parent-visible slot. Use
-    /// [`Self::local`] for temporaries and [`Self::escape`] for the
-    /// single value that must survive the nested scope.
-    pub fn new(stack: &'gc HandleStack) -> Self {
-        let escape_idx = stack.push(RawGc::NULL);
+impl<'parent> EscapableHandleScope<'parent> {
+    /// Reserve a slot in an active parent before opening its child.
+    pub fn new(parent: &'parent HandleScope) -> Self {
+        let escape_idx = parent.push(RawGc::NULL);
         Self {
-            scope: HandleScope::new(stack),
+            scope: HandleScope::open(&parent.stack),
+            parent,
             escape_idx,
-            escaped: false,
+            escaped: Cell::new(false),
         }
     }
 
-    /// Root a temporary value inside the nested scope.
-    pub fn local<T: ?Sized>(&self, gc: Gc<T>) -> Local<'gc, T> {
+    /// Root a temporary until the nested scope closes.
+    pub fn local<T: ?Sized>(&self, gc: Gc<T>) -> Local<'_, T> {
         self.scope.local(gc)
     }
 
-    /// Escape `local` into the parent scope.
+    /// Publish one of this child's roots in the parent.
     ///
     /// # Panics
-    ///
-    /// Panics in debug and release builds if called more than once.
-    /// A second escape would make ownership of the reserved slot
-    /// ambiguous; callers that need multiple values should escape a
-    /// container object.
-    pub fn escape<T: ?Sized>(&mut self, local: &Local<'gc, T>) -> Local<'gc, T> {
-        assert!(!self.escaped, "EscapableHandleScope::escape called twice");
-        self.escaped = true;
-        self.scope.stack().write(self.escape_idx, local.raw());
+    /// Rejects a second escape and a local from another scope.
+    pub fn escape<T: ?Sized>(&self, local: &Local<'_, T>) -> Local<'parent, T> {
+        assert!(
+            std::ptr::eq(local.scope, &self.scope),
+            "foreign escape slot"
+        );
+        assert!(
+            !self.escaped.replace(true),
+            "EscapableHandleScope::escape called twice"
+        );
+        let raw = local.raw();
+        self.parent.stack.write(self.escape_idx, raw);
         Local {
             idx: self.escape_idx,
-            stack: self.scope.stack,
+            scope: self.parent,
             _t: PhantomData,
         }
     }
 }
 
-/// Typed local handle. Lifetime-bound to its [`HandleScope`].
+/// Typed root that borrows its issuing scope.
 pub struct Local<'gc, T: ?Sized> {
-    idx: u32,
-    stack: *const HandleStack,
+    idx: usize,
+    scope: &'gc HandleScope,
     _t: PhantomData<&'gc T>,
 }
 
 impl<T: ?Sized> Local<'_, T> {
+    /// Reload the current handle after any intervening collection.
     #[inline]
-    fn stack(&self) -> &HandleStack {
-        // SAFETY: stack outlives 'gc by the lifetime contract.
-        unsafe { &*self.stack }
-    }
-
-    /// Read the current `Gc<T>` value. The slot may have been
-    /// rewritten by the scavenger since the handle was created.
     pub fn get(&self) -> Gc<T> {
-        // SAFETY: STW invariant + index in-range by
-        // construction.
-        unsafe {
-            let entries: &Vec<RawGc> = &*self.stack().entries.get();
-            Gc::from_offset(entries[self.idx as usize].0)
-        }
+        // SAFETY: this slot belongs to the borrowed scope, contains this T
+        // and has been updated by each moving collection.
+        unsafe { self.raw().cast() }
     }
 
-    /// Compressed backend form of the current value.
-    ///
-    /// Normal contributor code should use [`Self::get`]. Raw access is
-    /// retained only for collector/root adapter code.
+    /// Compressed representation for collector code.
     #[doc(hidden)]
+    #[inline(always)]
     pub fn raw(&self) -> RawGc {
-        // SAFETY: see [`Local::get`].
-        unsafe {
-            let entries: &Vec<RawGc> = &*self.stack().entries.get();
-            entries[self.idx as usize]
+        assert!(self.scope.stack.live.get(), "handle heap was dropped");
+        if let Some(slot) = self.scope.stack.words.get(self.idx) {
+            slot.get()
+        } else {
+            self.scope.stack.read_overflow(self.idx - INLINE)
         }
     }
 }
 
 impl<T: ?Sized> Clone for Local<'_, T> {
     fn clone(&self) -> Self {
-        // Locals are RAII, but reading the current value and
-        // re-rooting it inside the same scope is cheap and
-        // sound.
-        let raw = self.raw();
-        let idx = self.stack().push(raw);
-        Local {
-            idx,
-            stack: self.stack,
+        Self {
+            idx: self.idx,
+            scope: self.scope,
             _t: PhantomData,
         }
     }
@@ -364,135 +314,97 @@ impl<T: ?Sized> std::fmt::Debug for Local<'_, T> {
     }
 }
 
-/// Long-lived root unbound from any [`HandleScope`]. Drop must
-/// fire to release the entry; otherwise the heap leaks.
+/// The table owns only slot metadata and compressed words. Its lifetime
+/// is independent of the heap address. A handle can always release its slot.
+type Slots = std::rc::Rc<std::cell::RefCell<crate::root_arena::RootArena<std::cell::Cell<RawGc>>>>;
+
 pub(crate) struct GlobalHandle<T: ?Sized> {
-    /// Index in the global handle table.
-    idx: u32,
-    /// Owning heap's global handle table is reached through a
-    /// raw pointer set when the handle is created. The handle
-    /// is sound only while the heap lives.
-    table: *const GlobalHandleTable,
+    key: crate::root_arena::RootKey,
+    slots: Slots,
     _t: PhantomData<*const T>,
 }
 
 impl<T: ?Sized> GlobalHandle<T> {
-    /// Read the current `Gc<T>` value.
-    pub fn get(&self) -> Gc<T> {
-        // SAFETY: caller holds the heap alive and the index is
-        // in-range by construction.
-        unsafe {
-            let table = &*self.table;
-            Gc::from_offset(table.read(self.idx).0)
+    pub(crate) fn raw(&self) -> RawGc {
+        self.slots
+            .borrow()
+            .get(self.key)
+            .expect("owned root slot")
+            .get()
+    }
+
+    pub(crate) fn get(&self, table: &GlobalHandleTable) -> Gc<T> {
+        assert!(
+            table
+                .strong
+                .get()
+                .is_some_and(|slots| std::rc::Rc::ptr_eq(slots, &self.slots)),
+            "root belongs to another heap"
+        );
+        // SAFETY: the strong slot holds this T and participates in every move.
+        unsafe { self.raw().cast() }
+    }
+
+    pub(crate) fn upgrade(&self, table: &GlobalHandleTable) -> Option<Gc<T>> {
+        if !std::rc::Rc::ptr_eq(table.weak.get()?, &self.slots) {
+            return None;
         }
+        let raw = self.raw();
+        // SAFETY: both collectors update or clear this weak T before reuse.
+        (!raw.is_null()).then(|| unsafe { raw.cast() })
     }
 }
 
 impl<T: ?Sized> Drop for GlobalHandle<T> {
     fn drop(&mut self) {
-        // SAFETY: same as [`Self::get`].
-        unsafe {
-            let table = &*self.table;
-            table.release(self.idx);
-        }
+        self.slots.borrow_mut().remove(self.key);
     }
 }
 
-/// Backing table for [`GlobalHandle`]. A free-list reclaims
-/// indices to keep the table dense.
+/// Separate dense tables prevent weak entries from joining strong marking.
+/// Heaps that do not use branded handles allocate neither table.
+#[derive(Default)]
 pub(crate) struct GlobalHandleTable {
-    entries: UnsafeCell<Vec<RawGc>>,
-    free: UnsafeCell<Vec<u32>>,
-}
-
-impl Default for GlobalHandleTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    strong: std::cell::OnceCell<Slots>,
+    weak: std::cell::OnceCell<Slots>,
 }
 
 impl GlobalHandleTable {
-    /// Empty table.
-    pub fn new() -> Self {
-        Self {
-            entries: UnsafeCell::new(Vec::new()),
-            free: UnsafeCell::new(Vec::new()),
-        }
-    }
-
-    /// Allocate a slot for `raw` and return its index.
-    fn allocate(&self, raw: RawGc) -> u32 {
-        // SAFETY: GcHeap is single-threaded.
-        unsafe {
-            let entries = &mut *self.entries.get();
-            let free = &mut *self.free.get();
-            if let Some(idx) = free.pop() {
-                entries[idx as usize] = raw;
-                idx
-            } else {
-                let idx = entries.len() as u32;
-                entries.push(raw);
-                idx
-            }
-        }
-    }
-
-    /// Read a slot.
-    ///
-    /// # Safety
-    ///
-    /// `idx` must point at a live (non-released) entry.
-    unsafe fn read(&self, idx: u32) -> RawGc {
-        // SAFETY: caller-side invariant.
-        unsafe {
-            let entries: &Vec<RawGc> = &*self.entries.get();
-            entries[idx as usize]
-        }
-    }
-
-    /// Release a slot back to the free list.
-    ///
-    /// # Safety
-    ///
-    /// `idx` must point at a live entry; the caller's
-    /// [`GlobalHandle`] must be the unique owner.
-    unsafe fn release(&self, idx: u32) {
-        // SAFETY: see above.
-        unsafe {
-            let free: &mut Vec<u32> = &mut *self.free.get();
-            free.push(idx);
-            let entries: &mut Vec<RawGc> = &mut *self.entries.get();
-            entries[idx as usize] = RawGc::NULL;
-        }
-    }
-
-    /// Visit every live slot as a `*mut RawGc`. Called by the
-    /// scavenger.
-    ///
-    /// # Safety
-    ///
-    /// STW pause.
-    pub unsafe fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: STW invariant.
-        unsafe {
-            let entries = &mut *self.entries.get();
-            let len = entries.len();
-            for i in 0..len {
-                if entries[i].is_null() {
-                    continue; // free slot
-                }
-                visitor(entries.as_mut_ptr().add(i));
-            }
-        }
-    }
-
-    /// Allocate a [`GlobalHandle`] from a `Gc<T>`.
-    pub(crate) fn create<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
-        let idx = self.allocate(gc.raw());
+    fn insert<T: ?Sized>(table: &std::cell::OnceCell<Slots>, gc: Gc<T>) -> GlobalHandle<T> {
+        let slots = table.get_or_init(Slots::default);
+        let key = slots.borrow_mut().insert(std::cell::Cell::new(gc.raw()));
         GlobalHandle {
-            idx,
-            table: self as *const _,
+            key,
+            slots: slots.clone(),
             _t: PhantomData,
+        }
+    }
+
+    pub(crate) fn create<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
+        Self::insert(&self.strong, gc)
+    }
+
+    pub(crate) fn weak<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
+        Self::insert(&self.weak, gc)
+    }
+
+    pub(crate) fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+        if let Some(slots) = self.strong.get() {
+            for word in slots.borrow().values() {
+                if !word.get().is_null() {
+                    visitor(word.as_ptr());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
+        if let Some(slots) = self.weak.get() {
+            for word in slots.borrow().values() {
+                if !word.get().is_null() {
+                    word.set(resolve(word.get()).unwrap_or(RawGc::NULL));
+                }
+            }
         }
     }
 }

@@ -28,11 +28,8 @@ fn emergency_collect_reclaims_unrooted_then_retry_succeeds() {
 
     // First allocation. Wrap a HandleScope explicitly so we can
     // model the "drop the only handle" step from the task spec.
-    let scope_ptr = heap.handle_stack_ptr();
     {
-        // SAFETY: scope_ptr points at the heap's stable
-        // Box<HandleStack>; the heap outlives the scope.
-        let scope = unsafe { HandleScope::from_ptr(scope_ptr) };
+        let scope = HandleScope::new(heap.handle_stack());
         let first = heap
             .alloc(Block {
                 _payload: [0; 6 * 1024],

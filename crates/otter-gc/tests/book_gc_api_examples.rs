@@ -12,7 +12,7 @@ fn book_example_escapes_one_local_from_nested_scope() {
 
     let parent = HandleScope::new(stack);
     let escaped = {
-        let mut inner = EscapableHandleScope::new(stack);
+        let inner = EscapableHandleScope::new(&parent);
         let local = inner.local(gc);
         inner.escape(&local)
     };

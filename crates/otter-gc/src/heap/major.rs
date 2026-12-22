@@ -559,6 +559,8 @@ impl GcHeap {
         // so even a caller without an embedder post-mark pass cannot leave a
         // freed old offset in an owner cache. Full collections have already
         // completed the ephemeron fixpoint before reaching this boundary.
+        self.global_handles
+            .process_weak(&mut |raw| raw_is_marked(raw).then_some(raw));
         for source in super::roots::unique_sources(&self.extra_roots) {
             source.process_weak(&mut |raw| raw_is_marked(raw).then_some(raw));
         }

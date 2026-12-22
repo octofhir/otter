@@ -14,7 +14,7 @@ impl Traceable for Tag {
 fn objects_promote_after_one_survival() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Tag>();
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let mut roots = Vec::new();
     for _ in 0..10 {
         let g = heap.alloc(Tag(0)).unwrap();
@@ -47,7 +47,7 @@ fn objects_promote_after_one_survival() {
 fn fresh_objects_on_a_survivor_page_are_copied_before_promotion() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Tag>();
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let survivor = scope.local(heap.alloc(Tag(0)).unwrap());
     // The survivor is copied to to-space; after the flip its page is the
     // mutator's from-space page again.

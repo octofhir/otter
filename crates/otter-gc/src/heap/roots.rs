@@ -135,17 +135,6 @@ impl GcHeap {
         &self.handle_stack
     }
 
-    /// Raw pointer to the heap's handle stack. Used by
-    /// [`HandleScope::from_ptr`] to open a scope without
-    /// holding an immutable borrow on the heap — the heap can
-    /// continue to be mutated (`alloc`, `collect_*`,
-    /// `write_barrier`) while the scope is open. The Box-owned
-    /// stack has a stable address that lives as long as the
-    /// `GcHeap`.
-    pub fn handle_stack_ptr(&self) -> *const HandleStack {
-        &*self.handle_stack as *const _
-    }
-
     /// Borrow the heap's global handle table for crate-internal
     /// rooting APIs.
     pub(crate) fn global_handles(&self) -> &GlobalHandleTable {
@@ -265,11 +254,8 @@ impl GcHeap {
         let mut mark = |target| unsafe { marking.shade_target(target) };
         // SAFETY: stopped slot providers lend an initialized slot for this call.
         let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
-        // SAFETY: the mutator cannot change the handle tables in this pause.
-        unsafe {
-            self.handle_stack.visit_slots(&mut shade);
-            self.global_handles.visit_slots(&mut shade);
-        }
+        self.handle_stack.visit_slots(&mut shade);
+        self.global_handles.visit_slots(&mut shade);
         for slot in &self.embedder_roots {
             mark(slot.get());
         }

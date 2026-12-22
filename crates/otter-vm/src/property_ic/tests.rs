@@ -32,9 +32,7 @@ fn shaped_data_fixture(
 /// fixture object. Its context is rooted by the production installer while
 /// sidecar/state preparation allocates; no raw header latch is fabricated.
 fn install_mapped_lookup(obj: &mut object::JsObject, heap: &mut otter_gc::GcHeap) {
-    // SAFETY: the heap and its handle stack outlive this fixture call;
-    // the scoped receiver cannot escape and is read after allocation.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let receiver = scope.local(*obj);
     let context = crate::context::alloc_context_with_roots(
         heap,
@@ -403,8 +401,7 @@ fn generated_inline_pair_encodes_the_overflow_cell_displacement() {
 #[test]
 fn nonexistent_handler_answers_undefined_until_the_chain_gains_the_key() {
     let mut heap = fresh_heap();
-    // SAFETY: the scope belongs to the stationary heap and ends before it.
-    let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
     let mut proto = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _proto_root = roots.local(proto);
     shaped_data_fixture(proto, &mut heap, "y", Value::null());
@@ -445,9 +442,7 @@ fn null_prototype_absence_needs_no_proof() {
 #[test]
 fn direct_prototype_load_ic_rejects_dictionary_prototype() {
     let mut heap = fresh_heap();
-    // SAFETY: this scope belongs to the stationary heap and ends before
-    // it; every old fixture cell stays traced through collecting metadata.
-    let fixture_roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let fixture_roots = otter_gc::HandleScope::new(heap.handle_stack());
     let mut proto = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _proto_root = fixture_roots.local(proto);
     shaped_data_fixture(proto, &mut heap, "x", Value::boolean(true));
@@ -483,9 +478,7 @@ fn direct_prototype_load_ic_rejects_dictionary_prototype() {
 #[test]
 fn direct_prototype_store_transition_rejects_dictionary_prototype() {
     let mut heap = fresh_heap();
-    // SAFETY: this scope belongs to the stationary heap and ends before
-    // it; every old fixture cell stays traced through collecting metadata.
-    let fixture_roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let fixture_roots = otter_gc::HandleScope::new(heap.handle_stack());
     let mut proto = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _proto_root = fixture_roots.local(proto);
     shaped_data_fixture(proto, &mut heap, "x", Value::boolean(true));
@@ -536,8 +529,7 @@ fn direct_prototype_store_transition_rejects_dictionary_prototype() {
 #[test]
 fn dictionary_store_replay_assigns_distinct_structural_ids() {
     let mut heap = fresh_heap();
-    // SAFETY: the stationary heap owns this scope and all fixture roots.
-    let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
     let mut ids = Vec::new();
     for name in ["x", "y"] {
         let property = key(&heap, name);
@@ -586,9 +578,7 @@ fn dictionary_store_replay_assigns_distinct_structural_ids() {
 #[test]
 fn deep_prototype_proof_is_shared_and_retires_on_shadowing() {
     let mut heap = fresh_heap();
-    // SAFETY: this scope belongs to the stationary heap and ends before
-    // it; every old fixture cell stays traced through collecting metadata.
-    let fixture_roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let fixture_roots = otter_gc::HandleScope::new(heap.handle_stack());
     let holder = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _holder_root = fixture_roots.local(holder);
     shaped_data_fixture(holder, &mut heap, "x", Value::boolean(true));
@@ -655,9 +645,7 @@ fn deep_prototype_proof_is_shared_and_retires_on_shadowing() {
 #[test]
 fn existing_own_store_candidate_rejects_non_writable_data() {
     let mut heap = fresh_heap();
-    // SAFETY: this scope belongs to the stationary heap and ends before
-    // it; every old fixture cell stays traced through collecting metadata.
-    let fixture_roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let fixture_roots = otter_gc::HandleScope::new(heap.handle_stack());
     let obj = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _obj_root = fixture_roots.local(obj);
     assert!(
@@ -675,9 +663,7 @@ fn existing_own_store_candidate_rejects_non_writable_data() {
 #[test]
 fn opaque_lookup_state_rejects_ordinary_slot_attachment_and_replay() {
     let mut heap = fresh_heap();
-    // SAFETY: this scope belongs to the stationary heap and ends before
-    // it; every old fixture cell stays traced through collecting metadata.
-    let fixture_roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let fixture_roots = otter_gc::HandleScope::new(heap.handle_stack());
     let mut obj = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _obj_root = fixture_roots.local(obj);
     shaped_data_fixture(obj, &mut heap, "x", Value::boolean(true));
@@ -710,8 +696,7 @@ fn opaque_lookup_state_rejects_ordinary_slot_attachment_and_replay() {
 #[test]
 fn store_handlers_skip_prototype_role_receivers() {
     let mut heap = fresh_heap();
-    // SAFETY: the scope belongs to the stationary heap and ends before it.
-    let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
     let proto = object::alloc_object_old_for_fixture(&mut heap).unwrap();
     let _proto_root = roots.local(proto);
     shaped_data_fixture(proto, &mut heap, "x", Value::boolean(true));
@@ -1009,8 +994,7 @@ fn full_collection_forgets_entries_naming_dead_shapes() {
     let mut heap = fresh_heap();
     let slot = PropertyIcSlot::new(PropertyIcKind::Load);
     {
-        // SAFETY: the scope belongs to the stationary heap and ends here.
-        let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let roots = otter_gc::HandleScope::new(heap.handle_stack());
         let obj = object::alloc_object_old_for_fixture(&mut heap).unwrap();
         let _root = roots.local(obj);
         shaped_data_fixture(obj, &mut heap, "z", Value::null());

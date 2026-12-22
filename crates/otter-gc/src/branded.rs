@@ -11,7 +11,7 @@
 //! - [`GcSession`] / [`MutationSession`] — short-lived mutator access.
 //! - [`Root`] — isolate-branded persistent root over the collector's
 //!   internal global-handle table.
-//! - [`Weak`] — isolate-branded weak handle shape.
+//! - [`Weak`] — collector-maintained weak observation.
 //!
 //! # Invariants
 //!
@@ -20,6 +20,8 @@
 //! - [`Root::get`] and [`Weak::upgrade`] require a matching
 //!   [`GcSession<'iso, '_>`], so cross-isolate use is rejected by
 //!   the type checker.
+//! - Minor collection forwards surviving weak targets. Full sweep clears dead
+//!   targets after the ephemeron fixpoint and before reclaiming their cells.
 //! - Heap access remains explicit through [`GcSession`]; this module
 //!   does not reintroduce thread-local heap lookup.
 //!
@@ -105,18 +107,12 @@ impl<'iso> GcSession<'iso, '_> {
         }
     }
 
-    /// Build an isolate-branded weak handle shape.
-    ///
-    /// This is the task-93 type-level API. It intentionally carries
-    /// only raw weak metadata and is upgraded only through a matching
-    /// session; VM weak/finalization semantics still live in the
-    /// existing weak registries.
+    /// Observe a target without retaining it. Clones share the same slot.
     #[must_use]
     pub fn weak<T: ?Sized>(&self, gc: Gc<T>) -> Weak<'iso, T> {
         Weak {
-            raw: gc.raw(),
+            inner: std::rc::Rc::new(self.heap.global_handles().weak(gc)),
             _iso: PhantomData,
-            _not_send: PhantomData,
         }
     }
 }
@@ -133,8 +129,8 @@ pub struct Root<'iso, T: ?Sized> {
 impl<'iso, T: ?Sized> Root<'iso, T> {
     /// Read the rooted handle through a matching isolate session.
     #[must_use]
-    pub fn get(&self, _session: &GcSession<'iso, '_>) -> Gc<T> {
-        self.inner.get()
+    pub fn get(&self, session: &GcSession<'iso, '_>) -> Gc<T> {
+        self.inner.get(session.heap.global_handles())
     }
 }
 
@@ -144,48 +140,40 @@ impl<T: ?Sized> std::fmt::Debug for Root<'_, T> {
     }
 }
 
-/// Isolate-branded weak handle shape.
-///
-/// `Weak` is not a strong root. Upgrading requires a matching
-/// [`GcSession`], which is the type-level property task 93 needs
-/// before the VM migrates concrete weak APIs onto this wrapper.
-#[derive(Clone, Copy)]
+/// Isolate-branded weak handle. Dropping the last copy releases its slot.
 pub struct Weak<'iso, T: ?Sized> {
-    raw: RawGc,
+    inner: std::rc::Rc<GlobalHandle<T>>,
     _iso: InvariantBrand<'iso>,
-    _not_send: PhantomData<*const T>,
+}
+
+impl<T: ?Sized> Clone for Weak<'_, T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            _iso: PhantomData,
+        }
+    }
 }
 
 impl<'iso, T: ?Sized> Weak<'iso, T> {
-    /// Upgrade through a matching isolate session.
-    ///
-    /// The current raw weak shape can only reject null handles; the VM
-    /// weak/finalization registries continue to decide liveness after a
-    /// GC cycle. This method fixes the branded API shape so later weak
-    /// migration cannot accidentally expose a context-free upgrade.
+    /// Return a live target at its current address. Root it before allocating.
     #[must_use]
-    pub fn upgrade(&self, _session: &GcSession<'iso, '_>) -> Option<Gc<T>> {
-        if self.raw.is_null() {
-            None
-        } else {
-            // SAFETY: `raw` came from `Gc<T>::raw` in
-            // `GcSession::weak`.
-            Some(unsafe { self.raw.cast() })
-        }
+    pub fn upgrade(&self, session: &GcSession<'iso, '_>) -> Option<Gc<T>> {
+        self.inner.upgrade(session.heap.global_handles())
     }
 
-    /// Raw weak metadata for diagnostics/tests.
+    /// Current weak slot for diagnostics.
     #[doc(hidden)]
     #[must_use]
-    pub const fn raw(self) -> RawGc {
-        self.raw
+    pub fn raw(&self) -> RawGc {
+        self.inner.raw()
     }
 }
 
 impl<T: ?Sized> std::fmt::Debug for Weak<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Weak")
-            .field("raw", &self.raw)
+            .field("raw", &self.raw())
             .finish_non_exhaustive()
     }
 }
@@ -211,16 +199,31 @@ mod tests {
     }
 
     #[test]
-    fn branded_weak_upgrade_requires_session_shape() {
+    fn weak_handles_follow_copies_and_promotion_then_clear_before_reuse() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         let mut heap = GcHeap::new().unwrap();
-
         with_gc_session(&mut heap, |mut session| {
             let gc = session.alloc(OpaqueLeaf { payload: 94 }).unwrap();
+            let root = session.root(gc);
             let weak = session.weak(gc);
-
-            assert_eq!(weak.raw(), gc.raw());
-            assert_eq!(weak.upgrade(&session).unwrap().offset(), gc.offset());
+            let alias = weak.clone();
+            drop(weak);
+            for _ in 0..2 {
+                session.heap_mut().collect_minor(crate::EmptyRoots).unwrap();
+                assert_eq!(
+                    alias.upgrade(&session).unwrap().offset(),
+                    root.get(&session).offset()
+                );
+            }
+            assert_ne!(alias.raw(), gc.raw());
+            drop(root);
+            session.heap_mut().collect_full(&mut |_| {}).unwrap();
+            assert!(alias.upgrade(&session).is_none());
+            let other = session.alloc(OpaqueLeaf { payload: 95 }).unwrap();
+            let young = session.weak(other);
+            session.heap_mut().collect_minor(crate::EmptyRoots).unwrap();
+            assert!(young.upgrade(&session).is_none());
+            assert!(alias.upgrade(&session).is_none());
         });
     }
 

@@ -29,8 +29,7 @@ fn at_site<T: Traceable>(heap: &mut GcHeap, value: T, placement: SitePlacement) 
 #[test]
 fn a_scavenge_finds_each_tagged_survivor_once_and_decides_from_survival() {
     let mut heap = heap();
-    // SAFETY: the heap-owned handle stack outlives every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let [kept, dropped] = [(); 2].map(|()| heap.allocation_sites_mut().register());
     let mut survivors = Vec::new();
     for index in 0..150 {
@@ -80,8 +79,7 @@ fn a_scavenge_finds_each_tagged_survivor_once_and_decides_from_survival() {
 #[test]
 fn old_placement_remembers_young_children_and_keeps_the_page_walkable() {
     let mut heap = heap();
-    // SAFETY: the heap-owned handle stack outlives every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     // The child is held by no handle: only the old parent's remembered edge
     // keeps it alive through the scavenge below.
     let child = heap.alloc(OpaqueLeaf { payload: 41 }).expect("young child");
@@ -148,8 +146,7 @@ fn old_lab_birth_color_tracks_the_marking_phase() {
     use crate::MarkColor;
 
     let mut heap = heap();
-    // SAFETY: the heap-owned handle stack outlives these roots.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let parked = scope.local(at_site(
         &mut heap,
         OpaqueLeaf { payload: 17 },
@@ -197,8 +194,7 @@ fn old_lab_birth_color_tracks_the_marking_phase() {
 fn retirement_returns_the_unused_tail_to_the_cap() {
     let mut heap = GcHeap::with_max_heap_bytes(8 * 1024 * 1024).expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap-owned handle stack outlives every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     heap.retire_machine_labs();
     let before = heap.tracked_bytes;
     let cell = scope.local(at_site(

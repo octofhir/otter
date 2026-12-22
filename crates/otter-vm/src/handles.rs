@@ -516,7 +516,8 @@ impl Interpreter {
             crate::object::ShapeState::ORDINARY,
         )?;
         let root_id = self.shape_runtime.id_for_handle(&self.gc_heap, root);
-        if let Some(layout) = self.object_layout_cache.get(root_id, tag, keys) {
+        let signature = crate::object_layout_cache::Signature::new(root_id, tag, keys);
+        if let Some(layout) = self.object_layout_cache.get(&signature) {
             return Ok(layout);
         }
         let mut shape = root;
@@ -528,7 +529,7 @@ impl Interpreter {
             shape: self.shape_runtime.id_for_handle(&self.gc_heap, shape),
             len: keys.len() as u32,
         };
-        self.object_layout_cache.insert(root_id, tag, keys, layout);
+        self.object_layout_cache.insert(signature, layout);
         Ok(layout)
     }
 
@@ -611,12 +612,8 @@ impl Interpreter {
         ) {
             return Ok(child);
         }
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut parent = parent;
-        let mut pending = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the current parent slot survives the entire collecting
-        // transition preparation; the runtime source also traces the arena.
-        unsafe { pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>()) };
+        // Both layout builders publish the runtime. The shape interner
+        // roots its parent across key preparation and child allocation.
         let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         self.shape_runtime
             .child_with_roots(

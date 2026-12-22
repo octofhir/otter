@@ -48,8 +48,7 @@ fn effective_cap_retirement_refund_and_next_buffer_keep_actual_roots_current() {
     let cap = 64 * 1024;
     let mut heap = GcHeap::with_max_heap_bytes(cap).expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the handle stack outlives this scope and all handles below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let first = scope.local(heap.alloc(OpaqueLeaf { payload: 317 }).unwrap());
     let last = scope.local(heap.alloc(OpaqueLeaf { payload: 719 }).unwrap());
     let alias = scope.local(first.get());

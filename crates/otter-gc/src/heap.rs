@@ -410,8 +410,8 @@ pub struct GcHeap {
     /// offsets stay valid across the scavenge that drains them. A full GC
     /// prunes dead parents from it after sweep.
     remembered_parents: Vec<RawGc>,
-    handle_stack: Box<HandleStack>,
-    global_handles: Box<GlobalHandleTable>,
+    handle_stack: HandleStack,
+    global_handles: GlobalHandleTable,
     /// Strong handles the embedder keeps at fixed indices for code that holds
     /// only the heap. Traced as roots and rewritten in place when their
     /// targets move.
@@ -618,8 +618,8 @@ impl GcHeap {
             host_refs: crate::host_refs::HostRefTable::default(),
             marking: MarkingState::new(),
             remembered_parents: Vec::new(),
-            handle_stack: Box::new(HandleStack::new()),
-            global_handles: Box::new(GlobalHandleTable::new()),
+            handle_stack: HandleStack::new(),
+            global_handles: GlobalHandleTable::default(),
             embedder_roots: Default::default(),
             isolate_data: None,
             extra_roots: Vec::new(),

@@ -698,7 +698,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     // The heap's handle arena owns all pressure bodies even if a later
     // successful collector becomes reachable; pressure is retained, not RSS.
     // SAFETY: this actual heap and handle stack outlive every local below.
-    let pressure_scope = unsafe { HandleScope::from_ptr(vm.gc_heap_mut().handle_stack_ptr()) };
+    let pressure_scope = HandleScope::new(vm.gc_heap_mut().handle_stack());
     let mut large = Vec::new();
     loop {
         match vm.gc_heap_mut().alloc_trailing_with_roots(

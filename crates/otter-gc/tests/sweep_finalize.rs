@@ -65,7 +65,7 @@ fn sweep_invokes_safe_finalize_for_dead_bodies() {
     heap.register_traceable::<RegisteredFinalizerBody>();
     heap.register_finalize::<RegisteredFinalizerBody>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let live = heap.alloc_old(RegisteredFinalizerBody(0)).unwrap();
     let _root = scope.local(live);
     // Allocate a second body directly in old space and keep no

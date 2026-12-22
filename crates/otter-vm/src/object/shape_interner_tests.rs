@@ -52,8 +52,7 @@ fn shape_interner_facade_and_heap_only_state_share_exact_children() {
     let (mut heap, mut runtime) = fixture();
     let root = shape_body::null_root(&heap);
     let source = child(&mut runtime, &mut heap, root, "value");
-    // SAFETY: every local ends before the heap and no handle escapes this test.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let first = scope.local(
         object::alloc_object_with_shape_roots(&mut heap, source, &mut |_| {}).expect("first"),
     );
@@ -102,8 +101,7 @@ fn shape_interner_heap_roots_and_weak_sweep_cover_full_and_split_collection() {
     let kept_id = shape_body::id_of(kept);
     let discarded = child(&mut runtime, &mut heap, root, "discardedFull");
     let discarded_id = shape_body::id_of(discarded);
-    // SAFETY: this old shape is rooted through both real collection services.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let kept = scope.local(kept);
 
     heap.collect_full(&mut |_| {})
@@ -293,8 +291,7 @@ fn shape_interner_collecting_young_prototype_publication_can_reenter_state_owner
     let mut runtime = ShapeRuntime::new(&mut heap).expect("shape owner");
     let root = shape_body::null_root(&heap);
     let prototype_shape = child(&mut runtime, &mut heap, root, "prototypeField");
-    // SAFETY: the handle arena and moving prototype live through publication.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let prototype = scope.local(
         object::alloc_object_with_shape_roots(&mut heap, prototype_shape, &mut |_| {})
             .expect("young prototype"),

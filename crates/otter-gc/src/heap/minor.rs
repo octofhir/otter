@@ -127,11 +127,8 @@ impl GcHeap {
         // Borrow only the root sources. The scavenger exclusively borrows
         // the spaces, remembered set and worker state at the same time.
         let mut combined = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            // SAFETY: the mutator and concurrent marker are stopped.
-            unsafe {
-                self.handle_stack.visit_slots(visitor);
-                self.global_handles.visit_slots(visitor);
-            }
+            self.handle_stack.visit_slots(visitor);
+            self.global_handles.visit_slots(visitor);
             for slot in &self.embedder_roots {
                 if !slot.get().is_null() {
                     visitor(slot.as_ptr());
@@ -144,6 +141,7 @@ impl GcHeap {
             self.frame_root_providers.trace(visitor);
         };
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
+            self.global_handles.process_weak(resolve);
             for source in unique_sources(&self.extra_roots) {
                 source.process_weak(resolve);
             }
@@ -232,8 +230,7 @@ mod tests {
         let mut heap = GcHeap::new().expect("heap");
         heap.set_gc_stress(0, false);
         heap.new_space = NewSpace::new(2).unwrap();
-        // SAFETY: the handle stack remains owned by this heap.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let mut roots = |_: &mut dyn FnMut(*mut RawGc)| {};
         let small_tail = PAGE_SIZE / 4;
         let first = scope.local(

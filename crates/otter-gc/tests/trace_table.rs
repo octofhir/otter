@@ -30,7 +30,7 @@ fn full_gc_walks_through_registered_trace_fns() {
     heap.register_traceable::<Leaf>();
     heap.register_traceable::<Node>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let leaf = heap.alloc(Leaf(0)).unwrap();
     let node = heap.alloc(Node { next: leaf }).unwrap();
     let root = scope.local(node);

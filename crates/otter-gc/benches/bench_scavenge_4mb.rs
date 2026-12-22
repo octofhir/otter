@@ -23,7 +23,7 @@ fn bench(c: &mut Criterion) {
             for _ in 0..iters {
                 let mut heap = GcHeap::new().expect("heap");
                 heap.register_traceable::<Cell>();
-                let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+                let scope = HandleScope::new(heap.handle_stack());
                 // Allocate ~4 MiB of 72-byte (cell-aligned) Cells
                 // = ~58_000 cells. Root every other one for ~50%
                 // survival.

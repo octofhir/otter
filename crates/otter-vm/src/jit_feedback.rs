@@ -1826,8 +1826,7 @@ mod tests {
 
         const NAMES: [&str; 5] = ["p0", "p1", "p2", "p3", "p4"];
         let mut heap = object::fixture_heap();
-        // SAFETY: the scope belongs to the stationary heap and ends before it.
-        let roots = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let roots = otter_gc::HandleScope::new(heap.handle_stack());
         let x = object::intern_fixture_key(&mut heap, "x");
         let mut handlers = Vec::new();
         for name in NAMES {

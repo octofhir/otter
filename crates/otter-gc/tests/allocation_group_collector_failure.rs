@@ -59,7 +59,7 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
     // the old large space, outside the nursery's capacity; no collection
     // occurs on cage OOM.
     // SAFETY: the heap-owned handle arena outlives every pressure handle.
-    let pressure_scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let pressure_scope = HandleScope::new(heap.handle_stack());
     let mut large = Vec::new();
     let tenured = heap.always_allocate_scope();
     loop {

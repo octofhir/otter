@@ -28,7 +28,8 @@
 
 use crate::handles::ObjectLayout;
 use crate::host_strings::{HostAtom, HostAtomId};
-use rustc_hash::FxHashMap;
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
 
 /// Fixed null-prototype records owned by the isolate's RegExp result builder.
 #[derive(Clone, Copy, Debug)]
@@ -55,15 +56,59 @@ impl RegExpRecordLayout {
 
 #[derive(Debug)]
 struct LayoutEntry {
+    hash: u64,
+    tag: HostAtomId,
     root: crate::object::ShapeId,
     keys: Box<[HostAtomId]>,
     layout: ObjectLayout,
 }
 
+/// A lookup borrows its ordered keys. A miss carries the same hash
+/// through shape preparation without holding any cache borrow across GC.
+pub(crate) struct Signature<'a> {
+    hash: u64,
+    root: crate::object::ShapeId,
+    tag: HostAtomId,
+    keys: &'a [&'a HostAtom],
+}
+
+impl<'a> Signature<'a> {
+    pub(crate) fn new(
+        root: crate::object::ShapeId,
+        tag: &HostAtom,
+        keys: &'a [&'a HostAtom],
+    ) -> Self {
+        let tag = tag.id();
+        let mut hasher = FxHasher::default();
+        root.hash(&mut hasher);
+        tag.hash(&mut hasher);
+        keys.len().hash(&mut hasher);
+        for key in keys {
+            key.id().hash(&mut hasher);
+        }
+        Self {
+            hash: hasher.finish(),
+            root,
+            tag,
+            keys,
+        }
+    }
+
+    fn matches(&self, entry: &LayoutEntry) -> bool {
+        self.root == entry.root
+            && self.tag == entry.tag
+            && entry
+                .keys
+                .iter()
+                .copied()
+                .eq(self.keys.iter().map(|key| key.id()))
+    }
+}
+
 /// Derived, non-GC layout state owned by one interpreter.
 #[derive(Debug, Default)]
 pub(crate) struct ObjectLayoutCache {
-    layouts: FxHashMap<HostAtomId, Vec<LayoutEntry>>,
+    layouts: hashbrown::HashTable<LayoutEntry>,
     regexp: [Option<ObjectLayout>; 3],
     /// The empty null-prototype lineage of Array expando bags.
     array_expando: Option<ObjectLayout>,
@@ -74,8 +119,8 @@ impl ObjectLayoutCache {
     /// to an embedder must keep resolving.
     pub(crate) fn shape_ids(&self) -> impl Iterator<Item = crate::object::ShapeId> + '_ {
         self.layouts
-            .values()
-            .flat_map(|entries| entries.iter().map(|entry| entry.layout.shape_id()))
+            .iter()
+            .map(|entry| entry.layout.shape_id())
             .chain(self.regexp.iter().flatten().map(ObjectLayout::shape_id))
             .chain(self.array_expando.iter().map(ObjectLayout::shape_id))
     }
@@ -108,40 +153,33 @@ impl ObjectLayoutCache {
     /// The caller's atom slice is compared in place, so a hit allocates no
     /// temporary signature and never enters the isolate name interner.
     #[must_use]
-    pub(crate) fn get(
-        &self,
-        root: crate::object::ShapeId,
-        tag: &HostAtom,
-        keys: &[&HostAtom],
-    ) -> Option<ObjectLayout> {
-        self.layouts.get(&tag.id())?.iter().find_map(|entry| {
-            (entry.root == root
-                && entry.keys.len() == keys.len()
-                && entry
-                    .keys
-                    .iter()
-                    .zip(keys)
-                    .all(|(cached, key)| *cached == key.id()))
-            .then_some(entry.layout)
-        })
+    pub(crate) fn get(&self, signature: &Signature<'_>) -> Option<ObjectLayout> {
+        self.layouts
+            .find(signature.hash, |entry| signature.matches(entry))
+            .map(|entry| entry.layout)
     }
 
-    /// Remember one complete signature after its shape chain has been built.
-    pub(crate) fn insert(
-        &mut self,
-        root: crate::object::ShapeId,
-        tag: &HostAtom,
-        keys: &[&HostAtom],
-        layout: ObjectLayout,
-    ) {
-        let entries = self.layouts.entry(tag.id()).or_default();
-        let keys: Box<[HostAtomId]> = keys.iter().map(|key| key.id()).collect();
-        debug_assert!(
-            entries
-                .iter()
-                .all(|entry| entry.root != root || entry.keys != keys)
+    /// Remember a completed signature, checking identity even on a hash collision.
+    pub(crate) fn insert(&mut self, signature: Signature<'_>, layout: ObjectLayout) {
+        debug_assert!(self.get(&signature).is_none());
+        let Signature {
+            hash,
+            root,
+            tag,
+            keys,
+        } = signature;
+        let keys = keys.iter().map(|key| key.id()).collect();
+        self.layouts.insert_unique(
+            hash,
+            LayoutEntry {
+                hash,
+                root,
+                tag,
+                keys,
+                layout,
+            },
+            |entry| entry.hash,
         );
-        entries.push(LayoutEntry { root, keys, layout });
     }
 }
 

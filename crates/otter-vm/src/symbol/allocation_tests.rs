@@ -65,11 +65,9 @@ fn run(constructor: Constructor) {
     let cap = 64 * 1024u64;
     let mut heap = GcHeap::with_max_heap_bytes(cap).expect("physical heap");
     heap.set_gc_stress(0, true);
-    // SAFETY: the heap's persistent handle stack outlives both scopes below.
-    let outer = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let outer = HandleScope::new(heap.handle_stack());
     let (symbol, reserved, moved) = {
-        // SAFETY: nested description handles cannot outlive this scope.
-        let descriptions = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let descriptions = HandleScope::new(heap.handle_stack());
         let description = JsString::from_str("moving description", &mut heap).unwrap();
         let live = descriptions.local(description.handle());
         let alias = descriptions.local(description.handle());

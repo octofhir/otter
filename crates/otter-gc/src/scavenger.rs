@@ -1333,8 +1333,7 @@ mod tests {
         use crate::{EmptyRoots, GcHeap, HandleScope, test_support::OpaqueLeaf};
 
         let mut heap = GcHeap::new().expect("heap");
-        // SAFETY: heap outlives the scope and its handles.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let child = heap.alloc(OpaqueLeaf { payload: 79 }).expect("child");
         let parent = heap
             .alloc(SelfRelativeSlot {

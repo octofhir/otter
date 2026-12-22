@@ -30,7 +30,7 @@ fn full_gc_reclaims_unreachable_cycle() {
 
     // Build an unreachable cycle.
     {
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let a = heap
             .alloc(Cons {
                 _car: 1,

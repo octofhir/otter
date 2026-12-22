@@ -48,9 +48,7 @@ pub(super) fn apply(
     {
         super::materialize_slots(object, heap)?;
     }
-    // SAFETY: the collector handle arena outlives this cold operation; no Local
-    // escapes, and every returned old handle is published without allocation.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let source = scope.local(super::shape(*object, heap));
     let dictionary = shape_body::dictionary_of(source.get());
     let target = shape_body::state_of(dictionary).with_extensible(false);

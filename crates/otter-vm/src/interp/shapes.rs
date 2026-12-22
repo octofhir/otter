@@ -414,9 +414,7 @@ impl Interpreter {
         extra_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
     ) -> Result<object::ShapeHandle, VmError> {
         let _runtime_roots = self.scope_runtime_roots_guard();
-        // SAFETY: the heap arena outlives replay; no Local escapes. Holding the
-        // current partial root closes the key-interning collection window.
-        let scope = unsafe { otter_gc::HandleScope::from_ptr(self.gc_heap.handle_stack_ptr()) };
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
         let mut current = scope.local(shape);
         for (key, flags, is_accessor) in ordered {
             let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {

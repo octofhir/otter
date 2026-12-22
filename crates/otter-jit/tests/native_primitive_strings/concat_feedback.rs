@@ -80,9 +80,7 @@ fn string_guards_preserve_numeric_add_and_native_moving_roots() {
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("verified guarded concat source");
-    // SAFETY: this fixture owns the heap and stationary handle arena until all
-    // locals drop; no raw GC value is retained across the measured allocation.
-    let scope = unsafe { HandleScope::from_ptr(vm.gc_heap_mut().handle_stack_ptr()) };
+    let scope = HandleScope::new(vm.gc_heap_mut().handle_stack());
     let text = scope.local(string(&mut vm, &[0x70, 0x3a]));
     let ids = [source.main().id + 17, source.main().id + 18];
     for (index, fid) in ids.into_iter().enumerate() {

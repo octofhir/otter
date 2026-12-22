@@ -25,7 +25,7 @@ fn miri_smoke_alloc_collect() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Cell>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let a = heap.alloc(Cell { next: Gc::null() }).unwrap();
     let b = heap.alloc(Cell { next: a }).unwrap();
     let _l = scope.local(b);

@@ -69,16 +69,14 @@ fn grown_suffix_owns_copied_children_before_publication() {
         // This fixture needs a definitely young child at its explicit minor
         // collection; production stress is exercised by the other proofs.
         heap.set_gc_stress(0, false);
-        // SAFETY: the heap outlives the scope and every handle in it.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let fields = capacity.max(4) + 5;
         let owner = scope.local(seeded_object(&mut heap, capacity, fields));
         let old_slab = scope.local(heap.read_payload(owner.get(), |body| body.slab));
         let overflow_slot = capacity;
         let original_child;
         {
-            // SAFETY: child scope ends before the outer scope and the heap.
-            let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+            let children = HandleScope::new(heap.handle_stack());
             let child = children.local(heap.alloc(Child { marker: 317 }).expect("young child"));
             original_child = child.get().offset();
             // SAFETY: the new child is live in this scope.
@@ -139,15 +137,13 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
     for capacity in [0, 4, 64] {
         let mut heap = GcHeap::new().expect("heap");
         heap.set_gc_stress(0, false);
-        // SAFETY: the heap outlives this scope and its ordinary owner.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let fields = capacity.max(4) + 2;
         let owner = scope.local(seeded_object(&mut heap, capacity, fields));
         let suffix_key = format!("p{}", capacity.max(4));
         let initial_offsets;
         {
-            // SAFETY: both child handles end before the outer scope.
-            let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+            let children = HandleScope::new(heap.handle_stack());
             let inline = children.local(heap.alloc(Child { marker: 719 }).expect("prefix child"));
             let suffix = children.local(heap.alloc(Child { marker: 997 }).expect("suffix child"));
             initial_offsets = [inline.get().offset(), suffix.get().offset()];
@@ -190,8 +186,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
         // relocation through the copied suffix and shifted bank geometry.
         let fresh_offsets;
         {
-            // SAFETY: these roots close before the outer owner scope.
-            let children = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+            let children = HandleScope::new(heap.handle_stack());
             let inline = children.local(heap.alloc(Child { marker: 719 }).expect("fresh prefix"));
             let suffix = children.local(heap.alloc(Child { marker: 997 }).expect("fresh suffix"));
             for child in [inline.get(), suffix.get()] {
@@ -249,8 +244,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
 fn dictionary_cross_bank_delete_and_integrity_keep_capacity_and_descriptors() {
     for capacity in [0, 4, 64] {
         let mut heap = GcHeap::new().expect("heap");
-        // SAFETY: the heap outlives the scope and its rooted objects.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let fields = capacity.max(4) + 2;
         let owner = scope.local(seeded_object(&mut heap, capacity, fields));
         let prototype = scope.local(alloc_object_old_for_fixture(&mut heap).expect("prototype"));

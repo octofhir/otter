@@ -32,9 +32,7 @@ pub(crate) fn append_shaped_data_for_fixture(
         "fixture inputs are immediate"
     );
     assert!(!super::is_dictionary(object, heap));
-    // SAFETY: the scope belongs to this heap, remains live through the complete
-    // append, and all caller-owned receiver cells were allocated in old space.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let receiver = scope.local(object);
     let name: Vec<u16> = key.name().encode_utf16().collect();
     let name =

@@ -40,10 +40,7 @@ fn insertion_barrier_saves_white_child_published_mid_cycle() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Cell>();
 
-    // SAFETY: the heap-owned handle stack pointer is non-null and
-    // points at the heap's persistent stack for the duration of
-    // this scope.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
 
     // Three old-gen cells allocated *before* marking begins, so
     // each one starts the cycle white.
@@ -98,7 +95,7 @@ fn incremental_step_respects_budget() {
     heap.register_traceable::<Cell>();
 
     // Build a 50-cell chain rooted at `head`.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     const CHAIN_LEN: usize = 50;
     let mut tail = heap.alloc_old(Cell { next: Gc::null() }).unwrap();
     for _ in 1..CHAIN_LEN {
@@ -142,7 +139,7 @@ fn convenience_mark_phase_matches_split_path() {
     // post-sweep `is_marking == false` state.
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Cell>();
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let a = heap.alloc_old(Cell { next: Gc::null() }).unwrap();
     let _root = scope.local(a);
     let _orphan = heap.alloc_old(Cell { next: Gc::null() }).unwrap();

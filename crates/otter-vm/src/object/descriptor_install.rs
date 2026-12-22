@@ -165,9 +165,7 @@ pub(super) fn define_string(
         let metas = slot_metas_for_shape_transition(heap, *object, None);
         reserve_slot_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
         reserve_slot_meta_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
-        // SAFETY: prepared metadata is kept in the same heap's handle arena
-        // while the later table allocation can perform a full collection.
-        let handles = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let handles = otter_gc::HandleScope::new(heap.handle_stack());
         let table = slot_meta_table_for_install(
             object,
             heap,

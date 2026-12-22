@@ -19,13 +19,11 @@ use otter_gc::{GcHeap, HandleScope, SafeTraceable, SitePlacement};
 #[test]
 fn unreferenced_old_array_trace_does_not_read_its_stale_slab() {
     let mut heap = GcHeap::new().expect("fixture heap");
-    // SAFETY: the heap and its handle arena outlive this scope.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     // Protect preparation under an inherited full-stress policy as well.
     // Only the slab remains rooted during the measured minor below.
     let (garbage, slab) = {
-        // SAFETY: this nested scope closes before the outer slab root is made.
-        let preparation = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let preparation = HandleScope::new(heap.handle_stack());
         let garbage = preparation.local(heap.alloc_old(ArrayBody::default()).expect("old array"));
         let slab = elements::alloc_element_slab(
             &mut heap,

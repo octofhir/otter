@@ -20,9 +20,7 @@ fn failed_promotion_records_error_without_rewriting_the_live_root() {
     init_cage_with_size(PAGE_SIZE * pages).expect("isolated small cage");
     let mut heap = GcHeap::new().expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the scope outlives every local and drops before this heap;
-    // its pointer denotes the heap's stable, owned handle stack.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let young = scope.local(heap.alloc(OpaqueLeaf { payload: 17 }).expect("young cell"));
     heap.collect_minor(EmptyRoots).expect("first survival");
     let before = young.get();

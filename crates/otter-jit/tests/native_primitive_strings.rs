@@ -461,9 +461,7 @@ fn run(optimizing: bool) {
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("normal verified primitive source");
-    // SAFETY: this sole heap and its handle stack outlive all typed locals;
-    // no Local/GC handle crosses a contributor-facing public boundary.
-    let scope = unsafe { HandleScope::from_ptr(vm.gc_heap_mut().handle_stack_ptr()) };
+    let scope = HandleScope::new(vm.gc_heap_mut().handle_stack());
     let left = scope.local(string(&mut vm, &[0x61, 0x62, 0x63]));
     let right = scope.local(string(&mut vm, &[0x64, 0x65]));
     let oracle = Arc::new(Mutex::new(Trace::default()));

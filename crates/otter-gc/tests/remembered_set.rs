@@ -55,7 +55,7 @@ fn old_to_young_pointer_survives_via_remembered_set() {
     // scavenges with it rooted.
     let parent_offset_after_promotion;
     {
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let p = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         let local = scope.local(p);
         heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
@@ -152,7 +152,7 @@ fn old_to_young_pointer_behind_boxed_slot_survives_scavenge() {
     heap.register_traceable::<Box1>();
     heap.register_traceable::<BoxedSlot>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     // Young child, then an old parent whose only reference to the
     // child sits behind a Box (malloc memory). `alloc_old`'s payload
     // edge barrier must remember the *parent object* — the slot lives
@@ -235,7 +235,7 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
     let parent_offset_after_promotion;
     let child_slot;
     {
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let p = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         let local = scope.local(p);
         heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");

@@ -3359,8 +3359,7 @@ pub(crate) fn alloc_host_object_with_roots<T: HostObjectData>(
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let shape = shape_body::dictionary_of(fixture_root_shape(heap)?);
-    // SAFETY: this scope ends before the heap and no Local escapes.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let source = scope.local(shape);
     let host_state = shape_body::state_of(source.get()).with_lookup(LookupFact::HostLookup, true);
     let shape =
@@ -3394,8 +3393,7 @@ pub(crate) fn alloc_host_object_with_shape_roots<T: HostObjectData>(
     data: T,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
-    // SAFETY: the heap's arena outlives preparation and no Local escapes.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let source = scope.local(shape);
     let host_state = shape_body::state_of(source.get()).with_lookup(LookupFact::HostLookup, true);
     let shape =
@@ -3430,8 +3428,7 @@ pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>
     mut data: T,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
-    // SAFETY: the heap's arena outlives preparation and no Local escapes.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let source = scope.local(shape);
     let mut pending_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
@@ -5748,7 +5745,7 @@ pub fn set_prototype_value(
     )?;
     // The prepared root stays alive through dictionary table allocations.
     // SAFETY: the heap arena outlives this scope and no Local escapes.
-    let scope = unsafe { otter_gc::HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let root = scope.local(root);
     if !shape_body::is_dictionary_of(source) && shape_body::property_count_of(source) == 0 {
         install_prototype_shape(*obj, heap, root.get());

@@ -266,8 +266,7 @@ impl ShapeInterner {
         if shape_body::state_of(source) == state {
             return Ok(source);
         }
-        // SAFETY: the source remains a real root even on the cached target's allocating repair.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let source_root = scope.local(source);
         let source = source_root.get();
         let source_id = heap.read_payload(source, ShapeBody::id);
@@ -475,8 +474,7 @@ impl ShapeInterner {
         {
             return Ok((child, true));
         }
-        // SAFETY: the parent survives collecting key preparation.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let parent = scope.local(parent);
         let (key, atom) = Self::key_string_with_roots(heap, key.name(), atom, external_visit)?;
         Self::allocate_child(
@@ -549,8 +547,7 @@ impl ShapeInterner {
         is_accessor: bool,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
-        // SAFETY: the stable stack survives collecting key-table/body allocations.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let parent = scope.local(parent);
         // The key is traced in place across the collecting allocations.
         let mut key = key;

@@ -42,8 +42,7 @@ fn assert_marker(heap: &GcHeap, value: Value, marker: u64) {
 fn young_slab_relocation_refreshes_old_owner_cache_and_traces_children() {
     let mut heap = GcHeap::new().expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap outlives the scope and every root in it.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let owner = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("old owner"));
     let child = scope.local(heap.alloc(Child { marker: 317 }).expect("young child"));
     array::push(
@@ -90,8 +89,7 @@ fn young_slab_relocation_refreshes_old_owner_cache_and_traces_children() {
 fn tenured_slab_growth_remembers_copied_young_children() {
     let mut heap = GcHeap::new().expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap outlives the scope and the old owner root.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let owner = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("old array"));
     let child = child_value(&mut heap, 619);
     let before = child.as_raw_gc().expect("child handle");
@@ -123,8 +121,7 @@ fn remembered_appends_scan_linear_slots_through_growth() {
     let mut heap = GcHeap::new().expect("heap");
     // Growth must trace the pending child before it is installed in the slab.
     heap.set_gc_stress(1, false);
-    // SAFETY: heap outlives the scope and its handles.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let array = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("array"));
     let before = heap.gc_stats().minor_slots_scanned;
 
@@ -151,14 +148,12 @@ fn remembered_appends_scan_linear_slots_through_growth() {
 #[test]
 fn remembered_slot_keeps_child_already_evacuated_by_root() {
     let mut heap = GcHeap::new().expect("heap");
-    // SAFETY: heap outlives both nested scopes and their handles.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let array = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("array"));
     array::push(array.get(), &mut heap, Value::undefined()).expect("reserve slot");
     let copied_offset;
     {
-        // SAFETY: the nested scope ends before the heap and outer scope.
-        let child_scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let child_scope = HandleScope::new(heap.handle_stack());
         let child = child_scope.local(heap.alloc(Child { marker: 79 }).expect("child"));
         let original_offset = child.get().offset();
         array::set(
@@ -187,8 +182,7 @@ fn remembered_slot_keeps_child_already_evacuated_by_root() {
 #[test]
 fn remembered_ranges_follow_overwrites_bulk_rewrites_and_truncation() {
     let mut heap = GcHeap::new().expect("heap");
-    // SAFETY: heap outlives the scope and its handles.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let array = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("array"));
     for index in 0..16 {
         array::push(array.get(), &mut heap, Value::number_i32(index)).expect("numeric prefix");
@@ -215,8 +209,7 @@ fn remembered_ranges_follow_overwrites_bulk_rewrites_and_truncation() {
 fn fill_reservation_updates_the_pending_child_before_bulk_stores() {
     let mut heap = GcHeap::new().expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap outlives this scope and both locals.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let owner = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("old array"));
     let child = scope.local(heap.alloc(Child { marker: 719 }).expect("pending child"));
     let before = child.get().offset();

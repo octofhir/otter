@@ -307,10 +307,7 @@ mod tests {
     fn shape_capacity_partitions_roots_and_keeps_inline_prefix_on_overflow() {
         let mut interpreter = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         let default_root = interpreter.null_prototype_root();
-        // SAFETY: interpreter and its heap outlive this internal fixture scope.
-        let scope = unsafe {
-            otter_gc::HandleScope::from_ptr(interpreter.gc_heap_mut().handle_stack_ptr())
-        };
+        let scope = otter_gc::HandleScope::new(interpreter.gc_heap().handle_stack());
         let mut objects = Vec::new();
         // Old-space fixture objects remain at stable addresses while the
         // ordinary setter owns every allocating property transition's roots.

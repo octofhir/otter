@@ -17,7 +17,9 @@ do not invent a macro-first GC API that exposes raw collector internals.
   `Local<'gc, T>` from a nested scope.
 - `Root<'iso, T>` is a persistent isolate-owned root.
 - `Weak<'iso, T>` is a weak handle. It can only be upgraded through a
-  matching `GcSession<'iso, '_>`.
+  matching `GcSession<'iso, '_>`. A minor collection updates a surviving
+  target in place. A dead target upgrades to `None`. Clones share one weak
+  slot, released when the last clone drops.
 - Raw `Gc<T>` handles are VM values, not persistence handles. Do not
   store them across async, worker, or host-operation boundaries; use a
   `Root` and re-enter the owning isolate.
@@ -97,8 +99,9 @@ Use `EscapableHandleScope` when a helper opens a nested handle scope and
 needs to return one rooted value to the caller's scope:
 
 ```rust,ignore
+let parent = otter_gc::HandleScope::new(heap.handle_stack());
 let escaped = {
-    let mut inner = otter_gc::EscapableHandleScope::new(heap.handle_stack());
+    let inner = otter_gc::EscapableHandleScope::new(&parent);
     let local = inner.local(gc_value);
     inner.escape(&local)
 };

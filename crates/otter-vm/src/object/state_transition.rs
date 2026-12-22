@@ -54,9 +54,7 @@ pub(super) fn prepare_state_shape_uncached(
     if current == state {
         return Ok(source);
     }
-    // SAFETY: the heap and its handle stack outlive this cold preparation and
-    // no Local escapes; the returned old shape is installed without a safepoint.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let source = scope.local(source);
     let capacity = shape_body::inline_capacity_of(source.get());
     let mut nodes = Vec::new();

@@ -46,7 +46,7 @@ fn snapshot_walks_cycle_and_attributes_retained_size() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Node>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let a = heap.alloc(Node { next: Gc::null() }).unwrap();
     let b = heap.alloc(Node { next: Gc::null() }).unwrap();
     let c = heap.alloc(Node { next: Gc::null() }).unwrap();

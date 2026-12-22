@@ -30,7 +30,7 @@ fn live_count_returns_to_zero_after_full_gc() {
     // alloc_count_total bumps in lock step. The handle scope
     // pins them only for the body.
     {
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         for i in 0..100u64 {
             let g = heap.alloc(Cell { _value: i }).unwrap();
             let _local = scope.local(g);

@@ -54,8 +54,7 @@ fn assert_exact(heap: &GcHeap, expected_cells: u64, expected_reserved: u64) {
 fn minor_copy_and_promotion_refund_only_retired_cells_and_backing() {
     let mut heap = GcHeap::with_max_heap_bytes(1024 * 1024).unwrap();
     heap.set_gc_stress(0, false);
-    // SAFETY: heap-owned arena outlives this scope and every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let first = scope.local(heap.alloc(OpaqueLeaf { payload: 317 }).unwrap());
     let first_alias = scope.local(first.get());
     let old_dead = heap.alloc_old(OpaqueLeaf { payload: 991 }).unwrap();
@@ -166,8 +165,7 @@ fn every_completed_sweep_publishes_reclaimed_cap_without_another_collection() {
         let cap = 1024 * 1024;
         let mut heap = GcHeap::with_max_heap_bytes(cap).unwrap();
         heap.set_gc_stress(0, false);
-        // SAFETY: heap-owned arena outlives this scope and every handle below.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let first = scope.local(heap.alloc(OpaqueLeaf { payload: 317 }).unwrap());
         let last = scope.local(heap.alloc(OpaqueLeaf { payload: 719 }).unwrap());
         let alias = scope.local(first.get());
@@ -264,8 +262,7 @@ fn every_completed_sweep_publishes_reclaimed_cap_without_another_collection() {
 fn diagnostic_cell_charges_once_without_refunding_a_live_lab_twice() {
     let mut heap = GcHeap::with_max_heap_bytes(1024 * 1024).unwrap();
     heap.set_gc_stress(0, false);
-    // SAFETY: heap-owned arena outlives this scope and every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let child = scope.local(heap.alloc(OpaqueLeaf { payload: 317 }).unwrap());
     let alias = scope.local(child.get());
     let token = heap.reserve_external(4096).unwrap();
@@ -333,8 +330,7 @@ fn disabled_cap_sweep_releases_backing_without_enabling_cell_accounting() {
 fn minor_reclaimed_input_uses_aligned_cells_and_excludes_old_los() {
     let mut heap = GcHeap::with_max_heap_bytes(1024 * 1024).unwrap();
     heap.set_gc_stress(0, false);
-    // SAFETY: heap-owned arena outlives this scope and every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let child = scope.local(
         heap.alloc_trailing_with_roots(OpaqueLeaf { payload: 317 }, 13, &mut |_| {})
             .unwrap(),

@@ -23,7 +23,7 @@ impl Traceable for Cell {
 fn snapshot_emits_chrome_devtools_format() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Cell>();
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let leaf = heap.alloc(Cell { next: Gc::null() }).unwrap();
     let node = heap.alloc(Cell { next: leaf }).unwrap();
     let _root = scope.local(node);

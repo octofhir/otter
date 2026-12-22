@@ -30,8 +30,7 @@ fn cell_bytes<T>() -> u64 {
 fn raw_admitted_old_cell_preserves_live_lab_and_young_aliases() {
     let mut heap = GcHeap::with_max_heap_bytes(1024 * 1024).expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap-owned handle stack outlives every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let child = scope.local(heap.alloc(OpaqueLeaf { payload: 317 }).unwrap());
     let alias = scope.local(child.get());
     let before = (heap.lab.top, heap.lab.limit, heap.lab_charged);
@@ -62,8 +61,7 @@ fn exact_alternating_old_young_budget_defers_collection_until_true_exhaustion() 
     let cap = 64 * 1024;
     let mut heap = GcHeap::with_max_heap_bytes(cap).expect("heap");
     heap.set_gc_stress(0, false);
-    // SAFETY: the heap-owned handle stack outlives every handle below.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let input_bytes = 2 * (cell_bytes::<OpaquePair>() + cell_bytes::<OpaqueLeaf>());
     let reserved = cap - input_bytes - 1;
     heap.reserve_bytes_no_collect(reserved)

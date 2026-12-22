@@ -178,4 +178,4 @@ pub mod raw {
 static_assertions::assert_not_impl_any!(GcHeap: Send, Sync);
 static_assertions::assert_not_impl_any!(Gc<()>: Send, Sync);
 static_assertions::assert_not_impl_any!(Local<'static, ()>: Send, Sync);
-static_assertions::assert_not_impl_any!(HandleScope<'static>: Send, Sync);
+static_assertions::assert_not_impl_any!(HandleScope: Send, Sync);

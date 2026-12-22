@@ -36,8 +36,7 @@ fn capacity_root(heap: &mut GcHeap, capacity: usize) -> ShapeHandle {
 }
 
 fn child(heap: &mut GcHeap, parent: ShapeHandle, index: u32, accessor: bool) -> ShapeHandle {
-    // SAFETY: this scope and all fixture handles end before their heap.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let parent = scope.local(parent);
     let key: Vec<u16> = format!("field{index}").encode_utf16().collect();
     let key = alloc_flat_string_body_with_roots(heap, &key, &mut |_| {}).expect("key");
@@ -206,8 +205,7 @@ fn constant_int32_values_widen_once_without_confusing_shape_payloads() {
 #[test]
 fn append_descendants_share_only_defining_data_cells() {
     let mut heap = object::fixture_heap();
-    // SAFETY: all handles remain inside this heap's fixture scope.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let root = scope.local(object::fixture_root_shape(&mut heap).unwrap());
     let first = scope.local(child(&mut heap, root.get(), 0, false));
     let second = scope.local(child(&mut heap, first.get(), 1, false));
@@ -240,8 +238,7 @@ fn shaped_births_observe_inline_suffix_and_live_undefined() {
     for capacity in [0, 4] {
         let mut heap = object::fixture_heap();
         heap.set_gc_stress(0, false);
-        // SAFETY: fixture births keep their complete source chain rooted.
-        let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+        let scope = HandleScope::new(heap.handle_stack());
         let root = scope.local(capacity_root(&mut heap, capacity));
         let target = scope.local(
             object::alloc_object_with_roots(&mut heap, root.get(), &mut |_| {}).expect("target"),
@@ -305,8 +302,7 @@ fn shaped_births_observe_inline_suffix_and_live_undefined() {
 #[test]
 fn publication_observes_self_references_after_the_shape_changes() {
     let mut heap = object::fixture_heap();
-    // SAFETY: the rooted receiver and shapes stay live through preparation.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let receiver = scope.local(object::alloc_object_old_for_fixture(&mut heap).unwrap());
     let source = object::shape(receiver.get(), &heap);
     let first = scope.local(child(&mut heap, source, 0, false));
@@ -338,8 +334,7 @@ fn publication_observes_self_references_after_the_shape_changes() {
 #[test]
 fn live_stores_widen_two_shapes_and_alias_changes_retire_target_stability() {
     let mut heap = object::fixture_heap();
-    // SAFETY: every receiver, target and shape is held through preparation.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let source = object::fixture_root_shape(&mut heap).unwrap();
     let field = scope.local(child(&mut heap, source, 0, false));
     let receiver = scope
@@ -397,8 +392,7 @@ fn live_stores_widen_two_shapes_and_alias_changes_retire_target_stability() {
 fn relocation_rewrites_values_without_rewriting_field_identities() {
     let mut heap = object::fixture_heap();
     heap.set_gc_stress(0, false);
-    // SAFETY: receiver, target and shapes remain rooted during collection.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let root = scope.local(object::fixture_root_shape(&mut heap).unwrap());
     let layout = scope.local(child(&mut heap, root.get(), 0, false));
     let receiver = scope.local(
@@ -429,8 +423,7 @@ fn relocation_rewrites_values_without_rewriting_field_identities() {
 #[test]
 fn native_observation_rejects_invalid_words_and_widens_without_collection() {
     let mut heap = object::fixture_heap();
-    // SAFETY: the defining shape remains rooted during synchronous leaf calls.
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let root = object::fixture_root_shape(&mut heap).unwrap();
     let field = scope.local(child(&mut heap, root, 0, false));
     let bits = Value::NULL.to_abi_bits();

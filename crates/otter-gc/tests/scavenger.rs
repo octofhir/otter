@@ -37,7 +37,7 @@ fn scavenge_keeps_rooted_objects_alive() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Cell>();
 
-    let scope = unsafe { HandleScope::from_ptr(heap.handle_stack_ptr()) };
+    let scope = HandleScope::new(heap.handle_stack());
     let mut roots = Vec::new();
     let mut transient_offsets = Vec::new();
     for i in 0..100u32 {

@@ -989,3 +989,73 @@ fn nested_async_environments_preserve_parent_identity() -> Result<(), Box<dyn st
     }
     Ok(())
 }
+
+#[test]
+fn heap_failure_installing_captured_data_discards_the_queued_frame() -> Result<(), OtterError> {
+    use otter_runtime::embedding::{ResourceAccount, ResourceClass, ResourceLimits};
+    const SOURCE: &str =
+        "function make(text){return async function work(){await 0;answer=text.length}}";
+    const SIZE: usize = 5 << 20;
+    const CAP: u64 = 4 << 20;
+    let names = &["answer", "out"];
+    let mut donor = Runtime::new();
+    donor.define_global("payload", "a".repeat(SIZE))?;
+    donor.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{SOURCE} globalThis.work=make(payload);globalThis.answer=0;globalThis.out=work()"
+        )),
+        "donor.js",
+    )?;
+    let bytes = donor
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(names, &[], &["work"])?;
+    drop(donor);
+    let account = ResourceAccount::new(ResourceLimits::builder().build());
+    let template = |cap| {
+        Runtime::builder()
+            .max_heap_bytes(cap)
+            .resource_account(account.clone())
+            .build_template(
+                SourceInput::from_javascript(format!("{SOURCE} globalThis.work=make('')")),
+                "receiver.js",
+            )
+    };
+    let small = template(CAP)?;
+    drop(small.build()?);
+    let baseline = account.snapshot();
+    for _ in 0..2 {
+        let error = small
+            .build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)
+            .expect_err("payload exceeds heap cap");
+        assert!(
+            matches!(
+                error,
+                OtterError::OutOfMemory { requested_bytes, heap_limit_bytes: CAP }
+                    if requested_bytes >= SIZE as u64
+            ),
+            "{error:?}"
+        );
+        let after = account.snapshot();
+        for class in ResourceClass::ALL {
+            assert_eq!(
+                after.get(class).current(),
+                baseline.get(class).current(),
+                "{class}"
+            );
+        }
+    }
+    let fresh = small.build()?;
+    assert!(!fresh.has_pending_work());
+    assert!(!fresh.context().global_object()?.has("answer"));
+    drop(fresh);
+    let mut target =
+        template(32 << 20)?.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)?;
+    target.force_gc()?;
+    target.run_microtasks()?;
+    assert_eq!(
+        target.context().global_object()?.get("answer")?,
+        Some(G::Number(SIZE as f64))
+    );
+    Ok(())
+}

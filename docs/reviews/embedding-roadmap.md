@@ -76,6 +76,13 @@ layouts. Whole-realm persistence,
 waits on external producers, general suspension points and
 native stack migration remain open.
 
+Failure tests step through the reported byte shortfalls for compilation,
+retained modules and checkpoint restore. They retry the same lazy function
+or snapshot and check that the function executes once. A separate heap-cap
+test forces failure while installing captured data after a resume is queued.
+It verifies that all account balances return to baseline, the template
+stays clean and a larger heap restores the original bytes.
+
 The executable startup image decoder checks minimum record widths,
 page ordering, span overlap and cage bounds. Dormant function headers,
 forwarding tables and atom IDs retain a shared source/module charge until

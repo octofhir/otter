@@ -210,20 +210,35 @@ impl ExecutableModule {
     #[inline]
     #[must_use]
     pub(crate) fn function(&self, local_index: u32) -> Option<&CodeBlock> {
-        self.function_slot(local_index).map(Arc::as_ref)
+        self.try_function(local_index).ok().flatten()
+    }
+
+    /// Preserve first-use allocation failures for callers that must report
+    /// an admission refusal to the host.
+    #[inline]
+    pub(crate) fn try_function(
+        &self,
+        local_index: u32,
+    ) -> Result<Option<&CodeBlock>, ResourceError> {
+        Ok(self.function_slot(local_index)?.map(Arc::as_ref))
     }
 
     /// Shared immutable CodeBlock handle for native compilation.
     #[must_use]
     pub(crate) fn function_arc(&self, local_index: u32) -> Option<Arc<CodeBlock>> {
-        self.function_slot(local_index).cloned()
+        self.function_slot(local_index).ok().flatten().cloned()
     }
 
     #[inline]
-    fn function_slot(&self, local_index: u32) -> Option<&Arc<CodeBlock>> {
+    fn function_slot(&self, local_index: u32) -> Result<Option<&Arc<CodeBlock>>, ResourceError> {
         let index = local_index as usize;
-        let slot = self.functions.get(index)?;
-        slot.get().or_else(|| self.build_function_slot(index, slot))
+        let Some(slot) = self.functions.get(index) else {
+            return Ok(None);
+        };
+        match slot.get() {
+            Some(block) => Ok(Some(block)),
+            None => self.build_function_slot(index, slot),
+        }
     }
 
     /// Only the first execution or compilation prepares the admitted body.
@@ -232,23 +247,24 @@ impl ExecutableModule {
         &self,
         index: usize,
         slot: &'a OnceLock<Arc<CodeBlock>>,
-    ) -> Option<&'a Arc<CodeBlock>> {
-        let proof = self.bytecode.verified().function(index).ok()?;
+    ) -> Result<Option<&'a Arc<CodeBlock>>, ResourceError> {
+        let Ok(proof) = self.bytecode.verified().function(index) else {
+            return Ok(None);
+        };
         let mut block = CodeBlock::from_verified_bytecode(
             &self.bytecode.functions[index],
             proof,
             &self.bytecode.module,
             self.bytecode.ic_bases[index],
             &self.account,
-        )
-        .ok()?;
+        )?;
         // A lazily compiled body runs under the id of the record it replaces.
         if index == 0
             && let Some(alias) = self.alias
         {
             block.id = alias;
         }
-        Some(slot.get_or_init(|| Arc::new(block)))
+        Ok(Some(slot.get_or_init(|| Arc::new(block))))
     }
 
     /// The CodeBlocks built so far.

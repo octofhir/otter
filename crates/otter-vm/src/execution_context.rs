@@ -419,6 +419,18 @@ impl ExecutionContext {
         self.payload.executable.function(local)
     }
 
+    /// Resolve a required executable while keeping resource refusals distinct
+    /// from absent metadata. Failed construction leaves the slot uninitialized.
+    pub(crate) fn try_exec_function(
+        &self,
+        function_id: u32,
+    ) -> Result<Option<&CodeBlock>, otter_resource::ResourceError> {
+        let Some(local) = self.local_function_index(function_id) else {
+            return Ok(None);
+        };
+        self.payload.executable.try_function(local)
+    }
+
     /// Whether `function_id` resolves here to a lazy record, whose slot
     /// holds the placeholder body: a compiler thread meets one when call
     /// feedback named the target before the mutator linked its body.

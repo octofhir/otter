@@ -12,6 +12,7 @@
 //! before allocation. The native frame chain stays published throughout error
 //! conversion and suspension cleanup. An activation waiting on a call it
 //! staged stands at the staging instruction until the call completes.
+//! First-use allocation refusals retain their resource class and byte counts.
 //! A completed Fatal pair propagates without another Error allocation. Raw
 //! prepublication StackOverflow is normalized once by the published interpreter
 //! caller, because admission failed before the child had an execution extent.
@@ -184,6 +185,16 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     {
         return enter_lazy_body(ctx, vm, stack, context, frame);
     }
+    let fatal = move |vm: &mut Interpreter, ctx: &mut JitCtx, error| {
+        vm.pending_uncaught_throw = None;
+        // SAFETY: this activation and the trampoline's error slot remain
+        // published through entry refusal and dispatch failure alike.
+        vm.frame_release_cold(unsafe { &mut *frame });
+        if let Some(slot) = unsafe { ctx.error.as_mut() } {
+            *slot = Some(error);
+        }
+        NativeResultPair::fatal_internal()
+    };
     // The activation's CodeBlock, resolved once for every entry decision
     // below and for the dispatch run itself.
     let function =
@@ -192,7 +203,10 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         } else if cached_function.is_some() {
             cached_function
         } else {
-            let function = context.exec_function(function_id);
+            let function = match context.try_exec_function(function_id) {
+                Ok(function) => function,
+                Err(error) => return fatal(vm, ctx, vm.err_resource(error)),
+            };
             if let Some(function) = function {
                 vm.owner_cache
                     .borrow_mut()
@@ -382,14 +396,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
             Some(exception) => NativeResultPair::throw_value(exception),
             None => NativeResultPair::fatal_internal(),
         },
-        Ok(DispatchOutcome::Fatal(error)) | Err(error) => {
-            vm.pending_uncaught_throw = None;
-            vm.frame_release_cold(unsafe { &mut *frame });
-            if let Some(slot) = unsafe { ctx.error.as_mut() } {
-                *slot = Some(error);
-            }
-            NativeResultPair::fatal_internal()
-        }
+        Ok(DispatchOutcome::Fatal(error)) | Err(error) => fatal(vm, ctx, error),
     }
 }
 

@@ -15,7 +15,8 @@
 //!   cache kept, [`crate::lazy_body_cache`]), link and forward one record.
 //!
 //! # Invariants
-//! - A record compiles at most once; afterwards every resolution of its id
+//! - A failed link preserves the resource error and leaves the record retryable.
+//! - After publication every resolution of the record id
 //!   reaches the compiled body (`ExecutionContext::for_function`).
 //! - The record's entry cell takes the body's register window and call
 //!   flags in place, before any frame of the body is built.
@@ -174,7 +175,7 @@ impl Interpreter {
                 &self.resource_account,
                 function_id,
             )
-            .map_err(|_| VmError::InvalidOperand)?;
+            .map_err(|error| self.err_link(error))?;
         body_context.resolve_atoms(crate::isolate_names::names_mut(&mut self.gc_heap));
         let body_base = body_context.function_base();
         let linked = body_context.linked_functions();

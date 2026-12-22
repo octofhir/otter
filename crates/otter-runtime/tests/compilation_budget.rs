@@ -1,7 +1,7 @@
 //! Admission of concurrent UTF-8 compiler inputs.
 //!
 //! # Contents
-//! Script, file, cache, eval and deferred function compilation.
+//! Script, file, cache, eval, deferred function linking and async restore.
 //!
 //! # Invariants
 //! Failure releases all input bytes and leaves the runtime reusable.
@@ -183,4 +183,159 @@ fn hook_and_background_preparation_share_the_same_limit() {
         2
     );
     assert_eq!(account.snapshot().get(CLASS).current(), 0);
+}
+
+// Admit exactly the rejected allocation on the next attempt. A different
+// error, wrong resource class or inconsistent ledger is a test failure.
+fn missing_bytes(error: OtterError, expected: ResourceClass) -> u64 {
+    let OtterError::Resource {
+        error:
+            ResourceError::Exhausted {
+                class,
+                requested,
+                in_use,
+                limit,
+            },
+    } = error
+    else {
+        panic!("expected {expected} exhaustion, got {error:?}")
+    };
+    assert_eq!(class, expected);
+    assert_eq!(limit, LIMIT);
+    assert!(requested > limit - in_use);
+    requested - (limit - in_use)
+}
+
+#[test]
+fn deferred_link_preserves_source_quota_and_retries_without_executing_twice() {
+    let class = ResourceClass::SourceModuleBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, LIMIT).build());
+    let mut rt = Runtime::builder()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    rt.run_script(
+        SourceInput::from_javascript("globalThis.calls=0;function answer(){calls++;return 42}"),
+        "lazy.js",
+    )
+    .unwrap();
+    let f = rt.global_function("answer").unwrap();
+    let baseline = account.snapshot().get(class).current();
+    let mut available = 0;
+    let mut failures = 0;
+    loop {
+        let lease = account
+            .reserve_exact(class, LIMIT - baseline - available)
+            .unwrap();
+        let result = rt.call(f, &[]);
+        drop(lease);
+        assert_eq!(account.snapshot().get(CLASS).current(), 0);
+        let Err(error) = result else { break };
+        available += missing_bytes(error, class);
+        failures += 1;
+    }
+    assert!(failures >= 2);
+    assert_eq!(
+        rt.context().global_object().unwrap().get("calls").unwrap(),
+        Some(otter_runtime::embedding::RuntimeGlobalValue::Number(1.))
+    );
+}
+
+#[test]
+fn async_restore_returns_all_leases_on_failure_and_retries_the_same_bytes() {
+    use ResourceClass::{CompilationBytes, SnapshotRestoreBytes, SourceModuleBytes};
+    let source = "function make(x){return async function work(){const y=await 2;answer=x+y}} globalThis.work=make(40);";
+    let names = &["answer", "out"];
+    let mut donor = Runtime::new();
+    donor
+        .run_script_deferred(
+            SourceInput::from_javascript(format!(
+                "{source} globalThis.answer=0;globalThis.out=work()"
+            )),
+            "donor.js",
+        )
+        .unwrap();
+    let bytes = donor
+        .context()
+        .global_object()
+        .unwrap()
+        .snapshot_with_async_frames(names, &[], &["work"])
+        .unwrap();
+    drop(donor);
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(SnapshotRestoreBytes, LIMIT)
+            .limit(CompilationBytes, LIMIT)
+            .limit(SourceModuleBytes, LIMIT)
+            .build(),
+    );
+    let template = Runtime::builder()
+        .resource_account(account.clone())
+        .build_template(SourceInput::from_javascript(source), "receiver.js")
+        .unwrap();
+    let restore = || template.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes);
+    let baseline = account.snapshot();
+    // Leave room for the template itself so exhaustion reaches lazy linking.
+    let empty = template.build().unwrap();
+    let image_source = account.snapshot().get(SourceModuleBytes).current()
+        - baseline.get(SourceModuleBytes).current();
+    drop(empty);
+    let check_released = || {
+        let after = account.snapshot();
+        for class in ResourceClass::ALL {
+            assert_eq!(
+                after.get(class).current(),
+                baseline.get(class).current(),
+                "{class}"
+            );
+        }
+    };
+    // Start one byte short, then admit exactly the failed request. This
+    // walks each new high-water mark, including first-use CodeBlocks.
+    for (class, mut available) in [
+        (SnapshotRestoreBytes, bytes.len() as u64 - 1),
+        (CompilationBytes, source.len() as u64 - 1),
+        (SourceModuleBytes, image_source),
+    ] {
+        let mut refusals = 0;
+        let mut target = loop {
+            let lease = account
+                .reserve_exact(class, LIMIT - baseline.get(class).current() - available)
+                .unwrap();
+            if class == SourceModuleBytes && refusals == 0 {
+                drop(template.build().unwrap());
+            }
+            let result = restore();
+            drop(lease);
+            match result {
+                Ok(runtime) => break runtime,
+                Err(error) => {
+                    available += missing_bytes(error, class);
+                    refusals += 1;
+                    check_released();
+                }
+            }
+        };
+        match class {
+            SnapshotRestoreBytes => {
+                assert_eq!(available, bytes.len() as u64 + template.heap_image_bytes())
+            }
+            CompilationBytes => assert_eq!(available, source.len() as u64),
+            SourceModuleBytes => assert!(refusals >= 2),
+            _ => unreachable!(),
+        }
+        target.force_gc().unwrap();
+        target.run_microtasks().unwrap();
+        assert_eq!(
+            target
+                .context()
+                .global_object()
+                .unwrap()
+                .get("answer")
+                .unwrap(),
+            Some(otter_runtime::embedding::RuntimeGlobalValue::Number(42.))
+        );
+        drop(target);
+        check_released();
+    }
 }

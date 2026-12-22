@@ -373,6 +373,14 @@ impl Resume<'_> {
                     crate::native_function::vm_to_native_error(vm, error, "async checkpoint")
                 })?;
             }
+            // Linking may have forwarded the record to a new chunk. Admit
+            // its body before the structural site check so a quota error
+            // cannot be reported as an incompatible checkpoint.
+            vm.function_context(None, id)
+                .map_err(|_| mismatch())?
+                .try_exec_function(id)
+                .map_err(|error| NativeError::Resource { error })?
+                .ok_or_else(mismatch)?;
             Ok(())
         })?;
         let target = scope

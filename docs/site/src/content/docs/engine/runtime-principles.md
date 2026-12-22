@@ -264,15 +264,23 @@ registers against its own code. A checkpoint inside `finally` retains the
 pending return value or exception. While settlement is unknown, capture
 keeps registers needed by either outcome. Unused registers become `undefined`.
 
-A named async closure can carry one directly enclosing environment.
+A named async closure can carry up to 32 enclosing lexical environments.
 The receiver must create the corresponding closures in its template.
 Restoration replaces their captured values, so any other closures sharing
-that environment also observe the restored state. Use a dedicated factory
+any of those environments also observe the restored state. Use a dedicated factory
 for this purpose. Shared environments must stay shared and distinct ones
 must stay distinct across transferred frames. Objects retain identity with
 selected globals. Each slot must be an initialized parameter, `var`, `let`
-or `const` referenced by the authorized function. Extra slots, parent
-environments, eval extensions and nonportable values prevent capture.
+or `const` referenced by the authorized function. Each environment may contain up
+to 256 slots. Extra slots, unused intermediate environments, eval
+extensions and nonportable values prevent capture. Each frame's references
+to enclosing environments count toward the shared data budget. Shared
+slots are encoded once.
+
+For example, two async closures produced by separate calls to an inner
+factory may share an outer counter and maintain private step sizes. The
+receiver must run the outer factory once and the inner factory twice.
+Creating independent counters in the receiver rejects the checkpoint.
 
 Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
 Only a subset of ordinary value operations is accepted. Materialized

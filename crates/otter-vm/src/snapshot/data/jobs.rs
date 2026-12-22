@@ -223,7 +223,7 @@ fn validate_reaction(record: &PromiseReaction, kind: ReactionKind) -> Result<(),
 }
 
 pub(super) struct Queue<'a> {
-    environments: Vec<Vec<Field<'a>>>,
+    environments: Vec<awaits::bindings::Environment<'a>>,
     ready: Vec<Job<'a>>,
     links: Vec<Subscription<'a>>,
 }
@@ -450,7 +450,7 @@ pub(super) fn install<'s>(
             scope.queue_microtask(local, &[])?;
         }
     }
-    Ok(())
+    environments.install(scope, shells)
 }
 
 #[cfg(test)]
@@ -519,6 +519,7 @@ mod tests {
             w.u8(REFERENCE);
             w.u32(0);
         }
+        w.len(1); // lexical depth
         w.u32(0); // first lexical environment
         w.len(1);
         w.u8(REFERENCE);

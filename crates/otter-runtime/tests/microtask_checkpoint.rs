@@ -910,3 +910,82 @@ fn independent_async_invocations_keep_distinct_environments() -> Result<(), Otte
     }
     Ok(())
 }
+
+#[test]
+fn nested_async_environments_preserve_parent_identity() -> Result<(), Box<dyn std::error::Error>> {
+    const INPUT: &str = "OTTER_TEST_LEXICAL_CHECKPOINTS";
+    const FACTORY: &str = "
+        function outer(total){
+            return function inner(step){
+                return async function work(p){
+                    const y=await p;
+                    step+=y;
+                    total+=step;
+                    log+=step+'/'+total+',';
+                }
+            }
+        }
+        function produce(n){return n}
+    ";
+    let names = &["log", "p"];
+    let handlers = &["produce"];
+    let frames = &["a", "b"];
+    let Some(dir) = std::env::var_os(INPUT) else {
+        let dir = tempfile::tempdir()?;
+        for shared in [true, false] {
+            let factory = if shared { "make" } else { "outer(20)" };
+            let mut donor = Runtime::new();
+            donor.run_script_deferred(
+                SourceInput::from_javascript(format!(
+                    "{FACTORY} const make=outer(10);globalThis.a=make(1);globalThis.b={factory}(2);
+             globalThis.log='';globalThis.p=Promise.resolve(3).then(produce);a(1);b(p);"
+                )),
+                "donor.js",
+            )?;
+            donor.force_gc()?;
+            let bytes = donor
+                .context()
+                .global_object()?
+                .snapshot_with_async_frames(names, handlers, frames)?;
+            drop(donor);
+            std::fs::write(dir.path().join(format!("{shared}.bin")), bytes)?;
+        }
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "nested_async_environments_preserve_parent_identity",
+                "--nocapture",
+            ])
+            .env(INPUT, dir.path())
+            .output()?;
+        assert!(child.status.success(), "{child:?}");
+        return Ok(());
+    };
+    for shared in [true, false] {
+        let bytes = std::fs::read(std::path::Path::new(&dir).join(format!("{shared}.bin")))?;
+        for same in [true, false] {
+            let second = if same { "make" } else { "outer(0)" };
+            let template = Runtime::builder().build_template(
+                SourceInput::from_javascript(format!(
+                    "{FACTORY} const make=outer(0);globalThis.a=make(0);globalThis.b={second}(0);"
+                )),
+                "target.js",
+            )?;
+            let restored =
+                template.build_from_async_checkpoint(names, &[], handlers, frames, &bytes);
+            if shared != same {
+                assert!(restored.is_err());
+                continue;
+            }
+            let mut target = restored?;
+            target.force_gc()?;
+            target.run_microtasks()?;
+            let expected = if shared { "2/12,5/17," } else { "2/12,5/25," };
+            assert_eq!(
+                target.context().global_object()?.get("log")?,
+                Some(G::String(expected.into()))
+            );
+        }
+    }
+    Ok(())
+}

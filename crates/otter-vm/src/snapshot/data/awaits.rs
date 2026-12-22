@@ -262,7 +262,7 @@ pub(super) fn capture(
     if let Some(binding) = target.bindings {
         binding.capture(vm, encoder, frame.self_value, regs)?;
     } else {
-        encoder.output.u32(u32::MAX);
+        encoder.count(0)?;
     }
     Ok(cold.async_state.as_ref().ok_or(UNSUPPORTED)?.result_promise)
 }
@@ -275,13 +275,13 @@ pub(super) struct Resume<'a> {
     global: bool,
     regs: Vec<Field<'a>>,
     args: Vec<Field<'a>>,
-    environment: Option<usize>,
+    chain: Vec<usize>,
 }
 
 pub(super) fn decode<'a>(
     reader: &mut Reader<'a>,
     ready: bool,
-    environments: &mut Vec<Vec<Field<'a>>>,
+    environments: &mut Vec<bindings::Environment<'a>>,
 ) -> Result<Resume<'a>, &'static str> {
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
@@ -305,20 +305,33 @@ pub(super) fn decode<'a>(
     };
     let regs = fields(reader)?;
     let args = fields(reader)?;
-    let environment = match reader.input.u32().ok_or(INVALID)? {
-        u32::MAX => None,
-        n if n as usize <= environments.len() => {
-            if n as usize == environments.len() {
-                let slots = fields(reader)?;
-                if slots.is_empty() {
-                    return Err(INVALID);
-                }
-                environments.push(slots);
-            }
-            Some(n as usize)
+    let depth = reader.input.record_count(4).ok_or(INVALID)?;
+    if depth > bindings::MAX_DEPTH {
+        return Err(LIMIT);
+    }
+    reader.remaining = reader.remaining.checked_sub(depth).ok_or(LIMIT)?;
+    let mut chain = Vec::with_capacity(depth);
+    for _ in 0..depth {
+        let id = reader.input.u32().ok_or(INVALID)? as usize;
+        let parent = chain.last().copied();
+        if id > environments.len() {
+            return Err(INVALID);
         }
-        _ => return Err(INVALID),
-    };
+        if id == environments.len() {
+            let slots = fields(reader)?;
+            if slots.is_empty() {
+                return Err(INVALID);
+            }
+            environments.push(bindings::Environment {
+                parent,
+                fields: slots,
+            });
+        } else if environments[id].parent != parent {
+            return Err(INVALID);
+        }
+        chain.push(id);
+    }
+    chain.reverse(); // bytecode depth zero names the innermost context
     Ok(Resume {
         ordinal,
         source,
@@ -327,7 +340,7 @@ pub(super) fn decode<'a>(
         global,
         regs,
         args,
-        environment,
+        chain,
     })
 }
 
@@ -385,15 +398,15 @@ impl Resume<'_> {
         };
         let regs = materialize(&self.regs)?;
         let args = materialize(&self.args)?;
-        match (&target.bindings, self.environment) {
-            (None, None) => {}
-            (Some(binding), Some(id))
+        match &target.bindings {
+            None if self.chain.is_empty() => {}
+            Some(binding)
                 if matches!(
                     self.regs.get(binding.reg),
                     Some(Field::Primitive(super::UNDEFINED))
                 ) =>
             {
-                environments.bind(scope, shells, callee, id, binding)?;
+                environments.bind(scope, callee, &self.chain, binding)?;
             }
             _ => return Err(mismatch()),
         }
@@ -477,6 +490,76 @@ mod tests {
     use otter_gc::image_codec::{ImageReader, ImageWriter};
 
     #[test]
+    fn shared_environment_cannot_change_its_parent() {
+        for (ids, valid) in [(&[0, 1][..], true), (&[1], false), (&[2, 1], false)] {
+            let mut input = ImageWriter::new();
+            input.str("source");
+            input.str("layout");
+            input.u32(0);
+            input.u8(0);
+            input.len(0);
+            input.len(0);
+            let mut environments: Vec<_> = [None, Some(0)]
+                .into_iter()
+                .map(|parent| bindings::Environment {
+                    parent,
+                    fields: vec![Field::Primitive(super::super::UNDEFINED)],
+                })
+                .collect();
+            input.len(ids.len());
+            for &id in ids {
+                input.u32(id);
+                if id as usize >= environments.len() {
+                    input.len(1);
+                    input.u8(super::super::UNDEFINED);
+                }
+            }
+            let bytes = input.into_bytes();
+            let mut reader = Reader {
+                input: ImageReader::new(&bytes),
+                remaining: 4,
+                discovered: 0,
+            };
+            assert_eq!(decode(&mut reader, false, &mut environments).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn bound_the_lexical_chain_before_restoring_slots() {
+        for depth in [bindings::MAX_DEPTH, bindings::MAX_DEPTH + 1] {
+            let mut input = ImageWriter::new();
+            input.str("source");
+            input.str("layout");
+            input.u32(0);
+            input.u8(0);
+            input.len(0);
+            input.len(0);
+            input.len(depth);
+            for id in 0..depth {
+                input.u32(id as u32);
+                input.len(1);
+                input.u8(super::super::UNDEFINED);
+            }
+            let bytes = input.into_bytes();
+            let mut reader = Reader {
+                input: ImageReader::new(&bytes),
+                remaining: depth * 2,
+                discovered: 0,
+            };
+            let mut environments = Vec::new();
+            let result = decode(&mut reader, false, &mut environments);
+            if depth > bindings::MAX_DEPTH {
+                assert!(matches!(result, Err(LIMIT)));
+                assert!(environments.is_empty());
+            } else {
+                assert_eq!(result.unwrap().chain.len(), depth);
+                assert_eq!(reader.remaining, 0);
+                assert!(reader.input.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn validate_frame_counts_and_flags_before_materialization() {
         let mut input = ImageWriter::new();
         input.str("source");
@@ -491,7 +574,7 @@ mod tests {
             input.u8(super::super::UNDEFINED);
         }
         input.len(0);
-        input.u32(u32::MAX);
+        input.len(0);
         let mut bytes = input.into_bytes();
         let valid = |data: &[u8], remaining| {
             let mut reader = Reader {
@@ -514,14 +597,20 @@ mod tests {
         }
         let end = bytes.len();
         bytes[end - 4..].copy_from_slice(&1u32.to_le_bytes());
-        assert!(!valid(&bytes, usize::MAX)); // no previous environment
-        bytes[end - 4..].copy_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!valid(&bytes, usize::MAX)); // missing environment
+        bytes[end..end + 4].copy_from_slice(&0u32.to_le_bytes());
         assert!(!valid(&bytes, usize::MAX)); // empty environment
-        bytes[end..].copy_from_slice(&1u32.to_le_bytes());
+        bytes[end + 4..].copy_from_slice(&1u32.to_le_bytes());
         bytes.push(super::super::UNDEFINED);
-        assert!(valid(&bytes, MAX_SLOTS + 1));
-        assert!(!valid(&bytes, MAX_SLOTS));
+        assert!(valid(&bytes, MAX_SLOTS + 2));
+        assert!(!valid(&bytes, MAX_SLOTS + 1));
+        bytes[end - 4..end].copy_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!valid(&bytes, usize::MAX)); // repeated parent
+        bytes.truncate(bytes.len() - 4);
+        bytes[end - 4..end].copy_from_slice(&1u32.to_le_bytes());
         bytes[count..count + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(!valid(&bytes, usize::MAX));
     }

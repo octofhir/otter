@@ -25,6 +25,8 @@
 //!   reentrant calls; native methods refresh it before returning.
 //! - Every operation that reads or mutates the body receives an
 //!   explicit [`otter_gc::GcHeap`].
+//! - Snapshot restores share immutable matcher data and start with fresh
+//!   native tier state. The copied GC body owns its own last index.
 //! - Cloning a [`JsRegExp`] shares the compiled engine and the
 //!   `last_index` cell through the same GC body.
 //!
@@ -225,39 +227,12 @@ impl RegExpPatternBody {
         })?)
     }
 
-    /// Sever foreign ownership after a snapshot restore.
-    ///
-    /// A restored cell's `pattern` aliases the capture isolate's malloc
-    /// storage byte-for-byte. It is overwritten via `ptr::write` with a
-    /// freshly built one — recompiling the pattern from the opaque
-    /// snapshot's side record — so the alias is never dropped and both
-    /// isolates own their storage.
-    pub(crate) fn rebuild_after_restore(
-        &mut self,
-        pattern_utf16: &[u16],
-        source: &str,
-        flags: otter_regex::Flags,
-    ) {
-        let regex = engine::compile(
-            pattern_utf16,
-            flags.ignore_case,
-            flags.multiline,
-            flags.dot_all,
-            flags.unicode,
-            flags.unicode_sets,
-        )
-        .expect("a captured pattern compiled once already");
-        // SAFETY: overwriting without dropping (or reading) is the
-        // point — the old values remain the source isolate's property. The
-        // pattern text comes from the snapshot's owned side record, never
-        // from the copied page field.
-        let pattern = RegExpPattern {
-            regex,
-            pattern_utf16: pattern_utf16.into(),
-            source: source.into(),
-        };
+    /// Replace the unowned page copy before the heap can drop the cell.
+    pub(crate) fn rebuild_after_restore(&mut self, pattern: &RegExpPattern) {
+        // SAFETY: the copied Arc never acquired ownership. Do not read or
+        // drop it. Clone the snapshot record to start a private native tier.
         unsafe {
-            std::ptr::write(&mut self.pattern, std::sync::Arc::new(pattern));
+            std::ptr::write(&mut self.pattern, std::sync::Arc::new(pattern.clone()));
         }
     }
 
@@ -283,23 +258,23 @@ impl RegExpPatternBody {
 /// repeated pattern produces: the compiled program and the text are pure
 /// functions of the pattern and its engine-relevant flags, so a fresh RegExp
 /// takes a reference instead of copying either.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RegExpPattern {
     /// Compiled matcher.
     pub regex: Regex,
     /// Pattern source code-units (the body between the slashes).
-    pub pattern_utf16: Box<[u16]>,
+    pub pattern_utf16: std::sync::Arc<[u16]>,
     /// Pattern source as a Rust string (lossy WTF-16 → UTF-8), read by the
     /// `.source` getter.
-    pub source: Box<str>,
+    pub source: std::sync::Arc<str>,
 }
 
 impl RegExpPattern {
-    fn new(regex: Regex, pattern_utf16: &[u16]) -> Self {
+    pub(crate) fn new(regex: Regex, pattern_utf16: &[u16]) -> Self {
         Self {
             regex,
             pattern_utf16: pattern_utf16.into(),
-            source: String::from_utf16_lossy(pattern_utf16).into_boxed_str(),
+            source: String::from_utf16_lossy(pattern_utf16).into(),
         }
     }
 }

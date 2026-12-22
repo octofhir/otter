@@ -11,6 +11,21 @@
 
 use super::*;
 
+#[test]
+fn clones_share_program_and_anchored_index() {
+    let regex = Regex::compile_str(
+        "^(?:red|green|blue|white|black|orange|yellow|brown)$",
+        Flags::default(),
+    )
+    .unwrap();
+    let copy = regex.clone();
+    assert!(std::ptr::eq(regex.program(), copy.program()));
+    assert!(Arc::ptr_eq(
+        regex.anchored_literals.as_ref().unwrap(),
+        copy.anchored_literals.as_ref().unwrap()
+    ));
+}
+
 type Observation = (
     Vec<(
         core::ops::Range<usize>,

@@ -108,6 +108,17 @@ fn cohort(mode: &str, rows: usize, isolates: usize) {
             "request({value:42})".to_owned(),
             (rows + 42).to_string(),
         )
+    } else if mode == "patterns" {
+        let setup = format!(
+            r#"const patterns = [];
+               for (let i = 0; i < {rows}; ++i)
+                   patterns.push(new RegExp("^route-" + i + "-([a-z]+)$", "gi"));"#
+        );
+        (
+            setup,
+            format!("patterns[{}].exec('route-{}-ABC')[1]", rows - 1, rows - 1),
+            "ABC".to_owned(),
+        )
     } else if mode == "constants" {
         use std::fmt::Write;
         let mut setup = String::from("function catalog() { return {");
@@ -160,10 +171,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args
         .next()
-        .expect("embedding fresh|template|direct ROWS THREADS RUNS_PER_THREAD or resident|properties|constants|library ROWS ISOLATES [STRIDE]");
+        .expect("embedding fresh|template|direct ROWS THREADS RUNS_PER_THREAD or resident|properties|constants|patterns|library ROWS ISOLATES [STRIDE]");
     let mut number = || args.next().unwrap().parse::<usize>().unwrap();
     let (rows, threads) = (number(), number());
-    if matches!(mode.as_str(), "properties" | "constants" | "library") {
+    if matches!(
+        mode.as_str(),
+        "properties" | "constants" | "patterns" | "library"
+    ) {
         return cohort(&mode, rows, threads);
     }
     let runs = number();

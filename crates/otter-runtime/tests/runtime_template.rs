@@ -25,6 +25,32 @@ fn init() -> SourceInput {
 }
 
 #[test]
+fn restored_patterns_keep_match_state_private_after_template_drop() {
+    let template = Runtime::builder()
+        .build_template(SourceInput::from_javascript(
+            "const re = /([a-z]+)([0-9]+)/gi; re.lastIndex = 2; function scan() { const m = re.exec('xxAB12-CD34'); return m[1] + ':' + re.lastIndex; }"
+        ), "patterns.js").unwrap();
+    let mut a = template.build().unwrap();
+    let mut b = template.build().unwrap();
+    drop(template);
+    assert_eq!(
+        a.call_global("scan", &[]).unwrap().completion_string(),
+        "AB:6"
+    );
+    a.force_gc().unwrap();
+    assert_eq!(
+        a.call_global("scan", &[]).unwrap().completion_string(),
+        "CD:11"
+    );
+    drop(a);
+    b.force_gc().unwrap();
+    assert_eq!(
+        b.call_global("scan", &[]).unwrap().completion_string(),
+        "AB:6"
+    );
+}
+
+#[test]
 fn clones_own_their_closures_and_globals_across_collection() {
     fn send_sync<T: Send + Sync + Clone + 'static>() {}
     send_sync::<RuntimeTemplate>();

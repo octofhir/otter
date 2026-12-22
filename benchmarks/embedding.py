@@ -58,6 +58,8 @@ def main():
                         help="retain this many live isolates with named properties")
     cohort.add_argument("--constants", type=int, metavar="ISOLATES",
                         help="retain live isolates with static Unicode property names")
+    cohort.add_argument("--patterns", type=int, metavar="ISOLATES",
+                        help="restore compiled regular expressions and execute one per isolate")
     cohort.add_argument("--library", type=int, metavar="ISOLATES",
                         help="initialize library functions and invoke one cold handler per isolate")
     parser.add_argument("--strides", nargs="+", type=int, default=[0, 16384, 1],
@@ -69,7 +71,7 @@ def main():
         args.rows = [0, 1024, 4096]
         if args.resident is not None:
             args.rows = [1_048_576]
-        elif args.library is not None:
+        elif args.library is not None or args.patterns is not None:
             args.rows = [1, 64, 256]
         elif args.properties is not None or args.constants is not None:
             args.rows = [1, 1024, 4096]
@@ -81,10 +83,12 @@ def main():
         ):
             parser.error("expected positive isolate count, nonnegative strides and 1..8000000 rows")
         params = (["resident"], args.rows, [args.resident], args.strides)
-    elif args.library is not None:
-        if args.library < 1 or not all(1 <= n <= 100_000 for n in args.rows):
-            parser.error("expected positive isolate count and 1..100000 functions")
-        params = (["library"], args.rows, [args.library], [None])
+    elif args.library is not None or args.patterns is not None:
+        mode = "patterns" if args.patterns is not None else "library"
+        isolates = getattr(args, mode)
+        if isolates < 1 or not all(1 <= n <= 100_000 for n in args.rows):
+            parser.error("expected positive isolate count and 1..100000 entries")
+        params = ([mode], args.rows, [isolates], [None])
     elif args.properties is not None or args.constants is not None:
         mode = "constants" if args.constants is not None else "properties"
         isolates = getattr(args, mode)
@@ -108,7 +112,7 @@ def main():
 
     results = []
     for (binary, mode, rows, workers, count), runs in samples.items():
-        config = dict(isolates=workers) if mode in ("properties", "constants", "library", "resident") else dict(threads=workers)
+        config = dict(isolates=workers) if mode in ("properties", "constants", "library", "patterns", "resident") else dict(threads=workers)
         if mode == "resident":
             config["stride"] = count
         medians = {

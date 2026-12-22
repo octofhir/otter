@@ -150,10 +150,9 @@ pub(crate) struct SnapshotData {
     /// The global symbol registry: key and symbol handle, in registration
     /// order.
     pub(crate) registered_symbols: Vec<(Box<str>, RawGc)>,
-    /// Per-cell regexp pattern records, by pattern-cell handle: the pattern
-    /// text, its source rendering and its engine flag bits. These rebuild the
-    /// compiled matcher and foreign-owned text after page relocation.
-    pub(crate) regexp_payloads: Vec<(RawGc, Vec<u16>, String, u8)>,
+    /// Cold matchers sharing immutable programs and text with the donor.
+    /// Startup images encode UTF-16 and flags and compile once at decode.
+    pub(crate) regexp_payloads: Vec<(RawGc, crate::regexp::RegExpPattern)>,
     /// Per-body indexed Array descriptor records, by sidecar handle.
     /// Managed named-property bags remain in the relocated page image.
     pub(crate) array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)>,
@@ -314,19 +313,14 @@ impl crate::Interpreter {
         }
         let function_kind_prototype_roots = self.function_kind_prototypes.snapshot_roots();
         let external_refs = self.gc_heap().external_refs().clone();
-        let mut regexp_payloads: Vec<(RawGc, Vec<u16>, String, u8)> = Vec::new();
+        let mut regexp_payloads = Vec::new();
         let mut array_sidecar_with_content = false;
         let mut array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)> =
             Vec::new();
         self.gc_heap().for_each_live_body(|_space, body| {
             bodies.record(body);
             if let Some(cell) = body.downcast::<crate::regexp::RegExpPatternBody>() {
-                regexp_payloads.push((
-                    body.raw(),
-                    cell.pattern.pattern_utf16.to_vec(),
-                    cell.pattern.source.to_string(),
-                    crate::regexp::engine_flag_bits(cell.pattern.regex.flags()),
-                ));
+                regexp_payloads.push((body.raw(), cell.pattern.as_ref().clone()));
             } else if let Some(sidecar) = body.downcast::<crate::array::ArrayExoticSlots>() {
                 if !sidecar.is_empty_for_snapshot() {
                     array_sidecar_with_content = true;
@@ -463,11 +457,10 @@ impl IsolateSnapshot {
             out.u32(symbol.0);
         }
         out.len(self.data.regexp_payloads.len());
-        for (cell, pattern, source, flags) in &self.data.regexp_payloads {
+        for (cell, pattern) in &self.data.regexp_payloads {
             out.u32(cell.0);
-            out.units(pattern);
-            out.str(source);
-            out.u8(*flags);
+            out.units(&pattern.pattern_utf16);
+            out.u8(crate::regexp::engine_flag_bits(pattern.regex.flags()));
         }
         out.len(self.data.array_indexed_records.len());
         for (sidecar, record) in &self.data.array_indexed_records {
@@ -569,12 +562,11 @@ impl IsolateSnapshot {
         let len = input.len()?;
         let mut regexp_payloads = Vec::with_capacity(len);
         for _ in 0..len {
-            regexp_payloads.push((
-                RawGc(input.u32()?),
-                input.units()?,
-                input.str()?.to_owned(),
-                input.u8()?,
-            ));
+            let cell = RawGc(input.u32()?);
+            let units = input.units()?;
+            let flags = crate::regexp::engine_flags_from_bits(input.u8()?);
+            let regex = otter_regex::Regex::compile_utf16(&units, flags).ok()?;
+            regexp_payloads.push((cell, crate::regexp::RegExpPattern::new(regex, &units)));
         }
         let len = input.len()?;
         let mut array_indexed_records = Vec::with_capacity(len);

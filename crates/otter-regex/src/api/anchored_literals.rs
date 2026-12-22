@@ -16,6 +16,7 @@
 //! - [`super::Regex::search_first`] publishes the overall match range.
 
 use crate::program::{Insn, Program};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(super) struct AnchoredLiterals {
@@ -43,7 +44,7 @@ fn bucket(bytes: &[u8], mask: usize) -> usize {
 }
 
 impl AnchoredLiterals {
-    pub(super) fn from_program(program: &Program) -> Option<Box<Self>> {
+    pub(super) fn from_program(program: &Program) -> Option<Arc<Self>> {
         use Insn::{AssertEnd, AssertStart, Jump, Match, Split};
 
         let [
@@ -110,7 +111,7 @@ impl AnchoredLiterals {
                 }
             }
         }
-        Some(Box::new(Self {
+        Some(Arc::new(Self {
             words: words.into_boxed_slice(),
             offsets: offsets.into_boxed_slice(),
             starts,

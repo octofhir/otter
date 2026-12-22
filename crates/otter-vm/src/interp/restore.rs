@@ -119,6 +119,15 @@ impl Interpreter {
         // The trace/sever registrations above are the same registrations used
         // by the source interpreter.
         let relocation = unsafe { gc_heap.restore_old_space(&snapshot.image) }?;
+        // Give every copied matcher cell an owned program reference before
+        // any fallible root repair could drop the heap.
+        for (raw, pattern) in &snapshot.regexp_payloads {
+            let cell = relocation
+                .relocate_raw(*raw)
+                .and_then(|raw| gc_heap.cast_raw_if_type::<crate::regexp::RegExpPatternBody>(raw))
+                .expect("captured regexp pattern cell");
+            gc_heap.with_payload(cell, |cell| cell.rebuild_after_restore(pattern));
+        }
         let iterator_prototype_roots =
             relocate_object_roots(&relocation, &snapshot.iterator_prototype_roots)?;
         let function_kind_prototypes =
@@ -382,27 +391,8 @@ impl Interpreter {
         for (index, payload) in dynamic_natives {
             crate::native_function::install_dynamic_native(&mut interp.gc_heap, *index, payload);
         }
-        // Rebuild the one payload the page image cannot carry: every
-        // regexp's compiled matcher and pattern text, from the
-        // snapshot's own records. Host-data boxes and array sidecars
-        // were already severed inside the page restore, before the
-        // relocation walk could touch a foreign vtable. Each record names
-        // its body by the handle it was captured at.
         {
             let heap = &mut interp.gc_heap;
-            for (cell, pattern_utf16, source, flags) in &snapshot.regexp_payloads {
-                let cell = relocation
-                    .relocate_raw(*cell)
-                    .expect("a captured regexp pattern cell is in the image");
-                // SAFETY: the record was taken from a live `RegExpPatternBody`
-                // at this captured offset; relocation names its copy.
-                let cell: otter_gc::Gc<crate::regexp::RegExpPatternBody> =
-                    unsafe { otter_gc::Gc::from_offset(cell.0) };
-                let flags = crate::regexp::engine_flags_from_bits(*flags);
-                heap.with_payload(cell, |cell| {
-                    cell.rebuild_after_restore(pattern_utf16, source, flags)
-                });
-            }
             for (sidecar, record) in &snapshot.array_indexed_records {
                 let sidecar = relocation
                     .relocate_raw(*sidecar)
@@ -471,6 +461,18 @@ mod tests {
             .expect("register a symbol");
         source.collect_minor_tracing_runtime_roots();
         source.force_gc().expect("promote the registered symbol");
+        let units = [0xd800, b'a' as u16];
+        let pattern = source
+            .regex_compile_cache
+            .get_or_compile(
+                &mut source.gc_heap,
+                &units,
+                crate::regexp::RegExpFlags {
+                    ignore_case: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let snapshot = source.capture_isolate_snapshot().expect("capture");
         let natives = source.startup_native_names(&snapshot);
         let mut out = otter_gc::image_codec::ImageWriter::new();
@@ -487,7 +489,26 @@ mod tests {
         assert!(input.is_empty());
         assert_eq!(decoded.atom_names(), snapshot.atom_names());
         assert_eq!(decoded.data.bodies, snapshot.data.bodies);
+        let (_, decoded_pattern) = decoded
+            .data
+            .regexp_payloads
+            .iter()
+            .find(|(cell, _)| *cell == pattern.raw())
+            .unwrap();
+        assert_eq!(&*decoded_pattern.pattern_utf16, &units);
+        assert!(decoded_pattern.regex.flags().ignore_case);
         let restored = Interpreter::from_isolate_snapshot(&decoded, &account).expect("restore");
+        let recaptured = restored.capture_isolate_snapshot().unwrap();
+        assert!(
+            recaptured
+                .data
+                .regexp_payloads
+                .iter()
+                .any(|(_, p)| std::sync::Arc::ptr_eq(
+                    &p.pattern_utf16,
+                    &decoded_pattern.pattern_utf16
+                ))
+        );
         let entries = decoded.data.external_refs.addresses();
         assert!(!entries.is_empty());
         assert_eq!(entries, snapshot.data.external_refs.addresses());

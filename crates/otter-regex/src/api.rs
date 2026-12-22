@@ -16,6 +16,8 @@
 //! - [`MatchScratch`] — matcher buffers a host reuses across searches.
 //!
 //! # Invariants
+//! - Clones share the lowered program and literal index. Each clone starts
+//!   with cold native counters and owns any machine code it later generates.
 //! - All [`Match`] offsets are UTF-16 code-unit indices.
 //! - [`Match::captures`] is 1-based (index 0 = group 1); group 0 is
 //!   [`Match::range`].
@@ -75,8 +77,8 @@ mod literal_tests;
 /// path for UTF-16 hosts) or [`Regex::compile_str`].
 #[derive(Debug, Clone)]
 pub struct Regex {
-    program: Program,
-    anchored_literals: Option<Box<AnchoredLiterals>>,
+    program: Arc<Program>,
+    anchored_literals: Option<Arc<AnchoredLiterals>>,
     flags: Flags,
     native: NativeTier,
     /// Some capture group has a name.
@@ -279,7 +281,7 @@ impl Regex {
         let named = program.names.iter().any(|name| !name.is_empty());
         Ok(Self {
             anchored_literals: AnchoredLiterals::from_program(&program),
-            program,
+            program: Arc::new(program),
             flags,
             native: NativeTier::default(),
             named,

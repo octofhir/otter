@@ -284,6 +284,20 @@ and the private state of all live isolates.
 python3 benchmarks/embedding.py --library 16 --rows 1 64 256 1024
 ```
 
+In-process templates share the immutable regular expression program, literal
+index and source text. Each restored matcher starts with fresh native tier
+counters. Its generated code, scratch buffers and JavaScript `lastIndex`
+remain local to the isolate. Startup images store the original UTF-16 code
+units and matcher flags. Decoding rebuilds the program once per record.
+
+To measure this path, prepare a table of distinct route patterns and run one
+match per restored isolate. The timed batch includes the request script and
+keeps every isolate alive for peak RSS measurement.
+
+```sh
+python3 benchmarks/embedding.py --patterns 16 --rows 1 64 256
+```
+
 To measure a cohort of eight live isolates, each with a million numeric
 entries, run the following commands. The second command is an optional
 macOS diagnostic that queries private copies in an 8 MiB GC test region.

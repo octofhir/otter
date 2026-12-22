@@ -81,6 +81,7 @@ impl WasmRealm {
             bridge: 0,
             fuel_start: None,
             js_refs: Vec::new(),
+            images: Default::default(),
             budget: super::memory_budget::StoreBudget::new(&self.resources)?,
         };
         let mut store = Store::new(&engine, state_data);

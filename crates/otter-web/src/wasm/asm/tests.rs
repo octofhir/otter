@@ -325,3 +325,102 @@ fn dump_zlib_codegen() {
         .expect("compiles");
     std::fs::write(format!("{dir}/zlib_asm.cwasm"), elf).expect("write elf");
 }
+
+#[test]
+fn image_denial_precedes_permanent_heap_key_and_keeps_runtime_usable() {
+    use otter_runtime::{
+        JitSelection, OtterError, ResourceAccount, ResourceClass, ResourceError, ResourceLimits,
+    };
+    let class = ResourceClass::GeneratedCodeBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, 0).build());
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    let result = rt.run_script(
+        SourceInput::from_javascript(
+            r#"
+        function M(stdlib, foreign, heap) {
+          "use asm";
+          var H32 = new stdlib.Int32Array(heap);
+          function f(i) { i = i|0; return H32[i >> 2]|0; }
+          return f;
+        }
+        globalThis.heap = new ArrayBuffer(65536);
+        M(globalThis, null, heap);
+    "#,
+        ),
+        "asm:denied",
+    );
+    assert!(
+        matches!(
+            result,
+            Err(OtterError::Resource {
+                error: ResourceError::Exhausted {
+                    class: ResourceClass::GeneratedCodeBytes,
+                    ..
+                }
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(account.snapshot().get(class).current(), 0);
+    assert_eq!(
+        account
+            .snapshot()
+            .get(ResourceClass::CompilationBytes)
+            .current(),
+        0
+    );
+    let retry = rt
+        .run_script(
+            SourceInput::from_javascript("heap.transfer().byteLength"),
+            "asm:retry",
+        )
+        .unwrap();
+    assert_eq!(retry.completion_string(), "65536");
+}
+
+#[test]
+fn asm_exports_share_the_image_charge_until_collection() {
+    use otter_runtime::{JitSelection, ResourceClass};
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .unwrap();
+    let account = rt.resource_account();
+    let current = || {
+        account
+            .snapshot()
+            .get(ResourceClass::GeneratedCodeBytes)
+            .current()
+    };
+    let source = r#"
+        function M(stdlib, foreign, heap) {
+            "use asm";
+            function inc(n) { n = n|0; return (n + 1)|0; }
+            function dec(n) { n = n|0; return (n - 1)|0; }
+            return {inc:inc, dec:dec};
+        }
+        globalThis.api = M(globalThis, null, new ArrayBuffer(65536));
+        globalThis.kept = api.inc;
+        api.dec(7)
+    "#;
+    let run = |rt: &mut Runtime, source: &str| {
+        rt.run_script(SourceInput::from_javascript(source), "asm:retention")
+            .unwrap()
+    };
+    assert_eq!(run(&mut rt, source).completion_string(), "6");
+    let charge = current();
+    assert!(charge > 0);
+    run(&mut rt, "api = null");
+    rt.force_gc().unwrap();
+    assert_eq!(current(), charge);
+    assert_eq!(run(&mut rt, "kept(41)").completion_string(), "42");
+    run(&mut rt, "kept = null");
+    rt.force_gc().unwrap();
+    assert_eq!(current(), 0);
+}

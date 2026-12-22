@@ -4,7 +4,8 @@
 //! translation with Wasmtime, aliases the heap `ArrayBuffer`'s bytes as the
 //! module's linear memory, binds foreign imports, and returns the exports as
 //! JavaScript functions. Any check that fails returns `None`, and the
-//! function body then runs as ordinary JavaScript.
+//! function body then runs as ordinary JavaScript. Host resource failures
+//! propagate directly so an import getter cannot run twice on rejection.
 //!
 //! # Contents
 //! - [`link`] — the whole link step.
@@ -85,24 +86,50 @@ pub(super) fn link<'s>(
         }
     }
     let memory = if translation.memory {
-        let (Some(buffer), Some(layout)) = (cx.escape(heap).as_array_buffer(), heap_layout) else {
+        let Some(layout) = heap_layout else {
+            return Ok(None);
+        };
+        Some(Arc::new(HeapCreator {
+            base: std::sync::OnceLock::new(),
+            len: layout.len as usize,
+            reserved: layout.reserved,
+        }))
+    } else {
+        None
+    };
+    let resources = cx.ctx().interp_mut().resource_account();
+    let (module, image) = {
+        let _input = resources
+            .reserve_exact(
+                otter_runtime::ResourceClass::CompilationBytes,
+                translation.wasm.len() as u64,
+            )
+            .map_err(|error| JsError::Native(NativeError::Resource { error }))?;
+        let Some(module) = compile(&translation, memory.clone()) else {
+            return Ok(None);
+        };
+        let image = super::super::code_budget::admit(&resources, &module)?;
+        (module, image)
+    };
+    // Keying is permanent. A quota refusal must leave a previously
+    // transferable buffer transferable. Only instantiation can ask the
+    // creator for memory, and it requires a published, validated base.
+    if let Some(creator) = memory {
+        let Some(buffer) = cx.escape(heap).as_array_buffer() else {
             return Ok(None);
         };
         let Some(keyed) = buffer.key_against_detach(cx.heap_mut()) else {
             return Ok(None);
         };
-        if keyed.len != layout.len as usize || keyed.reserved != layout.reserved {
+        if keyed.len != creator.len || keyed.reserved != creator.reserved {
             return Ok(None);
         }
-        Some(HeapCreator {
-            base: keyed.base as usize,
-            len: keyed.len,
-            reserved: keyed.reserved,
-        })
-    } else {
-        None
-    };
-    let Some(instance) = instantiate(&translation, memory, &foreign_values) else {
+        creator
+            .base
+            .set(keyed.base as usize)
+            .expect("fresh heap creator");
+    }
+    let Some(instance) = instantiate(&translation, &module, image, &foreign_values) else {
         return Ok(None);
     };
     // Every export captures the heap (keeping the aliased bytes alive) and
@@ -263,7 +290,7 @@ enum ForeignValue<'s> {
 
 /// Hands Wasmtime the heap buffer's bytes as the module's one memory.
 struct HeapCreator {
-    base: usize,
+    base: std::sync::OnceLock<usize>,
     len: usize,
     /// The bytes start a `RESERVED_SPAN` reservation followed by a
     /// `RESERVED_GUARD`, so compiled accesses need no bounds checks.
@@ -326,7 +353,7 @@ unsafe impl MemoryCreator for HeapCreator {
             return Err("asm.js heap memory has a fixed shape".to_string());
         }
         Ok(Box::new(HeapMemory {
-            base: self.base,
+            base: *self.base.get().ok_or("asm.js heap is not linked")?,
             len: self.len,
         }))
     }
@@ -356,13 +383,10 @@ struct AsmInstance {
     /// back into the module re-enters through it; `0` otherwise.
     reentry: Arc<AtomicUsize>,
     instance: Instance,
+    _image: otter_runtime::ResourceLease,
 }
 
-fn instantiate(
-    translation: &Translation,
-    memory: Option<HeapCreator>,
-    foreign: &[ForeignValue<'_>],
-) -> Option<AsmInstance> {
+fn compile(translation: &Translation, memory: Option<Arc<HeapCreator>>) -> Option<Module> {
     let mut config = Config::new();
     config.cranelift_opt_level(OptLevel::Speed);
     // Generated JavaScript carries no Spectre masking either; a module's
@@ -388,11 +412,20 @@ fn instantiate(
             .guard_before_linear_memory(false)
             .memory_init_cow(false)
             .wasm_custom_page_sizes(!len.is_multiple_of(65536))
-            .with_host_memory(Arc::new(creator));
+            .with_host_memory(creator);
     }
     let engine = Engine::new(&config).ok()?;
-    let module = Module::from_binary(&engine, &translation.wasm).ok()?;
-    let mut store = Store::new(&engine, AsmState::default());
+    Module::from_binary(&engine, &translation.wasm).ok()
+}
+
+fn instantiate(
+    translation: &Translation,
+    module: &Module,
+    image: otter_runtime::ResourceLease,
+    foreign: &[ForeignValue<'_>],
+) -> Option<AsmInstance> {
+    let engine = module.engine();
+    let mut store = Store::new(engine, AsmState::default());
     let reentry = Arc::new(AtomicUsize::new(0));
     let mut imports: Vec<Extern> = Vec::with_capacity(translation.imports.len());
     for import in &translation.imports {
@@ -416,10 +449,10 @@ fn instantiate(
                 foreign: index,
                 params,
                 result,
-            } => foreign_function(&mut store, &engine, &reentry, *index, params, *result).into(),
-            Import::Math(function) => math_function(&mut store, &engine, *function).into(),
+            } => foreign_function(&mut store, engine, &reentry, *index, params, *result).into(),
+            Import::Math(function) => math_function(&mut store, engine, *function).into(),
             Import::Fmod => {
-                let ty = FuncType::new(&engine, [ValType::F64, ValType::F64], [ValType::F64]);
+                let ty = FuncType::new(engine, [ValType::F64, ValType::F64], [ValType::F64]);
                 Func::new(&mut store, ty, |_caller, params, results| {
                     let (Val::F64(a), Val::F64(b)) = (&params[0], &params[1]) else {
                         unreachable!("typed by the import");
@@ -432,11 +465,12 @@ fn instantiate(
         };
         imports.push(item);
     }
-    let instance = Instance::new(&mut store, &module, &imports).ok()?;
+    let instance = Instance::new(&mut store, module, &imports).ok()?;
     Some(AsmInstance {
         store: Mutex::new(store),
         reentry,
         instance,
+        _image: image,
     })
 }
 

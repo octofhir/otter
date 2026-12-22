@@ -78,6 +78,7 @@
 
 pub(crate) mod asm;
 mod boundary;
+mod code_budget;
 mod fuel;
 mod memory_budget;
 mod realm;
@@ -109,6 +110,7 @@ use wasmtime::{
 /// the state stays `Send`. `js_refs` parks JS values handed to wasm as
 /// `externref`s: the `externref` payload is an index into this table.
 struct StoreState {
+    images: code_budget::RegisteredImages,
     budget: memory_budget::StoreBudget,
     bridge: usize,
     fuel_start: Option<u64>,
@@ -523,6 +525,7 @@ fn instantiate_core<'s>(
 ) -> Result<JsValue<'s>, JsError> {
     let (engine, store, js_tag) = realm_handle(cx)?.resolve()?;
     let mut linker: Linker<StoreState> = Linker::new(&engine);
+    let mut definitions = Vec::new();
 
     let imports: Vec<(String, String, ExternType)> = module
         .module
@@ -590,10 +593,7 @@ fn instantiate_core<'s>(
                         "import '{module_name}.{field}' is not a WebAssembly Memory/Table/Global/Tag"
                     ))
                 })?;
-                let mut guard = store.lock().expect("wasm store poisoned");
-                linker
-                    .define(&mut *guard, module_name, field, ext)
-                    .map_err(|err| from_wasmtime(err, ErrorKind::WasmLinkError))?;
+                definitions.push((module_name, field, ext));
             }
         }
     }
@@ -605,11 +605,22 @@ fn instantiate_core<'s>(
                 "re-entrant WebAssembly call is not supported",
             )
         })?;
+        // Read sizes after all observable import getters. A later getter can
+        // grow a previously imported memory or table before type checking.
+        for (module_name, field, ext) in definitions {
+            linker
+                .define(&mut *guard, module_name, field, ext)
+                .map_err(|err| from_wasmtime(err, ErrorKind::WasmLinkError))?;
+        }
+        let prepared = linker
+            .instantiate_pre(&module.module)
+            .map_err(|err| from_wasmtime(err, ErrorKind::WasmLinkError))?;
+        guard.data_mut().images.retain(module)?;
         let outcome = fuel::drive(cx.ctx(), &mut guard, |store| {
             let required = module.module.resources_required();
             let count = u64::from(required.num_memories) + u64::from(required.num_tables);
             store.data_mut().budget.begin_instance(count);
-            let result = linker.instantiate(&mut *store, &module.module);
+            let result = prepared.instantiate(&mut *store);
             store.data_mut().budget.end_instance();
             result
         });
@@ -675,7 +686,7 @@ fn import_extern(
 fn with_binary<T>(
     cx: &mut MarshalCx<'_, '_, '_>,
     handle: JsValue<'_>,
-    consume: impl FnOnce(&Engine, &[u8]) -> Result<T, JsError>,
+    consume: impl FnOnce(&Engine, &[u8], &otter_runtime::ResourceAccount) -> Result<T, JsError>,
 ) -> Result<Option<T>, JsError> {
     let owner = realm_handle(cx)?;
     let resources = cx.ctx().interp_mut().resource_account();
@@ -687,7 +698,7 @@ fn with_binary<T>(
             )
             .map_err(|error| JsError::Native(NativeError::Resource { error }))?;
         let (engine, _, _) = owner.resolve()?;
-        consume(&engine, bytes)
+        consume(&engine, bytes, &resources)
     })
     .transpose()
 }
@@ -696,10 +707,11 @@ fn compile_binary(
     cx: &mut MarshalCx<'_, '_, '_>,
     handle: JsValue<'_>,
 ) -> Result<WasmModule, JsError> {
-    with_binary(cx, handle, |engine, bytes| {
-        WtModule::from_binary(engine, bytes)
-            .map(|module| WasmModule { module })
-            .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))
+    with_binary(cx, handle, |engine, bytes, resources| {
+        let module = WtModule::from_binary(engine, bytes)
+            .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))?;
+        let image = Arc::new(code_budget::admit(resources, &module)?);
+        Ok(WasmModule { module, image })
     })?
     .ok_or_else(|| JsError::type_error("expected a BufferSource of wasm bytes"))
 }
@@ -740,15 +752,17 @@ impl WebAssembly {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
             let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let ok = with_binary(&mut cx, handle, |engine, bytes| {
-                match WtModule::validate(engine, bytes) {
+            let ok = with_binary(
+                &mut cx,
+                handle,
+                |engine, bytes, _| match WtModule::validate(engine, bytes) {
                     Ok(()) => Ok(true),
                     Err(error) if error.is::<wasmtime::OutOfMemory>() => {
                         Err(from_wasmtime(error, ErrorKind::WasmCompileError))
                     }
                     Err(_) => Ok(false),
-                }
-            })
+                },
+            )
             .map_err(|error| error.into_native("WebAssembly.validate"))?
             .unwrap_or(false);
             let v = cx.boolean(ok);
@@ -866,6 +880,7 @@ fn instantiate_entry<'s>(
 #[derive(Clone, HostClass)]
 pub struct WasmModule {
     module: WtModule,
+    image: Arc<otter_runtime::ResourceLease>,
 }
 
 #[js_class(name = "WebAssembly.Module", feature = WEB)]

@@ -69,7 +69,10 @@ return or trap. WebAssembly linear memory shares the isolate's ExternalBytes lim
 Tests cover imported memory, failed multi-memory admission, growth from
 both languages, start traps and release across two isolates. Table storage uses the same account with one pointer width per slot.
 Wasm validation and compilation borrow the input range under CompilationBytes.
-Internal Wasmtime compiler storage and retained machine code remain unmetered.
+Wasm and translated asm.js charge each loaded image once against
+GeneratedCodeBytes before publication. Tests cover exact admission,
+repeated instances, import failure, start traps, GC and store teardown.
+Wasmtime compiler scratch space still falls outside the ledger.
 
 ## Empty host footprint
 

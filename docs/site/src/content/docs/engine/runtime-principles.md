@@ -782,5 +782,21 @@ the selected buffer range synchronously. The account holds its
 insufficient limit surfaces as a host resource error. Instantiating an
 existing module requires no input reservation.
 
-These limits exclude virtual address reservations, internal compiler
-scratch space, retained Wasmtime machine code and asm.js.
+`GeneratedCodeBytes` covers the complete loaded Wasmtime image, including
+machine code, data and metadata. It shares the host account with Otter's
+own JIT. Wasmtime reports the exact image range after compilation. Otter
+charges that range before returning a module or running a start function.
+A denied image is dropped and the host receives a resource error. Validation
+alone creates no image.
+
+Clones and repeated instantiations of one module share a charge. If the
+module never passes import checks, collecting its final wrapper releases
+the charge. Once a store registers the module, the store keeps the charge
+until teardown, even if a start function traps.
+
+For asm.js, the translated Wasm binary consumes `CompilationBytes` while
+Wasmtime compiles it. All exports of the linked instance share the image
+charge. A quota refusal leaves a transferable heap transferable.
+
+These limits exclude virtual address reservations and compiler scratch
+space. A retained image limit cannot bound peak memory during compilation.

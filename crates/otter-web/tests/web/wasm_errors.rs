@@ -966,3 +966,134 @@ fn wasm_compilation_charges_only_the_view_and_releases_on_every_exit() {
     drop(held);
     assert_eq!(account.snapshot().get(class).current(), 0);
 }
+
+#[test]
+fn compiled_image_uses_one_lease_until_its_last_owner_drops() {
+    use otter_runtime::{
+        JitSelection, ResourceAccount, ResourceClass, ResourceError, ResourceLimits,
+    };
+    const LIMIT: u64 = 16 << 20;
+    let class = ResourceClass::GeneratedCodeBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, LIMIT).build());
+    let current = || account.snapshot().get(class).current();
+    let mut rt = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .with_web_apis()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    let module = bytes(r#"(module (func (export "answer") (result i32) i32.const 42))"#);
+    eval_string(
+        &mut rt,
+        &format!("globalThis.input = new Uint8Array([{module}]); WebAssembly.validate(input)"),
+    );
+    assert_eq!(current(), 0);
+    let compile = "globalThis.compiled = new WebAssembly.Module(input); 0";
+    eval_string(&mut rt, compile);
+    let image = current();
+    assert!(image > 0 && image < LIMIT);
+    eval_string(&mut rt, "compiled = null");
+    rt.force_gc().unwrap();
+    assert_eq!(current(), 0);
+
+    let mut other = account.reserve_exact(class, LIMIT - image + 1).unwrap();
+    for call in [
+        "new WebAssembly.Module(input)",
+        "WebAssembly.compile(input)",
+        "WebAssembly.instantiate(input)",
+    ] {
+        let result = rt.run_script(SourceInput::from_javascript(call), "denied.js");
+        assert!(
+            matches!(&result, Err(OtterError::Resource {error: ResourceError::Exhausted {class:ResourceClass::GeneratedCodeBytes, requested,..}}) if *requested == image),
+            "{result:?}"
+        );
+        assert_eq!(current(), other.amount());
+        assert_eq!(
+            account
+                .snapshot()
+                .get(ResourceClass::CompilationBytes)
+                .current(),
+            0
+        );
+    }
+    other.resize(LIMIT - image).unwrap();
+    eval_string(&mut rt, compile);
+    assert_eq!(current(), LIMIT);
+    eval_string(
+        &mut rt,
+        "new WebAssembly.Instance(compiled); globalThis.answer = new WebAssembly.Instance(compiled).exports.answer; compiled = null",
+    );
+    rt.force_gc().unwrap();
+    assert_eq!(current(), LIMIT);
+    assert_eq!(eval_string(&mut rt, "answer()"), "42");
+    drop(rt);
+    assert_eq!(current(), other.amount());
+    drop(other);
+    assert_eq!(current(), 0);
+}
+
+#[test]
+fn code_charge_distinguishes_failed_import_check_from_start_trap() {
+    use otter_runtime::{JitSelection, ResourceClass};
+    let mut rt = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .with_web_apis()
+        .build()
+        .unwrap();
+    let account = rt.resource_account();
+    let current = || {
+        account
+            .snapshot()
+            .get(ResourceClass::GeneratedCodeBytes)
+            .current()
+    };
+    for (wat, registered) in [
+        (r#"(module (import "env" "mem" (memory 2)))"#, false),
+        ("(module (func $start unreachable) (start $start))", true),
+    ] {
+        eval_string(
+            &mut rt,
+            &format!(
+                "globalThis.m = new WebAssembly.Module(new Uint8Array([{}])); 0",
+                bytes(wat)
+            ),
+        );
+        let charge = current();
+        assert!(charge > 0);
+        assert_eq!(
+            eval_string(
+                &mut rt,
+                "try { new WebAssembly.Instance(m, {env:{mem:new WebAssembly.Memory({initial:1})}}); false } catch(e) { true }"
+            ),
+            "true"
+        );
+        eval_string(&mut rt, "m = null");
+        rt.force_gc().unwrap();
+        assert_eq!(current(), if registered { charge } else { 0 });
+    }
+    drop(rt);
+    assert_eq!(current(), 0);
+}
+
+#[test]
+fn wasm_import_type_check_uses_sizes_after_the_last_getter() {
+    let mut rt = Runtime::builder().with_web_apis().build().unwrap();
+    let module = bytes(
+        r#"(module
+        (import "env" "mem" (memory 2))
+        (import "env" "callback" (func)))"#,
+    );
+    let source = format!(
+        r#"
+        const mem = new WebAssembly.Memory({{initial:1}});
+        const m = new WebAssembly.Module(new Uint8Array([{module}]));
+        let reads = 0;
+        new WebAssembly.Instance(m, {{env: {{
+            mem,
+            get callback() {{ reads++; mem.grow(1); return () => 0; }}
+        }} }});
+        reads
+    "#
+    );
+    assert_eq!(eval_string(&mut rt, &source), "1");
+}

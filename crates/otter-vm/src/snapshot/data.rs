@@ -15,6 +15,8 @@
 //! [`super::IsolateSnapshot`] for process-local execution state.
 
 mod awaits;
+#[cfg(test)]
+mod decoder_tests;
 mod jobs;
 
 use crate::{Interpreter, Local, NativeCtx, NativeError, NativeScope, Value, array, object};

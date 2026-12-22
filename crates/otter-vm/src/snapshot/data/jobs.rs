@@ -22,7 +22,7 @@ use crate::microtask::MicrotaskKind;
 use crate::promise::{PromiseCapability, PromiseReaction, PromiseReactionHandler, ReactionKind};
 use std::collections::{HashSet, VecDeque};
 
-const MAX_JOBS: usize = 4096;
+pub(super) const MAX_JOBS: usize = 4096;
 const UNSUPPORTED: &str = "expected a named default-realm call or ready native Promise reaction";
 
 fn callback(vm: &Interpreter, name: &str) -> Option<Value> {

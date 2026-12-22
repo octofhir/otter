@@ -363,7 +363,9 @@ fn chain_limits_count_subscriptions_and_preserve_the_donor() -> Result<(), Otter
 
 #[test]
 fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::error::Error>> {
+    use otter_runtime::embedding::{WorkBudget, WorkBudgetExceededAction};
     const INPUT: &str = "OTTER_AWAIT_CHECKPOINT_TEST";
+    const SPENT: &str = "OTTER_AWAIT_SPENT";
     const BODY: &str =
         "async function work(x){starts++; const saved=x+1; const y=await x; return saved+y;}";
     let names = &["starts", "out", "observed"];
@@ -390,8 +392,25 @@ fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::e
                 .build_from_async_checkpoint(names, &[], &["observe"], &["work"], &bytes)
                 .is_err()
         );
+        let spent: u64 = std::env::var(SPENT)?.parse()?;
+        let limited = Runtime::builder()
+            .work_budget(WorkBudget {
+                max_total_work_units: Some(spent - 1),
+                on_exceeded: WorkBudgetExceededAction::Reject,
+                ..WorkBudget::default()
+            })
+            .build_template(
+                SourceInput::from_javascript(format!("function observe(n){{observed=n}} {BODY}")),
+                "receiver.js",
+            )?;
+        assert!(
+            limited
+                .build_from_async_checkpoint(names, &[], &["observe"], &["work"], &bytes)
+                .is_err()
+        );
         let mut rt =
             template.build_from_async_checkpoint(names, &[], &["observe"], &["work"], &bytes)?;
+        assert_eq!(rt.work_budget_stats().work_units_executed, spent);
         rt.force_gc()?;
         assert_eq!(
             rt.context().global_object()?.get("observed")?,
@@ -399,6 +418,7 @@ fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::e
         );
         rt.run_microtasks()?;
         rt.run_microtasks()?;
+        assert!(rt.work_budget_stats().work_units_executed > spent);
         assert_eq!(
             rt.context().global_object()?.get("starts")?,
             Some(G::Number(1.))
@@ -421,6 +441,8 @@ fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::e
             .is_err()
     );
     let bytes = global.snapshot_with_async_frames(names, &["observe"], &["work"])?;
+    let spent = rt.work_budget_stats().work_units_executed;
+    assert!(spent > 0);
     drop(rt);
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("async.bin");
@@ -431,6 +453,7 @@ fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::e
             "await_crosses_process_without_replaying_prefix",
             "--nocapture",
         ])
+        .env(SPENT, spent.to_string())
         .env(INPUT, path)
         .output()?;
     assert!(child.status.success(), "{child:?}");

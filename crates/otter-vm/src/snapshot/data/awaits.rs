@@ -30,6 +30,7 @@ pub(super) mod bindings;
 mod live;
 
 const UNSUPPORTED: &str = "unsupported suspended async frame";
+const MAX_INSTRUCTIONS: u32 = 512;
 const MAX_SLOTS: usize = 256;
 
 // Only the ordinal crosses the process boundary. A register can be reused
@@ -85,7 +86,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
     }
     let code = context.exec_function(id)?;
     let mut header = VmFrameHeader::interpreter(id, f.register_count()?);
-    if header.register_count as usize > MAX_SLOTS || code.instruction_count() > 512 {
+    if header.register_count as usize > MAX_SLOTS || code.instruction_count() > MAX_INSTRUCTIONS {
         return None;
     }
     let mut layout = format!("{} {}", f.param_count, f.is_strict);
@@ -286,6 +287,11 @@ pub(super) fn decode<'a>(
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
     let ordinal = reader.input.u32().ok_or(INVALID)?;
+    // The selected await needs an instruction after it. Reject impossible
+    // frames before reserving their vectors or building the target isolate.
+    if source.is_empty() || layout.is_empty() || ordinal >= MAX_INSTRUCTIONS - 1 {
+        return Err(INVALID);
+    }
     let mut flag = || match reader.input.u8() {
         Some(0) => Ok(false),
         Some(1) => Ok(true),
@@ -304,6 +310,9 @@ pub(super) fn decode<'a>(
             .collect::<Result<Vec<_>, _>>()
     };
     let regs = fields(reader)?;
+    if regs.is_empty() {
+        return Err(INVALID);
+    }
     let args = fields(reader)?;
     let depth = reader.input.record_count(4).ok_or(INVALID)?;
     if depth > bindings::MAX_DEPTH {
@@ -505,7 +514,8 @@ mod tests {
             input.str("layout");
             input.u32(0);
             input.u8(0);
-            input.len(0);
+            input.len(1);
+            input.u8(super::super::UNDEFINED);
             input.len(0);
             let mut environments: Vec<_> = [None, Some(0)]
                 .into_iter()
@@ -540,7 +550,8 @@ mod tests {
             input.str("layout");
             input.u32(0);
             input.u8(0);
-            input.len(0);
+            input.len(1);
+            input.u8(super::super::UNDEFINED);
             input.len(0);
             input.len(depth);
             for id in 0..depth {
@@ -551,7 +562,7 @@ mod tests {
             let bytes = input.into_bytes();
             let mut reader = Reader {
                 input: ImageReader::new(&bytes),
-                remaining: depth * 2,
+                remaining: 1 + depth * 2,
                 discovered: 0,
             };
             let mut environments = Vec::new();
@@ -564,6 +575,37 @@ mod tests {
                 assert_eq!(reader.remaining, 0);
                 assert!(reader.input.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn reject_impossible_frames_before_restoring_the_receiver() {
+        for (source, layout, ordinal, width, valid) in [
+            ("f", "op", MAX_INSTRUCTIONS - 2, 1, true),
+            ("f", "op", MAX_INSTRUCTIONS - 1, 1, false),
+            ("f", "op", u32::MAX, 1, false),
+            ("f", "op", 0, 0, false),
+            ("", "op", 0, 1, false),
+            ("f", "", 0, 1, false),
+        ] {
+            let mut input = ImageWriter::new();
+            input.str(source);
+            input.str(layout);
+            input.u32(ordinal);
+            input.u8(0);
+            input.len(width);
+            for _ in 0..width {
+                input.u8(super::super::UNDEFINED);
+            }
+            input.len(0);
+            input.len(0);
+            let bytes = input.into_bytes();
+            let mut reader = Reader {
+                input: ImageReader::new(&bytes),
+                remaining: 1,
+                discovered: 0,
+            };
+            assert_eq!(decode(&mut reader, false, &mut Vec::new()).is_ok(), valid);
         }
     }
 

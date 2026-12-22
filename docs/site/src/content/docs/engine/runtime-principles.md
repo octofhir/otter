@@ -224,7 +224,9 @@ rejects a missing site and derives the destination register locally. Authorizing
 a function permits entry after **any** of its supported awaits. An ordinal
 changed to another valid site cannot be detected by the layout check.
 
-Forward branches and nested `try/catch/finally` blocks can cross a checkpoint.
+Branches, loops and nested `try/catch/finally` blocks can cross a checkpoint.
+Revisiting the same await uses the saved loop state. Registers used only
+by a later iteration survive even if the current await is already settled.
 The receiver checks the ordered handler ranges, targets and exception
 registers against its own code. A checkpoint inside `finally` retains the
 pending return value or exception. While settlement is unknown, capture
@@ -232,7 +234,7 @@ keeps registers needed by either outcome. Unused registers become `undefined`.
 
 Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
 Only a subset of ordinary value operations is accepted. Materialized
-arguments objects, captured contexts, backward jumps, generators
+arguments objects, captured contexts, generators
 and nonportable data reject capture.
 Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.

@@ -154,7 +154,7 @@ impl Encoder {
         }
         if let Some(p) = value.as_promise() {
             if !self.results.contains(&p.raw()) {
-                return Err(UNSUPPORTED);
+                return Err("snapshot promise has no portable producer");
             }
             self.output.u8(PROMISE);
             return Ok(());
@@ -407,14 +407,26 @@ impl<'a> GlobalData<'a> {
                         }
                         ARRAY => scope.array(node.fields.len())?,
                         BARE => scope.bare_object()?,
+                        OBJECT if node.has_default_slots() => {
+                            // Install an ordinary shape before filling references. Defining
+                            // keys individually can put a restored record in dictionary
+                            // mode, which makes its next checkpoint nonportable.
+                            let keys = node
+                                .fields
+                                .iter()
+                                .map(|(key, _)| key.expect("object key").0)
+                                .collect::<Vec<_>>();
+                            let layout = scope.object_layout(&keys)?;
+                            scope.object_of_layout(layout)?
+                        }
                         _ => scope.object()?,
                     });
                 }
                 for (node, target) in self.nodes.iter().zip(&shells) {
-                    node.fill(&mut scope, *target, &shells)?;
+                    node.fill(&mut scope, *target, &shells, node.has_default_slots())?;
                 }
                 let global = scope.global_this();
-                self.roots.fill(&mut scope, global, &shells)?;
+                self.roots.fill(&mut scope, global, &shells, false)?;
                 jobs::install(&mut scope, &self.jobs, &shells)
             })
         })?;
@@ -440,18 +452,28 @@ impl Field<'_> {
 }
 
 impl Node<'_> {
+    fn has_default_slots(&self) -> bool {
+        self.kind == OBJECT
+            && self.fields.iter().all(|(key, _)| {
+                key.is_some_and(|(_, flags)| flags == object::PropertyFlags::data_default())
+            })
+    }
+
     fn fill<'s>(
         &self,
         scope: &mut NativeScope<'s, '_>,
         target: Local<'s>,
         shells: &[Local<'s>],
+        slotted: bool,
     ) -> Result<(), NativeError> {
         for (index, (key, field)) in self.fields.iter().enumerate() {
             if matches!(field, Field::Primitive(HOLE)) {
                 continue;
             }
             let value = field.materialize(scope, shells)?;
-            if let Some((key, flags)) = key {
+            if slotted {
+                scope.set_slot(target, index, value)?;
+            } else if let Some((key, flags)) = key {
                 scope.define(target, key, value, *flags)?;
             } else {
                 scope.set_index(target, index, value)?;

@@ -51,6 +51,28 @@ fn data_access_never_invokes_guest_code() -> Result<(), OtterError> {
 }
 
 #[test]
+fn ordinary_records_survive_repeated_checkpoints() -> Result<(), OtterError> {
+    let names = &["state", "alias"];
+    let mut runtime = Runtime::new();
+    runtime.eval(SourceInput::from_javascript(
+        "globalThis.alias={value:40};globalThis.state={item:alias,other:alias};state.self=state;",
+    ))?;
+    for _ in 0..3 {
+        let bytes = runtime.context().global_object()?.snapshot(names)?;
+        runtime = Runtime::builder().build_from_globals(names, &bytes)?;
+        runtime.force_gc()?;
+    }
+    runtime.eval(SourceInput::from_javascript(
+        "if(state.self!==state || state.item!==alias || state.other!==alias || Object.keys(state).join()!=='item,other,self') throw Error('lost record');state.item.value+=2;globalThis.answer=alias.value;"
+    ))?;
+    assert_eq!(
+        runtime.context().global_object()?.get("answer")?,
+        Some(G::Number(42.))
+    );
+    Ok(())
+}
+
+#[test]
 fn globals_cross_process() -> Result<(), Box<dyn std::error::Error>> {
     const INPUT: &str = "OTTER_TEST_GLOBAL_GRAPH";
     let names = &["state", "alias", "token"];

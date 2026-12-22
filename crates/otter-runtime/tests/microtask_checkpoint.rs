@@ -617,6 +617,14 @@ fn await_handlers_preserve_locals_and_abrupt_completions() -> Result<(), OtterEr
             "try{try{await failure}finally{log+='I'}}catch(e){return e+40}finally{log+='F'}",
             "IF42",
         ),
+        (
+            "let i=0;let sum=0;const n=14;while(i<3){i++;try{sum+=await n}finally{log+='F'}}return sum",
+            "FFF42",
+        ),
+        (
+            "let i=0;let j=0;let sum=0;while(i<2){i++;j=0;while(j<3){j++;sum+=await 7}}return sum",
+            "42",
+        ),
         ("try{return 1}finally{await failure}", "E2"),
     ] {
         let code = format!(
@@ -708,11 +716,56 @@ fn pending_handler_keeps_both_paths_and_checks_landing_layout() -> Result<(), Ot
 }
 
 #[test]
+fn repeated_loop_await_keeps_values_read_only_on_the_next_iteration() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(x){
+        let i=0;let sum=0;const step=x.amount;
+        while(i<3){i++;starts++;const v=await step;sum+=v}
+        answer=sum;
+    }";
+    let names = &["starts", "answer", "out"];
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{BODY} globalThis.starts=0;globalThis.answer=0;globalThis.out=work({{amount:14}})"
+        )),
+        "loop.js",
+    )?;
+    let template =
+        Runtime::builder().build_template(SourceInput::from_javascript(BODY), "receiver.js")?;
+    for iteration in 1..=3 {
+        let global = rt.context().global_object()?;
+        assert_eq!(global.get("starts")?, Some(G::Number(iteration as f64)));
+        let bytes = global.snapshot_with_async_frames(names, &[], &["work"])?;
+        drop(rt);
+        rt = template.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)?;
+        rt.force_gc()?;
+        if iteration < 3 {
+            rt.run_script_deferred(
+                SourceInput::from_javascript("queueMicrotask(()=>{throw 'pause'})"),
+                "pause.js",
+            )?;
+            assert!(rt.run_microtasks().is_err());
+        } else {
+            rt.run_microtasks()?;
+        }
+    }
+    assert_eq!(
+        rt.context().global_object()?.get("answer")?,
+        Some(G::Number(42.))
+    );
+    assert_eq!(
+        rt.context().global_object()?.get("starts")?,
+        Some(G::Number(3.))
+    );
+    Ok(())
+}
+
+#[test]
 fn unsupported_frames_remain_resumable_locally() -> Result<(), OtterError> {
     let mut rt = Runtime::new();
     rt.run_script_deferred(
         SourceInput::from_javascript(
-            "globalThis.n=0;async function two(){await 1;while(n<2){n++}} two();",
+            "globalThis.n=0;async function two(){await 1;const inc=()=>n++;inc();inc()} two();",
         ),
         "two.js",
     )?;

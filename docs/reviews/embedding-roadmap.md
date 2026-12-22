@@ -63,8 +63,10 @@ async functions carry local values and a result Promise into a matching
 receiver template. Tests cover cross-process transfer and successive
 checkpoints at different awaits in the same invocation without replay.
 Pending awaits on native results of captured jobs preserve subscription
-order and resume on either settlement path. Forward branches and nested
-handlers retain live locals and pending returns or throws across `finally`.
+order and resume on either settlement path. Loops and nested handlers
+retain live locals and pending returns or throws across `finally`. A
+checkpoint can move the same invocation after successive visits to one
+await. The liveness pass revisits a loop when its header gains a live register.
 Tests mutate and truncate pending subscriptions and reject altered handler
 layouts. Whole-realm persistence,
 waits on external producers, general suspension points and

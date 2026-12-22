@@ -45,7 +45,8 @@
 //!   walks. Ordinary GC and mutator pointer validation stay unchanged.
 //! - An in-process capture owns its page bytes. A decoded executable image
 //!   borrows its static section until restore copies each page into the cage.
-//! - Large in-process regions on macOS can use private copy-on-write pages.
+//! - Large in-process regions on macOS can use private copy-on-write pages
+//!   during both capture and restore.
 //!   All restores own independent writable bytes and pay full logical usage.
 //! - Relocation indexes terminal hooks on closed ordinary old pages. A sweep
 //!   or new finalizer invalidates that index before disposal can use it.
@@ -528,7 +529,11 @@ impl GcHeap {
             let len = header.bump_cursor;
             // SAFETY: `[0, bump_cursor)` is initialised page memory — the
             // header plus every object bump-allocated into it.
-            let bytes = unsafe { std::slice::from_raw_parts(page.base_ptr(), len) }.to_vec();
+            let source = unsafe { std::slice::from_raw_parts(page.base_ptr(), len) };
+            #[cfg(all(target_os = "macos", not(miri)))]
+            let bytes = darwin::capture(source, header.span_pages);
+            #[cfg(not(all(target_os = "macos", not(miri))))]
+            let bytes = source.to_vec();
             let mut offsets = Vec::new();
             self.visit_hook_offsets(page, |offset| {
                 offsets.extend_from_slice(&offset.to_le_bytes())
@@ -618,7 +623,7 @@ impl GcHeap {
             // `entry.bytes` is at most that long; the two never overlap.
             unsafe {
                 #[cfg(all(target_os = "macos", not(miri)))]
-                let copied = darwin::copy_prefix(entry, page.base_ptr());
+                let copied = darwin::restore(entry, page.base_ptr());
                 #[cfg(not(all(target_os = "macos", not(miri))))]
                 let copied = 0;
                 let tail = &entry.bytes[copied..];

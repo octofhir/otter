@@ -215,6 +215,54 @@ allocations and cannot isolate the cost of an individual copied page.
 | Every 16,384th element | 58.86 | 7.93 |
 | All elements | 129.38 | 47.05 |
 
+## Heap capture and explicit collection
+
+On macOS the in-process image uses Mach private copies for aligned prefixes
+of large, multi-page regions on capture and restore. Unaligned buffers,
+tails and failed Mach copies use ordinary byte copies. Heap limits still
+charge the entire logical allocation. A later write can incur a page fault.
+
+Run `cargo test --locked -p otter-gc --lib measure_private_pages -- --ignored --nocapture`
+on macOS with a page-aligned allocator. On Apple silicon the median of 31
+captures of one 8 MiB zero-filled reference vector in the test profile fell
+from 561.5 µs to 14.25 µs. This excludes disposal. After donor mutation,
+donor disposal and restore, Mach reported the copied flag on 1 of 512
+16 KiB pages. A rooted full collection left the count at 1. A write in the
+middle raised it to 2. This measures a mapping flag, not process RSS.
+Populated references may require relocation writes on many more pages.
+
+Run `python3 benchmarks/gc_compare.py /path/to/quickjs-oxide` using a trusted
+checkout of [QuickJS-Oxide at d0bd0da](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a).
+The runner builds two isolated release projects with Otter default features
+disabled and QuickJS-Oxide defaults enabled. Each process warms up three
+times per condition and measures 21 batches of 30,000 self-referential
+objects. Each batch drops or retains the array before two timed explicit
+collections with no intervening JS. The second call can still promote
+survivors. Validation, resetting the root and a final cleanup collection
+are outside all timers.
+Evaluation includes the host call, result formatting and any automatic GC.
+Otter requests memory release during explicit GC. The engines may do
+different amounts of work before and during that call.
+
+macOS arm64, milliseconds, median of three process-level percentiles.
+Each cell reports p50 / p95. The runner alternates process order.
+
+| Engine | Retained | Evaluation | Explicit GC | Repeat GC |
+| --- | ---: | ---: | ---: | ---: |
+| Otter | 0 | 3.379 / 5.199 | 0.429 / 0.816 | 0.235 / 0.361 |
+| QuickJS-Oxide | 0 | 4.736 / 4.910 | 0.224 / 0.237 | 0.020 / 0.023 |
+| Otter | 30,000 | 3.359 / 3.543 | 2.041 / 2.329 | 1.149 / 1.364 |
+| QuickJS-Oxide | 30,000 | 4.738 / 4.956 | 0.386 / 0.398 | 0.384 / 0.395 |
+
+[QuickJS-Oxide's collector](https://github.com/pocket-nexus/quickjs-oxide/blob/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a/core/src/heap/gc.rs)
+marks non-moving records with per-arena side bitmaps and eagerly sweeps
+the arenas. Otter normally scavenges young objects before marking old
+space. Keep the generational design for now. Profile survivor copying,
+marking and sweeping independently before changing it. Side bitmaps could
+reduce writes to shared object headers. Test this on populated snapshot
+pages separately from relocation writes. These timings cannot attribute
+the difference to mark storage or predict automatic pause distributions.
+
 ## Executable size by profile
 
 The CLI explicitly enables `otter-runtime/startup-image`. Embedders that

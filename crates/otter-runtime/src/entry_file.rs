@@ -63,6 +63,10 @@ impl Runtime {
         }
         if !source_path_has_script_extension(path) {
             let start = std::time::Instant::now();
+            let input = self
+                .config
+                .resource_account
+                .reserve_compilation(&source.text)?;
             let module = with_program(&source.text, source.kind, |program| {
                 if program_looks_like_module(program) {
                     return Ok(None);
@@ -72,6 +76,7 @@ impl Runtime {
                     .map_err(|err| map_compile_error(err, &specifier))
             })
             .map_err(|err| map_syntax_error(err, &specifier))??;
+            drop(input);
             if let Some(module) = module {
                 let (module, sources) = self.prepare_script_source(module, source, &specifier)?;
                 return self

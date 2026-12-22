@@ -191,9 +191,11 @@ impl<'a> RuntimeRealmContext<'a> {
                 jsx: None,
                 text: text.clone(),
             };
+            let input = self.interp.resource_account().reserve_compilation(&text)?;
             let mut bytecode = hook
                 .compile(crate::RuntimeCompileRequest { source: &resolved })?
                 .bytecode;
+            drop(input);
             bytecode.mark_primordial_iteration();
             let sources = crate::script_source::script_sources(
                 &bytecode,
@@ -219,12 +221,14 @@ impl<'a> RuntimeRealmContext<'a> {
                 )?;
                 self.interp.link_verified_module(bytecode, sources)?
             } else {
+                let input = self.interp.resource_account().reserve_compilation(&text)?;
                 let mut compiled = otter_compiler::compile_script_source_to_module(
                     text.as_ref(),
                     source.kind,
                     "<realm-installer>",
                 )
                 .map_err(|error| crate::map_compile_error(error, "<realm-installer>"))?;
+                drop(input);
                 compiled.bytecode.mark_primordial_iteration();
                 if let (Some(cache), Some(key)) = (&cache, &key) {
                     cache.store(key, &compiled.bytecode);

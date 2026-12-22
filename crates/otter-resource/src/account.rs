@@ -51,6 +51,16 @@ pub struct ResourceAccount {
 }
 
 impl ResourceAccount {
+    /// Hold the UTF-8 input charge until the compiler returns.
+    ///
+    /// # Errors
+    /// Returns a resource error if concurrent inputs would exceed the limit.
+    pub fn reserve_compilation(&self, source: &str) -> Result<ResourceLease, ResourceError> {
+        self.reserve_exact(ResourceClass::CompilationBytes, source.len() as u64)
+    }
+}
+
+impl ResourceAccount {
     /// Create an empty account with the supplied immutable limits.
     #[must_use]
     pub fn new(limits: ResourceLimits) -> Self {

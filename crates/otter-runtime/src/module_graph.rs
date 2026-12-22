@@ -436,7 +436,9 @@ impl<'a> ModuleGraphBuilder<'a> {
             self.check_interrupted()?;
             let url_for_error = url.clone();
             if let Err(err) = self.load_one(url, kind, text, dynamic) {
-                if dynamic {
+                // Account exhaustion must reach the host even for a speculative
+                // import. A JS failure stub would turn it into a catchable error.
+                if dynamic && !matches!(err, GraphError::Loader(LoaderError::Resource { .. })) {
                     self.insert_dynamic_failure_node(url_for_error, &err)?;
                     continue;
                 }
@@ -576,6 +578,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                 return Ok(());
             }
         }
+        let input = reserve_compilation(self.loader.resource_account(), &text)?;
         if let Some(web) = self.loader.web_modules() {
             web.note_parse();
         }
@@ -644,6 +647,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                 error,
             })?
         };
+        drop(input);
         let (compiled, deps, queued, requests) = parsed?;
         if let (Some(cache), Some(key)) = (&self.cache, &key) {
             store_cached_module(cache, key, requests, &compiled);
@@ -808,6 +812,7 @@ impl<'a> ModuleGraphBuilder<'a> {
         {
             return Ok(names);
         }
+        let input = reserve_compilation(self.loader.resource_account(), text)?;
         let names = with_program(text, kind, |program| {
             Ok::<_, GraphError>(
                 (!crate::program_looks_like_module(program))
@@ -818,6 +823,7 @@ impl<'a> ModuleGraphBuilder<'a> {
             url: url.to_string(),
             error,
         })??;
+        drop(input);
         if let (Some(cache), Some(key)) = (&self.cache, &key)
             && let Ok(bytes) = serde_json::to_vec(&names)
         {
@@ -834,7 +840,7 @@ impl<'a> ModuleGraphBuilder<'a> {
         if self.nodes.contains_key(&url) {
             return Ok(());
         }
-        let fragment = dynamic_failure_fragment(&url, err)?;
+        let fragment = dynamic_failure_fragment(self.loader.resource_account(), &url, err)?;
         self.nodes.insert(
             url,
             ModuleNode {
@@ -847,7 +853,20 @@ impl<'a> ModuleGraphBuilder<'a> {
     }
 }
 
-fn dynamic_failure_fragment(url: &str, err: &GraphError) -> Result<BytecodeModule, GraphError> {
+fn reserve_compilation(
+    account: &otter_resource::ResourceAccount,
+    text: &str,
+) -> Result<otter_resource::ResourceLease, GraphError> {
+    account
+        .reserve_compilation(text)
+        .map_err(|error| GraphError::Loader(LoaderError::Resource { error }))
+}
+
+fn dynamic_failure_fragment(
+    account: &otter_resource::ResourceAccount,
+    url: &str,
+    err: &GraphError,
+) -> Result<BytecodeModule, GraphError> {
     let literal = |text: &str| {
         serde_json::to_string(text).unwrap_or_else(|_| "\"dynamic import failed\"".to_string())
     };
@@ -868,6 +887,7 @@ fn dynamic_failure_fragment(url: &str, err: &GraphError) -> Result<BytecodeModul
             format!("throw new {ctor}({});", literal(&message))
         }
     };
+    let _input = reserve_compilation(account, &source)?;
     with_program(&source, SourceKind::JavaScript, |program| {
         let host = ModuleHostInfo {
             module_url: url.to_string(),

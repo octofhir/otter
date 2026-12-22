@@ -81,7 +81,12 @@ impl Runtime {
                 .run_script(source, specifier)
                 .map(|result| (result, None));
         }
-        self.run_prepared_script(PreparedScript::prepare(source, specifier, cache))
+        self.run_prepared_script(PreparedScript::prepare_with_account(
+            source,
+            specifier,
+            cache,
+            &self.config.resource_account,
+        ))
     }
 
     /// Run a script [`PreparedScript::prepare`] compiled or read back,
@@ -277,10 +282,37 @@ impl PreparedScript {
     /// compiled form, which is then decoded and verified instead.
     #[must_use]
     pub fn prepare(source: SourceInput, specifier: &str, cache: Option<&[u8]>) -> Self {
+        Self::prepare_inner(source, specifier, cache, None)
+    }
+
+    /// Prepare off-thread under the host's concurrent compiler input limit.
+    /// A verified cache hit needs no compilation lease.
+    #[must_use]
+    pub fn prepare_with_account(
+        source: SourceInput,
+        specifier: &str,
+        cache: Option<&[u8]>,
+        account: &otter_resource::ResourceAccount,
+    ) -> Self {
+        Self::prepare_inner(source, specifier, cache, Some(account))
+    }
+
+    fn prepare_inner(
+        source: SourceInput,
+        specifier: &str,
+        cache: Option<&[u8]>,
+        account: Option<&otter_resource::ResourceAccount>,
+    ) -> Self {
         let key = script_key(&source);
         let prepared = match cache.and_then(|bytes| decode(bytes, &key, &source.text)) {
             Some(decoded) => Ok(Prepared::Cached(decoded)),
-            None => crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+            None => account
+                .map(|account| account.reserve_compilation(&source.text))
+                .transpose()
+                .map_err(OtterError::from)
+                .and_then(|_input| {
+                    crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+                })
                 .and_then(|compiled| {
                     let top = encode(&compiled.bytecode, &key, specifier)?;
                     Ok(Prepared::Fresh { compiled, top })

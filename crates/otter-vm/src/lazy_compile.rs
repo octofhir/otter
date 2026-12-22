@@ -136,6 +136,10 @@ impl Interpreter {
         let body = match reused {
             Some(body) => body,
             None => {
+                let input = self
+                    .resource_account
+                    .reserve_compilation(source)
+                    .map_err(|error| self.err_resource(error))?;
                 let body = hook(LazyCompileInput {
                     source,
                     module_url: url,
@@ -145,6 +149,7 @@ impl Interpreter {
                     resolutions: &module.module_resolutions,
                 })
                 .map_err(|message| self.err_syntax(message.into()))?;
+                drop(input);
                 if let Some((range, fingerprint)) = kept
                     && let Some(bytes) = crate::lazy_body_cache::encode(&body)
                 {

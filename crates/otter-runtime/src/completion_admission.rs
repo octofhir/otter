@@ -319,6 +319,55 @@ mod tests {
     }
 
     #[test]
+    fn shared_limits_survive_cancellation_and_dispatch_across_isolates() {
+        let account = ResourceAccount::new(
+            ResourceLimits::builder()
+                .limit(ResourceClass::QueuedTasks, 1)
+                .limit(ResourceClass::HostOperations, 1)
+                .build(),
+        );
+        let first = CompletionAdmissionPool::new(account.clone(), capacities(1, 1, 1));
+        let second = CompletionAdmissionPool::new(account.clone(), capacities(1, 1, 1));
+        let timer = first.admit(CompletionOrigin::OneShotTimer).unwrap();
+        assert!(matches!(
+            second.admit(CompletionOrigin::HostOperation),
+            Err(OtterError::Resource {
+                error: ResourceError::Exhausted {
+                    class: ResourceClass::QueuedTasks,
+                    ..
+                }
+            })
+        ));
+        drop(timer);
+        let active = second
+            .admit(CompletionOrigin::HostOperation)
+            .unwrap()
+            .begin_dispatch();
+        assert!(matches!(
+            first.admit(CompletionOrigin::HostOperation),
+            Err(OtterError::Resource {
+                error: ResourceError::Exhausted {
+                    class: ResourceClass::HostOperations,
+                    ..
+                }
+            })
+        ));
+        let timer = first.admit(CompletionOrigin::OneShotTimer).unwrap();
+        drop(active);
+        drop(timer);
+        drop(first.admit(CompletionOrigin::HostOperation).unwrap());
+        let snapshot = account.snapshot();
+        for class in [
+            ResourceClass::QueuedTasks,
+            ResourceClass::HostOperations,
+            ResourceClass::Timers,
+        ] {
+            assert_eq!(snapshot.get(class).current(), 0);
+            assert_eq!(snapshot.get(class).peak(), 1);
+        }
+    }
+
+    #[test]
     fn dispatch_releases_queue_credit_but_retains_origin_credit() {
         let account = ResourceAccount::default();
         let pool = CompletionAdmissionPool::new(account.clone(), capacities(1, 1, 1));

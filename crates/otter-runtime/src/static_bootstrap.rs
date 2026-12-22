@@ -53,7 +53,9 @@ pub(crate) fn prepare(
             jsx: None,
             text,
         };
+        let input = account.reserve_compilation(&source.text)?;
         let mut compiled = hook.compile(RuntimeCompileRequest { source: &source })?;
+        drop(input);
         compiled.bytecode.mark_primordial_iteration();
         let sources =
             script_source::script_sources(&compiled.bytecode, source.text, specifier, &account)?;

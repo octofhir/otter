@@ -694,6 +694,10 @@ impl Interpreter {
                     .into(),
             )
         })?;
+        let _input = self
+            .resource_account
+            .reserve_compilation(source.text())
+            .map_err(|error| self.err_resource(error))?;
         hook(source, options).map_err(|message| self.err_syntax(message.into()))
     }
 }

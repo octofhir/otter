@@ -379,6 +379,10 @@ impl Runtime {
             return self.check_module(path);
         }
         let specifier = path.to_string_lossy().to_string();
+        let input = self
+            .config
+            .resource_account
+            .reserve_compilation(&source.text)?;
         if package_type == Some(module_loader::LoaderPackageType::CommonJs) {
             return compile_script_source(&source.text, source.kind, &specifier)
                 .map(|_| ())
@@ -394,6 +398,7 @@ impl Runtime {
                     .map_err(|err| map_compile_error(err, &specifier))
             })
             .map_err(|err| map_syntax_error(err, &specifier))??;
+            drop(input);
             if module.is_some() {
                 return Ok(());
             }
@@ -538,6 +543,10 @@ impl Runtime {
         {
             return Ok(CommonJsRouting::CommonJs);
         }
+        let _input = self
+            .config
+            .resource_account
+            .reserve_compilation(&source.text)?;
         let looks_module = match with_program(&source.text, source.kind, |program| {
             Ok::<bool, OtterError>(program_looks_like_module(program))
         }) {

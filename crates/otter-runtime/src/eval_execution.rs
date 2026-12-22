@@ -156,6 +156,10 @@ impl Runtime {
         if self.config.hooks.compile_hook().is_some() || source.allow_top_level_await {
             return self.compile_source(&source, specifier);
         }
+        let _input = self
+            .config
+            .resource_account
+            .reserve_compilation(&source.text)?;
         otter_compiler::compile_script_source_to_module(&source.text, source.kind, specifier)
             .map_err(|err| map_compile_error(err, specifier))
     }
@@ -265,6 +269,10 @@ impl Runtime {
         specifier: &str,
         policy: otter_compiler::CompileOptions,
     ) -> Result<CompiledModule, OtterError> {
+        let _input = self
+            .config
+            .resource_account
+            .reserve_compilation(&source.text)?;
         self.scripts_compiled.set(self.scripts_compiled.get() + 1);
         let compiled = if let Some(hook) = self.config.hooks.compile_hook() {
             let text = module_loader::admit_source(

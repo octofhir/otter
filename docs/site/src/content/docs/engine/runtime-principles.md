@@ -114,6 +114,24 @@ restore returns `ResourceError::Exhausted` until one reservation ends.
 The limit measures input volume. It does not bound elapsed time, include
 temporary side tables or consume the guest's execution budget.
 
+Use `ResourceClass::CompilationBytes` to cap the UTF-8 bytes of source
+being parsed or compiled at once across runtimes sharing an account. For
+example, two parallel 3 MiB inputs fit a 6 MiB limit. Another nonempty
+input fails with `OtterError::Resource` until a compiler returns. A failed
+parse also releases its reservation. Execution uses its own work budget.
+
+The runtime charges scripts, module parsing, compiler hooks and deferred
+function bodies. A deferred body charges the full source handed to its
+compiler. Verified script cache hits bypass compilation. The VM admits
+`eval` and `Function` inputs before entering the compiler hook, including
+any cache lookup inside that hook. For background preparation pass the
+same account to `PreparedScript::prepare_with_account`. Standalone
+`PreparedScript::prepare` has no runtime account.
+
+This limit measures input size. Use separate limits for retained sources,
+generated code and execution work. Compiler scratch memory and elapsed
+compile time can vary for inputs of the same size.
+
 Fresh VM heaps share an immutable table of GC tracing and cleanup functions.
 An isolate that registers another type or hook gets a private copy. A running
 background sweep retains its original table until completion. Allocation

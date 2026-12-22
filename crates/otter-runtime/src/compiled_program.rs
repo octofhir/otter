@@ -103,8 +103,13 @@ impl Runtime {
                 .map(CompiledProgram::from_compiled_module);
         }
         if !source_path_has_script_extension(path) {
+            let input = self
+                .config
+                .resource_account
+                .reserve_compilation(&source.text)?;
             let looks_like_module =
                 with_program(&source.text, source.kind, program_looks_like_module).unwrap_or(false);
+            drop(input);
             if looks_like_module {
                 return self.dump_module(path);
             }
@@ -121,6 +126,7 @@ impl Runtime {
         specifier: &str,
     ) -> Result<CompiledProgram, OtterError> {
         let wrapped = otter_bytecode::commonjs::wrapper_source(&source.text);
+        let _input = self.config.resource_account.reserve_compilation(&wrapped)?;
         let mut module = otter_compiler::compile_eval_source(
             otter_compiler::CompileSource::Borrowed(&wrapped),
             if source.kind == otter_syntax::SourceKind::TypeScript {

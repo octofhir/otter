@@ -43,7 +43,8 @@
 //! - The capture cage base is carried in the one current image format.
 //!   Full-address rebasing accepts only that prefix, only during the trace
 //!   walks. Ordinary GC and mutator pointer validation stay unchanged.
-//! - An in-process capture owns its page bytes. A decoded executable image
+//! - Clones share immutable page buffers and hook metadata.
+//!   An in-process capture owns its page bytes. A decoded executable image
 //!   borrows its static section until restore copies each page into the cage.
 //! - Large in-process regions on macOS can use private copy-on-write pages
 //!   during both capture and restore.
@@ -72,6 +73,7 @@
 mod darwin;
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::compressed::RawGc;
 use crate::header::FREE_TAG;
@@ -180,7 +182,6 @@ impl From<otter_resource::ResourceError> for ImageError {
 }
 
 /// One captured page: where it lived and the bytes that were live in it.
-#[derive(Clone)]
 struct PageImage {
     /// Cage offset of the page base at capture time.
     cage_offset: u32,
@@ -212,7 +213,7 @@ pub struct HeapImage {
     /// Cage base whose full-width addresses the captured bodies contain.
     source_cage_base: u64,
     // Sorted, disjoint source spans, preserved by encode/decode.
-    pages: Vec<PageImage>,
+    pages: Arc<[PageImage]>,
     /// Live objects captured, for diagnostics and for sizing a restore.
     object_count: u64,
     /// Live bytes captured.
@@ -266,7 +267,7 @@ impl HeapImage {
         out.u64(self.object_count);
         out.u64(self.live_bytes);
         out.len(self.pages.len());
-        for page in &self.pages {
+        for page in self.pages.iter() {
             out.u32(page.cage_offset);
             out.u32(page.span_pages);
             out.bytes(&page.bytes);
@@ -314,7 +315,7 @@ impl HeapImage {
         }
         Some(Self {
             source_cage_base,
-            pages,
+            pages: pages.into(),
             object_count,
             live_bytes,
         })
@@ -548,7 +549,7 @@ impl GcHeap {
         pages.sort_by_key(|p| p.cage_offset);
         Ok(HeapImage {
             source_cage_base: crate::cage_base() as u64,
-            pages,
+            pages: pages.into(),
             object_count: census.old.object_count + census.large.object_count,
             live_bytes: census.old.live_bytes + census.large.live_bytes,
         })
@@ -609,7 +610,7 @@ impl GcHeap {
         // backing-store body tolerates the second visit.
         let mut held_back: Vec<Page> = Vec::new();
         let mut placed: Vec<(u32, Page)> = Vec::with_capacity(image.pages.len());
-        for entry in &image.pages {
+        for entry in image.pages.iter() {
             let page = loop {
                 let candidate = Page::new_spanning(SpaceKind::Old, entry.span_pages)
                     .ok_or(OutOfMemory::CageExhausted)?;
@@ -875,6 +876,7 @@ mod tests {
             object_count: 0,
             live_bytes: 0,
         };
+        assert!(Arc::ptr_eq(&image.pages, &image.clone().pages));
         assert!(!image.overlaps(size, 1));
         assert!(image.overlaps(size, 2));
         assert!(image.overlaps(4 * size, 1));

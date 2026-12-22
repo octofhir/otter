@@ -103,7 +103,7 @@ fn pending_values_survive_nested_scopes_and_can_be_released() {
             scope.with_pending_values(|scope, pending| {
                 let token = scope.scope(|mut child| {
                     let value = child.string("rooted").unwrap();
-                    child.pending_value(pending, value)
+                    child.pending_value(pending, value).unwrap()
                 });
                 for _ in 0..128 {
                     let _ = scope.object().unwrap();
@@ -282,5 +282,65 @@ fn a_slot_read_on_something_that_is_not_an_object_is_refused() {
             assert!(scope.set_slot(text, 0, value).is_err());
             let _ = Value::undefined();
         });
+    });
+}
+
+#[test]
+fn pending_tokens_cannot_cross_nested_or_successive_operations() {
+    with_context(|ctx| {
+        ctx.scope(|mut scope| {
+            let expired = scope.with_pending_values(|scope, outer| {
+                let first = scope.string("outer").unwrap();
+                let token = scope.pending_value(outer, first).unwrap();
+                scope.with_pending_values(|scope, inner| {
+                    let second = scope.string("inner").unwrap();
+                    let other = scope.pending_value(inner, second).unwrap();
+                    assert!(scope.local_pending_value(inner, token).is_none());
+                    assert!(!scope.release_pending_value(inner, token));
+                    assert!(scope.local_pending_value(outer, other).is_none());
+                    assert!(scope.local_pending_value(outer, token).is_some());
+                    assert!(scope.local_pending_value(inner, other).is_some());
+                });
+                token
+            });
+            scope.with_pending_values(|scope, next| {
+                let value = scope.number(42.0);
+                let live = scope.pending_value(next, value).unwrap();
+                assert!(scope.local_pending_value(next, expired).is_none());
+                assert!(!scope.release_pending_value(next, expired));
+                assert!(scope.release_pending_value(next, live));
+                let replacement = scope.pending_value(next, value).unwrap();
+                assert!(!scope.release_pending_value(next, live));
+                assert!(scope.local_pending_value(next, replacement).is_some());
+            });
+        })
+    });
+}
+
+#[test]
+fn native_slots_check_owner_and_bounds_before_access() {
+    with_context(|first| {
+        first.scope(|mut source| {
+            let foreign = source.object_layout(&["other"]).unwrap();
+            let outside = source.number(77.);
+            with_context(|second| {
+                second.scope(|mut scope| {
+                    let layout = scope.object_layout(&["key"]).unwrap();
+                    let value = scope.number(42.);
+                    assert_ne!(foreign, layout);
+                    assert!(scope.object_of_layout(foreign).is_err());
+                    assert!(scope.object_with_layout(foreign, &[value]).is_err());
+                    assert!(scope.object_with_layout(layout, &[outside]).is_err());
+                    let object = scope.object_with_layout(layout, &[value]).unwrap();
+                    for invalid in [1, usize::MAX] {
+                        assert!(scope.set_slot(object, invalid, value).is_err());
+                        assert!(scope.slot(object, invalid).is_err());
+                    }
+                    assert!(scope.set_slot(object, 0, outside).is_err());
+                    let actual = scope.slot(object, 0).unwrap();
+                    assert_eq!(scope.number_value(actual).unwrap(), 42.);
+                })
+            });
+        })
     });
 }

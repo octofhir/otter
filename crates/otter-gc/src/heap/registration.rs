@@ -14,7 +14,6 @@
 use super::{GcHeap, PostMarkProcessor};
 use crate::compressed::{Gc, RawGc};
 use crate::external_refs::ExternalRefTable;
-use crate::extra_roots::ExtraRoots;
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
 use crate::trace::{TraceTable, Traceable};
 
@@ -246,14 +245,8 @@ impl GcHeap {
         }
         // Owner tables forget unreached cells last: the processor's
         // ephemeron fixpoint may still mark objects.
-        let sources = self.extra_roots.clone();
-        let mut seen: Vec<ExtraRoots> = Vec::with_capacity(sources.len());
-        for source in sources {
-            if seen.iter().any(|earlier| earlier.same_source(&source)) {
-                continue;
-            }
+        for source in super::roots::unique_sources(&self.extra_roots) {
             source.sweep_weak(self);
-            seen.push(source);
         }
     }
 

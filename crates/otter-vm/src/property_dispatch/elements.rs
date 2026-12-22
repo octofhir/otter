@@ -154,16 +154,10 @@ impl Interpreter {
         let Some(string) = value.as_string(&self.gc_heap) else {
             return Ok(None);
         };
-        if string.is_contiguous(&self.gc_heap) {
-            return Ok(Some(string));
-        }
-        self.with_handle_scope(|interp, scope| {
-            let rooted = interp.scoped_value(scope, value);
-            string
-                .flatten_in_place(&mut interp.gc_heap)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-            Ok(interp.escape_scoped(rooted).as_string(&interp.gc_heap))
-        })
+        string
+            .flatten_in_place(&mut self.gc_heap)
+            .map(Some)
+            .map_err(|error| CommittedValueError::JavaScript(error.into()))
     }
 
     /// Numeric keys address an actual TypedArray directly, including an

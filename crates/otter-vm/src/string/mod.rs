@@ -562,27 +562,15 @@ impl JsString {
         gc_body::is_contiguous(heap, self.handle)
     }
 
-    /// Flatten a rope / slice body **in place** so this handle (and every other
-    /// handle to the same body) reads as a flat string thereafter. A no-op for
-    /// contiguous strings, including collapsed slices, without constructing a
-    /// root scope. Used before repeated scans (`indexOf`, `includes`,
-    /// `split`) so the body materializes once instead of on every call.
+    /// Flatten a rope and return the current handle to the same string.
+    /// Materialization can move the original cell. Use the returned handle
+    /// for immediate reads and reload any other live values from their roots.
     ///
     /// # Errors
     /// Surfaces [`OutOfMemory`] verbatim.
-    pub fn flatten_in_place(self, heap: &mut GcHeap) -> Result<(), OutOfMemory> {
-        if self.is_contiguous(heap) {
-            return Ok(());
-        }
-        let mut source = self.handle;
-        let mut scope = otter_gc::RootScope::new(heap);
-        // SAFETY: `source` precedes the scope and remains stationary through
-        // cache/body allocation.
-        unsafe {
-            scope.add_raw_slot((&mut source as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>());
-        }
-        let mut roots = no_extra_roots;
-        gc_body::flatten_in_place(heap, source, &mut roots)
+    pub fn flatten_in_place(self, heap: &mut GcHeap) -> Result<Self, OutOfMemory> {
+        let handle = gc_body::flatten_in_place(heap, self.handle, &mut no_extra_roots)?;
+        Ok(Self { handle, ..self })
     }
 
     /// Body handle for the legacy bridge. Phase B: the wrapper *is*

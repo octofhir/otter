@@ -12,7 +12,8 @@
 //! # Invariants
 //! - The table stores only VM [`Value`] roots and lives on the isolate.
 //! - Host data stores ids, never raw [`Value`] handles.
-//! - A key resolves only in its issuing isolate.
+//! - Each table has a fresh owner identity, including nested temporary tables.
+//!   Keys resolve only in their issuing table.
 //! - A stale key can never read or remove a root that later reused its slot.
 //! - Weak entries strongly retain only their `WeakRef` cell; its target follows
 //!   the collector's normal weak-reference clearing rules.
@@ -21,49 +22,41 @@
 //! # See also
 //! - [`crate::timers`] for callback-specific traced state.
 
-use crate::host_identity::IsolateId;
+use crate::handles::RootSlot;
 use crate::{JsWeakRef, Value, weak_refs};
+use otter_gc::root_arena::{RootArena, RootArenaId, RootKey};
 
 /// Opaque generational persistent-root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PersistentRootId {
-    owner: IsolateId,
-    index: u64,
-    generation: u64,
-}
+pub struct PersistentRootId(RootKey);
 
 impl PersistentRootId {
     /// Slot index for diagnostics. It is not sufficient to reconstruct a key.
     #[must_use]
     pub const fn index(self) -> u64 {
-        self.index
+        self.0.index() as u64
     }
 
     /// Generation for diagnostics and owned host DTOs.
     #[must_use]
     pub const fn generation(self) -> u64 {
-        self.generation
+        self.0.generation() as u64
     }
 }
 
 #[derive(Debug)]
-struct PersistentRootEntry {
-    generation: u64,
-    value: Option<PersistentRootValue>,
-}
-
-#[derive(Debug, Clone, Copy)]
 enum PersistentRootValue {
-    Strong(Value),
-    Weak(Value),
+    Strong(RootSlot),
+    Weak(RootSlot),
 }
 
 impl PersistentRootValue {
-    fn resolve(self, heap: &otter_gc::GcHeap) -> Option<Value> {
+    fn resolve(&self, heap: &otter_gc::GcHeap) -> Option<Value> {
         match self {
-            Self::Strong(value) => Some(value),
+            Self::Strong(value) => Some(value.get()),
             Self::Weak(cell) => {
                 let weak_ref = cell
+                    .get()
                     .as_weak_ref()
                     .expect("weak root contains a WeakRef cell");
                 let value = weak_refs::weak_ref_deref(weak_ref, heap);
@@ -76,50 +69,25 @@ impl PersistentRootValue {
 /// Per-isolate persistent root table.
 #[derive(Debug)]
 pub(crate) struct PersistentRoots {
-    pub(crate) owner: IsolateId,
-    entries: Vec<PersistentRootEntry>,
-    free: Vec<u64>,
+    entries: RootArena<PersistentRootValue>,
 }
 
 impl PersistentRoots {
-    /// Empty root table.
-    #[must_use]
     pub fn new() -> Self {
         Self {
-            owner: IsolateId::fresh(),
-            entries: Vec::new(),
-            free: Vec::new(),
+            entries: RootArena::default(),
         }
     }
 
-    /// Insert `value` and return its root id.
-    pub fn insert(&mut self, value: Value) -> PersistentRootId {
-        while let Some(index) = self.free.pop() {
-            let entry = &mut self.entries[index as usize];
-            let Some(generation) = entry.generation.checked_add(1) else {
-                // Permanently retire a slot whose generation space is exhausted.
-                continue;
-            };
-            entry.generation = generation;
-            entry.value = Some(PersistentRootValue::Strong(value));
-            return PersistentRootId {
-                owner: self.owner,
-                index,
-                generation,
-            };
-        }
+    pub(crate) fn owner(&self) -> RootArenaId {
+        self.entries.id()
+    }
 
-        let index = self.entries.len() as u64;
-        let generation = 1;
-        self.entries.push(PersistentRootEntry {
-            generation,
-            value: Some(PersistentRootValue::Strong(value)),
-        });
-        PersistentRootId {
-            owner: self.owner,
-            index,
-            generation,
-        }
+    pub fn insert(&mut self, value: Value) -> PersistentRootId {
+        PersistentRootId(
+            self.entries
+                .insert(PersistentRootValue::Strong(RootSlot::new(value))),
+        )
     }
 
     /// Insert a collector-managed weak cell and return its root id.
@@ -127,61 +95,41 @@ impl PersistentRoots {
     /// The cell itself remains rooted so its target slot can be forwarded or
     /// cleared by moving/full GC. The target is not made strongly reachable.
     pub fn insert_weak(&mut self, weak_ref: JsWeakRef) -> PersistentRootId {
-        let weak_ref = Value::weak_ref(weak_ref);
-        let id = self.insert(weak_ref);
-        self.entries[id.index as usize].value = Some(PersistentRootValue::Weak(weak_ref));
-        id
+        PersistentRootId(self.entries.insert(PersistentRootValue::Weak(RootSlot::new(
+            Value::weak_ref(weak_ref),
+        ))))
     }
 
-    /// Read a rooted value.
-    #[must_use]
     pub fn get(&self, id: PersistentRootId, heap: &otter_gc::GcHeap) -> Option<Value> {
-        self.entries[self.slot_index(id)?].value?.resolve(heap)
+        self.entries.get(id.0)?.resolve(heap)
     }
 
-    fn slot_index(&self, id: PersistentRootId) -> Option<usize> {
-        if id.owner != self.owner {
-            return None;
-        }
-        let index = usize::try_from(id.index).ok()?;
-        let entry = self.entries.get(index)?;
-        (entry.generation == id.generation).then_some(index)
-    }
-
-    /// Remove a rooted value.
     pub fn remove(&mut self, id: PersistentRootId, heap: &otter_gc::GcHeap) -> Option<Value> {
-        let index = self.slot_index(id)?;
-        let value = self.entries[index].value.take()?;
-        self.free.push(id.index);
-        value.resolve(heap)
+        self.entries.remove(id.0)?.resolve(heap)
     }
 
-    /// Number of live roots.
-    #[must_use]
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.value.is_some())
-            .count()
+        self.entries.values().len()
     }
 
-    /// `true` when the table has no live roots.
-    #[must_use]
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.entries.iter().all(|entry| entry.value.is_none())
+        self.len() == 0
     }
 
-    /// Trace every live value root.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-        for entry in &self.entries {
-            if let Some(value) = &entry.value {
-                match value {
-                    PersistentRootValue::Strong(value) => value.trace_value_slots(visitor),
-                    PersistentRootValue::Weak(value) => value.trace_value_slots(visitor),
-                }
+    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
+        for entry in self.entries.values() {
+            if let PersistentRootValue::Strong(value) = entry {
+                crate::code_liveness::visit_value(&value.get(), visitor);
             }
+        }
+    }
+
+    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+        for entry in self.entries.values() {
+            let (PersistentRootValue::Strong(value) | PersistentRootValue::Weak(value)) = entry;
+            value.trace(visitor);
         }
     }
 }

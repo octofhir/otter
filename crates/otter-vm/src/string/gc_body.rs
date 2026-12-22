@@ -1393,20 +1393,20 @@ pub fn flatten_string_body(
 /// Flattening the shared body once makes every later access — and every later
 /// call on the same handle — hit the O(1) flat / Latin-1 fast paths with no
 /// allocation. The body keeps its `id`, `len`, and `hash` (content is
-/// unchanged), so every existing handle and interner entry stays valid; the
-/// old child handles simply become unreachable.
+/// unchanged). Return the relocated source handle. Only rooted copies
+/// remain valid across the allocation.
 pub fn flatten_in_place(
     heap: &mut GcHeap,
     string: JsStringHandle,
     external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<(), otter_gc::OutOfMemory> {
+) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // "Already flat" means the units can be read contiguously, which a slice
     // over a sequential parent can. Testing the variant instead would call a
     // flattened rope indirect — it is rewritten into exactly such a view — and
     // re-flatten it, allocating a fresh copy of the whole string on every
     // read. That is quadratic for the `/g` loop this exists to speed up.
     if contiguous_view(heap, string).is_some() {
-        return Ok(());
+        return Ok(string);
     }
     // Keep `string` rooted: allocating the flattened body can scavenge, and
     // the handle we are about to rewrite must be the forwarded one.
@@ -1422,7 +1422,7 @@ pub fn flatten_in_place(
     let latin1 = heap.read_payload(flat, |body| body.kind == STRING_REPR_SEQ_LATIN1);
     heap.with_payload_relayout(rooted, |b| b.become_slice_of(flat, latin1));
     heap.record_write(rooted, &flat);
-    Ok(())
+    Ok(rooted)
 }
 
 /// Compare a JS string against a property-key spelling (see

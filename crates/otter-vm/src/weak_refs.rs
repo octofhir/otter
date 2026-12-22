@@ -122,13 +122,12 @@ fn finalization_registry_ephemeron_walk(
     body: &mut FinalizationRegistryBody,
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
-    let mut visit_no_values = |_slot_visitor: &mut otter_gc::raw::SlotVisitor<'_>| {};
     for cell in &mut body.cells {
         if !cell.target.is_null() {
-            visitor(&mut cell.target as *mut RawGc, &mut visit_no_values);
+            visitor(&mut cell.target, &mut |_| {});
         }
         if let Some(token) = &mut cell.unregister_token {
-            visitor(token as *mut RawGc, &mut visit_no_values);
+            visitor(token, &mut |_| {});
         }
     }
 }
@@ -137,8 +136,7 @@ fn weak_ref_ephemeron_walk(
     body: &mut WeakRefBody,
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
-    let mut visit_no_values = |_slot_visitor: &mut otter_gc::raw::SlotVisitor<'_>| {};
-    visitor(&mut body.target as *mut RawGc, &mut visit_no_values);
+    visitor(&mut body.target, &mut |_| {});
 }
 
 /// One registered finalization cell.

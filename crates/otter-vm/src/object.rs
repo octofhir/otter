@@ -3110,34 +3110,30 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
     let mut shape = shape;
     let capacity = shape_body::inline_capacity_of(shape);
     let count = values.len();
-    let prefix = count.min(capacity);
     let shape_slot = std::ptr::addr_of_mut!(shape).cast::<RawGc>();
     let slab = if count <= capacity {
         slot_slab::SlotSlabHandle::null()
     } else {
         let (inline, tail) = values.split_at_mut(capacity);
-        let inline_base = inline.as_mut_ptr();
         let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
             visitor(shape_slot);
-            for index in 0..prefix {
-                // SAFETY: this prefix is disjoint from the protected mutable
-                // tail; the slab allocator roots and rewrites the tail itself.
-                unsafe { (*inline_base.add(index)).trace_value_slot_mut(visitor) };
+            for value in &mut *inline {
+                value.trace_value_slot_mut(visitor);
             }
         };
         slot_slab::alloc_slot_slab_with_values(heap, count - capacity, tail, &mut visit)?
     };
     let PendingObject { mut body } = empty_object_body(shape);
     body.slab = slab;
-    // The tail borrow ended. One mutable-derived pointer serves both root
-    // rewriting and initialization, without a second value buffer or reborrow.
-    let values_base = values.as_mut_ptr();
+    // The tail borrow ended. The collector and initializer share a
+    // single slice of cells, with no second buffer or raw slice traversal.
+    let values = std::cell::Cell::from_mut(values).as_slice_of_cells();
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
         visitor(shape_slot);
-        for index in 0..count {
-            unsafe { (*values_base.add(index)).trace_value_slot_mut(visitor) };
+        for value in values {
+            Value::trace_root_cell(value, visitor);
         }
     };
     heap.alloc_trailing_at_site_with_roots_initialized(
@@ -3148,11 +3144,10 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
         |body| {
             body.init_cell();
             for index in 0..capacity {
-                let value = if index < prefix {
-                    unsafe { *values_base.add(index) }
-                } else {
-                    Value::undefined()
-                };
+                let value = values
+                    .get(index)
+                    .map_or_else(Value::undefined, std::cell::Cell::get);
+                // SAFETY: the unpublished body reserved exactly capacity inline words.
                 unsafe {
                     *FieldLocation::inline(index as u32).word_ptr(body.inline_values_ptr()) = value
                 };
@@ -5497,6 +5492,23 @@ pub fn is_frozen(obj: JsObject, heap: &otter_gc::GcHeap) -> bool {
 }
 
 // ---------- mutation -----------------------------------------------------
+
+/// Native callers supply arbitrary indices and may pass objects whose
+/// descriptors changed after construction. Check before computing any
+/// field address. No allocation or user code may intervene before access.
+pub(crate) fn native_data_slot(obj: JsObject, heap: &GcHeap, index: usize, write: bool) -> bool {
+    heap.read_payload(obj, |body| {
+        if index >= body.slot_count()
+            || body.is_dictionary()
+            || body.state().is_opaque()
+            || symbol_slots::is_private_slot(heap, body, index)
+        {
+            return false;
+        }
+        let (flags, accessor) = body.slot_attrs(heap, index);
+        !accessor && (!write || flags.writable())
+    })
+}
 
 /// Overwrite slot `index` of an object whose hidden class already names it.
 pub(crate) fn write_layout_slot(

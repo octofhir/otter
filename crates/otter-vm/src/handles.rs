@@ -7,7 +7,7 @@
 //! into every allocating call and re-read afterwards" contract with a single
 //! rooted store — the [`HandleArena`] — that the collector rewrites in place.
 //!
-//! A [`Local`] handle carries only an index into that store, never a cached
+//! A [`Local`] handle carries an owner and index into that store, never a cached
 //! payload, so every read resolves through the current slot and can never be
 //! stale. Contributor-facing handles are minted by [`crate::NativeScope`]
 //! inside [`crate::NativeCtx::scope`]. The internal scope frame owns the arena
@@ -21,8 +21,7 @@
 //!   [`Interpreter`].
 //! - [`HandleScope`] — a scope token owning an arena range `[base, len)`.
 //! - [`Local`] — a `Copy` index handle whose lifetime pins it to its scope.
-//! - [`PendingValues`] — recyclable traced roots for values waiting to enter a
-//!   heap object.
+//! - [`PendingValues`] — identifies one interpreter-owned temporary root table.
 //! - [`ObjectLayout`] — stable token for a complete ordered property shape.
 //!
 //! # Invariants
@@ -38,12 +37,12 @@
 //!   range the scope opened, never slots an outer scope owns. Nesting is free —
 //!   an inner scope's `base` is the current arena length, and its truncate
 //!   leaves every outer slot in place.
-//! - A `Local` never caches a payload; it is only an arena index. Reads go
+//! - A `Local` never caches a payload. The arena checks its owner. Reads go
 //!   through [`HandleArena::get`], which the collector keeps live.
 //! - Descriptor preparation roots its actual receiver, key and pending values.
 //!   When the interpreter's runtime-root source is not
 //!   registered, a scope installs that exact source for its lifetime (see
-//!   [`Interpreter::scope_runtime_roots_guard`]) — an unrelated native-call
+//!   [`Interpreter::with_runtime_roots`]) — an unrelated native-call
 //!   provider is not accepted as a substitute. The arena is then traced by any
 //!   collection the box drives, while the dispatch hot path pays nothing
 //!   because its matching source is already present.
@@ -74,11 +73,16 @@ use crate::{Interpreter, JsString, Value, VmError};
 /// resolved at each birth, so an old owned layout remains valid after widening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectLayout {
+    owner: HandleOwner,
     shape: crate::object::ShapeId,
     len: u32,
 }
 
 impl ObjectLayout {
+    pub(crate) fn belongs_to(self, arena: &HandleArena) -> bool {
+        self.owner == arena.owner
+    }
+
     /// How many properties an object of this layout has.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -98,20 +102,64 @@ impl ObjectLayout {
     }
 }
 
+/// Collector-writable word. The root walker only has a shared borrow of
+/// the interpreter. Derive its write address from the cell, never from
+/// a shared reference to the tagged word.
+#[derive(Debug)]
+pub(crate) struct RootSlot(std::cell::Cell<Value>);
+
+impl RootSlot {
+    pub(crate) fn new(value: Value) -> Self {
+        Self(std::cell::Cell::new(value))
+    }
+
+    pub(crate) fn get(&self) -> Value {
+        self.0.get()
+    }
+
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        Value::trace_root_cell(&self.0, visitor);
+    }
+}
+
+/// One identity per interpreter, including restores. Keeping the owner and
+/// index at 32 bits apiece makes a local fit in a machine word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HandleOwner(u32);
+
+impl Default for HandleOwner {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("handle owner identity exhausted"),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalIndex {
+    owner: HandleOwner,
+    slot: u32,
+}
+
 /// Contiguous scope-handle storage. One per [`crate::Interpreter`].
 ///
 /// Every live slot is traced — and rewritten in place — by the runtime root
 /// walk, so a parked [`Value`] always reflects the object's current location.
 #[derive(Debug, Default)]
 pub struct HandleArena {
-    slots: Vec<Value>,
+    owner: HandleOwner,
+    slots: Vec<RootSlot>,
+    pending: Vec<crate::persistent_roots::PersistentRoots>,
 }
 
 impl HandleArena {
     /// A fresh, empty arena.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self { slots: Vec::new() }
+        Self::default()
     }
 
     /// Number of live handle slots. Used as the truncation base when a new
@@ -122,15 +170,34 @@ impl HandleArena {
 
     /// Park `v` and return its stable slot index for the lifetime of the
     /// owning scope.
-    pub(crate) fn push(&mut self, v: Value) -> u32 {
-        let idx = self.slots.len() as u32;
-        self.slots.push(v);
-        idx
+    pub(crate) fn push(&mut self, v: Value) -> LocalIndex {
+        let idx = u32::try_from(self.slots.len()).expect("scope slot capacity exceeded");
+        self.slots.push(RootSlot::new(v));
+        LocalIndex {
+            owner: self.owner,
+            slot: idx,
+        }
+    }
+
+    pub(crate) fn owns(&self, value: Local<'_>) -> bool {
+        value.idx.owner == self.owner
+    }
+
+    pub(crate) fn stack_get(&self, idx: usize) -> Value {
+        self.slots[idx].get()
+    }
+
+    pub(crate) fn stack_set(&mut self, idx: usize, value: Value) {
+        self.slots[idx].0.set(value);
     }
 
     /// Read the (possibly relocated) value parked at `idx`.
-    pub(crate) fn get(&self, idx: u32) -> Value {
-        self.slots[idx as usize]
+    pub(crate) fn get(&self, idx: LocalIndex) -> Value {
+        assert_eq!(
+            self.owner, idx.owner,
+            "local belongs to a different interpreter"
+        );
+        self.stack_get(idx.slot as usize)
     }
 
     /// Overwrite the value parked at `idx`.
@@ -138,8 +205,12 @@ impl HandleArena {
     /// Internal spec algorithms use this to advance a fixed rooted cursor
     /// along a prototype chain without opening one handle scope per hop.
     /// The slot remains collector-visible throughout the enclosing scope.
-    pub(crate) fn set(&mut self, idx: u32, v: Value) {
-        self.slots[idx as usize] = v;
+    pub(crate) fn set(&mut self, idx: LocalIndex, v: Value) {
+        assert_eq!(
+            self.owner, idx.owner,
+            "local belongs to a different interpreter"
+        );
+        self.stack_set(idx.slot as usize, v);
     }
 
     /// Drop every slot at or above `base`, restoring the arena to the state a
@@ -152,105 +223,58 @@ impl HandleArena {
     /// the collector rewrites each slot to the relocated offset on a move.
     pub(crate) fn trace(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
         for slot in &self.slots {
-            slot.trace_value_slots(visitor);
+            slot.trace(visitor);
+        }
+        for table in &self.pending {
+            table.trace_gc_slots(visitor);
         }
     }
 
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for value in &self.slots {
-            crate::code_liveness::visit_value(value, visitor);
+            crate::code_liveness::visit_value(&value.get(), visitor);
         }
+        for table in &self.pending {
+            table.visit_function_ids(visitor);
+        }
+    }
+
+    pub(crate) fn begin_pending(&mut self) -> PendingValues {
+        let table = crate::persistent_roots::PersistentRoots::new();
+        let key = PendingValues {
+            depth: self.pending.len(),
+            owner: table.owner(),
+        };
+        self.pending.push(table);
+        key
+    }
+
+    pub(crate) fn end_pending(&mut self, key: &PendingValues) {
+        self.pending.truncate(key.depth);
+    }
+
+    pub(crate) fn pending_table(
+        &mut self,
+        key: &PendingValues,
+    ) -> Option<&mut crate::persistent_roots::PersistentRoots> {
+        self.pending
+            .get_mut(key.depth)
+            .filter(|table| table.owner() == key.owner)
     }
 }
 
-/// Collector-traced scratch roots for values that have not entered a heap
-/// object yet.
-///
-/// Unlike the scope handle arena, slots can be released and reused out of
-/// stack order. A streaming parser can therefore retain only the properties of
-/// currently open records, then recycle them as soon as a completed object owns
-/// the values. [`crate::NativeScope::with_pending_values`] registers the arena
-/// as a root source for exactly one host operation.
-#[derive(Debug, Default)]
-pub struct PendingValues {
-    slots: Vec<PendingSlot>,
-    free: Vec<u32>,
-}
-
+/// Borrowed operation key supplied by [`crate::NativeScope::with_pending_values`].
+/// The interpreter owns the table. Nested operations have separate identities
+/// and can still use an enclosing operation's key.
 #[derive(Debug)]
-struct PendingSlot {
-    value: Value,
-    generation: u32,
-    occupied: bool,
+pub struct PendingValues {
+    depth: usize,
+    owner: otter_gc::root_arena::RootArenaId,
 }
 
-/// Opaque reference to one collector-traced [`PendingValues`] slot.
-///
-/// Reusing a released slot advances its generation, so an accidentally stale
-/// token cannot read or release a later value that happens to occupy the same
-/// index.
+/// Opaque generational slot. A later operation cannot reuse its identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingValue {
-    index: u32,
-    generation: u32,
-}
-
-impl PendingValues {
-    /// Create an empty pending-root arena.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn insert(&mut self, value: Value) -> PendingValue {
-        if let Some(index) = self.free.pop() {
-            let slot = &mut self.slots[index as usize];
-            slot.generation = slot.generation.wrapping_add(1);
-            slot.value = value;
-            slot.occupied = true;
-            return PendingValue {
-                index,
-                generation: slot.generation,
-            };
-        }
-        let index = u32::try_from(self.slots.len()).expect("pending-root arena exceeds u32 slots");
-        self.slots.push(PendingSlot {
-            value,
-            generation: 0,
-            occupied: true,
-        });
-        PendingValue {
-            index,
-            generation: 0,
-        }
-    }
-
-    pub(crate) fn get(&self, value: PendingValue) -> Option<Value> {
-        let slot = self.slots.get(value.index as usize)?;
-        (slot.occupied && slot.generation == value.generation).then_some(slot.value)
-    }
-
-    pub(crate) fn remove(&mut self, value: PendingValue) -> Option<Value> {
-        let slot = self.slots.get_mut(value.index as usize)?;
-        if !slot.occupied || slot.generation != value.generation {
-            return None;
-        }
-        slot.occupied = false;
-        let removed = std::mem::replace(&mut slot.value, Value::undefined());
-        self.free.push(value.index);
-        Some(removed)
-    }
-}
-
-impl otter_gc::ExtraRootSource for PendingValues {
-    fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for slot in &self.slots {
-            if slot.occupied {
-                slot.value.trace_value_slots(visitor);
-            }
-        }
-    }
-}
+pub struct PendingValue(pub(crate) crate::PersistentRootId);
 
 /// Internal scope token. Created by the handle-scope frame behind
 /// [`crate::NativeCtx::scope`]; owns the arena range `[base, len)`, which is
@@ -259,66 +283,44 @@ impl otter_gc::ExtraRootSource for PendingValues {
 /// Kept private-constructible so user code cannot forge one and hand a
 /// [`Local`] a range it does not own.
 pub(crate) struct HandleScope {
-    // Read only by the test-only `base()` accessor today; the scope wrappers
-    // truncate from the `base` value they captured on entry, not the field.
-    #[allow(dead_code)]
     base: usize,
 }
 
 impl HandleScope {
-    /// Open a scope over the arena range starting at `base`.
     pub(crate) fn new(base: usize) -> Self {
         Self { base }
     }
 
-    /// The arena length captured when this scope opened. Test-only today: the
-    /// scope wrappers truncate from the `base` they captured directly, never
-    /// through the token.
-    #[allow(dead_code)]
     pub(crate) fn base(&self) -> usize {
         self.base
     }
 }
 
-/// RAII owner for one handle-arena range and its temporary runtime roots.
-///
-/// The raw interpreter pointer avoids holding a Rust borrow across the scope
-/// closure; the caller already owns the interpreter mutably for the complete
-/// frame lifetime. `Drop` makes both ordinary returns and panic unwinding
-/// restore the exact arena/provider depths captured on entry.
-pub(crate) struct HandleScopeFrame {
-    interp: *mut Interpreter,
-    base: usize,
-    roots_guard: Option<otter_gc::ExtraRootsGuard>,
-}
-
-impl HandleScopeFrame {
-    pub(crate) fn enter(interp: &mut Interpreter) -> Self {
-        let base = interp.handle_arena.len();
-        let roots_guard = interp.scope_runtime_roots_guard();
-        Self {
-            interp,
-            base,
-            roots_guard,
+/// Run a scope over an already rooted owner. A native context always has
+/// a runtime turn. An interpreter outside dispatch publishes itself first.
+#[inline]
+pub(crate) fn with_handle_range<T, R>(
+    owner: &mut T,
+    arena: fn(&mut T) -> &mut HandleArena,
+    body: impl FnOnce(&mut T, &HandleScope) -> R,
+) -> R {
+    struct Range<'a, T> {
+        owner: &'a mut T,
+        arena: fn(&mut T) -> &mut HandleArena,
+        token: HandleScope,
+    }
+    impl<T> Drop for Range<'_, T> {
+        fn drop(&mut self) {
+            (self.arena)(self.owner).truncate(self.token.base());
         }
     }
-
-    pub(crate) fn token(&self) -> HandleScope {
-        HandleScope::new(self.base)
-    }
-}
-
-impl Drop for HandleScopeFrame {
-    fn drop(&mut self) {
-        // SAFETY: `enter` receives the mutably borrowed interpreter owned by the
-        // surrounding scope call. The frame cannot escape that call, and no
-        // other code uses this pointer while cleanup runs.
-        drop(self.roots_guard.take());
-        unsafe {
-            let interp = &mut *self.interp;
-            interp.handle_arena.truncate(self.base);
-        }
-    }
+    let token = HandleScope::new(arena(owner).len());
+    let range = Range {
+        owner,
+        arena,
+        token,
+    };
+    body(range.owner, &range.token)
 }
 
 /// A rooted, always-current handle into the [`HandleArena`].
@@ -369,13 +371,13 @@ impl Drop for HandleScopeFrame {
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Local<'s> {
-    idx: u32,
+    idx: LocalIndex,
     _scope: PhantomData<&'s HandleScope>,
 }
 
 impl<'s> Local<'s> {
     /// Wrap an arena index as a handle pinned to scope `'s`.
-    pub(crate) fn new(idx: u32) -> Self {
+    pub(crate) fn new(idx: LocalIndex) -> Self {
         Self {
             idx,
             _scope: PhantomData,
@@ -383,7 +385,7 @@ impl<'s> Local<'s> {
     }
 
     /// The arena slot index this handle resolves through.
-    pub(crate) fn index(self) -> u32 {
+    pub(crate) fn index(self) -> LocalIndex {
         self.idx
     }
 }
@@ -412,9 +414,7 @@ impl Interpreter {
         &mut self,
         f: impl FnOnce(&mut Interpreter, &HandleScope) -> R,
     ) -> R {
-        let frame = HandleScopeFrame::enter(self);
-        let scope = frame.token();
-        f(self, &scope)
+        self.with_runtime_roots(|vm| with_handle_range(vm, |vm| &mut vm.handle_arena, f))
     }
 
     /// Register this interpreter's full runtime root set (which includes the
@@ -495,6 +495,7 @@ impl Interpreter {
         // fixed result layout's fields do: they track nothing.
         crate::object::field_type::generalize(shape);
         let layout = ObjectLayout {
+            owner: self.handle_arena.owner,
             shape: self.shape_runtime.id_for_handle(&self.gc_heap, shape),
             len: keys.len() as u32,
         };
@@ -523,6 +524,7 @@ impl Interpreter {
             shape = self.layout_shape_child(shape, key.as_str())?;
         }
         let layout = ObjectLayout {
+            owner: self.handle_arena.owner,
             shape: self.shape_runtime.id_for_handle(&self.gc_heap, shape),
             len: keys.len() as u32,
         };
@@ -552,6 +554,7 @@ impl Interpreter {
             None => {
                 let root = self.null_prototype_root();
                 let layout = ObjectLayout {
+                    owner: self.handle_arena.owner,
                     shape: self.shape_runtime.id_for_handle(&self.gc_heap, root),
                     len: 0,
                 };
@@ -641,23 +644,17 @@ impl Interpreter {
         scope: &'s HandleScope,
         layout: ObjectLayout,
     ) -> Result<Local<'s>, VmError> {
-        let mut shape = self
-            .shape_runtime
-            .handle_for_id(&self.gc_heap, layout.shape)
-            .ok_or(VmError::TypeMismatch)?;
-        let count = layout.len as usize;
-        let mut slots = smallvec::SmallVec::<[Value; 8]>::from_elem(Value::undefined(), count);
-        let shape_slot = std::ptr::addr_of_mut!(shape).cast::<RawGc>();
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| visitor(shape_slot);
-        let object = crate::object::alloc_object_with_shape_and_values_roots(
-            &mut self.gc_heap,
-            shape,
+        if !layout.belongs_to(&self.handle_arena) {
+            return Err(VmError::TypeMismatch);
+        }
+        let mut slots =
+            smallvec::SmallVec::<[Value; 8]>::from_elem(Value::undefined(), layout.len());
+        let value = self.allocate_object_with_layout(
+            layout,
             &mut slots,
             otter_gc::SitePlacement::Young(0),
-            &mut roots,
-        )
-        .map_err(VmError::from)?;
-        Ok(self.scoped_value(scope, Value::object(object)))
+        )?;
+        Ok(self.scoped_value(scope, value))
     }
 
     /// Build an object whose layout slots contain `values` from its first
@@ -668,32 +665,22 @@ impl Interpreter {
         layout: ObjectLayout,
         values: &[Local<'_>],
     ) -> Result<Local<'s>, VmError> {
-        if values.len() != layout.len() {
+        if values.len() != layout.len() || !layout.belongs_to(&self.handle_arena) {
             return Err(VmError::TypeMismatch);
         }
-        let mut shape = self
-            .shape_runtime
-            .handle_for_id(&self.gc_heap, layout.shape)
-            .ok_or(VmError::TypeMismatch)?;
         let mut stored = smallvec::SmallVec::<[Value; 8]>::with_capacity(values.len());
-        stored.extend(
-            values
-                .iter()
-                .map(|value| self.handle_arena.get(value.index())),
-        );
-        let shape_slot = std::ptr::addr_of_mut!(shape).cast::<RawGc>();
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(shape_slot);
-        };
-        let object = crate::object::alloc_object_with_shape_and_values_roots(
-            &mut self.gc_heap,
-            shape,
+        for value in values {
+            if !self.handle_arena.owns(*value) {
+                return Err(VmError::TypeMismatch);
+            }
+            stored.push(self.handle_arena.get(value.index()));
+        }
+        let value = self.allocate_object_with_layout(
+            layout,
             &mut stored,
             otter_gc::SitePlacement::Young(0),
-            &mut roots,
-        )
-        .map_err(VmError::from)?;
-        Ok(self.scoped_value(scope, Value::object(object)))
+        )?;
+        Ok(self.scoped_value(scope, value))
     }
 
     /// Overwrite slot `index` of an object built by
@@ -708,8 +695,13 @@ impl Interpreter {
         index: usize,
         value: Local<'_>,
     ) -> Result<(), VmError> {
-        let stored = self.handle_arena.get(value.index());
         let mut object = self.scoped_object_handle(obj)?;
+        if !self.handle_arena.owns(value)
+            || !crate::object::native_data_slot(object, &self.gc_heap, index, true)
+        {
+            return Err(VmError::TypeMismatch);
+        }
+        let stored = self.handle_arena.get(value.index());
         crate::object::write_layout_slot(&mut object, &mut self.gc_heap, index, stored);
         Ok(())
     }
@@ -723,12 +715,18 @@ impl Interpreter {
         index: usize,
     ) -> Result<Local<'s>, VmError> {
         let object = self.scoped_object_handle(obj)?;
+        if !crate::object::native_data_slot(object, &self.gc_heap, index, false) {
+            return Err(VmError::TypeMismatch);
+        }
         let value = crate::object::layout_slot(object, &self.gc_heap, index);
         Ok(self.scoped_value(scope, value))
     }
 
     /// The object a handle currently names.
     fn scoped_object_handle(&self, handle: Local<'_>) -> Result<crate::object::JsObject, VmError> {
+        if !self.handle_arena.owns(handle) {
+            return Err(VmError::TypeMismatch);
+        }
         self.handle_arena
             .get(handle.index())
             .as_object()
@@ -1738,7 +1736,7 @@ mod tests {
         let a = arena.push(imm(10));
         let b = arena.push(imm(20));
         let c = arena.push(imm(30));
-        assert_eq!((a, b, c), (0, 1, 2));
+        assert_eq!((a.slot, b.slot, c.slot), (0, 1, 2));
         assert_eq!(arena.len(), 3);
 
         assert_eq!(arena.get(a).as_i32(), Some(10));

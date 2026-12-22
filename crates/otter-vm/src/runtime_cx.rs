@@ -1805,12 +1805,11 @@ impl<'rt> NativeCtx<'rt> {
     /// # }
     /// ```
     pub fn scope<R>(&mut self, f: impl for<'s> FnOnce(NativeScope<'s, 'rt>) -> R) -> R {
-        let frame = crate::handles::HandleScopeFrame::enter(self.cx.interp);
-        let token = frame.token();
-        f(NativeScope {
-            ctx: self,
-            token: &token,
-        })
+        crate::handles::with_handle_range(
+            self,
+            |ctx| &mut ctx.cx.interp.handle_arena,
+            |ctx, token| f(NativeScope { ctx, token }),
+        )
     }
 }
 
@@ -1837,42 +1836,58 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// closure returns. This keeps bulk builders bounded without exposing the
     /// underlying token or context.
     pub fn scope<R>(&mut self, f: impl for<'child> FnOnce(NativeScope<'child, 'rt>) -> R) -> R {
-        let frame = crate::handles::HandleScopeFrame::enter(self.ctx.cx.interp);
-        let token = frame.token();
-        f(NativeScope {
-            ctx: &mut *self.ctx,
-            token: &token,
-        })
+        self.ctx.scope(f)
     }
 
     /// Run a host operation with a recyclable arena for not-yet-published
     /// JavaScript values.
     ///
-    /// The arena is registered as an isolate-local GC root source for the
-    /// closure's lifetime. It is intended for streaming builders whose values
-    /// must survive several nested handle scopes before one final object owns
-    /// them; released slots are reused, so root storage is bounded by the live
-    /// construction frontier rather than the total input size.
+    /// The interpreter traces the table alongside its ordinary handles.
+    /// Child handle scopes may come and go while a streaming builder keeps
+    /// its unpublished values. Dropping the operation removes all its slots.
     pub fn with_pending_values<R>(
         &mut self,
-        body: impl FnOnce(&mut Self, &mut crate::PendingValues) -> R,
+        body: impl FnOnce(&mut Self, &crate::PendingValues) -> R,
     ) -> R {
-        let mut pending = crate::PendingValues::new();
-        let roots = otter_gc::ExtraRoots::new(&pending);
-        let guard = self.ctx.cx.interp.gc_heap_mut().register_extra_roots(roots);
-        let result = body(self, &mut pending);
-        drop(guard);
-        result
+        struct Operation<'a, 's, 'rt> {
+            scope: &'a mut NativeScope<'s, 'rt>,
+            key: crate::PendingValues,
+        }
+        impl Drop for Operation<'_, '_, '_> {
+            fn drop(&mut self) {
+                self.scope.ctx.cx.interp.handle_arena.end_pending(&self.key);
+            }
+        }
+        let key = self.ctx.cx.interp.handle_arena.begin_pending();
+        let operation = Operation { scope: self, key };
+        body(operation.scope, &operation.key)
     }
 
-    /// Move a rooted local into a recyclable pending-root slot.
-    #[must_use]
+    /// Park a local until the builder releases it or the operation ends.
+    /// A key from another interpreter is rejected before any slot is written.
     pub fn pending_value(
-        &self,
-        pending: &mut crate::PendingValues,
+        &mut self,
+        pending: &crate::PendingValues,
         value: Local<'_>,
-    ) -> crate::PendingValue {
-        pending.insert(self.raw(value))
+    ) -> Result<crate::PendingValue, NativeError> {
+        if !self.ctx.cx.interp.handle_arena.owns(value) {
+            return Err(NativeError::TypeError {
+                name: "pending_value",
+                reason: "local belongs to a different interpreter".to_owned(),
+            });
+        }
+        let value = self.raw(value);
+        let table = self
+            .ctx
+            .cx
+            .interp
+            .handle_arena
+            .pending_table(pending)
+            .ok_or_else(|| NativeError::TypeError {
+                name: "pending_value",
+                reason: "pending roots belong to a different operation".to_owned(),
+            })?;
+        Ok(crate::PendingValue(table.insert(value)))
     }
 
     /// Park the current value of a pending root in this handle scope.
@@ -1882,16 +1897,25 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         pending: &crate::PendingValues,
         value: crate::PendingValue,
     ) -> Option<Local<'scope>> {
-        pending.get(value).map(|value| self.value(value))
+        let vm = &mut *self.ctx.cx.interp;
+        let value = vm
+            .handle_arena
+            .pending_table(pending)?
+            .get(value.0, &vm.gc_heap)?;
+        Some(self.value(value))
     }
 
     /// Release a pending root after its value has entered a traced heap object.
     pub fn release_pending_value(
         &mut self,
-        pending: &mut crate::PendingValues,
+        pending: &crate::PendingValues,
         value: crate::PendingValue,
     ) -> bool {
-        pending.remove(value).is_some()
+        let vm = &mut *self.ctx.cx.interp;
+        vm.handle_arena
+            .pending_table(pending)
+            .and_then(|table| table.remove(value.0, &vm.gc_heap))
+            .is_some()
     }
 
     /// Root an incoming VM value in this scope.
@@ -2905,7 +2929,8 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// Overwrite the layout slot at `index`.
     ///
     /// # Errors
-    /// Returns a `TypeError` when the handle is not an object.
+    /// Rejects a foreign handle, an invalid index or a non-data slot.
+    /// Writes also require a writable property.
     pub fn set_slot(
         &mut self,
         object: Local<'_>,
@@ -2923,7 +2948,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// Read the layout slot at `index`.
     ///
     /// # Errors
-    /// Returns a `TypeError` when the handle is not an object.
+    /// Rejects a foreign handle, an invalid index or a non-data slot.
     pub fn slot(&mut self, object: Local<'_>, index: usize) -> Result<Local<'scope>, NativeError> {
         let result = self.ctx.cx.interp.scoped_slot(self.token, object, index);
         result.map_err(|error| self.vm_error(error, "NativeScope::slot"))
@@ -3470,9 +3495,11 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
                 name: "NativeScope::ascii_string_bytes",
                 reason: "expected a string".to_string(),
             })?;
-        if let Err(error) = string.flatten_in_place(self.ctx.heap_mut()) {
-            return Err(self.vm_error(VmError::from(error), "NativeScope::ascii_string_bytes"));
-        }
+        let string = string
+            .flatten_in_place(self.ctx.heap_mut())
+            .map_err(|error| {
+                self.vm_error(VmError::from(error), "NativeScope::ascii_string_bytes")
+            })?;
         Ok(string
             .with_latin1(self.ctx.heap(), |bytes| {
                 bytes.is_ascii().then(|| bytes.to_vec())

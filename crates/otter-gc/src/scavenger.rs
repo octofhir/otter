@@ -1183,13 +1183,10 @@ impl<'s> Worker<'s> {
                             (*self.shared.trace_table).trace_ephemerons(
                                 entry.as_header_ptr(),
                                 &mut |key, _| {
-                                    RelocationSlot::visit(key, |slot| {
-                                        let raw = slot.load();
-                                        if !raw.is_null() && self.forwarded_target(raw).is_none() {
-                                            slot.relocate(RawGc::NULL);
-                                            self.stats.slot_updates += 1;
-                                        }
-                                    });
+                                    if !key.is_null() && self.forwarded_target(*key).is_none() {
+                                        *key = RawGc::NULL;
+                                        self.stats.slot_updates += 1;
+                                    }
                                 },
                             );
                         }
@@ -1212,24 +1209,19 @@ impl<'s> Worker<'s> {
             let table = self.shared.trace_table;
             self.parent_old = is_old_body(header);
             let mut pending = false;
-            let mut visitor = |key, values: &mut crate::trace::EphemeronValueVisitor<'_>| {
-                let live = RelocationSlot::visit(key, |slot| {
-                    let raw = slot.load();
-                    let Some(target) = self.resolve_observation(raw) else {
-                        pending |= !raw.is_null();
-                        return false;
+            let mut visitor =
+                |key: &mut RawGc, values: &mut crate::trace::EphemeronValueVisitor<'_>| {
+                    let Some(target) = self.resolve_observation(*key) else {
+                        pending |= !key.is_null();
+                        return;
                     };
-                    if raw != target {
-                        slot.relocate(target);
+                    if *key != target {
+                        *key = target;
                     }
-                    true
-                });
-                if live {
-                    values(&mut |ptr| {
-                        RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
+                    values(&mut |edge| {
+                        RelocationSlot::visit(edge, |slot| self.visit(slot, Some(header)));
                     });
-                }
-            };
+                };
             (*table).trace_ephemerons(header, &mut visitor);
             pending
         }

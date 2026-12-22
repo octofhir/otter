@@ -11,7 +11,7 @@
 //! # See also
 //! - [`crate::scavenger`].
 
-use super::roots::visit_extra_roots_deduped;
+use super::roots::unique_sources;
 use super::{EmptyRoots, GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
 use crate::extra_roots::RootSet;
@@ -138,18 +138,14 @@ impl GcHeap {
                 }
             }
             external_visit(visitor);
-            visit_extra_roots_deduped(&self.extra_roots, RootSet::Young, visitor);
+            for source in unique_sources(&self.extra_roots) {
+                source.visit(RootSet::Young, visitor);
+            }
             self.frame_root_providers.trace(visitor);
         };
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
-            let sources = &self.extra_roots;
-            for (index, source) in sources.iter().enumerate() {
-                if !sources[..index]
-                    .iter()
-                    .any(|prior| prior.same_source(source))
-                {
-                    source.process_weak(resolve);
-                }
+            for source in unique_sources(&self.extra_roots) {
+                source.process_weak(resolve);
             }
         };
         if crate::scavenger::gc_verify_enabled() {

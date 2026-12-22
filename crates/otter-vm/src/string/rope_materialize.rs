@@ -93,20 +93,19 @@ pub(super) fn materialize(
         at: 0,
     };
     let latin1 = fits_latin1_range(range);
-    let source_slot = std::ptr::from_mut(source);
+    let source_slot = std::cell::Cell::from_mut(source);
     heap.alloc_trailing_at_site_with_roots_initialized(
         JsStringBody::seq(latin1, len),
         JsStringBody::trailing_bytes(latin1, len as usize),
         otter_gc::SitePlacement::Young(0),
         &mut |visitor| {
-            visitor(source_slot.cast::<RawGc>());
+            visitor(source_slot.as_ptr().cast::<RawGc>());
             external_visit(visitor);
         },
         |body| {
-            // SAFETY: the collector rewrote this slot before entering the
-            // initializer. The source tree remains traced by this slot.
+            // Reload the cell after any collecting allocation.
             let range = Range {
-                root: unsafe { source_slot.read() },
+                root: source_slot.get(),
                 ..range
             };
             // SAFETY: the new body reserves this exact range and encoding.

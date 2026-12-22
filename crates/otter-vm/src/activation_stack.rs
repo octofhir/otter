@@ -12,6 +12,7 @@
 //! remain published until the trampoline returns. Host frames keep their
 //! caller's depth and are skipped: they are physical, not logical, activations. Iteration never changes
 //! linkage. Queued input and cold records stay rooted before native entry.
+//! Turn exit restores the enclosing context and root ownership on unwind.
 //! Staged arguments expose interior-mutable slots to the collector; staging
 //! itself never enters the VM or collects while it borrows the span.
 //!
@@ -65,20 +66,24 @@ pub(crate) enum ThrowSite {
     AfterCall,
 }
 
-struct RuntimeRootedStack<'a> {
+/// Own the dynamic interpreter state outside the collector registration.
+/// Restore the enclosing turn before releasing the last shape pins.
+struct TurnState<'a> {
+    interp: &'a mut Interpreter,
     stack: &'a mut ActivationStack,
+    enclosing_context: Option<std::ptr::NonNull<JitCtx>>,
 }
-impl RuntimeRootedStack<'_> {
-    fn as_ptr(&self) -> *const ActivationStack {
-        self.stack
-    }
-    fn as_mut(&mut self) -> &mut ActivationStack {
-        self.stack
-    }
-}
-impl Drop for RuntimeRootedStack<'_> {
+
+impl Drop for TurnState<'_> {
     fn drop(&mut self) {
         self.stack.runtime_root_owner = None;
+        self.interp.jit_context = self.enclosing_context;
+        self.interp.runtime_turn_depth -= 1;
+        if self.interp.runtime_turn_depth == 0 {
+            self.interp
+                .shape_runtime
+                .unpin_turn_shapes(&self.interp.gc_heap);
+        }
     }
 }
 
@@ -113,11 +118,6 @@ impl ActivationStack {
             staged: UnsafeCell::new(smallvec::SmallVec::new()),
             runtime_root_owner: None,
         }
-    }
-    fn enter_runtime_rooted(&mut self, owner: usize) -> RuntimeRootedStack<'_> {
-        assert!(self.runtime_root_owner.is_none());
-        self.runtime_root_owner = Some(owner);
-        RuntimeRootedStack { stack: self }
     }
     pub(crate) fn is_runtime_rooted_by(&self, interp: &Interpreter) -> bool {
         self.runtime_root_owner == Some(interp as *const Interpreter as usize)
@@ -439,11 +439,10 @@ impl ActivationStack {
         let stack = std::ptr::from_mut(self);
         (0..len).map(move |index| unsafe { &mut *(*stack).frame_pointer(index) })
     }
-    pub(crate) fn trace_roots(
-        &self,
-        cold: &crate::cold_frame::ColdFramePool,
-        visitor: &mut dyn FnMut(*mut RawGc),
-    ) {
+}
+
+impl otter_gc::FrameRoots for ActivationStack {
+    fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
         if let Some(call) = &self.pending {
             call.trace_slots(visitor);
         }
@@ -479,54 +478,46 @@ impl ActivationStack {
         for value in staged.iter_mut() {
             value.trace_value_slot_mut(visitor);
         }
-        cold.trace_all(visitor);
     }
 }
 
 impl Interpreter {
     /// Run `body` inside one explicit mutator turn rooted by `stack`.
     ///
-    /// The exact stack is marked before its `RawFrameRoots` provider becomes
-    /// visible and unmarked only after both collector registrations leave
-    /// scope. The private marker makes a [`RuntimeTurn`] impossible to create
-    /// for an unrelated or unregistered activation stack.
+    /// Only the exact stack registered for this interpreter can create
+    /// a [`RuntimeTurn`]. Nested dispatch keeps its caller registered.
     pub(crate) fn with_runtime_turn<R>(
         &mut self,
         stack: &mut ActivationStack,
         body: impl FnOnce(RuntimeTurn<'_>) -> R,
     ) -> R {
-        let enclosing_cell = self.jit_context;
-        if let Some(context) = unsafe { stack.execution_context().as_mut() } {
-            if context.native_frame.is_null() {
-                context.native_frame = self.jit_innermost_native_frame();
-            }
-            self.jit_context = Some(std::ptr::NonNull::from(&mut *context));
-        }
-        let owner = self as *const Interpreter as usize;
-        let cold_frames = &self.cold_frames as *const crate::cold_frame::ColdFramePool;
-        let mut rooted = stack.enter_runtime_rooted(owner);
-        let frame_roots = otter_gc::RawFrameRoots::new(
-            rooted.as_ptr(),
-            cold_frames,
-            ActivationStack::trace_roots,
-        );
-        let provider: &dyn otter_gc::FrameRoots = &frame_roots;
-        let frame_roots_guard = self
-            .gc_heap
-            .register_frame_roots(provider as *const dyn otter_gc::FrameRoots);
-        let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
-        let extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
+        assert!(stack.runtime_root_owner.is_none());
+        let enclosing_context = self.jit_context;
         self.runtime_turn_depth += 1;
-        let result = body(RuntimeTurn::from_rooted_parts(self, rooted.as_mut()));
-        self.runtime_turn_depth -= 1;
-        if self.runtime_turn_depth == 0 {
-            // No Rust frame of this turn still holds a fresh shape.
-            self.shape_runtime.unpin_turn_shapes(&self.gc_heap);
+        stack.runtime_root_owner = Some(std::ptr::from_ref(self) as usize);
+        let state = TurnState {
+            interp: self,
+            stack,
+            enclosing_context,
+        };
+        // SAFETY: a bound context stays live for the entire activation.
+        if let Some(context) = unsafe { state.stack.execution_context().as_mut() } {
+            if context.native_frame.is_null() {
+                context.native_frame = state.interp.jit_innermost_native_frame();
+            }
+            state.interp.jit_context = Some(std::ptr::NonNull::from(context));
         }
-        drop(extra_roots_guard);
-        drop(frame_roots_guard);
-        self.jit_context = enclosing_cell;
-        result
+        // SAFETY: the runtime turn keeps this interpreter, heap and stack
+        // stationary. Root walks run synchronously with staging stopped.
+        // Only the collector owns registration and cleanup of these borrows.
+        unsafe {
+            otter_gc::GcHeap::with_frame_roots(
+                state.interp,
+                state.stack,
+                |vm| &mut vm.gc_heap,
+                |vm, stack| body(RuntimeTurn::from_rooted_parts(vm, stack)),
+            )
+        }
     }
 }
 
@@ -539,5 +530,87 @@ impl std::ops::Index<usize> for ActivationStack {
 impl std::ops::IndexMut<usize> for ActivationStack {
     fn index_mut(&mut self, index: usize) -> &mut Frame {
         self.get_mut(index).expect("live activation index")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn interpreter_keeps_a_cold_record_alive_before_stack_publication() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.gc_heap.set_gc_stress(0, false);
+        let object =
+            crate::object::alloc_fixture_object_with_roots(&mut vm.gc_heap, &mut |_| {}).unwrap();
+        let original = object.raw();
+        let index = vm.cold_frames.acquire();
+        vm.cold_frames.get_mut(index).pending_iterator_next =
+            Some(crate::frame_state::PendingIteratorNext {
+                pc: 0,
+                value_dst: 1,
+                done_dst: 2,
+                result_reg: 3,
+                iterator: crate::Value::object(object),
+            });
+        let _roots = vm.scope_runtime_roots_guard();
+        assert!(!vm.gc_heap.has_frame_root_providers());
+        vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+        let record = vm
+            .cold_frames
+            .get(index)
+            .pending_iterator_next
+            .as_ref()
+            .unwrap();
+        assert_ne!(record.iterator.as_raw_gc().unwrap(), original);
+        vm.cold_frames.release(index);
+    }
+
+    #[test]
+    fn nested_turn_unwind_restores_outer_roots_and_depth() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.gc_heap.set_gc_stress(0, false);
+        let mut outer = crate::test_support::FrameChainFixture::new();
+        let mut inner = crate::test_support::FrameChainFixture::new();
+        let outer_context = std::ptr::NonNull::new(outer.execution_context());
+        let inner_context = std::ptr::NonNull::new(inner.execution_context());
+        let result = vm.with_runtime_turn(&mut outer, |turn| {
+            let (vm, stack) = turn.into_parts();
+            let object =
+                crate::object::alloc_fixture_object_with_roots(&mut vm.gc_heap, &mut |_| {})
+                    .unwrap();
+            let original = object.raw();
+            stack
+                .stage_arguments([crate::Value::object(object)])
+                .unwrap();
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                vm.with_runtime_turn(&mut inner, |turn| {
+                    let (vm, _) = turn.into_parts();
+                    assert_eq!(vm.runtime_turn_depth, 2);
+                    assert_eq!(vm.jit_context, inner_context);
+                    vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+                    panic!("nested turn");
+                });
+            }));
+            assert!(failed.is_err());
+            assert_eq!(vm.runtime_turn_depth, 1);
+            assert_eq!(vm.jit_context, outer_context);
+            assert!(stack.is_runtime_rooted_by(vm));
+            assert!(!inner.is_runtime_rooted_by(vm));
+            assert!(vm.gc_heap.has_extra_roots());
+            assert!(vm.gc_heap.has_frame_root_providers());
+            let moved = stack.staged.get_mut()[0].as_raw_gc().unwrap();
+            assert_ne!(moved, original);
+            vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+            assert_ne!(stack.staged.get_mut()[0].as_raw_gc().unwrap(), moved);
+            Err::<(), _>("early return")
+        });
+        assert_eq!(result, Err("early return"));
+        assert_eq!(vm.runtime_turn_depth, 0);
+        assert!(vm.jit_context.is_none());
+        assert!(!outer.is_runtime_rooted_by(&vm));
+        assert!(!vm.gc_heap.has_extra_roots());
+        assert!(!vm.gc_heap.has_frame_root_providers());
     }
 }

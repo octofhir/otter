@@ -232,6 +232,7 @@ impl Interpreter {
                 }
             }),
         );
+        push("cold_frames", count(|v| self.cold_frames().trace_all(v)));
         push("microtasks", count(|v| self.microtasks().trace_gc_roots(v)));
         push(
             "timer_callbacks",

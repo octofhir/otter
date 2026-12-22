@@ -78,11 +78,9 @@ impl Interpreter {
     /// closure. Keeping the registration internal to this closure makes that
     /// address-stability contract enforceable by the mutable borrow.
     pub fn with_runtime_roots<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
-        let roots = otter_gc::ExtraRoots::new(&*self);
-        let guard = self.gc_heap.register_extra_roots(roots);
-        let result = build(self);
-        drop(guard);
-        result
+        // SAFETY: the synchronous builder uses this interpreter's own
+        // stationary heap. The callback cannot retain the registration.
+        unsafe { otter_gc::GcHeap::with_owner_roots(self, |vm| &mut vm.gc_heap, build) }
     }
 
     /// Install the host-side timer scheduler. Called by the

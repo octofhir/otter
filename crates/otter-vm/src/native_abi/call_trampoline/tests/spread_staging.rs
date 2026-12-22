@@ -12,7 +12,7 @@
 //!
 //! # See also
 //! - `JitCtx::stage_spread_arguments` owns the noncollecting snapshot.
-//! - `ActivationStack::trace_roots` owns the pending actual values.
+//! - `ActivationStack` owns the pending actual values.
 
 use super::{JitCtx, Value, VmError, VmThread, context};
 use crate::{ActivationStack, Interpreter, NativeCallInfo, NativeCtx, NativeError, array};

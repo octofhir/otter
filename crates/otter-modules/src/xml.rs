@@ -217,7 +217,7 @@ fn build<'s, E: Encoding>(
 struct Vm<'a, 's, 'rt> {
     scope: &'a mut NativeScope<'s, 'rt>,
     stack: Local<'s>,
-    pending: &'a mut PendingValues,
+    pending: &'a PendingValues,
     failure: Option<NativeError>,
 }
 
@@ -234,17 +234,13 @@ impl Vm<'_, '_, '_> {
     /// `pending`.
     fn step<R>(
         &mut self,
-        body: impl FnOnce(
-            &mut NativeScope<'_, '_>,
-            Local<'_>,
-            &mut PendingValues,
-        ) -> Result<R, NativeError>,
+        body: impl FnOnce(&mut NativeScope<'_, '_>, Local<'_>, &PendingValues) -> Result<R, NativeError>,
     ) -> Option<R> {
         if self.failure.is_some() {
             return None;
         }
         let stack = self.stack;
-        let pending = &mut *self.pending;
+        let pending = self.pending;
         match self
             .scope
             .scope(|mut child| body(&mut child, stack, pending))
@@ -340,7 +336,7 @@ impl<E: Encoding> Builder<'_, '_, '_, E> {
                 }
                 _ => scope.string(value)?,
             };
-            Ok(scope.pending_value(pending, text))
+            scope.pending_value(pending, text)
         })?;
         self.attribute_values.insert(value.into(), pending);
         Some(pending)
@@ -383,7 +379,7 @@ impl<E: Encoding> Builder<'_, '_, '_, E> {
             let array = scope.array(0)?;
             scope.set_index(array, 0, previous)?;
             scope.set_index(array, 1, child_local)?;
-            let replacement = scope.pending_value(pending, array);
+            let replacement = scope.pending_value(pending, array)?;
             let _ = scope.release_pending_value(pending, current);
             let _ = scope.release_pending_value(pending, child);
             Ok(Some(replacement))
@@ -427,7 +423,7 @@ impl<E: Encoding> Builder<'_, '_, '_, E> {
                         }
                         _ => scope.string(content)?,
                     };
-                    let text = scope.pending_value(pending, text);
+                    let text = scope.pending_value(pending, text)?;
                     properties.push(PendingProperty {
                         key: scope.atom("#text"),
                         value: text,
@@ -454,7 +450,7 @@ impl<E: Encoding> Builder<'_, '_, '_, E> {
                 }
                 object
             };
-            Ok(scope.pending_value(pending, value))
+            scope.pending_value(pending, value)
         });
         let Some(value) = value else {
             return;

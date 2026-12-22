@@ -207,157 +207,157 @@ impl Interpreter {
                     ),
                 ));
             }
-            let scope_frame = crate::handles::HandleScopeFrame::enter(self);
-            let scope = scope_frame.token();
-            let proxy_root = self.scoped_value(&scope, *target);
-            let target_root = self.scoped_value(&scope, proxy.target(&self.gc_heap));
-            let value_root = descriptor
-                .value
-                .map(|value| self.scoped_value(&scope, value));
-            let get_root = descriptor.get.map(|value| self.scoped_value(&scope, value));
-            let set_root = descriptor.set.map(|value| self.scoped_value(&scope, value));
-            let current_descriptor = |interp: &Self| {
-                let mut current = descriptor.clone();
-                current.value = value_root.map(|value| interp.escape_scoped(value));
-                current.get = get_root.map(|value| interp.escape_scoped(value));
-                current.set = set_root.map(|value| interp.escape_scoped(value));
-                current
-            };
-            let key_value = self
-                .vm_property_key_to_value(key)
-                .map_err(CommittedValueError::JavaScript)?;
-            let key_root = self.scoped_value(&scope, key_value);
-            let descriptor_object = self
-                .partial_descriptor_to_object(&current_descriptor(self), &mut [])
-                .map_err(CommittedValueError::JavaScript)?;
-            let trap_args: SmallVec<[Value; 8]> = smallvec::smallvec![
-                self.escape_scoped(target_root),
-                self.escape_scoped(key_root),
-                Value::object(descriptor_object),
-            ];
-            let proxy = self
-                .escape_scoped(proxy_root)
-                .as_proxy()
-                .ok_or(VmError::InvalidOperand)
-                .map_err(CommittedValueError::Fatal)?;
-            return match self.invoke_proxy_trap(
-                stack,
-                Some(context),
-                &proxy,
-                "defineProperty",
-                trap_args,
-            )? {
-                crate::object_internal_ops::ProxyTrap::Trapped(result) => {
-                    let ok = result.to_boolean(&self.gc_heap);
-                    if !ok {
-                        return Ok(false);
-                    }
-                    let mut target_desc = self.ordinary_get_own_property_descriptor_value(
-                        stack,
-                        Some(context),
-                        self.escape_scoped(target_root),
-                        key,
-                        0,
-                    )?;
-                    let target_payloads = target_desc.as_ref().map(|desc| match desc.kind {
-                        object::DescriptorKind::Data { value } => {
-                            [Some(self.scoped_value(&scope, value)), None]
+            return self.with_handle_scope(|vm, scope| {
+                let proxy_root = vm.scoped_value(scope, *target);
+                let target_root = vm.scoped_value(scope, proxy.target(&vm.gc_heap));
+                let value_root = descriptor
+                    .value
+                    .map(|value| vm.scoped_value(scope, value));
+                let get_root = descriptor.get.map(|value| vm.scoped_value(scope, value));
+                let set_root = descriptor.set.map(|value| vm.scoped_value(scope, value));
+                let current_descriptor = |interp: &Self| {
+                    let mut current = descriptor.clone();
+                    current.value = value_root.map(|value| interp.escape_scoped(value));
+                    current.get = get_root.map(|value| interp.escape_scoped(value));
+                    current.set = set_root.map(|value| interp.escape_scoped(value));
+                    current
+                };
+                let key_value = vm
+                    .vm_property_key_to_value(key)
+                    .map_err(CommittedValueError::JavaScript)?;
+                let key_root = vm.scoped_value(scope, key_value);
+                let descriptor_object = vm
+                    .partial_descriptor_to_object(&current_descriptor(vm), &mut [])
+                    .map_err(CommittedValueError::JavaScript)?;
+                let trap_args: SmallVec<[Value; 8]> = smallvec::smallvec![
+                    vm.escape_scoped(target_root),
+                    vm.escape_scoped(key_root),
+                    Value::object(descriptor_object),
+                ];
+                let proxy = vm
+                    .escape_scoped(proxy_root)
+                    .as_proxy()
+                    .ok_or(VmError::InvalidOperand)
+                    .map_err(CommittedValueError::Fatal)?;
+                match vm.invoke_proxy_trap(
+                    stack,
+                    Some(context),
+                    &proxy,
+                    "defineProperty",
+                    trap_args,
+                )? {
+                    crate::object_internal_ops::ProxyTrap::Trapped(result) => {
+                        let ok = result.to_boolean(&vm.gc_heap);
+                        if !ok {
+                            return Ok(false);
                         }
-                        object::DescriptorKind::Accessor { getter, setter } => [
-                            getter.map(|v| self.scoped_value(&scope, v)),
-                            setter.map(|v| self.scoped_value(&scope, v)),
-                        ],
-                    });
-                    let extensible = self.is_extensible_value(
-                        stack,
-                        Some(context),
-                        &self.escape_scoped(target_root),
-                    )?;
-                    if let (Some(desc), Some([first, second])) = (&mut target_desc, target_payloads)
-                    {
-                        desc.kind = match desc.kind {
-                            object::DescriptorKind::Accessor { .. } => {
-                                object::DescriptorKind::Accessor {
-                                    getter: first.map(|v| self.escape_scoped(v)),
-                                    setter: second.map(|v| self.escape_scoped(v)),
+                        let mut target_desc = vm.ordinary_get_own_property_descriptor_value(
+                            stack,
+                            Some(context),
+                            vm.escape_scoped(target_root),
+                            key,
+                            0,
+                        )?;
+                        let target_payloads = target_desc.as_ref().map(|desc| match desc.kind {
+                            object::DescriptorKind::Data { value } => {
+                                [Some(vm.scoped_value(scope, value)), None]
+                            }
+                            object::DescriptorKind::Accessor { getter, setter } => [
+                                getter.map(|v| vm.scoped_value(scope, v)),
+                                setter.map(|v| vm.scoped_value(scope, v)),
+                            ],
+                        });
+                        let extensible = vm.is_extensible_value(
+                            stack,
+                            Some(context),
+                            &vm.escape_scoped(target_root),
+                        )?;
+                        if let (Some(desc), Some([first, second])) = (&mut target_desc, target_payloads)
+                        {
+                            desc.kind = match desc.kind {
+                                object::DescriptorKind::Accessor { .. } => {
+                                    object::DescriptorKind::Accessor {
+                                        getter: first.map(|v| vm.escape_scoped(v)),
+                                        setter: second.map(|v| vm.escape_scoped(v)),
+                                    }
+                                }
+                                object::DescriptorKind::Data { .. } => object::DescriptorKind::Data {
+                                    value: vm.escape_scoped(first.expect("data descriptor value")),
+                                },
+                            };
+                        }
+                        let descriptor = current_descriptor(vm);
+                        // §10.5.6 step 16 — settingConfigFalse is true only
+                        // when the descriptor EXPLICITLY carries
+                        // [[Configurable]]: false; an absent field never
+                        // counts (Reflect.set's receiver-define passes
+                        // partial descriptors).
+                        let setting_config_false = matches!(descriptor.configurable, Some(false));
+                        match target_desc.as_ref() {
+                            None => {
+                                if !extensible {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type((
+                                                "Proxy defineProperty trap added a property on a non-extensible target"
+                                                    .to_string()).into())));
+                                }
+                                if setting_config_false {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type((
+                                                "Proxy defineProperty trap added a non-configurable property absent on the target"
+                                                    .to_string()).into())));
                                 }
                             }
-                            object::DescriptorKind::Data { .. } => object::DescriptorKind::Data {
-                                value: self.escape_scoped(first.expect("data descriptor value")),
-                            },
-                        };
-                    }
-                    let descriptor = current_descriptor(self);
-                    // §10.5.6 step 16 — settingConfigFalse is true only
-                    // when the descriptor EXPLICITLY carries
-                    // [[Configurable]]: false; an absent field never
-                    // counts (Reflect.set's receiver-define passes
-                    // partial descriptors).
-                    let setting_config_false = matches!(descriptor.configurable, Some(false));
-                    match target_desc.as_ref() {
-                        None => {
-                            if !extensible {
-                                return Err(CommittedValueError::JavaScript(self.err_type((
-                                            "Proxy defineProperty trap added a property on a non-extensible target"
-                                                .to_string()).into())));
-                            }
-                            if setting_config_false {
-                                return Err(CommittedValueError::JavaScript(self.err_type((
-                                            "Proxy defineProperty trap added a non-configurable property absent on the target"
-                                                .to_string()).into())));
-                            }
-                        }
-                        Some(target_desc) => {
-                            let target_configurable = target_desc.configurable();
-                            if !target_configurable && matches!(descriptor.configurable, Some(true))
-                            {
-                                return Err(CommittedValueError::JavaScript(self.err_type((
-                                            "Proxy defineProperty trap relaxed a non-configurable target descriptor"
-                                                .to_string()).into())));
-                            }
-                            if target_configurable && matches!(descriptor.configurable, Some(false))
-                            {
-                                return Err(CommittedValueError::JavaScript(self.err_type((
-                                            "Proxy defineProperty trap demoted a configurable target descriptor"
-                                                .to_string()).into())));
-                            }
-                            if !target_configurable
-                                && target_desc.is_data()
-                                && target_desc.writable()
-                                && matches!(descriptor.writable, Some(false))
-                            {
-                                return Err(CommittedValueError::JavaScript(self.err_type((
-                                            "Proxy defineProperty trap narrowed writable on a non-configurable data target"
-                                                .to_string()).into())));
-                            }
-                            if !is_compatible_partial_descriptor(
-                                target_desc,
-                                &descriptor,
-                                &self.gc_heap,
-                            ) {
-                                return Err(CommittedValueError::JavaScript(self.err_type(
-                                    ("Proxy defineProperty trap returned incompatible descriptor"
-                                        .to_string())
-                                    .into(),
-                                )));
+                            Some(target_desc) => {
+                                let target_configurable = target_desc.configurable();
+                                if !target_configurable && matches!(descriptor.configurable, Some(true))
+                                {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type((
+                                                "Proxy defineProperty trap relaxed a non-configurable target descriptor"
+                                                    .to_string()).into())));
+                                }
+                                if target_configurable && matches!(descriptor.configurable, Some(false))
+                                {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type((
+                                                "Proxy defineProperty trap demoted a configurable target descriptor"
+                                                    .to_string()).into())));
+                                }
+                                if !target_configurable
+                                    && target_desc.is_data()
+                                    && target_desc.writable()
+                                    && matches!(descriptor.writable, Some(false))
+                                {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type((
+                                                "Proxy defineProperty trap narrowed writable on a non-configurable data target"
+                                                    .to_string()).into())));
+                                }
+                                if !is_compatible_partial_descriptor(
+                                    target_desc,
+                                    &descriptor,
+                                    &vm.gc_heap,
+                                ) {
+                                    return Err(CommittedValueError::JavaScript(vm.err_type(
+                                        ("Proxy defineProperty trap returned incompatible descriptor"
+                                            .to_string())
+                                        .into(),
+                                    )));
+                                }
                             }
                         }
+                        Ok(true)
                     }
-                    Ok(true)
+                    crate::object_internal_ops::ProxyTrap::NoTrap {
+                        target: fallthrough_target,
+                    } => {
+                        // Trap missing — fall through to target.
+                        vm.define_own_property_value(
+                            stack,
+                            context,
+                            &fallthrough_target,
+                            key,
+                            current_descriptor(vm),
+                        )
+                    }
                 }
-                crate::object_internal_ops::ProxyTrap::NoTrap {
-                    target: fallthrough_target,
-                } => {
-                    // Trap missing — fall through to target.
-                    self.define_own_property_value(
-                        stack,
-                        context,
-                        &fallthrough_target,
-                        key,
-                        current_descriptor(self),
-                    )
-                }
-            };
+            });
         }
         if target
             .as_object()

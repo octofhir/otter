@@ -483,20 +483,7 @@ fn impl_char_code_at(
     }
     // Indexing a rope descends it per call; flatten it once, so a scan over a
     // concatenated string is linear.
-    let recv = if recv.is_contiguous(ctx.heap()) {
-        recv
-    } else {
-        ctx.scope(|mut scope| {
-            let receiver = scope.value(Value::string(recv));
-            recv.flatten_in_place(scope.context().heap_mut())?;
-            Ok::<_, NativeError>(
-                scope
-                    .raw(receiver)
-                    .as_string(scope.context().heap())
-                    .expect("flattened receiver is a string"),
-            )
-        })?
-    };
+    let recv = recv.flatten_in_place(ctx.heap_mut())?;
     let value = match recv.char_code_at(pos as u32, ctx.heap_mut()) {
         Some(unit) => NumberValue::from_i32(i32::from(unit)),
         None => NumberValue::Double(f64::NAN),

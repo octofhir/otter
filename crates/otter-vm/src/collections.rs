@@ -27,8 +27,8 @@
 //!   after that reservation returns.
 //! - `JsWeakMap` / `JsWeakSet` reject values that cannot be held weakly with
 //!   [`CollectionError::NonObjectKey`].
-//! - WeakMap ephemeron values expose mutable slots, including the full cage
-//!   address word that image relocation must rebase before page relocation.
+//! - WeakMap values lend a temporary offset after rebasing any captured cage
+//!   prefix. Updated offsets are committed before the next entry is visited.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-map-objects>
@@ -1284,10 +1284,7 @@ fn weak_map_ephemeron_walk(
     for entry in table.entries_mut() {
         let weak_table::WeakEntry { key, value, .. } = entry;
         if let WeakCollectionKey::Object(raw) = key {
-            let key_slot = raw as *mut RawGc;
-            let mut visit_value_slots =
-                |slot_visitor: &mut SlotVisitor<'_>| value.trace_value_slot_mut(slot_visitor);
-            visitor(key_slot, &mut visit_value_slots);
+            visitor(raw, &mut |visit| value.trace_ephemeron_value(visit));
         }
     }
 }
@@ -1509,9 +1506,7 @@ fn weak_set_ephemeron_walk(
     table.mark_stale();
     for entry in table.entries_mut() {
         if let WeakCollectionKey::Object(raw) = &mut entry.key {
-            let key_slot = raw as *mut RawGc;
-            let mut visit_value_slots = |_slot_visitor: &mut SlotVisitor<'_>| {};
-            visitor(key_slot, &mut visit_value_slots);
+            visitor(raw, &mut |_| {});
         }
     }
 }

@@ -14,24 +14,88 @@
 use super::{GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
 use crate::extra_roots::{ExtraRoots, ExtraRootsGuard, RootSet};
-use crate::frame_roots::{FrameRoots, FrameRootsGuard};
+use crate::frame_roots::FrameRoots;
 use crate::handle::{GlobalHandleTable, HandleStack};
 use crate::marking::MarkingState;
 
+/// Keep the owner borrowed until its registration and nested roots are removed.
+/// The body receives reborrows only and cannot forget this guard.
+struct OwnerRoots<'a, O> {
+    owner: &'a mut O,
+    heap: fn(&mut O) -> &mut GcHeap,
+    frames: usize,
+    extra: usize,
+}
+
+impl<O> Drop for OwnerRoots<'_, O> {
+    fn drop(&mut self) {
+        let heap = (self.heap)(self.owner);
+        heap.extra_roots.truncate(self.extra);
+        heap.frame_root_providers.pop_to(self.frames);
+    }
+}
+
 impl GcHeap {
-    /// Register an active interpreter frame-stack root provider.
+    /// Publish an interpreter outside dispatch while its builder runs.
+    /// An existing registration of that same owner already covers this work.
     ///
-    /// Returns the new provider depth; callers pass `depth - 1` to
-    /// [`Self::pop_frame_roots_to`] when leaving the matching dispatch scope.
-    #[doc(hidden)]
-    pub fn push_frame_roots(&mut self, provider: *const dyn FrameRoots) -> usize {
-        self.frame_root_providers.push(provider)
+    /// # Safety
+    /// The projection must always return the same heap without panicking.
+    /// The owner and heap must remain stationary and provide valid slots
+    /// throughout the callback, as for [`Self::with_frame_roots`].
+    #[inline]
+    pub unsafe fn with_owner_roots<O: crate::ExtraRootSource, R>(
+        owner: &mut O,
+        heap: fn(&mut O) -> &mut GcHeap,
+        body: impl FnOnce(&mut O) -> R,
+    ) -> R {
+        let source = ExtraRoots::new(owner);
+        let gc = heap(owner);
+        if gc.has_extra_root_source(source) {
+            return body(owner);
+        }
+        let frames = gc.frame_root_providers.len();
+        let extra = gc.extra_roots.len();
+        let guard = OwnerRoots {
+            owner,
+            heap,
+            frames,
+            extra,
+        };
+        heap(guard.owner).extra_roots.push(source);
+        body(guard.owner)
     }
 
-    /// Register active interpreter/JIT frame roots until the guard drops.
-    pub fn register_frame_roots(&mut self, provider: *const dyn FrameRoots) -> FrameRootsGuard {
-        let depth = self.push_frame_roots(provider) - 1;
-        FrameRootsGuard::new(self, depth)
+    /// Publish one active frame stack and its interpreter for a dispatch.
+    /// Both registrations end before the caller regains either borrow,
+    /// including on an early return or Rust unwind.
+    ///
+    /// # Safety
+    /// `heap` must always project the same heap without panicking. The body
+    /// must keep the owner, heap and stack in place and preserve enclosing
+    /// registrations. During a synchronous root walk no conflicting references
+    /// may be used and both tracers must supply valid, writable GC slots.
+    #[inline]
+    pub unsafe fn with_frame_roots<O: crate::ExtraRootSource, S: FrameRoots + 'static, R>(
+        owner: &mut O,
+        stack: &mut S,
+        heap: fn(&mut O) -> &mut GcHeap,
+        body: impl FnOnce(&mut O, &mut S) -> R,
+    ) -> R {
+        let gc = heap(owner);
+        let frames = gc.frame_root_providers.len();
+        let extra = gc.extra_roots.len();
+        let guard = OwnerRoots {
+            owner,
+            heap,
+            frames,
+            extra,
+        };
+        let source = ExtraRoots::new(guard.owner);
+        let gc = heap(guard.owner);
+        gc.frame_root_providers.push(stack);
+        gc.extra_roots.push(source);
+        body(guard.owner, stack)
     }
 
     /// Open one root-scope marker and return its provider index.
@@ -51,8 +115,7 @@ impl GcHeap {
     }
 
     /// Truncate active frame-root providers back to `depth`.
-    #[doc(hidden)]
-    pub fn pop_frame_roots_to(&mut self, depth: usize) {
+    pub(crate) fn pop_frame_roots_to(&mut self, depth: usize) {
         self.frame_root_providers.pop_to(depth);
     }
 
@@ -134,28 +197,14 @@ impl GcHeap {
         self.isolate_data.as_mut()?.get_mut()
     }
 
-    /// Push an extra runtime root source onto the heap's LIFO
-    /// registration stack.
-    ///
-    /// Returns the new stack depth; callers pass `depth - 1` to
-    /// [`Self::pop_extra_roots_to`] when the source goes out of scope.
-    /// Every live entry is traced during collection, so a nested
-    /// registration never hides an outer scope's roots.
-    #[doc(hidden)]
-    #[must_use]
-    #[inline]
-    pub fn push_extra_roots(&mut self, roots: ExtraRoots) -> usize {
-        self.extra_roots.push(roots);
-        self.extra_roots.len()
-    }
-
     /// Register an owner-managed root source until the returned guard drops.
     ///
     /// This is the standard API for VM/runtime root owners. It keeps cleanup
     /// panic-safe while allowing normal mutable heap access inside the scope.
     #[inline]
     pub fn register_extra_roots(&mut self, roots: ExtraRoots) -> ExtraRootsGuard {
-        let depth = self.push_extra_roots(roots) - 1;
+        let depth = self.extra_roots.len();
+        self.extra_roots.push(roots);
         ExtraRootsGuard::new(self, depth)
     }
 
@@ -185,7 +234,7 @@ impl GcHeap {
     /// Truncate the extra-roots stack back down to `depth`.
     #[doc(hidden)]
     #[inline]
-    pub fn pop_extra_roots_to(&mut self, depth: usize) {
+    pub(crate) fn pop_extra_roots_to(&mut self, depth: usize) {
         debug_assert!(depth <= self.extra_roots.len());
         self.extra_roots.truncate(depth);
     }
@@ -204,13 +253,8 @@ impl GcHeap {
         if let Some(data) = &self.isolate_data {
             data.prepare_collection();
         }
-        for (index, source) in self.extra_roots.iter().enumerate() {
-            if !self.extra_roots[..index]
-                .iter()
-                .any(|prior| prior.same_source(source))
-            {
-                source.prepare_collection(self);
-            }
+        for source in unique_sources(&self.extra_roots) {
+            source.prepare_collection(self);
         }
     }
 
@@ -235,25 +279,18 @@ impl GcHeap {
         // SAFETY: external and frame slots follow the same stopped contract.
         let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
         external_visit(&mut shade);
-        visit_extra_roots_deduped(&self.extra_roots, RootSet::All, &mut shade);
+        for source in unique_sources(&self.extra_roots) {
+            source.visit(RootSet::All, &mut shade);
+        }
         self.frame_root_providers.trace(&mut shade);
     }
 }
 
-/// Visit every registered extra-roots entry, skipping later entries
-/// that dispatch to the same source as an earlier one. Re-entrant VM
-/// scopes re-register the same interpreter; tracing it once per pause
-/// keeps the root walk linear in distinct sources. Visiting is
-/// idempotent, so a false-negative match only costs a redundant walk.
-pub(super) fn visit_extra_roots_deduped(
-    entries: &[ExtraRoots],
-    roots: RootSet,
-    visitor: &mut dyn FnMut(*mut RawGc),
-) {
-    for (i, entry) in entries.iter().enumerate() {
-        if entries[..i].iter().any(|prev| prev.same_source(entry)) {
-            continue;
-        }
-        entry.visit(roots, visitor);
-    }
+/// Each collection phase visits the first registration of each source.
+/// Short registration stacks are scanned in place, without a temporary
+/// registry copy or a second allocation for previously visited sources.
+pub(super) fn unique_sources(entries: &[ExtraRoots]) -> impl Iterator<Item = &ExtraRoots> {
+    entries.iter().enumerate().filter_map(|(i, source)| {
+        (!entries[..i].iter().any(|prior| prior.same_source(source))).then_some(source)
+    })
 }

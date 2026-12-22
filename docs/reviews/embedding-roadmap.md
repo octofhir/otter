@@ -41,7 +41,7 @@ The census, isolate data and weak registries forbid unsafe code. Isolate
 names and shape pins report old-space references by value. The marker
 receives a copy of each root. The nursery collector borrows the weak
 registries in place and lends each writable edge to a single callback.
-Frame and payload tracers still supply raw slots at the collector boundary.
+Frame and ordinary strong payload tracers still supply raw slots at the collector boundary.
 The caller must guarantee alignment, lifetime and membership in the heap.
 
 A weak key can become reachable through another table later in the same
@@ -56,10 +56,50 @@ recycling from-space. No callback address survives between passes.
 - `python3 scripts/dev/gc-stress.py target/debug/otter /tmp/weak-check weakmap_reverse_chain --strides 1-16`
   compares the JavaScript result in all three execution modes.
 
-The next change starts at `EphemeronVisitor`. The scavenger currently
-bounds the lifetime only after it receives a raw pointer. Move that
-guarantee to the VM producer, including image relocation and marking.
-Keep the physical slot conversion inside the collector.
+`EphemeronVisitor` borrows both keys and conditional edges from the VM.
+A tagged value lends only its compressed offset after image rebasing and
+commits the result before returning. Weak processing runs after all
+workers join. A compile-fail test checks that the key borrow cannot escape.
+The `weak_slots_relocation` corpus exercises weak references, map values,
+set membership and finalizer tokens together.
+
+### Frame root ownership
+
+`GcHeap::with_frame_roots` keeps the interpreter and its activation stack
+registered for one dispatch callback. Its private guard restores both
+registration depths on return and unwind. Each stack owns pending calls
+and staged arguments. The interpreter traces its shared cold-frame pool
+once per root walk, including records acquired before stack publication.
+The VM restores the enclosing JIT context and depth on every exit and
+unpins shapes when the outermost turn ends.
+
+- `cargo test -p otter-vm --lib activation_stack::tests` checks a nested
+  panic across two nursery collections and a cold record without a stack.
+- `nested_callback_roots` exercises JS exceptions and returns through
+  builtin callbacks under moving GC.
+
+The dispatch entry still requires stationary owners and valid raw slots.
+Host scopes publish the interpreter once through a borrowed owner callback.
+Temporary builder values live in the interpreter's root walk.
+
+### Dense root storage and native objects
+
+The GC root arena owns a dense vector of live records. A side table maps
+stable indices to their current positions. Removing a record updates the
+moved record's back link, invalidates the key and recycles its slot unless
+its generation is exhausted. A key carries an issuing arena identity even
+for nested builders. This arena forbids unsafe Rust. It stores the roots
+of moving objects, so the nursery still relocates their payloads.
+
+Native locals carry a 32-bit owner and 32-bit slot. The interpreter checks
+ownership before addressing a slot. Layout construction uses the same
+object allocator as bytecode. Its initializer and the collector borrow
+the same cells for both inline and overflow values. Cloning a heap image
+shares immutable buffers and hook lists. Restores own their writable pages.
+
+The next boundary is the remaining raw runtime root registrations during
+allocation. Preserve the single VM root walk and migrate owners one at
+a time. Measure allocation throughput and collection cost separately.
 
 ### Reproduce the collection measurements
 

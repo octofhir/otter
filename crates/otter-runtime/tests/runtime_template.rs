@@ -494,10 +494,13 @@ fn weak_keys_and_values_are_relocated_with_their_backing_store() {
             SourceInput::from_javascript(
                 r#"
                 const keys = [], weak = new WeakMap(), members = new WeakSet();
+                const mixed = new WeakMap();
+                const values = [undefined, null, true, -0, NaN, 1.5, "text", 12345678901234567890n];
                 for (let i = 0; i < 48; i++) {
                     const key = {i};
                     keys.push(key);
                     weak.set(key, {key, count: i});
+                    mixed.set(key, values[i % values.length]);
                     members.add(key);
                 }
                 "#,
@@ -514,9 +517,19 @@ fn weak_keys_and_values_are_relocated_with_their_backing_store() {
     .unwrap();
     for (runtime, expected) in [(&mut a, "32,false"), (&mut b, "31,true")] {
         runtime.force_gc().unwrap();
-        let result = runtime.eval(SourceInput::from_javascript(
-            "for (const key of keys) { if (weak.get(key).key !== key) throw Error('identity'); } [weak.get(keys[31]).count, members.has(keys[31])].join(',')"
-        )).unwrap();
+        let result = runtime
+            .eval(SourceInput::from_javascript(
+                r#"
+            for (const key of keys) {
+                if (weak.get(key).key !== key) throw Error("identity");
+                if (!mixed.has(key) || !Object.is(mixed.get(key), values[key.i % values.length])) {
+                    throw Error("weak value");
+                }
+            }
+            [weak.get(keys[31]).count, members.has(keys[31])].join(',')
+            "#,
+            ))
+            .unwrap();
         assert_eq!(result.completion_string(), expected);
     }
 }

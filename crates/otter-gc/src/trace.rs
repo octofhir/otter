@@ -64,14 +64,20 @@ pub unsafe fn load_concurrent_slot(slot: *const RawGc) -> RawGc {
     RawGc(unsafe { AtomicU32::from_ptr(slot.cast_mut().cast()) }.load(Ordering::Relaxed))
 }
 
-/// Visits value slots associated with one ephemeron key.
-pub type EphemeronValueVisitor<'a> = dyn FnMut(&mut SlotVisitor<'_>) + 'a;
+/// Lend each conditional edge for one callback. Tagged representations
+/// may lend a temporary offset and write it back when the callback returns.
+pub type EphemeronValueVisitor<'a> = dyn FnMut(&mut dyn FnMut(&mut RawGc)) + 'a;
 
-/// Visitor passed into an ephemeron trace function. The first
-/// argument is a weak key slot; the second callback visits the
-/// value slots that become strong only if that key has already
-/// survived through ordinary reachability.
-pub type EphemeronVisitor<'a> = dyn FnMut(*mut RawGc, &mut EphemeronValueVisitor<'_>) + 'a;
+/// Weak keys and conditional edges are exclusive while workers are idle.
+/// Each borrow ends with its callback. A collector may visit values only for
+/// live keys, while image relocation must rewrite every edge.
+///
+/// ```compile_fail,E0521
+/// use otter_gc::{raw::RawGc, trace::EphemeronVisitor};
+/// let mut saved: Option<&mut RawGc> = None;
+/// let visit: &mut EphemeronVisitor<'_> = &mut |key, _| saved = Some(key);
+/// ```
+pub type EphemeronVisitor<'a> = dyn FnMut(&mut RawGc, &mut EphemeronValueVisitor<'_>) + 'a;
 
 /// Function-pointer signature for `type_tag → trace` table
 /// entries. The function reads the object's slots and yields
@@ -563,6 +569,13 @@ impl TraceTable {
             // writable slots only for the duration of the visitor. A shared
             // slot already rewritten into a destination page is left alone.
             unsafe {
+                let mut relocate = |slot: &mut RawGc| {
+                    if let Some(offset) = relocation.relocate(slot.0) {
+                        *slot = RawGc(offset);
+                    }
+                };
+                // Strong tracers may supply the low word of a tagged value.
+                // Keep that raw access separate from exclusive weak borrows.
                 let mut visit = |slot: *mut RawGc| {
                     if let Some(offset) = relocation.relocate((*slot).0) {
                         *slot = RawGc(offset);
@@ -577,8 +590,8 @@ impl TraceTable {
                     trace_wrapper::<T>(header, &mut visit);
                 }
                 ephemeron_wrapper::<T>(header, &mut |key, values| {
-                    visit(key);
-                    values(&mut visit);
+                    relocate(key);
+                    values(&mut relocate);
                 });
             }
         }

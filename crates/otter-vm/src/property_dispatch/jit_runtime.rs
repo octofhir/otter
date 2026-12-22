@@ -114,85 +114,97 @@ impl Interpreter {
                 LoadHit::Getter(getter) => getter_hit = Some(getter),
             }
         }
-        let scope_frame = crate::handles::HandleScopeFrame::enter(self);
-        let scope = scope_frame.token();
-        let receiver_root = self.scoped_value(&scope, receiver);
-        if let Some(getter) = getter_hit {
-            return self.call_ic_getter(stack, context, receiver_root, getter);
-        }
-        // Non-object receivers (primitives, proxies) and saturated sites
-        // complete through the full resolution cascade below; the IC layers
-        // only serve cache-representable ordinary-object loads.
-        let Some(obj) = object_receiver else {
-            match self.projected_load(slot, receiver, atomized_key) {
-                Some(LoadHit::Value(value)) => return Ok(value),
-                Some(LoadHit::Getter(getter)) => {
-                    return self.call_ic_getter(stack, context, receiver_root, getter);
+        self.with_handle_scope(|vm, scope| {
+            let receiver_root = vm.scoped_value(scope, receiver);
+            if let Some(getter) = getter_hit {
+                return vm.call_ic_getter(stack, context, receiver_root, getter);
+            }
+            // Non-object receivers (primitives, proxies) and saturated sites
+            // complete through the full resolution cascade below; the IC layers
+            // only serve cache-representable ordinary-object loads.
+            let Some(obj) = object_receiver else {
+                match vm.projected_load(slot, receiver, atomized_key) {
+                    Some(LoadHit::Value(value)) => return Ok(value),
+                    Some(LoadHit::Getter(getter)) => {
+                        return vm.call_ic_getter(stack, context, receiver_root, getter);
+                    }
+                    None => {}
                 }
-                None => {}
+                let receiver = vm.escape_scoped(receiver_root);
+                // A String's prototype lookup reads by the site's atom.
+                if let Some(string) = receiver.as_string(&vm.gc_heap) {
+                    return vm.load_string_primitive_property_key(
+                        stack,
+                        context,
+                        &receiver,
+                        string,
+                        atomized_key.name(),
+                        &crate::VmPropertyKey::Atom(atomized_key),
+                    );
+                }
+                let result =
+                    vm.load_property_value(context, stack, receiver, atomized_key.name())?;
+                return Ok(result);
+            };
+            if slot.is_megamorphic() {
+                // A saturated site still reads one slot per receiver class. The
+                // shared `(shape, atom)` table answers it without the ladder; only
+                // a pair nothing has resolved falls through.
+                let mut prepared = obj;
+                let load = vm.resolve_property_load_preparing(&mut prepared, atomized_key);
+                receiver = Value::object(prepared);
+                vm.set_scoped(receiver_root, receiver);
+                match load {
+                    crate::property_cache::PropertyLoad::Data(resolved) => {
+                        slot.record_hit();
+                        return Ok(resolved.value);
+                    }
+                    crate::property_cache::PropertyLoad::Absent(_) => {
+                        slot.record_hit();
+                        return Ok(Value::undefined());
+                    }
+                    crate::property_cache::PropertyLoad::Other => {}
+                }
+                let result =
+                    vm.load_property_value(context, stack, receiver, atomized_key.name())?;
+                return Ok(result);
             }
-            let receiver = self.escape_scoped(receiver_root);
-            // A String's prototype lookup reads by the site's atom.
-            if let Some(string) = receiver.as_string(&self.gc_heap) {
-                return self.load_string_primitive_property_key(
-                    stack,
-                    context,
-                    &receiver,
-                    string,
-                    atomized_key.name(),
-                    &crate::VmPropertyKey::Atom(atomized_key),
-                );
-            }
-            let result = self.load_property_value(context, stack, receiver, atomized_key.name())?;
-            return Ok(result);
-        };
-        if slot.is_megamorphic() {
-            // A saturated site still reads one slot per receiver class. The
-            // shared `(shape, atom)` table answers it without the ladder; only
-            // a pair nothing has resolved falls through.
-            let mut prepared = obj;
-            let load = self.resolve_property_load_preparing(&mut prepared, atomized_key);
-            receiver = Value::object(prepared);
-            self.set_scoped(receiver_root, receiver);
+            slot.record_miss();
+            // Prototypes on the lookup path get their hidden classes so a handler
+            // can describe the access; the preparation allocates and may relocate
+            // the receiver, so re-read it.
+            let mut migrating = obj;
+            vm.make_prototypes_fast(&mut migrating);
+            receiver = Value::object(migrating);
+            vm.set_scoped(receiver_root, receiver);
+            let obj = migrating;
+            let load = vm.resolve_property_load(obj, atomized_key);
+            vm.update_load_ic(slot, obj, atomized_key, &load);
             match load {
-                crate::property_cache::PropertyLoad::Data(resolved) => {
-                    slot.record_hit();
-                    return Ok(resolved.value);
-                }
-                crate::property_cache::PropertyLoad::Absent(_) => {
-                    slot.record_hit();
-                    return Ok(Value::undefined());
-                }
+                crate::property_cache::PropertyLoad::Data(resolved) => return Ok(resolved.value),
+                crate::property_cache::PropertyLoad::Absent(_) => return Ok(Value::undefined()),
                 crate::property_cache::PropertyLoad::Other => {}
             }
-            let result = self.load_property_value(context, stack, receiver, atomized_key.name())?;
-            return Ok(result);
-        }
-        slot.record_miss();
-        // Prototypes on the lookup path get their hidden classes so a handler
-        // can describe the access; the preparation allocates and may relocate
-        // the receiver, so re-read it.
-        let mut migrating = obj;
-        self.make_prototypes_fast(&mut migrating);
-        receiver = Value::object(migrating);
-        self.set_scoped(receiver_root, receiver);
-        let obj = migrating;
-        let load = self.resolve_property_load(obj, atomized_key);
-        self.update_load_ic(slot, obj, atomized_key, &load);
-        match load {
-            crate::property_cache::PropertyLoad::Data(resolved) => return Ok(resolved.value),
-            crate::property_cache::PropertyLoad::Absent(_) => return Ok(Value::undefined()),
-            crate::property_cache::PropertyLoad::Other => {}
-        }
-        if let Some(getter) = self.cache_inherited_getter(
-            slot,
-            obj,
-            atomized_key,
-            crate::property_ic::PropertyStorageProjection::Receiver,
-        ) {
-            // An inherited getter is what an optimizing caller can call
-            // directly.
-            self.note_accessor_target(
+            if let Some(getter) = vm.cache_inherited_getter(
+                slot,
+                obj,
+                atomized_key,
+                crate::property_ic::PropertyStorageProjection::Receiver,
+            ) {
+                // An inherited getter is what an optimizing caller can call
+                // directly.
+                vm.note_accessor_target(
+                    context,
+                    function_id,
+                    instruction_pc,
+                    obj,
+                    atomized_key,
+                    false,
+                );
+                return vm.call_ic_getter(stack, context, receiver_root, getter);
+            }
+            // An inherited getter is what an optimizing caller can call directly.
+            vm.note_accessor_target(
                 context,
                 function_id,
                 instruction_pc,
@@ -200,21 +212,11 @@ impl Interpreter {
                 atomized_key,
                 false,
             );
-            return self.call_ic_getter(stack, context, receiver_root, getter);
-        }
-        // An inherited getter is what an optimizing caller can call directly.
-        self.note_accessor_target(
-            context,
-            function_id,
-            instruction_pc,
-            obj,
-            atomized_key,
-            false,
-        );
-        // No data slot (accessor, opaque lookup, absent): complete the load in
-        // place through the full cascade.
-        let result = self.load_property_value(context, stack, receiver, atomized_key.name())?;
-        Ok(result)
+            // No data slot (accessor, opaque lookup, absent): complete the load in
+            // place through the full cascade.
+            let result = vm.load_property_value(context, stack, receiver, atomized_key.name())?;
+            Ok(result)
+        })
     }
 
     /// The one name an element site's cache may serve for `key`: a symbol,
@@ -458,17 +460,15 @@ impl Interpreter {
         let strict = context.function_is_strict(function_id);
         use crate::jit_debug::JitPropertyStorePath as Path;
         let mut path = Path::UncachedData;
-        let result = (|| {
-            let scope_frame = crate::handles::HandleScopeFrame::enter(self);
-            let scope = scope_frame.token();
-            let receiver_root = self.scoped_value(&scope, receiver);
-            let value_root = self.scoped_value(&scope, value);
+        let result = self.with_handle_scope(|vm, scope| {
+            let receiver_root = vm.scoped_value(scope, receiver);
+            let value_root = vm.scoped_value(scope, value);
             let Some(obj) = receiver.as_object() else {
-                if self.projected_store(slot, receiver, atomized_key, value) {
+                if vm.projected_store(slot, receiver, atomized_key, value) {
                     path = Path::Cached;
                     return Ok(());
                 }
-                if self
+                if vm
                     .try_add_array_expando(receiver, atomized_key, value)
                     .map_err(CommittedValueError::JavaScript)?
                 {
@@ -476,7 +476,7 @@ impl Interpreter {
                     return Ok(());
                 }
                 path = Path::NonObject;
-                self.store_property_value(
+                vm.store_property_value(
                     context,
                     stack,
                     receiver,
@@ -486,11 +486,11 @@ impl Interpreter {
                 )?;
                 return Ok(());
             };
-            if self.is_array_prototype_object(obj)
-                || !object::supports_fast_property_ic(obj, &self.gc_heap)
+            if vm.is_array_prototype_object(obj)
+                || !object::supports_fast_property_ic(obj, &vm.gc_heap)
             {
                 path = Path::UnsupportedReceiver;
-                self.store_property_value(
+                vm.store_property_value(
                     context,
                     stack,
                     receiver,
@@ -506,7 +506,7 @@ impl Interpreter {
             // store path.
             path = Path::Cached;
             if slot
-                .probe_store(obj, &mut self.gc_heap, atomized_key, &value)
+                .probe_store(obj, &mut vm.gc_heap, atomized_key, &value)
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             {
                 slot.record_hit();
@@ -517,9 +517,9 @@ impl Interpreter {
             // shared table replays one another site (or this one) captured
             // for this receiver class, under the same complete guards.
             if slot.is_megamorphic()
-                && let Some(action) = self
+                && let Some(action) = vm
                     .property_cache
-                    .replay_store(obj, &mut self.gc_heap, atomized_key, &value)
+                    .replay_store(obj, &mut vm.gc_heap, atomized_key, &value)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             {
                 path = match action {
@@ -536,12 +536,12 @@ impl Interpreter {
             // new shape program can be installed. Inherited setters, non-writable data,
             // proxies/exotic parents, and non-extensible receivers retain the full
             // value-level implementation (and strict-mode throwing behavior).
-            let outcome = object::resolve_set_atomized(obj, &self.gc_heap, atomized_key);
+            let outcome = object::resolve_set_atomized(obj, &vm.gc_heap, atomized_key);
             if !matches!(outcome, object::SetOutcome::AssignData) {
                 // An inherited setter is what an optimizing caller can call
                 // directly.
                 if matches!(outcome, object::SetOutcome::InvokeSetter { .. }) {
-                    self.note_accessor_target(
+                    vm.note_accessor_target(
                         context,
                         function_id,
                         instruction_pc,
@@ -551,7 +551,7 @@ impl Interpreter {
                     );
                 }
                 path = Path::SetSemantics;
-                self.store_property_value(
+                vm.store_property_value(
                     context,
                     stack,
                     receiver,
@@ -565,19 +565,19 @@ impl Interpreter {
             // now may the cache install a writable existing slot or capture the
             // first add as its authoritative transition sample; the very next peer
             // receiver can then stay entirely in generated code.
-            let mut current_obj = self
+            let mut current_obj = vm
                 .escape_scoped(receiver_root)
                 .as_object()
                 .ok_or(VmError::InvalidOperand)
                 .map_err(CommittedValueError::Fatal)?;
             if let Some((handler, hit)) = crate::property_ic::IcHandler::store_existing_hit(
                 current_obj,
-                &self.gc_heap,
+                &vm.gc_heap,
                 atomized_key,
             ) {
                 path = Path::InstallExisting;
-                object::store_proven_data_slot(current_obj, &mut self.gc_heap, hit.slot, value);
-                self.property_cache.record_own_store(hit);
+                object::store_proven_data_slot(current_obj, &mut vm.gc_heap, hit.slot, value);
+                vm.property_cache.record_own_store(hit);
                 slot.install(handler);
                 return Ok(());
             }
@@ -586,9 +586,9 @@ impl Interpreter {
             // property exactly once when it returns a transition. Shapes never
             // move, so the pre-store layout still names the handler.
             path = Path::InstallTransition;
-            let from_shape = object::keyed_shape(current_obj, &self.gc_heap);
-            let mut value = self.escape_scoped(value_root);
-            if let Some(transition) = self
+            let from_shape = object::keyed_shape(current_obj, &vm.gc_heap);
+            let mut value = vm.escape_scoped(value_root);
+            if let Some(transition) = vm
                 .capture_store_property_transition_with_stack_roots(
                     stack,
                     &mut current_obj,
@@ -602,24 +602,24 @@ impl Interpreter {
                 {
                     slot.install(handler);
                 }
-                self.property_cache.record_store(transition);
+                vm.property_cache.record_store(transition);
                 return Ok(());
             }
 
             // A rejected transition attempt may have collected while interning its
             // child shape, so never reuse the pre-attempt raw object handle.
-            let current_obj = self
+            let current_obj = vm
                 .escape_scoped(receiver_root)
                 .as_object()
                 .ok_or(VmError::InvalidOperand)
                 .map_err(CommittedValueError::Fatal)?;
             path = Path::UncachedData;
-            let value = self.escape_scoped(value_root);
-            if !self
+            let value = vm.escape_scoped(value_root);
+            if !vm
                 .ordinary_set_data_property(current_obj, atomized_key.name(), value)
                 .map_err(CommittedValueError::JavaScript)?
             {
-                self.failed_set_result(
+                vm.failed_set_result(
                     strict,
                     format!("Cannot assign to property '{}'", atomized_key.name()),
                 )
@@ -629,27 +629,27 @@ impl Interpreter {
                 // child shape. Re-read the rooted receiver, then make that
                 // final own writable slot available to already-installed
                 // megamorphic code without recompiling it.
-                let current_obj = self
+                let current_obj = vm
                     .escape_scoped(receiver_root)
                     .as_object()
                     .ok_or(VmError::InvalidOperand)
                     .map_err(CommittedValueError::Fatal)?;
                 if let Some((handler, hit)) = crate::property_ic::IcHandler::store_existing_hit(
                     current_obj,
-                    &self.gc_heap,
+                    &vm.gc_heap,
                     atomized_key,
                 ) {
                     // Preference can widen while returning to the same Tagged
                     // shape. Its existing load action may still hit, so refresh
                     // the independent store policy from this committed owner.
-                    self.property_cache.record_own_store(hit);
+                    vm.property_cache.record_own_store(hit);
                     if !slot.is_megamorphic() {
                         slot.install(handler);
                     }
                 }
             }
             Ok(())
-        })();
+        });
         if CAPTURE {
             self.jit_debug.record_property_store(
                 function_id,

@@ -52,6 +52,64 @@ Every local minted through `scope` is rooted for the whole closure. Allocate in
 any order, let collections fire wherever they like — every handle keeps
 resolving to the current location of its object.
 
+## Build records in a loop
+
+Prepare a layout once for each ordered key list. Keep the layout in the
+interpreter that issued it. Each row can use a short child scope, while
+the result array stays rooted in the parent.
+
+```rust
+use otter_vm::{NativeCtx, NativeError, Value};
+
+fn rows(ctx: &mut NativeCtx<'_>, names: &[String]) -> Result<Value, NativeError> {
+    ctx.scope(|mut scope| {
+        let layout = scope.object_layout(&["name"])?;
+        let out = scope.array(names.len())?;
+        for (index, name) in names.iter().enumerate() {
+            scope.scope(|mut row| {
+                let name = row.string(name)?;
+                let object = row.object_with_layout(layout, &[name])?;
+                row.set_index(out, index, object)
+            })?;
+        }
+        Ok(scope.finish(out))
+    })
+}
+```
+
+Use `object_with_layout` when all values are ready. For incremental
+construction, `object_of_layout` initializes every field to `undefined`.
+Use `set_slot` and `slot` only on the expected layout. They reject out-of-range
+indices, dictionary objects and accessor fields. Writes require writable data.
+Use named access for arbitrary objects. Keep all locals in their issuing
+interpreter, including when calling a second runtime from a callback.
+
+### Keep a partial result across child scopes
+
+A streaming parser sometimes finishes fields out of order. Wrap the parse in
+`with_pending_values` and park each unfinished field before leaving its
+child scope. Retrieve the field in a later scope and release it once a
+traced object owns it.
+
+```rust
+scope.with_pending_values(|scope, pending| {
+    let token = scope.scope(|mut child| {
+        let value = child.string("parsed")?;
+        child.pending_value(pending, value)
+    })?;
+    let value = scope.local_pending_value(pending, token)
+        .expect("live token from this operation");
+    scope.set(result, "field", value)?;
+    scope.release_pending_value(pending, token);
+    Ok::<(), NativeError>(())
+})?;
+```
+
+A token from another operation, or one already released, resolves to
+`None`. Leaving the operation drops its remaining roots, including on
+error or panic. For callbacks retained beyond the native call, use a
+persistent root and release it when the host resource closes.
+
 ## Method reference
 
 Creation methods on `NativeScope` park each result and return `Local<'scope>`:

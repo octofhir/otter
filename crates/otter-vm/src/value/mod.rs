@@ -2001,6 +2001,23 @@ impl Value {
         }
     }
 
+    /// Trace a collector-writable tagged word through its interior-mutable
+    /// storage. Both allocation callbacks borrow the same cells, so the
+    /// initializer sees any relocation performed during root traversal.
+    #[inline]
+    pub(crate) fn trace_root_cell(
+        cell: &std::cell::Cell<Self>,
+        visitor: &mut otter_gc::raw::SlotVisitor<'_>,
+    ) {
+        let value = cell.get();
+        if is_cell_bits(value.0) {
+            debug_assert_eq!(value.0 >> 32, (otter_gc::cage_base() as u64) >> 32);
+            // Value is transparent over u64. The compressed offset is its
+            // low word on all supported little-endian targets.
+            visitor(cell.as_ptr().cast());
+        }
+    }
+
     /// Snapshot one complete property or element word for concurrent marking.
     ///
     /// # Safety
@@ -2020,10 +2037,9 @@ impl Value {
         }
     }
 
-    /// Visit this value as an explicitly mutable root slot. Copied image words
-    /// first rebase their authenticated capture-process cage prefix; ordinary
-    /// tracing still rejects a foreign prefix under the existing assertion.
-    pub(crate) fn trace_value_slot_mut(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    /// Normalize a copied image word before visiting its compressed offset.
+    #[inline]
+    fn prepare_cell_trace(&mut self) -> bool {
         if is_cell_bits(self.0) {
             if self.0 >> 32 != (otter_gc::cage_base() as u64) >> 32 {
                 self.0 = otter_gc::raw::rebase_image_address(self.0);
@@ -2034,6 +2050,31 @@ impl Value {
                 "trace_value_slot_mut: cell bits {:#x} have a non-cage high word",
                 self.0,
             );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ephemeron processing runs exclusively after workers join. Lend the
+    /// offset without aliasing a tagged word as a different Rust type.
+    #[inline]
+    pub(crate) fn trace_ephemeron_value(
+        &mut self,
+        visit: &mut dyn FnMut(&mut otter_gc::raw::RawGc),
+    ) {
+        if self.prepare_cell_trace() {
+            let mut offset = otter_gc::raw::RawGc(self.0 as u32);
+            visit(&mut offset);
+            self.0 = (self.0 & !u64::from(u32::MAX)) | u64::from(offset.0);
+        }
+    }
+
+    /// Visit this value as an explicitly mutable root slot. Copied image words
+    /// first rebase their authenticated capture-process cage prefix; ordinary
+    /// tracing still rejects a foreign prefix under the existing assertion.
+    pub(crate) fn trace_value_slot_mut(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        if self.prepare_cell_trace() {
             let slot = &mut self.0 as *mut u64 as *mut otter_gc::raw::RawGc;
             visitor(slot);
         }

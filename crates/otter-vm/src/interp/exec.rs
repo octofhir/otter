@@ -1078,7 +1078,7 @@ impl Interpreter {
     /// Drive a nested region of the stack already owned by a runtime turn.
     ///
     /// This is deliberately separate from [`Self::dispatch_loop_above`]: it
-    /// cannot register a second [`otter_gc::RawFrameRoots`] for the same stack.
+    /// cannot register a second [`otter_gc::FrameRoots`] provider for the same stack.
     pub(crate) fn dispatch_loop_above_rooted(
         &mut self,
         context: &ExecutionContext,

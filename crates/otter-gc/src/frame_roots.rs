@@ -4,7 +4,6 @@
 //! - [`FrameRoots`] — safe trait implemented by VM-owned frame-stack tracers.
 //! - [`FrameRootProviders`] — LIFO registry of active dispatch-loop stacks and
 //!   of the slots declared by open [`crate::RootScope`]s.
-//! - [`FrameRootsGuard`] — RAII provider registration.
 //!
 //! # Invariants
 //! - Providers are pushed on dispatch-loop entry and popped before the
@@ -16,15 +15,14 @@
 //! - Both stacks keep their capacity across pops: opening a scope and rooting
 //!   slots performs no heap allocation once the stacks have grown.
 //! - Root tracing happens during a stop-the-world GC pause.
-//! - Raw provider dereference is kept in this crate; VM crates only create raw
-//!   provider pointers.
+//! - Only the scoped heap entry publishes a borrowed stack. The registry
+//!   and its cleanup guard never hand a provider pointer to the VM.
 //!
 //! # See also
-//! - [`crate::heap::GcHeap::register_frame_roots`]
+//! - [`crate::heap::GcHeap::with_frame_roots`]
 //! - [`crate::root_scope`] — the RAII scope over the slot stack.
 
 use crate::compressed::RawGc;
-use crate::heap::GcHeap;
 use crate::root_scope::ErasedSlotTracer;
 
 /// Safe callback surface for VM-owned active frame stacks.
@@ -57,10 +55,9 @@ impl FrameRootProviders {
         Self::default()
     }
 
-    /// Push `provider` and return the new stack depth.
-    pub fn push(&mut self, provider: *const dyn FrameRoots) -> usize {
+    /// Publish the stack until the enclosing dispatch scope returns.
+    pub(crate) fn push(&mut self, provider: &mut (dyn FrameRoots + 'static)) {
         self.providers.push(Some(provider));
-        self.providers.len()
     }
 
     /// Push one root-scope marker and return the new stack depth.
@@ -91,7 +88,7 @@ impl FrameRootProviders {
     }
 
     /// Pop entries back down to `depth`.
-    pub fn pop_to(&mut self, depth: usize) {
+    pub(crate) fn pop_to(&mut self, depth: usize) {
         debug_assert!(depth <= self.providers.len());
         self.providers.truncate(depth);
         while self
@@ -132,85 +129,59 @@ impl FrameRootProviders {
     }
 }
 
-/// Type-erased raw frame/cold-pool pair whose dereference is owned by the GC.
-pub struct RawFrameRoots<S, C> {
-    stack: *const S,
-    cold_pool: *const C,
-    trace: fn(&S, &C, &mut dyn FnMut(*mut RawGc)),
-}
-
-impl<S, C> RawFrameRoots<S, C> {
-    /// Build a provider from raw VM-owned frame-stack components.
-    ///
-    /// The returned provider must only be registered while both pointers remain
-    /// live and while `trace` is valid for the pointed-to concrete types.
-    #[must_use]
-    pub fn new(
-        stack: *const S,
-        cold_pool: *const C,
-        trace: fn(&S, &C, &mut dyn FnMut(*mut RawGc)),
-    ) -> Self {
-        Self {
-            stack,
-            cold_pool,
-            trace,
-        }
-    }
-}
-
-impl<S, C> FrameRoots for RawFrameRoots<S, C> {
-    fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: `RawFrameRoots::new` instances are registered only for scopes
-        // where the pointed-to frame stack and cold-frame pool remain live.
-        unsafe { (self.trace)(&*self.stack, &*self.cold_pool, visitor) };
-    }
-}
-
-/// RAII registration for an active interpreter/JIT frame-root provider.
-#[must_use = "dropping the guard immediately unregisters the frame roots"]
-pub struct FrameRootsGuard {
-    heap: *mut GcHeap,
-    depth: usize,
-}
-
-impl FrameRootsGuard {
-    pub(crate) fn new(heap: &mut GcHeap, depth: usize) -> Self {
-        Self { heap, depth }
-    }
-}
-
-impl Drop for FrameRootsGuard {
-    fn drop(&mut self) {
-        // SAFETY: the VM keeps the heap and provider alive for the complete
-        // guard scope. Truncation also removes leaked nested registrations.
-        unsafe { (*self.heap).pop_frame_roots_to(self.depth) };
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::{ExtraRootSource, GcHeap, RootSet};
+    use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use super::*;
+    struct Owner(GcHeap);
+    impl ExtraRootSource for Owner {
+        fn visit_extra_roots(&self, _: RootSet, _: &mut dyn FnMut(*mut RawGc)) {}
+    }
 
-    struct EmptyFrames;
-
-    impl FrameRoots for EmptyFrames {
-        fn trace(&self, _visitor: &mut dyn FnMut(*mut RawGc)) {}
+    #[derive(Default)]
+    struct Frames(Cell<usize>);
+    impl FrameRoots for Frames {
+        fn trace(&self, _: &mut dyn FnMut(*mut RawGc)) {
+            self.0.set(self.0.get() + 1);
+        }
     }
 
     #[test]
-    fn guard_unregisters_provider_on_unwind() {
-        let mut heap = GcHeap::new().expect("heap");
-        let frames = EmptyFrames;
-        let provider: &dyn FrameRoots = &frames;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let _guard = heap.register_frame_roots(provider as *const dyn FrameRoots);
-            panic!("exercise unwind cleanup");
-        }));
-        assert!(result.is_err());
-        let mut visits = 0usize;
-        heap.trace_frame_root_providers(&mut |_| visits += 1);
-        assert_eq!(visits, 0);
+    fn nested_unwind_removes_only_the_inner_registration() {
+        let mut owner = Owner(GcHeap::new().unwrap());
+        let mut outer = Frames::default();
+        let mut inner = Frames::default();
+        // SAFETY: neither scope replaces the heap or stack, and the test
+        // tracers only count synchronous visits without exposing any slots.
+        unsafe {
+            GcHeap::with_frame_roots(
+                &mut owner,
+                &mut outer,
+                |o| &mut o.0,
+                |owner, _| {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        GcHeap::with_frame_roots(
+                            owner,
+                            &mut inner,
+                            |o| &mut o.0,
+                            |owner, _| {
+                                owner.0.trace_frame_root_providers(&mut |_| {});
+                                panic!("inner");
+                            },
+                        );
+                    }));
+                    assert!(result.is_err());
+                    assert!(owner.0.has_extra_roots());
+                    owner.0.trace_frame_root_providers(&mut |_| {});
+                },
+            );
+        }
+        assert_eq!(outer.0.get(), 2);
+        assert_eq!(inner.0.get(), 1);
+        assert!(!owner.0.has_frame_root_providers());
+        assert!(!owner.0.has_extra_roots());
     }
 }

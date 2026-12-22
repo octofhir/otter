@@ -1674,13 +1674,13 @@ impl Interpreter {
 
     /// Read the (possibly relocated) value parked at `idx`.
     pub(crate) fn json_root_get(&self, idx: usize) -> Value {
-        self.handle_arena.get(idx as u32)
+        self.handle_arena.stack_get(idx)
     }
 
     /// Overwrite the parked value at `idx` (the serializer reassigns
     /// `value` as `toJSON` / the replacer / wrapper unwrapping run).
     pub(crate) fn json_root_set(&mut self, idx: usize, value: Value) {
-        self.handle_arena.set(idx as u32, value);
+        self.handle_arena.stack_set(idx, value);
     }
 
     /// Pop JSON's handle range back down to `idx`, preserving handles owned by

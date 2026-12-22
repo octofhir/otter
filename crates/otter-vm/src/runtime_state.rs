@@ -138,6 +138,9 @@ impl<'a> RuntimeState<'a> {
         for promise in interp.module_async_init_promises_for_trace() {
             promise.trace_value_slots(visitor);
         }
+        // The pool belongs to the interpreter. Nested turns share it,
+        // so visit it once through the deduplicated interpreter source.
+        interp.cold_frames().trace_all(visitor);
         // 3) Microtask queue.
         interp.microtasks().trace_gc_roots(visitor);
         // 3b) Timer callbacks waiting on host-side fire.

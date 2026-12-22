@@ -839,47 +839,47 @@ impl Interpreter {
         if !crate::reflect::is_type_object_value(receiver) {
             return Ok(false);
         }
-        let scope_frame = crate::handles::HandleScopeFrame::enter(self);
-        let scope = scope_frame.token();
-        let receiver_root = self.scoped_value(&scope, *receiver);
-        let value_root = self.scoped_value(&scope, value);
-        let existing = self.ordinary_get_own_property_descriptor_value(
-            stack,
-            Some(context),
-            *receiver,
-            key,
-            0,
-        )?;
-        // A Proxy's descriptor trap (including its absent-trap path) may
-        // allocate or reenter. The caller's rooted argument slots do not
-        // update these copied operands; reload before the defining effect.
-        let receiver = self.escape_scoped(receiver_root);
-        let value = self.escape_scoped(value_root);
-        match existing {
-            Some(desc) => match desc.kind {
-                object::DescriptorKind::Accessor { .. } => Ok(false),
-                object::DescriptorKind::Data { .. } => {
-                    if !desc.flags.writable() {
-                        return Ok(false);
+        self.with_handle_scope(|vm, scope| {
+            let receiver_root = vm.scoped_value(scope, *receiver);
+            let value_root = vm.scoped_value(scope, value);
+            let existing = vm.ordinary_get_own_property_descriptor_value(
+                stack,
+                Some(context),
+                *receiver,
+                key,
+                0,
+            )?;
+            // A Proxy's descriptor trap (including its absent-trap path) may
+            // allocate or reenter. The caller's rooted argument slots do not
+            // update these copied operands; reload before the defining effect.
+            let receiver = vm.escape_scoped(receiver_root);
+            let value = vm.escape_scoped(value_root);
+            match existing {
+                Some(desc) => match desc.kind {
+                    object::DescriptorKind::Accessor { .. } => Ok(false),
+                    object::DescriptorKind::Data { .. } => {
+                        if !desc.flags.writable() {
+                            return Ok(false);
+                        }
+                        let partial = object::PartialPropertyDescriptor {
+                            value: Some(value),
+                            ..Default::default()
+                        };
+                        vm.define_own_property_value(stack, context, &receiver, key, partial)
                     }
-                    let partial = object::PartialPropertyDescriptor {
+                },
+                None => {
+                    let descriptor = object::PartialPropertyDescriptor {
                         value: Some(value),
+                        writable: Some(true),
+                        enumerable: Some(true),
+                        configurable: Some(true),
                         ..Default::default()
                     };
-                    self.define_own_property_value(stack, context, &receiver, key, partial)
+                    vm.define_own_property_value(stack, context, &receiver, key, descriptor)
                 }
-            },
-            None => {
-                let descriptor = object::PartialPropertyDescriptor {
-                    value: Some(value),
-                    writable: Some(true),
-                    enumerable: Some(true),
-                    configurable: Some(true),
-                    ..Default::default()
-                };
-                self.define_own_property_value(stack, context, &receiver, key, descriptor)
             }
-        }
+        })
     }
 
     /// §7.3.31 / §7.3.32 private-element resolution. Walks the

@@ -9,6 +9,7 @@
 //!
 //! # Contents
 //!
+//! - [`root_arena`] — dense generational root storage.
 //! - [`compressed`] — pointer compression: cage + `Gc<T>`.
 //! - [`header`] — 8-byte `GcHeader`.
 //! - [`page`] — 256 KiB pages, card table.
@@ -103,6 +104,7 @@ pub mod os_memory;
 pub mod page;
 pub mod pretenuring;
 pub mod read_right;
+pub mod root_arena;
 pub mod root_scope;
 #[doc(hidden)]
 pub mod scavenger;
@@ -122,7 +124,7 @@ pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_
 pub use external::{ExternalMemory, SharedExternalMemory};
 pub use external_refs::{ExternalRefTable, NO_EXTERNAL_REF};
 pub use extra_roots::{ExtraRootSource, ExtraRoots, ExtraRootsGuard, RootSet};
-pub use frame_roots::{FrameRootProviders, FrameRoots, FrameRootsGuard, RawFrameRoots};
+pub use frame_roots::{FrameRootProviders, FrameRoots};
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};
 pub use heap::{

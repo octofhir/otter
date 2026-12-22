@@ -209,15 +209,12 @@ pub fn alloc_slot_slab_with_values(
     values: &mut [Value],
     external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<SlotSlabHandle, otter_gc::OutOfMemory> {
-    debug_assert!(values.len() <= capacity);
-    let values_base = values.as_mut_ptr();
-    let values_len = values.len();
+    assert!(values.len() <= capacity);
+    let values = std::cell::Cell::from_mut(values).as_slice_of_cells();
     let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
         external_visit(visitor);
-        for index in 0..values_len {
-            // SAFETY: the slice outlives the allocation, and the initialized
-            // prefix is exactly `0..values_len`.
-            unsafe { (*values_base.add(index)).trace_value_slot_mut(visitor) };
+        for value in values {
+            Value::trace_root_cell(value, visitor);
         }
     };
     heap.alloc_variable_with_roots_initialized(
@@ -226,7 +223,9 @@ pub fn alloc_slot_slab_with_values(
         &mut visit,
         |body| {
             for index in 0..capacity {
-                let value = values.get(index).copied().unwrap_or_else(Value::undefined);
+                let value = values
+                    .get(index)
+                    .map_or_else(Value::undefined, std::cell::Cell::get);
                 // SAFETY: `index < capacity`; the cell is unpublished and its
                 // trailing array was reserved by this allocation.
                 unsafe {

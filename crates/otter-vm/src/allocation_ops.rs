@@ -57,7 +57,7 @@ impl Interpreter {
         for frame in stack.iter() {
             frame.trace_frame_slots(&mut |slot| roots.push(slot));
         }
-        stack.trace_roots(self.cold_frames(), &mut |slot| roots.push(slot));
+        otter_gc::FrameRoots::trace(stack, &mut |slot| roots.push(slot));
         (runtime_roots_guard, roots)
     }
 
@@ -933,23 +933,20 @@ impl Interpreter {
         values: &mut [Value],
         placement: otter_gc::SitePlacement,
     ) -> Result<Value, VmError> {
-        if values.len() != layout.len() {
+        if values.len() != layout.len() || !layout.belongs_to(&self.handle_arena) {
             return Err(VmError::InvalidOperand);
         }
-        let mut shape = self
+        let shape = self
             .shape_runtime
             .handle_for_id(&self.gc_heap, layout.shape_id())
             .ok_or(VmError::TypeMismatch)?;
-        let shape_slot = std::ptr::addr_of_mut!(shape).cast::<RawGc>();
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(shape_slot);
-        };
+        // The object allocator owns the shape and value roots.
         let object = crate::object::alloc_object_with_shape_and_values_roots(
             &mut self.gc_heap,
             shape,
             values,
             placement,
-            &mut roots,
+            &mut |_| {},
         )
         .map_err(VmError::from)?;
         Ok(Value::object(object))

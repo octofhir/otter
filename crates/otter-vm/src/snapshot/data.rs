@@ -50,6 +50,7 @@ const PROMISE: u8 = 11;
 struct Encoder {
     output: ImageWriter,
     ids: HashMap<RawGc, usize>,
+    environments: HashMap<RawGc, usize>,
     results: HashSet<RawGc>,
     pending: Vec<Value>,
     values: usize,

@@ -245,7 +245,7 @@ ordinary callbacks and Promise handlers. A rejected await enters the innermost a
 handler or rejects the restored result Promise. Named downstream subscriptions still apply.
 
 **Treat these bytes as sensitive and trusted.** They include the function's
-source text, arguments and register values. Protect confidentiality, integrity
+source text, arguments, register values and captured bindings. Protect confidentiality, integrity
 and freshness. Restoring a frame skips all checks in the prefix. The receiver
 compares the source and register layout to its own function and derives the
 resume location from its own verified code. It never compiles snapshot text.
@@ -264,9 +264,19 @@ registers against its own code. A checkpoint inside `finally` retains the
 pending return value or exception. While settlement is unknown, capture
 keeps registers needed by either outcome. Unused registers become `undefined`.
 
+A named async closure can carry one directly enclosing environment.
+The receiver must create the corresponding closures in its template.
+Restoration replaces their captured values, so any other closures sharing
+that environment also observe the restored state. Use a dedicated factory
+for this purpose. Shared environments must stay shared and distinct ones
+must stay distinct across transferred frames. Objects retain identity with
+selected globals. Each slot must be an initialized parameter, `var`, `let`
+or `const` referenced by the authorized function. Extra slots, parent
+environments, eval extensions and nonportable values prevent capture.
+
 Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
 Only a subset of ordinary value operations is accepted. Materialized
-arguments objects, captured contexts, generators
+arguments objects, generators
 and nonportable data reject capture.
 Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.

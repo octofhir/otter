@@ -67,6 +67,10 @@ order and resume on either settlement path. Loops and nested handlers
 retain live locals and pending returns or throws across `finally`. A
 checkpoint can move the same invocation after successive visits to one
 await. The liveness pass revisits a loop when its header gains a live register.
+Named async closures transfer a direct environment of initialized data
+bindings once across ready and pending frames. Restoration checks binding
+names, kinds and sharing against receiver closures. Nested environments
+and scopes containing unrelated slots remain unsupported.
 Tests mutate and truncate pending subscriptions and reject altered handler
 layouts. Whole-realm persistence,
 waits on external producers, general suspension points and

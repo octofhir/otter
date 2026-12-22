@@ -779,3 +779,134 @@ fn unsupported_frames_remain_resumable_locally() -> Result<(), OtterError> {
     assert_eq!(rt.context().global_object()?.get("n")?, Some(G::Number(2.)));
     Ok(())
 }
+
+#[test]
+fn async_captures_share_bindings_across_ready_and_pending_frames() -> Result<(), OtterError> {
+    const SOURCE: &str = "
+        function make(x, obj) {
+            globalThis.first = async function first(){ const y=await 1; x+=y; log += x; return obj }
+            globalThis.second = async function second(p){ const y=await p; x+=y; log += x; return obj }
+            globalThis.read = function(){return x}
+        }
+        function produce(v){return v}
+        function done(v){log += v === data ? 'Y' : 'N'}
+    ";
+    let source = SOURCE;
+    let names = &["log", "data", "p", "a", "b"];
+    let handlers = &["produce", "done"];
+    let frames = &["first", "second"];
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{source}
+        globalThis.log='';globalThis.data={{n:3}};make(39,data);
+        globalThis.p=Promise.resolve(2).then(produce);
+        globalThis.a=first();globalThis.b=second(p);a.then(done);b.then(done)"
+        )),
+        "donor.js",
+    )?;
+    rt.force_gc()?;
+    let bytes = rt
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(names, handlers, frames)?;
+    drop(rt);
+    for (setup, valid) in [
+        ("make(0,null)", true),
+        (
+            "make(0,null);let saved=first;make(0,null);globalThis.first=saved",
+            false,
+        ),
+    ] {
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(format!("{source} {setup}")),
+            "target.js",
+        )?;
+        let restored = template.build_from_async_checkpoint(names, &[], handlers, frames, &bytes);
+        if !valid {
+            assert!(restored.is_err());
+            continue;
+        }
+        let mut target = restored?;
+        target.force_gc()?;
+        target.run_microtasks()?;
+        target.eval(SourceInput::from_javascript("log+=':'+read()"))?;
+        assert_eq!(
+            target.context().global_object()?.get("log")?,
+            Some(G::String("4042YY:42".into()))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn async_capture_refuses_unrelated_and_nonportable_slots() -> Result<(), OtterError> {
+    for setup in [
+        "function make(x,secret){globalThis.peek=()=>secret;return async function work(){await 1;n=x}}globalThis.work=make(42,'private')",
+        "function make(x){return async function work(){await 1;n=x.answer}}globalThis.work=make({answer:42,fn:()=>0})",
+    ] {
+        let mut rt = Runtime::new();
+        rt.run_script_deferred(
+            SourceInput::from_javascript(format!("{setup};globalThis.n=0;globalThis.out=work()")),
+            "donor.js",
+        )?;
+        assert!(
+            rt.context()
+                .global_object()?
+                .snapshot_with_async_frames(&["n", "out"], &[], &["work"])
+                .is_err()
+        );
+        rt.run_microtasks()?;
+        assert_eq!(
+            rt.context().global_object()?.get("n")?,
+            Some(G::Number(42.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_async_invocations_keep_distinct_environments() -> Result<(), OtterError> {
+    let source = "function make(x){return async function work(){await 0;log+=x}}";
+    let names = &["log"];
+    let frames = &["a", "b"];
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{source} globalThis.log='';globalThis.a=make('A');globalThis.b=make('B');a();b()"
+        )),
+        "donor.js",
+    )?;
+    let bytes = donor
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(names, &[], frames)?;
+    drop(donor);
+    for (factory, valid) in [
+        (source, true),
+        (
+            "function make(v){let x=v;return async function work(){await 0;log+=x}}",
+            false,
+        ),
+    ] {
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(format!(
+                "{factory} globalThis.a=make('');globalThis.b=make('')"
+            )),
+            "target.js",
+        )?;
+        let restored = template.build_from_async_checkpoint(names, &[], &[], frames, &bytes);
+        if !valid {
+            assert!(restored.is_err());
+            continue;
+        }
+        let mut target = restored?;
+        target.force_gc()?;
+        target.run_microtasks()?;
+        assert_eq!(
+            target.context().global_object()?.get("log")?,
+            Some(G::String("AB".into()))
+        );
+    }
+    Ok(())
+}

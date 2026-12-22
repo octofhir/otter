@@ -26,6 +26,7 @@ use crate::{
 use otter_bytecode::{Op, Operand};
 use std::fmt::Write;
 
+pub(super) mod bindings;
 mod live;
 
 const UNSUPPORTED: &str = "unsupported suspended async frame";
@@ -44,6 +45,7 @@ struct Site {
     header: VmFrameHeader,
     dst: u16,
     layout: String,
+    bindings: Option<bindings::Layout>,
 }
 
 impl Site {
@@ -52,14 +54,18 @@ impl Site {
     }
 }
 
-// Branch and handler destinations always come from local code.
-// Context slots, iterator state and special receivers are not portable.
-fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
-    let id = callee.as_function().or_else(|| {
+fn function_id(vm: &Interpreter, callee: Value) -> Option<u32> {
+    callee.as_function().or_else(|| {
         callee
             .as_closure(vm.gc_heap())
             .map(|c| c.cached_function_id)
-    })?;
+    })
+}
+
+// Branch and handler destinations always come from local code.
+// Only a direct, compiler-owned closure register can name context slots.
+fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
+    let id = function_id(vm, callee)?;
     let context = vm.function_context(None, id).ok()?;
     let f = context.function(id)?;
     if !f.is_async
@@ -94,11 +100,24 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         )
         .ok()?;
     }
+    let mut bindings = None;
     let mut selected = None;
     let mut ordinal = 0;
     for pc in 0..code.instruction_count() {
         let ins = code.instr_at_index(pc as usize)?;
         match ins.op {
+            Op::LoadClosureContext if pc == 0 => {
+                bindings = Some(bindings::Layout::new(ins.reg(0)));
+            }
+            Op::LoadContextSlot
+            | Op::LoadContextSlotChecked
+            | Op::StoreContextSlot
+            | Op::StoreContextSlotChecked => {
+                let Operand::Imm32(coord) = code.operand(ins, 2)? else {
+                    return None;
+                };
+                bindings.as_mut()?.record(ins.reg(1), coord)?;
+            }
             Op::Await => {
                 if match selector {
                     Selector::ResumePc(next) => next == pc + 1,
@@ -166,6 +185,9 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
     if header.pc >= code.instruction_count() {
         return None;
     }
+    if let Some(binding) = &bindings {
+        binding.describe(vm, callee, &mut layout)?;
+    }
     let (ordinal, dst) = selected?;
     Some(Site {
         ordinal,
@@ -173,6 +195,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         header,
         dst,
         layout,
+        bindings,
     })
 }
 
@@ -225,7 +248,7 @@ pub(super) fn capture(
     for (idx, &value) in regs.iter().enumerate() {
         encoder.value(
             vm,
-            if live.contains(idx) {
+            if live.contains(idx) && !target.bindings.as_ref().is_some_and(|b| b.reg == idx) {
                 value
             } else {
                 Value::undefined()
@@ -235,6 +258,11 @@ pub(super) fn capture(
     encoder.count(args.len())?;
     for &arg in args {
         encoder.value(vm, arg)?;
+    }
+    if let Some(binding) = target.bindings {
+        binding.capture(vm, encoder, frame.self_value, regs)?;
+    } else {
+        encoder.output.u32(u32::MAX);
     }
     Ok(cold.async_state.as_ref().ok_or(UNSUPPORTED)?.result_promise)
 }
@@ -247,9 +275,14 @@ pub(super) struct Resume<'a> {
     global: bool,
     regs: Vec<Field<'a>>,
     args: Vec<Field<'a>>,
+    environment: Option<usize>,
 }
 
-pub(super) fn decode<'a>(reader: &mut Reader<'a>, ready: bool) -> Result<Resume<'a>, &'static str> {
+pub(super) fn decode<'a>(
+    reader: &mut Reader<'a>,
+    ready: bool,
+    environments: &mut Vec<Vec<Field<'a>>>,
+) -> Result<Resume<'a>, &'static str> {
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
     let ordinal = reader.input.u32().ok_or(INVALID)?;
@@ -260,7 +293,7 @@ pub(super) fn decode<'a>(reader: &mut Reader<'a>, ready: bool) -> Result<Resume<
     };
     let fulfilled = ready.then(&mut flag).transpose()?;
     let global = flag()?;
-    let mut fields = || {
+    let fields = |reader: &mut Reader<'a>| {
         let count = reader.input.record_count(1).ok_or(INVALID)?;
         if count > MAX_SLOTS {
             return Err(LIMIT);
@@ -270,14 +303,31 @@ pub(super) fn decode<'a>(reader: &mut Reader<'a>, ready: bool) -> Result<Resume<
             .map(|_| reader.field(false).ok_or(INVALID))
             .collect::<Result<Vec<_>, _>>()
     };
+    let regs = fields(reader)?;
+    let args = fields(reader)?;
+    let environment = match reader.input.u32().ok_or(INVALID)? {
+        u32::MAX => None,
+        n if n as usize <= environments.len() => {
+            if n as usize == environments.len() {
+                let slots = fields(reader)?;
+                if slots.is_empty() {
+                    return Err(INVALID);
+                }
+                environments.push(slots);
+            }
+            Some(n as usize)
+        }
+        _ => return Err(INVALID),
+    };
     Ok(Resume {
         ordinal,
         source,
         layout,
         fulfilled,
         global,
-        regs: fields()?,
-        args: fields()?,
+        regs,
+        args,
+        environment,
     })
 }
 
@@ -289,11 +339,29 @@ impl Resume<'_> {
         callee: Local<'s>,
         input: Local<'s>,
         result: Local<'s>,
+        environments: &mut bindings::Environments<'_, 's>,
     ) -> Result<(), NativeError> {
         let mismatch = || NativeError::TypeError {
             name: "async checkpoint",
             reason: "incompatible function or register layout".into(),
         };
+        // A fresh template can still hold a lazy record. Compile only the
+        // receiver's own matching source without entering the function.
+        scope.with_turn_parts(|vm, _| {
+            let value = vm.escape_scoped(callee);
+            let id = function_id(vm, value).ok_or_else(mismatch)?;
+            let code = vm.function_context(None, id).map_err(|_| mismatch())?;
+            if code.function(id).ok_or_else(mismatch)?.lazy.is_some() {
+                if code.function_source_text(id) != Some(self.source) {
+                    return Err(mismatch());
+                }
+                let outer = bindings::context(vm, value).unwrap_or_else(Value::undefined);
+                vm.compile_lazy_body(&code, id, outer).map_err(|error| {
+                    crate::native_function::vm_to_native_error(vm, error, "async checkpoint")
+                })?;
+            }
+            Ok(())
+        })?;
         let target = scope
             .with_turn_parts(|vm, _| {
                 site(
@@ -317,15 +385,33 @@ impl Resume<'_> {
         };
         let regs = materialize(&self.regs)?;
         let args = materialize(&self.args)?;
+        match (&target.bindings, self.environment) {
+            (None, None) => {}
+            (Some(binding), Some(id))
+                if matches!(
+                    self.regs.get(binding.reg),
+                    Some(Field::Primitive(super::UNDEFINED))
+                ) =>
+            {
+                environments.bind(scope, shells, callee, id, binding)?;
+            }
+            _ => return Err(mismatch()),
+        }
         scope.with_turn_parts(|vm, _| {
             let receiver = if self.global {
                 Value::object(*vm.global_this())
             } else {
                 Value::undefined()
             };
+            let mut registers: smallvec::SmallVec<[Value; 8]> =
+                regs.into_iter().map(|v| vm.escape_scoped(v)).collect();
+            if let Some(binding) = target.bindings {
+                registers[binding.reg] =
+                    bindings::context(vm, vm.escape_scoped(callee)).ok_or_else(mismatch)?;
+            }
             let frame = ParkedFrameState::from_inputs(
                 target.header,
-                regs.into_iter().map(|v| vm.escape_scoped(v)).collect(),
+                registers,
                 args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
                 0,
                 vm.escape_scoped(callee),
@@ -405,6 +491,7 @@ mod tests {
             input.u8(super::super::UNDEFINED);
         }
         input.len(0);
+        input.u32(u32::MAX);
         let mut bytes = input.into_bytes();
         let valid = |data: &[u8], remaining| {
             let mut reader = Reader {
@@ -412,7 +499,7 @@ mod tests {
                 remaining,
                 discovered: 0,
             };
-            decode(&mut reader, true).is_ok() && reader.input.is_empty()
+            decode(&mut reader, true, &mut Vec::new()).is_ok() && reader.input.is_empty()
         };
         assert!(valid(&bytes, MAX_SLOTS));
         assert!(!valid(&bytes, MAX_SLOTS - 1));
@@ -425,6 +512,16 @@ mod tests {
             assert!(!valid(&bytes, MAX_SLOTS));
             bytes[index] = saved;
         }
+        let end = bytes.len();
+        bytes[end - 4..].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!valid(&bytes, usize::MAX)); // no previous environment
+        bytes[end - 4..].copy_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!valid(&bytes, usize::MAX)); // empty environment
+        bytes[end..].copy_from_slice(&1u32.to_le_bytes());
+        bytes.push(super::super::UNDEFINED);
+        assert!(valid(&bytes, MAX_SLOTS + 1));
+        assert!(!valid(&bytes, MAX_SLOTS));
         bytes[count..count + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(!valid(&bytes, usize::MAX));
     }

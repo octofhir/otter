@@ -23,7 +23,7 @@ impl Live {
         self.0[reg / 64] & (1 << (reg % 64)) != 0
     }
 
-    fn set(&mut self, reg: usize, keep: bool) -> Option<()> {
+    pub(super) fn set(&mut self, reg: usize, keep: bool) -> Option<()> {
         let word = self.0.get_mut(reg / 64)?;
         let mask = 1 << (reg % 64);
         if keep {

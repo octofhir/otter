@@ -199,7 +199,9 @@ impl RuntimeGlobalObject<'_> {
 
     /// Export explicitly named async frames, including loop iterations and waits on
     /// native Promises whose producers belong to the captured job graph.
-    /// The bytes include function source text, arguments and frame data.
+    /// The bytes include function source text, arguments, frame data and direct
+    /// lexical bindings. Restoring replaces those bindings in the target closures,
+    /// including for other functions sharing their environment.
     /// Store privately and protect integrity before handing off.
     ///
     /// # Errors

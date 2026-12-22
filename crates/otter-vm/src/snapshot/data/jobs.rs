@@ -223,6 +223,7 @@ fn validate_reaction(record: &PromiseReaction, kind: ReactionKind) -> Result<(),
 }
 
 pub(super) struct Queue<'a> {
+    environments: Vec<Vec<Field<'a>>>,
     ready: Vec<Job<'a>>,
     links: Vec<Subscription<'a>>,
 }
@@ -262,6 +263,7 @@ pub(super) fn decode<'a>(
     if count > MAX_JOBS {
         return Err(LIMIT);
     }
+    let mut environments = Vec::new();
     let mut jobs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = reader.input.str().ok_or(INVALID)?;
@@ -274,7 +276,7 @@ pub(super) fn decode<'a>(
                     || (tag == 2 && resumes.contains(name)) =>
             {
                 if tag == 2 {
-                    resume = Some(awaits::decode(reader, true)?);
+                    resume = Some(awaits::decode(reader, true, &mut environments)?);
                 }
                 reader.remaining = reader.remaining.checked_sub(2).ok_or(LIMIT)?;
                 let argument = reader.field(false).ok_or(INVALID)?;
@@ -313,7 +315,7 @@ pub(super) fn decode<'a>(
                 if !resumes.contains(name) {
                     return Err("unlisted pending async frame");
                 }
-                SubscriptionKind::Await(name, awaits::decode(reader, false)?)
+                SubscriptionKind::Await(name, awaits::decode(reader, false, &mut environments)?)
             } else {
                 let read_handler =
                     |input: &mut otter_gc::image_codec::ImageReader<'a>, tag| match tag {
@@ -346,7 +348,11 @@ pub(super) fn decode<'a>(
             });
         }
     }
-    Ok(Queue { ready: jobs, links })
+    Ok(Queue {
+        ready: jobs,
+        links,
+        environments,
+    })
 }
 
 pub(super) fn validate_results(jobs: &Queue<'_>, nodes: &[Node<'_>]) -> Result<(), &'static str> {
@@ -383,6 +389,7 @@ pub(super) fn install<'s>(
     jobs: &Queue<'_>,
     shells: &[Local<'s>],
 ) -> Result<(), NativeError> {
+    let mut environments = awaits::bindings::Environments::new(&jobs.environments);
     for link in &jobs.links {
         let (yes, no) = match &link.kind {
             SubscriptionKind::Await(name, resume) => {
@@ -393,6 +400,7 @@ pub(super) fn install<'s>(
                     local,
                     shells[link.parent],
                     shells[link.result],
+                    &mut environments,
                 )?;
                 continue;
             }
@@ -427,7 +435,14 @@ pub(super) fn install<'s>(
         if let Some((argument, result)) = &job.reaction {
             let argument = argument.materialize(scope, shells)?;
             if let Some(resume) = &job.resume {
-                resume.install(scope, shells, local, argument, shells[*result])?;
+                resume.install(
+                    scope,
+                    shells,
+                    local,
+                    argument,
+                    shells[*result],
+                    &mut environments,
+                )?;
             } else {
                 scope.queue_checkpoint_reaction(local, argument, shells[*result])?;
             }
@@ -504,6 +519,10 @@ mod tests {
             w.u8(REFERENCE);
             w.u32(0);
         }
+        w.u32(0); // first lexical environment
+        w.len(1);
+        w.u8(REFERENCE);
+        w.u32(0);
         w.u8(REFERENCE);
         w.u32(1);
         w.len(0);

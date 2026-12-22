@@ -231,7 +231,7 @@ impl RuntimeTemplate {
 
     /// Restore selected data and rebind pending named microtasks to this
     /// template's own global functions in FIFO order. Authorize zero-argument
-    /// calls in `callbacks` and one-argument Promise handlers in `reactions`.
+    /// calls in `callbacks` and all ready and downstream handlers in `reactions`.
     /// Call
     /// [`Runtime::run_microtasks`] before the next guest entry.
     ///

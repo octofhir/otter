@@ -211,8 +211,17 @@ fn deferred_import_is_visible_to_the_host_loop() -> Result<(), OtterError> {
 #[test]
 fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
     const INPUT: &str = "OTTER_TEST_PROMISE_CHECKPOINT";
-    let names = &["payload", "result", "alias", "failed", "log"];
-    let callbacks = &["transform", "fail", "mark"];
+    let names = &[
+        "payload",
+        "result",
+        "alias",
+        "failed",
+        "log",
+        "branch",
+        "last",
+        "recovered",
+    ];
+    let callbacks = &["transform", "fail", "mark", "double", "recover", "second"];
     if let Some(path) = std::env::var_os(INPUT) {
         let bytes = std::fs::read(path)?;
         let template = Runtime::builder().build_template(
@@ -222,6 +231,9 @@ fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
                 return arg.n + 1;
              }
              function fail(arg){log+='B';throw arg}
+             function double(n){log+='D';return n*2}
+             function second(n){log+='S';return n}
+             function recover(s){log+='R';return s+'!'}
              function mark(){log+='M'}",
             ),
             "target.js",
@@ -236,8 +248,17 @@ fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
                 .build_from_checkpoint(names, &[], callbacks, &bytes)
                 .is_err()
         );
-        let mut rt =
-            template.build_from_checkpoint(names, &["mark"], &["transform", "fail"], &bytes)?;
+        assert!(
+            template
+                .build_from_checkpoint(names, &["mark"], &["transform", "fail"], &bytes)
+                .is_err()
+        );
+        let mut rt = template.build_from_checkpoint(
+            names,
+            &["mark"],
+            &["transform", "fail", "double", "recover", "second"],
+            &bytes,
+        )?;
         rt.force_gc()?;
         assert_eq!(
             rt.context().global_object()?.get("log")?,
@@ -248,13 +269,14 @@ fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
         rt.run_script(
             SourceInput::from_javascript(
                 "if (result !== alias || !(result instanceof Promise)) throw Error('identity');
-             result.then(n=>log+=n);failed.catch(s=>log+=s)",
+             result.then(n=>log+=n);failed.catch(s=>log+=s);
+             branch.then(n=>log+=n);last.then(n=>log+=n);recovered.then(s=>log+=s)",
             ),
             "observe.js",
         )?;
         assert_eq!(
             rt.context().global_object()?.get("log")?,
-            Some(G::String("AMB42oops".into()))
+            Some(G::String("AMBDSDR42oops8484oops!".into()))
         );
         return Ok(());
     }
@@ -264,9 +286,14 @@ fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
             "globalThis.payload={n:41}; payload.self=payload;globalThis.log='';
          function transform(){log+='donor'} function fail(){} function mark(){}
          globalThis.result=Promise.resolve(payload).then(transform);
+         function double(){} function second(){} function recover(){}
          globalThis.alias=result;
+         globalThis.branch=result.then(double,recover);
+         alias.then(second);
+         globalThis.last=result.then().then(double);
          queueMicrotask(mark);
-         globalThis.failed=Promise.reject('oops').catch(fail)",
+         globalThis.failed=Promise.reject('oops').catch(fail);
+         globalThis.recovered=failed.then(second).catch(recover)",
         ),
         "donor.js",
     )?;
@@ -284,5 +311,52 @@ fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
         .env(INPUT, path)
         .output()?;
     assert!(child.status.success(), "{child:?}");
+    Ok(())
+}
+
+#[test]
+fn chain_limits_count_subscriptions_and_preserve_the_donor() -> Result<(), OtterError> {
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.n=0;function inc(){n++}
+         globalThis.tail=Promise.resolve().then(inc);
+         for(let i=0;i<4095;i++)tail=tail.then(inc)",
+        ),
+        "deep.js",
+    )?;
+    let names = &["n", "tail"];
+    let handlers = &["inc"];
+    let bytes = donor
+        .context()
+        .global_object()?
+        .snapshot_with_microtasks(names, handlers)?;
+    donor.run_script_deferred(
+        SourceInput::from_javascript("tail.then(inc)"),
+        "overflow.js",
+    )?;
+    assert!(
+        donor
+            .context()
+            .global_object()?
+            .snapshot_with_microtasks(names, handlers)
+            .is_err()
+    );
+    donor.run_microtasks()?;
+    assert_eq!(
+        donor.context().global_object()?.get("n")?,
+        Some(G::Number(4097.))
+    );
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript("function inc(){n++}"),
+        "handlers.js",
+    )?;
+    let mut restored = template.build_from_checkpoint(names, &[], handlers, &bytes)?;
+    restored.force_gc()?;
+    restored.run_microtasks()?;
+    assert_eq!(
+        restored.context().global_object()?.get("n")?,
+        Some(G::Number(4096.))
+    );
     Ok(())
 }

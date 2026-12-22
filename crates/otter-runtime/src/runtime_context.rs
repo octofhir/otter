@@ -182,12 +182,12 @@ impl RuntimeGlobalObject<'_> {
         self.snapshot_with_microtasks(names, &[])
     }
 
-    /// Copy data plus plain microtasks and ready Promise handlers whose callees are
+    /// Copy data, plain microtasks and chains of Promise handlers whose callees are
     /// named by own global data properties. The donor retains its queue.
     /// Drop it after a successful handoff to avoid duplicate effects.
     ///
     /// # Errors
-    /// Rejects external work, unlisted callbacks, chained reactions, async
+    /// Rejects external work, unlisted callbacks, custom capabilities, async
     /// frames, non-default job realms and captured async contexts.
     pub fn snapshot_with_microtasks(
         &self,

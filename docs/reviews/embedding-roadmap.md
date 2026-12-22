@@ -55,8 +55,11 @@ receiving host's budget. Templates and global snapshots refuse parked
 atomic waits and outstanding imports. The `microtask_checkpoint` tests transfer a
 pending FIFO of named calls and ready Promise handlers across processes.
 They verify target-side rebinding, argument and result aliases, settlement
-and recovery of the unexecuted tail after a throw. Whole-realm persistence,
-suspended frames and downstream reaction chains remain open.
+and recovery of the unexecuted tail after a throw. Pending native Promise
+chains rooted at ready named reactions retain ordered branches and both
+settlement paths. The decoder walks the subscriptions iteratively with a
+shared limit of 4,096 jobs and subscriptions. Whole-realm persistence and
+suspended frames remain open.
 
 The executable startup image decoder checks minimum record widths,
 page ordering, span overlap and cage bounds. Dormant function headers,

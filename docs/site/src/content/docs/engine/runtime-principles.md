@@ -108,33 +108,40 @@ the unexecuted tail followed by jobs created during the failed drain.
 
 Both hosts select callback names independently. Each must refer to a callable
 own data property. The donor rejects ambiguous aliases. The receiver authorizes
-up to 4,096 calls, including repeats, to the listed functions in any order.
+up to 4,096 ready jobs and downstream subscriptions combined, including
+repeated uses of a handler. Each pair of fulfillment and rejection handlers
+counts as one subscription.
 Protect checkpoint integrity and prevent duplicate delivery where effects matter.
 
-The receiving template authorizes ordinary calls and ready Promise handlers
+The receiving template authorizes ordinary calls and Promise handlers
 separately. For example, after deferring a script containing
-`globalThis.out = Promise.resolve(payload).then(transform)`, capture and
+`globalThis.out = Promise.resolve(payload).then(transform).catch(recover)`, capture and
 restore the queued handler with the following calls.
 
 ```rust
 let data = &["payload", "out"];
+let handlers = &["transform", "recover"];
 let bytes = donor.context().global_object()?
-    .snapshot_with_microtasks(data, &["transform"])?;
-let mut target = template.build_from_checkpoint(data, &[], &["transform"], &bytes)?;
+    .snapshot_with_microtasks(data, handlers)?;
+let mut target = template.build_from_checkpoint(data, &[], handlers, &bytes)?;
 target.run_microtasks()?;
 ```
 
-The receiving template must define `transform`. It receives one argument,
-which may share references with the restored globals. The native result
-Promise retains its identity across aliases. The target handler's return
-value or exception settles it through the normal VM queue. This works for
-already queued `.then` and `.catch` handlers whose result is still pending
-without subscribers, own properties or a custom prototype. Each reaction
-uses two slots of the total value limit. An ordinary call still takes zero
+The receiving template must define both handlers. Only `transform` is ready.
+If it throws, the VM queues `recover` with the rejection reason. Branches
+on the same Promise retain registration order. Missing handlers propagate
+the original value or rejection. A handler argument can share references
+with restored globals. Each native result retains its identity across aliases.
+
+Export requires a queued named reaction at the start of each chain. Every
+downstream result must be a pending native Promise without own properties
+or a custom prototype. Both hosts must list every named handler, even on
+branches that might never run. A ready reaction uses two value slots and
+each downstream subscription uses one. An ordinary call still takes zero
 arguments. Both job types require the default realm, an undefined receiver
 and empty async context. Code and captured closures stay local.
 
-Suspended frames, chained reactions, custom Promise capabilities, outstanding
+Suspended frames, anonymous handlers, custom Promise capabilities, outstanding
 imports, timers, atomic waits, pending rejection notifications and finalizer
 scans prevent capture. Use
 `run_microtasks` to service a local checkpoint, including pending rejection

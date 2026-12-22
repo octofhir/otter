@@ -1,4 +1,4 @@
-//! Named microtasks and ready Promise handlers at a host checkpoint.
+//! Named microtasks, ready Promise handlers and downstream subscriptions.
 //!
 //! # Contents
 //! Read the donor FIFO, validate names and bind fresh target callbacks.
@@ -6,7 +6,8 @@
 //! # Invariants
 //! No source or callable identity crosses processes. Both hosts explicitly
 //! select own data properties. The receiver supplies the closure and realm.
-//! Each native result promise has one queued producer. Custom capabilities,
+//! Walk subscriptions breadth first from queued producers. Every result has
+//! one producer. No disconnected cycles can be decoded. Custom capabilities,
 //! suspended frames and async context stay local.
 //!
 //! # See also
@@ -17,7 +18,8 @@ use super::{
     Reader, Value, check_names, object,
 };
 use crate::microtask::MicrotaskKind;
-use std::collections::HashSet;
+use crate::promise::{PromiseCapability, PromiseReaction, PromiseReactionHandler, ReactionKind};
+use std::collections::{HashSet, VecDeque};
 
 const MAX_JOBS: usize = 4096;
 const UNSUPPORTED: &str = "expected a named default-realm call or ready native Promise reaction";
@@ -53,6 +55,7 @@ pub(super) fn capture(
         }
         bindings.push((name, value));
     }
+    let mut parents = VecDeque::new();
     encoder.output.len(queue.len());
     for task in queue {
         if !matches!(task.kind, MicrotaskKind::Call)
@@ -62,11 +65,7 @@ pub(super) fn capture(
         {
             return Err(UNSUPPORTED);
         }
-        let (name, _) = bindings
-            .iter()
-            .find(|(_, value)| crate::abstract_ops::same_value(&task.callee, value, vm.gc_heap()))
-            .ok_or(UNSUPPORTED)?;
-        encoder.string(name)?;
+        encoder.string(binding(vm, &bindings, task.callee)?)?;
         match (task.args.as_slice(), &task.result_capability) {
             ([], None) => encoder.output.u8(0),
             ([argument], Some(cap)) if cap.is_bare() && cap.reject.is_undefined() => {
@@ -74,6 +73,7 @@ pub(super) fn capture(
                 if !encoder.results.insert(promise.raw()) {
                     return Err(UNSUPPORTED);
                 }
+                parents.push_back(promise);
                 encoder.output.u8(1);
                 encoder.values += 2;
                 if encoder.values > super::MAX_VALUES {
@@ -85,10 +85,84 @@ pub(super) fn capture(
             _ => return Err(UNSUPPORTED),
         }
     }
+    let mut remaining = MAX_JOBS - queue.len();
+    while let Some(parent) = parents.pop_front() {
+        parent
+            .as_pure()
+            .ok_or(UNSUPPORTED)?
+            .with_checkpoint_reactions(vm.gc_heap(), |fulfilled, rejected| {
+                remaining = remaining.checked_sub(fulfilled.len()).ok_or(LIMIT)?;
+                encoder.count(fulfilled.len())?;
+                for (yes, no) in fulfilled.iter().zip(rejected) {
+                    let child = yes.capability.promise.as_promise().ok_or(UNSUPPORTED)?;
+                    if no
+                        .capability
+                        .promise
+                        .as_promise()
+                        .is_none_or(|p| p.raw() != child.raw())
+                        || !encoder.results.insert(child.raw())
+                    {
+                        return Err(UNSUPPORTED);
+                    }
+                    for (record, kind) in [(yes, ReactionKind::Fulfill), (no, ReactionKind::Reject)]
+                    {
+                        if let Some(value) = handler(record, kind)? {
+                            encoder.output.u8(1);
+                            encoder.string(binding(vm, &bindings, value)?)?;
+                        } else {
+                            encoder.output.u8(0);
+                        }
+                    }
+                    encoder.value(vm, yes.capability.promise)?;
+                    parents.push_back(child);
+                }
+                Ok(())
+            })
+            .ok_or(UNSUPPORTED)??;
+    }
     Ok(())
 }
 
-pub(super) struct Job<'a> {
+fn binding<'a>(
+    vm: &Interpreter,
+    bindings: &[(&'a str, Value)],
+    callee: Value,
+) -> Result<&'a str, &'static str> {
+    bindings
+        .iter()
+        .find(|(_, value)| crate::abstract_ops::same_value(&callee, value, vm.gc_heap()))
+        .map(|(name, _)| *name)
+        .ok_or(UNSUPPORTED)
+}
+
+fn handler(record: &PromiseReaction, kind: ReactionKind) -> Result<Option<Value>, &'static str> {
+    if record.kind != kind
+        || record.realm_id != 0
+        || !record.async_context.is_undefined()
+        || !record.capability.resolve.is_undefined()
+        || !record.capability.reject.is_undefined()
+    {
+        return Err(UNSUPPORTED);
+    }
+    match record.handler {
+        PromiseReactionHandler::Call(handler) => Ok(handler),
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+pub(super) struct Queue<'a> {
+    ready: Vec<Job<'a>>,
+    links: Vec<Subscription<'a>>,
+}
+
+struct Subscription<'a> {
+    parent: usize,
+    fulfilled: Option<&'a str>,
+    rejected: Option<&'a str>,
+    result: usize,
+}
+
+struct Job<'a> {
     name: &'a str,
     reaction: Option<(Field<'a>, usize)>,
 }
@@ -97,7 +171,7 @@ pub(super) fn decode<'a>(
     reader: &mut Reader<'a>,
     calls: &[&str],
     reactions: &[&str],
-) -> Result<Vec<Job<'a>>, &'static str> {
+) -> Result<Queue<'a>, &'static str> {
     for names in [calls, reactions] {
         if !names.is_empty() {
             check_names(names)?;
@@ -127,38 +201,115 @@ pub(super) fn decode<'a>(
         };
         jobs.push(Job { name, reaction });
     }
-    Ok(jobs)
-}
-
-pub(super) fn validate_results(jobs: &[Job<'_>], nodes: &[Node<'_>]) -> Result<(), &'static str> {
-    let mut targets = HashSet::new();
-    for job in jobs {
-        if let Some((_, result)) = &job.reaction
-            && (nodes.get(*result).is_none_or(|n| n.kind != PROMISE) || !targets.insert(*result))
-        {
-            return Err(INVALID);
+    let mut parents: VecDeque<_> = jobs
+        .iter()
+        .filter_map(|job| job.reaction.as_ref().map(|(_, id)| *id))
+        .collect();
+    let mut targets: HashSet<_> = parents.iter().copied().collect();
+    if targets.len() != parents.len() {
+        return Err(INVALID);
+    }
+    let mut links = Vec::new();
+    let mut remaining = MAX_JOBS - jobs.len();
+    while let Some(parent) = parents.pop_front() {
+        let count = reader.input.record_count(7).ok_or(INVALID)?;
+        remaining = remaining.checked_sub(count).ok_or(LIMIT)?;
+        reader.remaining = reader.remaining.checked_sub(count).ok_or(LIMIT)?;
+        for _ in 0..count {
+            let mut read_handler = || match reader.input.u8() {
+                Some(0) => Ok(None),
+                Some(1) => {
+                    let name = reader.input.str().ok_or(INVALID)?;
+                    if !reactions.contains(name) {
+                        return Err("unlisted downstream handler");
+                    }
+                    Ok(Some(name))
+                }
+                _ => Err(INVALID),
+            };
+            let fulfilled = read_handler()?;
+            let rejected = read_handler()?;
+            let Some(Field::Ref(result)) = reader.field(false) else {
+                return Err(INVALID);
+            };
+            if !targets.insert(result) {
+                return Err(INVALID);
+            }
+            parents.push_back(result);
+            links.push(Subscription {
+                parent,
+                fulfilled,
+                rejected,
+                result,
+            });
         }
     }
-    if targets.len() != nodes.iter().filter(|n| n.kind == PROMISE).count() {
+    Ok(Queue { ready: jobs, links })
+}
+
+pub(super) fn validate_results(jobs: &Queue<'_>, nodes: &[Node<'_>]) -> Result<(), &'static str> {
+    let targets = jobs
+        .ready
+        .iter()
+        .filter_map(|job| job.reaction.as_ref().map(|(_, result)| *result))
+        .chain(jobs.links.iter().map(|link| link.result));
+    let mut count = 0;
+    for id in targets {
+        if nodes.get(id).is_none_or(|n| n.kind != PROMISE) {
+            return Err(INVALID);
+        }
+        count += 1;
+    }
+    if count != nodes.iter().filter(|n| n.kind == PROMISE).count() {
         return Err(INVALID);
     }
     Ok(())
 }
 
+fn resolve<'s>(scope: &mut NativeScope<'s, '_>, name: &str) -> Result<Local<'s>, NativeError> {
+    let callee = scope
+        .with_turn_parts(|vm, _| callback(vm, name))
+        .ok_or_else(|| NativeError::TypeError {
+            name: "microtask checkpoint",
+            reason: format!("missing callable {name:?}"),
+        })?;
+    Ok(scope.value(callee))
+}
+
 pub(super) fn install<'s>(
     scope: &mut NativeScope<'s, '_>,
-    jobs: &[Job<'_>],
+    jobs: &Queue<'_>,
     shells: &[Local<'s>],
 ) -> Result<(), NativeError> {
-    for job in jobs {
-        let name = job.name;
-        let callee = scope
-            .with_turn_parts(|vm, _| callback(vm, name))
-            .ok_or_else(|| NativeError::TypeError {
-                name: "microtask checkpoint",
-                reason: format!("missing callable {name:?}"),
-            })?;
-        let local = scope.value(callee);
+    for link in &jobs.links {
+        let yes = link
+            .fulfilled
+            .map(|name| resolve(scope, name))
+            .transpose()?;
+        let no = link.rejected.map(|name| resolve(scope, name)).transpose()?;
+        scope.with_turn_parts(|vm, _| {
+            let promise = |id: usize| {
+                vm.escape_scoped(shells[id])
+                    .as_promise()
+                    .expect("validated promise node")
+            };
+            let outcome = vm
+                .register_promise_reactions(
+                    promise(link.parent),
+                    yes.map(|v| vm.escape_scoped(v)),
+                    no.map(|v| vm.escape_scoped(v)),
+                    PromiseCapability::bare(promise(link.result), None),
+                    None,
+                )
+                .map_err(|error| {
+                    crate::native_function::vm_to_native_error(vm, error, "checkpoint reaction")
+                })?;
+            debug_assert!(outcome.immediate_job.is_none());
+            Ok::<_, NativeError>(())
+        })?;
+    }
+    for job in &jobs.ready {
+        let local = resolve(scope, job.name)?;
         if let Some((argument, result)) = &job.reaction {
             let argument = argument.materialize(scope, shells)?;
             scope.queue_checkpoint_reaction(local, argument, shells[*result])?;
@@ -174,6 +325,44 @@ mod tests {
     use super::*;
     use crate::snapshot::data::{GlobalData, NULL, OBJECT, REFERENCE};
     use otter_gc::image_codec::ImageWriter;
+
+    #[test]
+    fn downstream_links_require_unique_targets_and_allowed_handlers() {
+        let mut w = ImageWriter::new();
+        w.u64(0);
+        w.len(1);
+        w.str("start");
+        w.u8(1);
+        w.u8(NULL);
+        w.u8(REFERENCE);
+        w.u32(0);
+        w.len(1);
+        w.u8(0);
+        w.u8(1);
+        w.str("recover");
+        w.u8(REFERENCE);
+        let target_offset = w.byte_len();
+        w.u32(1);
+        w.len(0);
+        w.len(1);
+        w.u8(0);
+        w.str("out");
+        w.u8(REFERENCE);
+        w.u32(1);
+        w.u8(PROMISE);
+        w.u8(PROMISE);
+        let mut bytes = w.into_bytes();
+        let allowed = &["start", "recover"];
+        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed).is_ok());
+        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"]).is_err());
+        for end in 0..bytes.len() {
+            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed).is_err());
+        }
+        for target in [0_u32, 2, u32::MAX] {
+            bytes[target_offset..target_offset + 4].copy_from_slice(&target.to_le_bytes());
+            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed).is_err());
+        }
+    }
 
     #[test]
     fn result_nodes_require_one_native_producer() {
@@ -192,6 +381,9 @@ mod tests {
                 w.u8(NULL);
                 w.u8(REFERENCE);
                 w.u32(0);
+            }
+            for _ in 0..count {
+                w.len(0);
             }
             w.len(1);
             w.u8(0);

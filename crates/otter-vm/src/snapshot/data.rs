@@ -151,11 +151,7 @@ impl Encoder {
             return Ok(());
         }
         if let Some(p) = value.as_promise() {
-            if !self.results.contains(&p.raw())
-                || !p
-                    .as_pure()
-                    .is_some_and(|p| p.is_empty_checkpoint_target(heap))
-            {
+            if !self.results.contains(&p.raw()) {
                 return Err(UNSUPPORTED);
             }
             self.output.u8(PROMISE);
@@ -240,7 +236,7 @@ struct Node<'a> {
 /// A fully checked graph borrowing its strings from the input.
 pub struct GlobalData<'a> {
     spent: u64,
-    jobs: Vec<jobs::Job<'a>>,
+    jobs: jobs::Queue<'a>,
     roots: Node<'a>,
     nodes: Vec<Node<'a>>,
 }

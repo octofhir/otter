@@ -290,3 +290,247 @@ async fn nested_exceptions_and_microtasks_preserve_host_effects_across_yields() 
         otter.handle().shutdown_and_wait().await;
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn direct_isolates_interleave_on_one_thread_and_keep_nested_state() {
+    use otter_runtime::embedding::{ResourceAccount, ResourceClass, Runtime};
+    let thread = std::thread::current().id();
+    for tier in [
+        JitSelection::InterpreterOnly,
+        JitSelection::Template,
+        JitSelection::ProductionTiered,
+    ] {
+        let account = ResourceAccount::default();
+        let make = || {
+            Box::new(
+                Runtime::builder()
+                    .resource_account(account.clone())
+                    .jit_selection(tier)
+                    .jit_compile_threads(0)
+                    .work_budget(budget())
+                    .build()
+                    .unwrap(),
+            )
+        };
+        let mut a = make();
+        let b = make();
+        a.eval(SourceInput::from_javascript("1")).unwrap();
+        let source = SourceInput::from_javascript(
+            r#"
+            var events = [];
+            function work(label) {
+                events.push(label);
+                let sum = 0;
+                for (let i = 0; i < 12000; ++i) sum += i;
+                return sum;
+            }
+            function inner() {
+                queueMicrotask(() => work("job"));
+                throw work("throw");
+            }
+            function outer() {
+                try { inner(); }
+                catch (e) { return e + work("catch"); }
+                finally { work("finally"); }
+            }
+            outer();
+        "#,
+        );
+        let mut visits = 0;
+        let long = a.run_script_with_yields(source, "long.js", |_| {
+            assert_eq!(thread, std::thread::current().id());
+            visits += 1;
+            async { WorkSliceDecision::Resume }
+        });
+        let short = b.run_script_with_yields(script(), "short.js", |_| {
+            assert_eq!(thread, std::thread::current().id());
+            async { WorkSliceDecision::Resume }
+        });
+        let ((mut a, x), (_, y)) = tokio::join!(long, short);
+        assert!(visits > 1);
+        assert_eq!(x.unwrap().completion_string(), "143988000");
+        assert_eq!(y.unwrap().completion_string(), "1:199990000");
+        let snapshot = account.snapshot();
+        let usage = snapshot.get(ResourceClass::WorkerStackBytes);
+        assert_eq!(usage.current(), 0);
+        assert_eq!(
+            usage.peak(),
+            2 * otter_runtime::RUNTIME_THREAD_STACK_BYTES as u64
+        );
+        a.force_full_gc();
+        assert_eq!(
+            a.eval(SourceInput::from_javascript("events.join(',')"))
+                .unwrap()
+                .completion_string(),
+            "throw,catch,finally,job"
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_stop_returns_isolate_and_drop_cancels_suspended_execution() {
+    use otter_runtime::embedding::{ResourceClass, Runtime};
+    let runtime = Box::new(Runtime::builder().work_budget(budget()).build().unwrap());
+    let account = runtime.resource_account();
+    let (mut runtime, result) = runtime
+        .run_script_with_yields(script(), "stop.js", |_| async { WorkSliceDecision::Stop })
+        .await;
+    assert!(matches!(result, Err(OtterError::Interrupted)));
+    assert_eq!(
+        runtime
+            .eval(SourceInput::from_javascript("entries"))
+            .unwrap()
+            .completion_string(),
+        "1"
+    );
+    {
+        let run = runtime.run_script_with_yields(
+            SourceInput::from_javascript("while (true) {}"),
+            "cancel.js",
+            |_| std::future::pending(),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            _ = &mut run => panic!("completed while suspended"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(
+            account
+                .snapshot()
+                .get(ResourceClass::WorkerStackBytes)
+                .current()
+                > 0
+        );
+    }
+    for class in [ResourceClass::Isolates, ResourceClass::WorkerStackBytes] {
+        assert_eq!(account.snapshot().get(class).current(), 0);
+    }
+}
+
+#[tokio::test]
+async fn direct_stack_limit_rejects_before_script_effects() {
+    use otter_runtime::embedding::{ResourceAccount, ResourceClass, ResourceLimits, Runtime};
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(
+                ResourceClass::WorkerStackBytes,
+                otter_runtime::RUNTIME_THREAD_STACK_BYTES as u64 - 1,
+            )
+            .build(),
+    );
+    let rt = Box::new(
+        Runtime::builder()
+            .resource_account(account)
+            .work_budget(budget())
+            .build()
+            .unwrap(),
+    );
+    let (mut rt, result) = rt
+        .run_script_with_yields(script(), "denied.js", |_| async {
+            WorkSliceDecision::Resume
+        })
+        .await;
+    assert!(matches!(result, Err(OtterError::Resource { .. })));
+    assert_eq!(
+        rt.eval(SourceInput::from_javascript("typeof entries"))
+            .unwrap()
+            .completion_string(),
+        "undefined"
+    );
+}
+
+#[tokio::test]
+async fn direct_timeout_wakes_pending_decision_and_returns_runtime() {
+    use otter_runtime::embedding::Runtime;
+    let rt = Box::new(
+        Runtime::builder()
+            .work_budget(budget())
+            .timeout(Duration::from_millis(300))
+            .build()
+            .unwrap(),
+    );
+    let mut paused = false;
+    let (mut rt, outcome) = timeout(
+        Duration::from_secs(5),
+        rt.run_script_with_yields(script(), "timeout.js", |_| {
+            paused = true;
+            std::future::pending()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(paused);
+    assert!(
+        matches!(outcome, Err(OtterError::Timeout { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        rt.eval(SourceInput::from_javascript("entries"))
+            .unwrap()
+            .completion_string(),
+        "1"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn direct_pending_decision_allows_peer_to_finish_and_interrupt_it() {
+    use otter_runtime::embedding::Runtime;
+
+    let rt = Box::new(Runtime::builder().work_budget(budget()).build().unwrap());
+    let interrupt = rt.interrupt_handle();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut started = Some(tx);
+    let waiting = rt.run_script_with_yields(script(), "wait.js", |_| {
+        started.take().unwrap().send(()).unwrap();
+        std::future::pending()
+    });
+    let peer = async move {
+        rx.await.unwrap();
+        let mut peer = Runtime::builder().build().unwrap();
+        let response = peer.eval(SourceInput::from_javascript("6 * 7")).unwrap();
+        assert_eq!(response.completion_string(), "42");
+        interrupt.interrupt();
+    };
+    let ((_, outcome), ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(waiting, peer)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Err(OtterError::Interrupted)));
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test]
+async fn direct_optimized_loop_resumes_after_tier_up() {
+    use otter_runtime::embedding::Runtime;
+    let rt = Box::new(
+        Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(JitSelection::ProductionTiered)
+            .work_budget(budget())
+            .build()
+            .unwrap(),
+    );
+    let source = SourceInput::from_javascript(
+        "function sum(n) { let x = 0; for(let i=0;i<n;i++) x=(x+i)|0; return x; }
+         let answer=0; for(let i=0;i<100;i++) answer+=sum(10000); answer;",
+    );
+    let mut pauses = 0;
+    let (mut rt, result) = rt
+        .run_script_with_yields(source, "hot.js", |_| {
+            pauses += 1;
+            async { WorkSliceDecision::Resume }
+        })
+        .await;
+    assert_eq!(result.unwrap().completion_string(), "4999500000");
+    let stats = rt.execution_stats();
+    assert!(
+        stats.jit_optimized_entries
+            + stats.jit_optimized_osr_entries
+            + stats.jit_generated_optimizing_entries
+            > 0,
+        "{stats:?}"
+    );
+    assert!(pauses > 10);
+}

@@ -61,16 +61,7 @@ pub(crate) struct Decisions {
 
 impl Decisions {
     pub(crate) fn new(budget: WorkBudget) -> Result<(Box<dyn WorkSliceGate>, Self), OtterError> {
-        if budget.on_exceeded != WorkBudgetExceededAction::Yield
-            || (budget.max_work_units_per_turn.is_none()
-                && budget.max_allocated_bytes_per_turn.is_none()
-                && budget.max_host_ops_per_turn.is_none()
-                && budget.max_turn_nanos.is_none())
-        {
-            return Err(OtterError::Config {
-                reason: ConfigError::MissingYieldLimit,
-            });
-        }
+        validate_budget(budget)?;
         let (requests, incoming) = mpsc::channel(1);
         let (replies, decisions) = sync_channel(1);
         Ok((
@@ -97,4 +88,18 @@ impl Decisions {
             }
         }
     }
+}
+
+pub(super) fn validate_budget(budget: WorkBudget) -> Result<(), OtterError> {
+    if budget.on_exceeded != WorkBudgetExceededAction::Yield
+        || (budget.max_work_units_per_turn.is_none()
+            && budget.max_allocated_bytes_per_turn.is_none()
+            && budget.max_host_ops_per_turn.is_none()
+            && budget.max_turn_nanos.is_none())
+    {
+        return Err(OtterError::Config {
+            reason: ConfigError::MissingYieldLimit,
+        });
+    }
+    Ok(())
 }

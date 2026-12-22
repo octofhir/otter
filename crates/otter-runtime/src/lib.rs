@@ -104,6 +104,7 @@ mod host_calls;
 mod hosted_completion;
 pub mod import_map;
 pub mod ipc;
+mod local_slices;
 mod module_execution;
 pub mod module_graph;
 pub mod module_loader;

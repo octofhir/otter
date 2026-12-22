@@ -195,6 +195,7 @@ mod jit_structural_ops;
 mod jit_super_ops;
 pub mod js_surface;
 pub mod json;
+pub mod local_execution;
 pub mod marshal;
 pub mod math;
 mod method_ops;

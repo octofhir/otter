@@ -99,6 +99,7 @@ pub struct InterruptFlag(Arc<InterruptState>);
 struct InterruptState {
     tripped: AtomicBool,
     fuel: AtomicU64,
+    suspended: std::sync::Mutex<Option<std::task::Waker>>,
 }
 
 impl InterruptFlag {
@@ -113,6 +114,59 @@ impl InterruptFlag {
     pub fn interrupt(&self) {
         self.0.tripped.store(true, Ordering::Release);
         self.0.fuel.store(0, Ordering::Release);
+        if let Some(waker) = self.take_suspended_waker() {
+            waker.wake();
+        }
+    }
+
+    /// Wait for the single suspended isolate's host decision or interruption.
+    /// An immediately ready decision never touches the waker slot.
+    pub async fn until_interrupted<F: std::future::Future>(
+        &self,
+        decision: F,
+    ) -> Option<F::Output> {
+        use std::task::Poll;
+        struct Registration<'a>(&'a InterruptFlag);
+        impl Drop for Registration<'_> {
+            fn drop(&mut self) {
+                let old = self.0.take_suspended_waker();
+                drop(old);
+            }
+        }
+        let mut registration = None;
+        let mut decision = std::pin::pin!(decision);
+        std::future::poll_fn(|cx| {
+            if self.is_set() {
+                return Poll::Ready(None);
+            }
+            if let Poll::Ready(result) = decision.as_mut().poll(cx) {
+                return Poll::Ready(Some(result));
+            }
+            let waker = cx.waker().clone();
+            let previous = self
+                .0
+                .suspended
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(waker);
+            registration.get_or_insert_with(|| Registration(self));
+            drop(previous);
+            // Close the race with an interrupt between polling and registration.
+            if self.is_set() {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
+    fn take_suspended_waker(&self) -> Option<std::task::Waker> {
+        self.0
+            .suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Check the flag without resetting it.

@@ -28,6 +28,7 @@ arc_with_non_send_sync = "allow"
 unnecessary_lazy_evaluations = "allow"
 
 [dependencies]
+corosensei = "0.3.4"
 otter-bytecode = { workspace = true }
 otter-gc = { workspace = true }
 otter-resource = { workspace = true }

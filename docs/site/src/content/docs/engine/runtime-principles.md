@@ -362,7 +362,7 @@ The default policy is observational: it records exceedances for these
 dimensions without changing JavaScript-visible completion. Embedders can opt
 into hard rejection, which returns a structured `BUDGET_EXCEEDED` runtime
 diagnostic at VM checkpoints, or cooperative yield, which closes the current
-slice, yields the isolate's OS thread, and resumes the same ECMAScript turn.
+slice and resumes the same ECMAScript turn after host admission.
 
 Budget exhaustion must not be modeled as an arbitrary internal crash. The
 VM should distinguish:
@@ -375,8 +375,8 @@ VM should distinguish:
 
 The yielded turn retains ownership of its isolate and stays ahead of later
 macrotasks, timers, and host completions. This preserves the required
-microtask checkpoint. Peer isolate threads can run at the host scheduling
-point; Otter does not introduce a second event loop.
+microtask checkpoint. A synchronous run calls the OS scheduler. A direct
+async run can share the executor thread with other isolates.
 
 ### Bounding a whole embedding session
 
@@ -416,6 +416,54 @@ changes the absolute ceiling while preserving previous charges.
 `reset_work_budget_stats()` starts a new accounting period and restores the
 allowance. Raising the ceiling allows subsequent calls. A rejected script
 has already stopped and its earlier effects remain visible.
+
+### Sharing one executor thread across direct isolates
+
+Use `Box<Runtime>::run_script_with_yields` on a local executor. It consumes
+the isolate and returns it with the outcome. The host can suspend one script
+while another runs on the same thread, even if a decision waits for I/O.
+
+```rust
+use otter_runtime::embedding::{
+    Runtime, SourceInput, WorkBudget, WorkBudgetExceededAction, WorkSliceDecision,
+};
+
+let build = || Runtime::builder()
+    .work_budget(WorkBudget {
+        on_exceeded: WorkBudgetExceededAction::Yield,
+        max_work_units_per_turn: Some(10_000),
+        ..WorkBudget::default()
+    })
+    .build()
+    .map(Box::new);
+let long = build()?;
+let short = build()?;
+let resume = |_| async { WorkSliceDecision::Resume };
+let ((long, a), (short, b)) = tokio::join!(
+    long.run_script_with_yields(
+        SourceInput::from_javascript("let n = 0; while (n < 100000) n++; n"),
+        "long.js", resume,
+    ),
+    short.run_script_with_yields(
+        SourceInput::from_javascript("6 * 7"), "short.js", resume,
+    ),
+);
+assert_eq!(a?.completion_string(), "100000");
+assert_eq!(b?.completion_string(), "42");
+```
+
+Each live run reserves 16 MiB of `WorkerStackBytes` before compilation.
+This is virtual stack capacity. Resident memory depends on stack use.
+The VM keeps the interpreter, native calls, generated frames and GC roots
+on a guarded stack. The stack stays on its original thread. Its addresses
+remain process-local, so a suspended task cannot be serialized or migrated.
+Avoid holding a blocking lock needed by another isolate across guest reentry.
+
+A ready resume decision yields to the executor before the next slice.
+Interrupts and the direct watchdog wake pending decisions. A stop returns
+the isolate with an interruption error. Dropping the future cancels the
+execution and releases the isolate. The dedicated `RuntimeHandle` path
+below still parks its own thread.
 
 ### Letting an async host decide when to resume
 

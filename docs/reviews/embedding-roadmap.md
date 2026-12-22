@@ -21,7 +21,7 @@ execution paths. Measure the same workload before and after each change.
 
 ## Current scope
 
-The first three rows are in progress. Restore uses private GC counters and
+The first six rows have implementation and measurement work in progress. Restore uses private GC counters and
 shared dispatch metadata. The account independently limits concurrent restore bytes and UTF-8
 compiler inputs. `compilation_budget` covers admission, cache hits, retries,
 dynamic imports and concurrent host preparation. `completion_admission`
@@ -37,9 +37,12 @@ A managed script now reuses one request channel and one reply channel
 for all its yields. The VM closes the active slice before waiting and
 starts a new one only after admission. The `work_slices` integration test
 checks the ordered console effects of nested throws, catch, finally and
-a queued microtask under all three tier policies. Yielding still parks
-the isolate thread. Releasing that worker requires retaining the active
-frames and job state independently of the Rust call stack.
+a queued microtask under all three tier policies. The direct async API
+`Box<Runtime>::run_script_with_yields` keeps the complete call chain on a
+guarded stack, returning the thread to the local executor at each pause.
+Two direct isolates can interleave on one thread. The dedicated handle
+path still parks its own thread. Portable frame reconstruction and
+migration remain separate work.
 
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)

@@ -448,6 +448,11 @@ impl Interpreter {
             // SAFETY: the enclosing entry's context outlives this nested one.
             return unsafe { enclosing.as_ref().native_stack_limit };
         }
+        // An alternate stack has its own guard. Never cache this bound on
+        // the interpreter, which returns to its original stack after the run.
+        if let Some(floor) = crate::local_execution::stack_floor(outer_stack_marker) {
+            return floor.saturating_add(NATIVE_STACK_RESERVE_BYTES);
+        }
         let floor = *self
             .native_stack_floor
             .get_or_insert_with(|| thread_stack_floor().unwrap_or(0));

@@ -142,7 +142,7 @@ impl Runtime {
     }
 
     pub(crate) fn has_pending_external_snapshot_work(&self) -> bool {
-        self.interp.has_pending_checkpoint_effects()
+        self.interp.has_unportable_checkpoint_effects()
             || self.has_pending_timer_callbacks()
             || self.has_pending_web_imports()
             || !self.interp.dynamic_import_registry().is_empty()
@@ -230,7 +230,9 @@ impl RuntimeTemplate {
     }
 
     /// Restore selected data and rebind pending named microtasks to this
-    /// template's own global functions in FIFO order. Call
+    /// template's own global functions in FIFO order. Authorize zero-argument
+    /// calls in `callbacks` and one-argument Promise handlers in `reactions`.
+    /// Call
     /// [`Runtime::run_microtasks`] before the next guest entry.
     ///
     /// # Errors
@@ -240,6 +242,7 @@ impl RuntimeTemplate {
         &self,
         names: &[&str],
         callbacks: &[&str],
+        reactions: &[&str],
         bytes: &[u8],
     ) -> Result<Runtime, OtterError> {
         crate::runtime_context::restore_globals(
@@ -247,6 +250,7 @@ impl RuntimeTemplate {
             self.config.work_budget,
             names,
             callbacks,
+            reactions,
             bytes,
             || self.build(),
         )

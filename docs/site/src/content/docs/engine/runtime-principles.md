@@ -93,7 +93,7 @@ fn transfer() -> Result<(), OtterError> {
     let template = Runtime::builder().build_template(
         SourceInput::from_javascript("function inc(){ n++ }"), "handlers.js"
     )?;
-    let mut target = template.build_from_checkpoint(data, callbacks, &bytes)?;
+    let mut target = template.build_from_checkpoint(data, callbacks, &[], &bytes)?;
     drop(donor);
     target.run_microtasks()?;
     Ok(())
@@ -111,10 +111,32 @@ own data property. The donor rejects ambiguous aliases. The receiver authorizes
 up to 4,096 calls, including repeats, to the listed functions in any order.
 Protect checkpoint integrity and prevent duplicate delivery where effects matter.
 
-Only zero-argument calls in the default realm with undefined receiver and
-empty async context are transferable. Captured closures and code stay local.
-Promise reactions, suspended frames, outstanding imports, timers, atomic waits,
-pending rejection notifications and finalizer scans prevent capture. Use
+The receiving template authorizes ordinary calls and ready Promise handlers
+separately. For example, after deferring a script containing
+`globalThis.out = Promise.resolve(payload).then(transform)`, capture and
+restore the queued handler with the following calls.
+
+```rust
+let data = &["payload", "out"];
+let bytes = donor.context().global_object()?
+    .snapshot_with_microtasks(data, &["transform"])?;
+let mut target = template.build_from_checkpoint(data, &[], &["transform"], &bytes)?;
+target.run_microtasks()?;
+```
+
+The receiving template must define `transform`. It receives one argument,
+which may share references with the restored globals. The native result
+Promise retains its identity across aliases. The target handler's return
+value or exception settles it through the normal VM queue. This works for
+already queued `.then` and `.catch` handlers whose result is still pending
+without subscribers, own properties or a custom prototype. Each reaction
+uses two slots of the total value limit. An ordinary call still takes zero
+arguments. Both job types require the default realm, an undefined receiver
+and empty async context. Code and captured closures stay local.
+
+Suspended frames, chained reactions, custom Promise capabilities, outstanding
+imports, timers, atomic waits, pending rejection notifications and finalizer
+scans prevent capture. Use
 `run_microtasks` to service a local checkpoint, including pending rejection
 notifications when the FIFO itself is empty.
 

@@ -1712,6 +1712,15 @@ impl<'rt> NativeCtx<'rt> {
         callee: Value,
         args: impl IntoIterator<Item = Value>,
     ) -> Result<(), crate::NativeError> {
+        self.queue_call_job(callee, args, None)
+    }
+
+    fn queue_call_job(
+        &mut self,
+        callee: Value,
+        args: impl IntoIterator<Item = Value>,
+        result_capability: Option<crate::microtask::MicrotaskCapability>,
+    ) -> Result<(), crate::NativeError> {
         if !self.cx.interp.is_callable_runtime(&callee) {
             return Err(crate::NativeError::TypeError {
                 name: "NativeCtx::queue_microtask",
@@ -1747,7 +1756,7 @@ impl<'rt> NativeCtx<'rt> {
             args: args.into_iter().collect(),
             context,
             realm_id,
-            result_capability: None,
+            result_capability,
             kind: crate::microtask::MicrotaskKind::Call,
             async_context,
         });
@@ -3841,6 +3850,22 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     pub fn global_this(&mut self) -> Local<'scope> {
         let global = *self.ctx.cx.interp.global_this();
         self.value(Value::object(global))
+    }
+
+    /// Restore a ready handler with a newly allocated native result promise.
+    pub(crate) fn queue_checkpoint_reaction(
+        &mut self,
+        callee: Local<'_>,
+        argument: Local<'_>,
+        result: Local<'_>,
+    ) -> Result<(), NativeError> {
+        let capability = crate::microtask::MicrotaskCapability {
+            promise: self.raw(result),
+            resolve: Value::undefined(),
+            reject: Value::undefined(),
+        };
+        self.ctx
+            .queue_call_job(self.raw(callee), [self.raw(argument)], Some(capability))
     }
 
     /// Queue an isolate-local microtask from rooted inputs.

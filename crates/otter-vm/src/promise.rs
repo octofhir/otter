@@ -349,6 +349,19 @@ pub struct PurePromise {
 }
 
 impl PurePromise {
+    /// A queued reaction can own a fresh result only while no other
+    /// observable state or downstream subscriptions need reconstruction.
+    pub(crate) fn is_empty_checkpoint_target(self, heap: &otter_gc::GcHeap) -> bool {
+        heap.read_payload(self.inner, |body| {
+            matches!(body.state, PromiseState::Pending)
+                && !body.is_handled
+                && body.fulfill_reactions.is_empty()
+                && body.reject_reactions.is_empty()
+                && body.expando.is_none()
+                && body.prototype_override.is_none()
+        })
+    }
+
     /// Debug: raw handle bits for identity tracing.
     #[doc(hidden)]
     #[must_use]

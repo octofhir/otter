@@ -53,9 +53,10 @@ The bounded decoder validates names, descriptors and graph references before
 installation. Cumulative work survives repeated data restores under the
 receiving host's budget. Templates and global snapshots refuse parked
 atomic waits and outstanding imports. The `microtask_checkpoint` tests transfer a
-pending FIFO of named, zero-argument calls across processes. They verify
-target-side rebinding and recovery of the unexecuted tail after a throw.
-Whole-realm persistence, suspended frames and promise reactions remain open.
+pending FIFO of named calls and ready Promise handlers across processes.
+They verify target-side rebinding, argument and result aliases, settlement
+and recovery of the unexecuted tail after a throw. Whole-realm persistence,
+suspended frames and downstream reaction chains remain open.
 
 The executable startup image decoder checks minimum record widths,
 page ordering, span overlap and cage bounds. Dormant function headers,

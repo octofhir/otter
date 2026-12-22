@@ -164,6 +164,24 @@ impl Interpreter {
                 .any(|realm| !realm.rejection_tracker.pending.is_empty())
     }
 
+    /// Whether a snapshot would skip a finalizer scan or an observable
+    /// rejection notification. A rejection already handled before its first
+    /// checkpoint is silently discarded by the normal drain.
+    #[must_use]
+    pub fn has_unportable_checkpoint_effects(&self) -> bool {
+        let heap = self.gc_heap();
+        let pending = |tracker: &RejectionTracker| {
+            tracker.pending.iter().any(|r| !r.promise.is_handled(heap))
+                || tracker.notified.iter().any(|r| r.promise.is_handled(heap))
+        };
+        heap.weak_cleanup_due()
+            || pending(&self.rejection_tracker)
+            || self
+                .extra_realms
+                .iter()
+                .any(|realm| pending(&realm.rejection_tracker))
+    }
+
     /// Feed a settle result's unhandled-rejection notification into the tracker.
     /// Called at every reject site right beside the job enqueue.
     pub(crate) fn note_settle_rejection(

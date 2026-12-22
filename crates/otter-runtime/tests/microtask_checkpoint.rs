@@ -29,10 +29,10 @@ fn named_jobs_cross_process() -> Result<(), Box<dyn std::error::Error>> {
         );
         assert!(
             template
-                .build_from_checkpoint(names, &["a"], &bytes)
+                .build_from_checkpoint(names, &["a"], &[], &bytes)
                 .is_err()
         );
-        let mut rt = template.build_from_checkpoint(names, &["b", "a"], &bytes)?;
+        let mut rt = template.build_from_checkpoint(names, &["b", "a"], &[], &bytes)?;
         assert!(rt.has_pending_work());
         assert_eq!(
             rt.context().global_object()?.get("log")?,
@@ -82,7 +82,9 @@ fn named_jobs_cross_process() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn refusal_preserves_jobs_and_async_frames() -> Result<(), OtterError> {
     for code in [
-        "Promise.resolve(1).then(inc)",
+        "Promise.resolve(1).then(inc).then(()=>{})",
+        "Promise.resolve(1).then(inc).extra=1",
+        "Promise.resolve(()=>{}).then(inc)",
         "(async()=>{await 1;inc()})()",
         "queueMicrotask(()=>inc())",
         "queueMicrotask(inc); globalThis.inc = function(){}",
@@ -131,7 +133,7 @@ fn failed_drain_transfers_only_the_remaining_fifo() -> Result<(), OtterError> {
         SourceInput::from_javascript("function tail(){log+='T'} function nested(){log+='N'}"),
         "resume.js",
     )?;
-    let mut restored = template.build_from_checkpoint(names, callbacks, &bytes)?;
+    let mut restored = template.build_from_checkpoint(names, callbacks, &[], &bytes)?;
     restored.run_microtasks()?;
     assert_eq!(
         restored.context().global_object()?.get("log")?,
@@ -203,5 +205,84 @@ fn deferred_import_is_visible_to_the_host_loop() -> Result<(), OtterError> {
     rt.run_microtasks()?;
     assert!(!rt.has_pending_work());
     assert_eq!(rt.context().global_object()?.get("n")?, Some(G::Number(1.)));
+    Ok(())
+}
+
+#[test]
+fn ready_reactions_cross_process() -> Result<(), Box<dyn std::error::Error>> {
+    const INPUT: &str = "OTTER_TEST_PROMISE_CHECKPOINT";
+    let names = &["payload", "result", "alias", "failed", "log"];
+    let callbacks = &["transform", "fail", "mark"];
+    if let Some(path) = std::env::var_os(INPUT) {
+        let bytes = std::fs::read(path)?;
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(
+                "function transform(arg){
+                log += arg === payload && arg.self === arg ? 'A' : 'bad';
+                return arg.n + 1;
+             }
+             function fail(arg){log+='B';throw arg}
+             function mark(){log+='M'}",
+            ),
+            "target.js",
+        )?;
+        assert!(
+            template
+                .build_from_checkpoint(names, callbacks, &[], &bytes)
+                .is_err()
+        );
+        assert!(
+            template
+                .build_from_checkpoint(names, &[], callbacks, &bytes)
+                .is_err()
+        );
+        let mut rt =
+            template.build_from_checkpoint(names, &["mark"], &["transform", "fail"], &bytes)?;
+        rt.force_gc()?;
+        assert_eq!(
+            rt.context().global_object()?.get("log")?,
+            Some(G::String(String::new()))
+        );
+        rt.run_microtasks()?;
+        rt.force_gc()?;
+        rt.run_script(
+            SourceInput::from_javascript(
+                "if (result !== alias || !(result instanceof Promise)) throw Error('identity');
+             result.then(n=>log+=n);failed.catch(s=>log+=s)",
+            ),
+            "observe.js",
+        )?;
+        assert_eq!(
+            rt.context().global_object()?.get("log")?,
+            Some(G::String("AMB42oops".into()))
+        );
+        return Ok(());
+    }
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.payload={n:41}; payload.self=payload;globalThis.log='';
+         function transform(){log+='donor'} function fail(){} function mark(){}
+         globalThis.result=Promise.resolve(payload).then(transform);
+         globalThis.alias=result;
+         queueMicrotask(mark);
+         globalThis.failed=Promise.reject('oops').catch(fail)",
+        ),
+        "donor.js",
+    )?;
+    rt.force_gc()?;
+    let bytes = rt
+        .context()
+        .global_object()?
+        .snapshot_with_microtasks(names, callbacks)?;
+    drop(rt);
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reaction.bin");
+    std::fs::write(&path, bytes)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "ready_reactions_cross_process", "--nocapture"])
+        .env(INPUT, path)
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
     Ok(())
 }

@@ -42,11 +42,13 @@ const HOLE: u8 = 7;
 const OBJECT: u8 = 8;
 const BARE: u8 = 9;
 const ARRAY: u8 = 10;
+const PROMISE: u8 = 11;
 
 #[derive(Default)]
 struct Encoder {
     output: ImageWriter,
     ids: HashMap<RawGc, usize>,
+    results: HashSet<RawGc>,
     pending: Vec<Value>,
     values: usize,
 }
@@ -88,6 +90,8 @@ impl Encoder {
         } else {
             let key = if let Some(a) = value.as_array() {
                 a.raw()
+            } else if let Some(p) = value.as_promise() {
+                p.raw()
             } else if let Some(o) = value.as_object() {
                 o.raw()
             } else {
@@ -144,6 +148,17 @@ impl Encoder {
                     self.output.u8(HOLE);
                 }
             }
+            return Ok(());
+        }
+        if let Some(p) = value.as_promise() {
+            if !self.results.contains(&p.raw())
+                || !p
+                    .as_pure()
+                    .is_some_and(|p| p.is_empty_checkpoint_target(heap))
+            {
+                return Err(UNSUPPORTED);
+            }
+            self.output.u8(PROMISE);
             return Ok(());
         }
         let o = value.as_object().ok_or(UNSUPPORTED)?;
@@ -225,7 +240,7 @@ struct Node<'a> {
 /// A fully checked graph borrowing its strings from the input.
 pub struct GlobalData<'a> {
     spent: u64,
-    jobs: Vec<&'a str>,
+    jobs: Vec<jobs::Job<'a>>,
     roots: Node<'a>,
     nodes: Vec<Node<'a>>,
 }
@@ -237,6 +252,32 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn field(&mut self, indexed: bool) -> Option<Field<'a>> {
+        Some(match self.input.u8()? {
+            tag @ (UNDEFINED | NULL | FALSE | TRUE) => Field::Primitive(tag),
+            HOLE if indexed => Field::Primitive(HOLE),
+            NUMBER => {
+                let n = f64::from_bits(self.input.u64()?);
+                if n.is_nan() && n.to_bits() != f64::NAN.to_bits() {
+                    return None;
+                }
+                Field::Number(n)
+            }
+            STRING => Field::String(self.input.str()?),
+            REFERENCE => {
+                let id = self.input.u32()? as usize;
+                if id > self.discovered {
+                    return None;
+                }
+                if id == self.discovered {
+                    self.discovered += 1;
+                }
+                Field::Ref(id)
+            }
+            _ => return None,
+        })
+    }
+
     fn node(&mut self, kind: u8) -> Option<Node<'a>> {
         let indexed = kind == ARRAY;
         let count = self.input.record_count(if indexed { 1 } else { 6 })?;
@@ -260,29 +301,7 @@ impl<'a> Reader<'a> {
                 }
                 Some((key, object::PropertyFlags::from_bits(bits)))
             };
-            let field = match self.input.u8()? {
-                tag @ (UNDEFINED | NULL | FALSE | TRUE) => Field::Primitive(tag),
-                HOLE if indexed => Field::Primitive(HOLE),
-                NUMBER => {
-                    let n = f64::from_bits(self.input.u64()?);
-                    if n.is_nan() && n.to_bits() != f64::NAN.to_bits() {
-                        return None;
-                    }
-                    Field::Number(n)
-                }
-                STRING => Field::String(self.input.str()?),
-                REFERENCE => {
-                    let id = self.input.u32()? as usize;
-                    if id > self.discovered {
-                        return None;
-                    }
-                    if id == self.discovered {
-                        self.discovered += 1;
-                    }
-                    Field::Ref(id)
-                }
-                _ => return None,
-            };
+            let field = self.field(indexed)?;
             fields.push((key, field));
         }
         Some(Node { kind, fields })
@@ -299,6 +318,7 @@ impl<'a> GlobalData<'a> {
         bytes: &'a [u8],
         names: &[&str],
         callbacks: &[&str],
+        reactions: &[&str],
     ) -> Result<Self, &'static str> {
         check_names(names)?;
         if bytes.len() > MAX_BYTES {
@@ -313,7 +333,7 @@ impl<'a> GlobalData<'a> {
         if spent > MAX_SPENT {
             return Err(LIMIT);
         }
-        let jobs = jobs::decode(&mut reader.input, callbacks)?;
+        let jobs = jobs::decode(&mut reader, callbacks, reactions)?;
         let roots = reader.node(OBJECT).ok_or(INVALID)?;
         if !roots
             .fields
@@ -326,11 +346,19 @@ impl<'a> GlobalData<'a> {
         let mut nodes = Vec::new();
         while nodes.len() < reader.discovered {
             let kind = reader.input.u8().ok_or(INVALID)?;
+            if kind == PROMISE {
+                nodes.push(Node {
+                    kind,
+                    fields: Vec::new(),
+                });
+                continue;
+            }
             if !matches!(kind, OBJECT | BARE | ARRAY) {
                 return Err(INVALID);
             }
             nodes.push(reader.node(kind).ok_or(INVALID)?);
         }
+        jobs::validate_results(&jobs, &nodes)?;
         if !reader.input.is_empty() {
             return Err(INVALID);
         }
@@ -369,6 +397,14 @@ impl<'a> GlobalData<'a> {
                 let mut shells = Vec::with_capacity(self.nodes.len());
                 for node in &self.nodes {
                     shells.push(match node.kind {
+                        PROMISE => {
+                            let handle = crate::promise_dispatch::pending_runtime_rooted(
+                                scope.context().interp_mut(),
+                                &mut [],
+                                &mut [],
+                            )?;
+                            scope.value(Value::promise(handle))
+                        }
                         ARRAY => scope.array(node.fields.len())?,
                         BARE => scope.bare_object()?,
                         _ => scope.object()?,
@@ -379,10 +415,27 @@ impl<'a> GlobalData<'a> {
                 }
                 let global = scope.global_this();
                 self.roots.fill(&mut scope, global, &shells)?;
-                jobs::install(&mut scope, &self.jobs)
+                jobs::install(&mut scope, &self.jobs, &shells)
             })
         })?;
         vm.inherit_snapshot_work(self.spent)
+    }
+}
+
+impl Field<'_> {
+    fn materialize<'s>(
+        &self,
+        scope: &mut NativeScope<'s, '_>,
+        shells: &[Local<'s>],
+    ) -> Result<Local<'s>, NativeError> {
+        Ok(match self {
+            Field::Primitive(UNDEFINED) => scope.undefined(),
+            Field::Primitive(NULL) => scope.null(),
+            Field::Primitive(b) => scope.boolean(*b == TRUE),
+            Field::Number(n) => scope.number(*n),
+            Field::String(s) => scope.string(s)?,
+            Field::Ref(id) => shells[*id],
+        })
     }
 }
 
@@ -394,15 +447,10 @@ impl Node<'_> {
         shells: &[Local<'s>],
     ) -> Result<(), NativeError> {
         for (index, (key, field)) in self.fields.iter().enumerate() {
-            let value = match field {
-                Field::Primitive(HOLE) => continue,
-                Field::Primitive(UNDEFINED) => scope.undefined(),
-                Field::Primitive(NULL) => scope.null(),
-                Field::Primitive(b) => scope.boolean(*b == TRUE),
-                Field::Number(n) => scope.number(*n),
-                Field::String(s) => scope.string(s)?,
-                Field::Ref(id) => shells[*id],
-            };
+            if matches!(field, Field::Primitive(HOLE)) {
+                continue;
+            }
+            let value = field.materialize(scope, shells)?;
             if let Some((key, flags)) = key {
                 scope.define(target, key, value, *flags)?;
             } else {
@@ -434,9 +482,9 @@ mod tests {
         for spent in [0, 1, MAX_SPENT - 1, MAX_SPENT, MAX_SPENT + 1, u64::MAX] {
             bytes[..8].copy_from_slice(&spent.to_le_bytes());
             for end in 0..bytes.len() {
-                assert!(GlobalData::decode(&bytes[..end], &["x"], &[]).is_err());
+                assert!(GlobalData::decode(&bytes[..end], &["x"], &[], &[]).is_err());
             }
-            let decoded = GlobalData::decode(&bytes, &["x"], &[]);
+            let decoded = GlobalData::decode(&bytes, &["x"], &[], &[]);
             if spent <= MAX_SPENT {
                 assert_eq!(decoded.unwrap().spent, spent);
             } else {
@@ -459,13 +507,16 @@ mod tests {
         image.len(0);
         let mut bytes = image.into_bytes();
         assert_eq!(
-            GlobalData::decode(&bytes, &["x"], &[]).unwrap().nodes.len(),
+            GlobalData::decode(&bytes, &["x"], &[], &[])
+                .unwrap()
+                .nodes
+                .len(),
             2
         );
         for bit in 0..bytes.len() * 8 {
             let mask = 1 << (bit % 8);
             bytes[bit / 8] ^= mask;
-            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], &[]) {
+            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], &[], &[]) {
                 for node in std::iter::once(&graph.roots).chain(&graph.nodes) {
                     for (_, field) in &node.fields {
                         if let Field::Ref(id) = field {
@@ -481,7 +532,7 @@ mod tests {
     #[test]
     fn rejects_invalid_graphs_before_install() {
         let invalid = |image: ImageWriter| {
-            assert!(GlobalData::decode(&image.into_bytes(), &["x"], &[]).is_err());
+            assert!(GlobalData::decode(&image.into_bytes(), &["x"], &[], &[]).is_err());
         };
         invalid(root(0x80, NULL));
         invalid(root(0, HOLE));

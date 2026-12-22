@@ -8,8 +8,7 @@ description = "Interpreter and value model for the Otter foundation engine."
 
 # `unsafe_code` ban lifted for this crate only: the register-window frame stack
 # (flat `Value` stack, JIT-built callee windows) needs raw-pointer windows so
-# compiled code sets up calls without a Rust bridge. All other `crates/*`
-# (otter-nodejs, otter-node-compat, …) keep the workspace `forbid(unsafe_code)`.
+# compiled code sets up calls without a Rust bridge.
 # Mirrors the workspace lint set otherwise.
 [lints.rust]
 missing_docs = "deny"

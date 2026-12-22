@@ -95,7 +95,6 @@ detail; do not expand it or copy the pattern into runtime/session APIs.
 - Future macro / module / Web API crates must be added under `crates/*`, not under legacy `crates-legacy/*`.
 
 ### Parked Compatibility Shims
-- `crates-legacy/otter-nodejs`
 - `crates-legacy/otter-node-compat`
 
 ## File Naming Conventions

@@ -58,7 +58,7 @@ Current runtime stack:
 Compatibility rules:
 - New runtime/VM/API work belongs on the active `crates/*` stack.
 - Do not add new dependencies from active crates into parked compatibility shims.
-- Keep `otter-nodejs` and `otter-node-compat` compileable, but treat them as parked surfaces rather than active implementation homes.
+- Keep `otter-node-compat` buildable as a parked compatibility shim.
 - Otter is pre-user and pre-stability: make clean breaking changes to internal
   APIs, ABIs, diagnostics, artifacts, and fixtures when architecture improves.
 - Do not version internal contracts: do not add or bump schema/format versions,

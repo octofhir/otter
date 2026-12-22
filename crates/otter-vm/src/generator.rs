@@ -439,6 +439,7 @@ impl JsGenerator {
     /// Park the frame on an `Op::Yield` suspension (§27.5.3.7). Resume
     /// writes the kind code into `kind_dst` and the resume argument into
     /// `value_dst`; the compiled code after the yield acts on them.
+    /// A restored checkpoint has already delivered the yielded value.
     pub fn park_after_yield(
         &self,
         heap: &mut otter_gc::GcHeap,
@@ -446,19 +447,20 @@ impl JsGenerator {
         cold: Option<Box<crate::cold_frame::ColdFrame>>,
         kind_dst: u16,
         value_dst: u16,
-        yielded: crate::Value,
+        yielded: Option<crate::Value>,
     ) {
-        let barrier_value = yielded;
         record_parked_frame_writes(heap, self.inner, &frame, cold.as_deref());
         heap.with_payload(self.inner, |body| {
             body.frame = Some(Box::new(frame));
             body.cold = cold;
             body.resume_kind_dst = kind_dst;
             body.resume_dst = value_dst;
-            body.yielded = Some(yielded);
+            body.yielded = yielded;
             body.delegating = false;
         });
-        heap.record_write(self.inner, &barrier_value);
+        if let Some(value) = yielded {
+            heap.record_write(self.inner, &value);
+        }
     }
 
     /// Park the frame on an `Op::YieldDelegate` suspension

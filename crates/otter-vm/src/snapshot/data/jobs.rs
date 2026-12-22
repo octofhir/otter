@@ -13,10 +13,11 @@
 //! # See also
 //! [`crate::microtask`] owns queue order and execution.
 
-use super::awaits;
+use super::frames;
+use super::functions::{binding, bindings_for, resolve};
 use super::{
     Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Node, PROMISE,
-    Reader, Value, check_names, object,
+    Reader, Value, check_names,
 };
 use crate::microtask::MicrotaskKind;
 use crate::promise::{PromiseCapability, PromiseReaction, PromiseReactionHandler, ReactionKind};
@@ -24,35 +25,6 @@ use std::collections::{HashSet, VecDeque};
 
 pub(super) const MAX_JOBS: usize = 4096;
 const UNSUPPORTED: &str = "expected a named default-realm call or ready native Promise reaction";
-
-fn callback(vm: &Interpreter, name: &str) -> Option<Value> {
-    let desc = object::get_own_descriptor(*vm.global_this(), vm.gc_heap(), name)?;
-    let object::DescriptorKind::Data { value } = desc.kind else {
-        return None;
-    };
-    vm.is_callable_runtime(&value).then_some(value)
-}
-
-fn bindings_for<'a>(
-    vm: &Interpreter,
-    names: &[&'a str],
-) -> Result<Vec<(&'a str, Value)>, &'static str> {
-    if !names.is_empty() {
-        check_names(names)?;
-    }
-    let mut bindings = Vec::new();
-    for &name in names {
-        let value = callback(vm, name).ok_or(UNSUPPORTED)?;
-        if bindings
-            .iter()
-            .any(|(_, other)| crate::abstract_ops::same_value(&value, other, vm.gc_heap()))
-        {
-            return Err("ambiguous microtask callback names");
-        }
-        bindings.push((name, value));
-    }
-    Ok(bindings)
-}
 
 pub(super) fn capture(
     vm: &Interpreter,
@@ -92,7 +64,7 @@ pub(super) fn capture(
             encoder.string(binding(vm, &frames, frame.self_value)?)?;
             encoder.output.u8(2);
             encoder.values += 2;
-            let promise = awaits::capture(vm, encoder, frame, cold, *await_dst, Some(*fulfilled))?;
+            let promise = frames::capture(vm, encoder, frame, cold, *await_dst, Some(*fulfilled))?;
             if !encoder.results.insert(promise.raw()) {
                 return Err(UNSUPPORTED);
             }
@@ -156,7 +128,7 @@ pub(super) fn capture(
                             vm.gc_heap(),
                             |frame, cold| {
                                 encoder.string(binding(vm, &frames, frame.self_value)?)?;
-                                awaits::capture(vm, encoder, frame, cold, await_dst, None)
+                                frames::capture(vm, encoder, frame, cold, await_dst, None)
                             },
                         )
                         .ok_or(UNSUPPORTED)??;
@@ -198,18 +170,6 @@ pub(super) fn capture(
     Ok(())
 }
 
-fn binding<'a>(
-    vm: &Interpreter,
-    bindings: &[(&'a str, Value)],
-    callee: Value,
-) -> Result<&'a str, &'static str> {
-    bindings
-        .iter()
-        .find(|(_, value)| crate::abstract_ops::same_value(&callee, value, vm.gc_heap()))
-        .map(|(name, _)| *name)
-        .ok_or(UNSUPPORTED)
-}
-
 fn validate_reaction(record: &PromiseReaction, kind: ReactionKind) -> Result<(), &'static str> {
     if record.kind != kind
         || record.realm_id != 0
@@ -223,7 +183,6 @@ fn validate_reaction(record: &PromiseReaction, kind: ReactionKind) -> Result<(),
 }
 
 pub(super) struct Queue<'a> {
-    environments: Vec<awaits::bindings::Environment<'a>>,
     ready: Vec<Job<'a>>,
     links: Vec<Subscription<'a>>,
 }
@@ -236,12 +195,12 @@ struct Subscription<'a> {
 
 enum SubscriptionKind<'a> {
     Handlers(Option<&'a str>, Option<&'a str>),
-    Await(&'a str, awaits::Resume<'a>),
+    Await(&'a str, frames::Resume<'a>),
 }
 
 struct Job<'a> {
     name: &'a str,
-    resume: Option<awaits::Resume<'a>>,
+    resume: Option<frames::Resume<'a>>,
     reaction: Option<(Field<'a>, usize)>,
 }
 
@@ -250,6 +209,7 @@ pub(super) fn decode<'a>(
     calls: &[&str],
     reactions: &[&str],
     resumes: &[&str],
+    environments: &mut Vec<frames::bindings::Environment<'a>>,
 ) -> Result<Queue<'a>, &'static str> {
     for names in [calls, reactions, resumes] {
         if !names.is_empty() {
@@ -263,7 +223,6 @@ pub(super) fn decode<'a>(
     if count > MAX_JOBS {
         return Err(LIMIT);
     }
-    let mut environments = Vec::new();
     let mut jobs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = reader.input.str().ok_or(INVALID)?;
@@ -276,7 +235,7 @@ pub(super) fn decode<'a>(
                     || (tag == 2 && resumes.contains(name)) =>
             {
                 if tag == 2 {
-                    resume = Some(awaits::decode(reader, true, &mut environments)?);
+                    resume = Some(frames::decode(reader, true, environments)?);
                 }
                 reader.remaining = reader.remaining.checked_sub(2).ok_or(LIMIT)?;
                 let argument = reader.field(false).ok_or(INVALID)?;
@@ -315,7 +274,7 @@ pub(super) fn decode<'a>(
                 if !resumes.contains(name) {
                     return Err("unlisted pending async frame");
                 }
-                SubscriptionKind::Await(name, awaits::decode(reader, false, &mut environments)?)
+                SubscriptionKind::Await(name, frames::decode(reader, false, environments)?)
             } else {
                 let read_handler =
                     |input: &mut otter_gc::image_codec::ImageReader<'a>, tag| match tag {
@@ -348,11 +307,7 @@ pub(super) fn decode<'a>(
             });
         }
     }
-    Ok(Queue {
-        ready: jobs,
-        links,
-        environments,
-    })
+    Ok(Queue { ready: jobs, links })
 }
 
 pub(super) fn validate_results(jobs: &Queue<'_>, nodes: &[Node<'_>]) -> Result<(), &'static str> {
@@ -374,22 +329,12 @@ pub(super) fn validate_results(jobs: &Queue<'_>, nodes: &[Node<'_>]) -> Result<(
     Ok(())
 }
 
-fn resolve<'s>(scope: &mut NativeScope<'s, '_>, name: &str) -> Result<Local<'s>, NativeError> {
-    let callee = scope
-        .with_turn_parts(|vm, _| callback(vm, name))
-        .ok_or_else(|| NativeError::TypeError {
-            name: "microtask checkpoint",
-            reason: format!("missing callable {name:?}"),
-        })?;
-    Ok(scope.value(callee))
-}
-
 pub(super) fn install<'s>(
     scope: &mut NativeScope<'s, '_>,
     jobs: &Queue<'_>,
     shells: &[Local<'s>],
+    environments: &mut frames::bindings::Environments<'_, 's>,
 ) -> Result<(), NativeError> {
-    let mut environments = awaits::bindings::Environments::new(&jobs.environments);
     for link in &jobs.links {
         let (yes, no) = match &link.kind {
             SubscriptionKind::Await(name, resume) => {
@@ -400,7 +345,7 @@ pub(super) fn install<'s>(
                     local,
                     shells[link.parent],
                     shells[link.result],
-                    &mut environments,
+                    environments,
                 )?;
                 continue;
             }
@@ -441,7 +386,7 @@ pub(super) fn install<'s>(
                     local,
                     argument,
                     shells[*result],
-                    &mut environments,
+                    environments,
                 )?;
             } else {
                 scope.queue_checkpoint_reaction(local, argument, shells[*result])?;
@@ -450,7 +395,7 @@ pub(super) fn install<'s>(
             scope.queue_microtask(local, &[])?;
         }
     }
-    environments.install(scope, shells)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -486,14 +431,14 @@ mod tests {
         w.u8(PROMISE);
         let mut bytes = w.into_bytes();
         let allowed = &["start", "recover"];
-        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[]).is_ok());
-        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"], &[]).is_err());
+        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[], &[]).is_ok());
+        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"], &[], &[]).is_err());
         for end in 0..bytes.len() {
-            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed, &[]).is_err());
+            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed, &[], &[]).is_err());
         }
         for target in [0_u32, 2, u32::MAX] {
             bytes[target_offset..target_offset + 4].copy_from_slice(&target.to_le_bytes());
-            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[]).is_err());
+            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[], &[]).is_err());
         }
     }
 
@@ -536,7 +481,8 @@ mod tests {
         w.u8(PROMISE);
         let mut bytes = w.into_bytes();
         let check = |data: &[u8]| {
-            let Ok(graph) = GlobalData::decode(data, &["out"], &[], &["start"], &["work"]) else {
+            let Ok(graph) = GlobalData::decode(data, &["out"], &[], &["start"], &["work"], &[])
+            else {
                 return false;
             };
             assert_eq!(graph.nodes.len(), 2);
@@ -591,7 +537,7 @@ mod tests {
             }
             let bytes = w.into_bytes();
             assert_eq!(
-                GlobalData::decode(&bytes, &["out"], &[], &["fn"], &[]).is_ok(),
+                GlobalData::decode(&bytes, &["out"], &[], &["fn"], &[], &[]).is_ok(),
                 valid
             );
         }

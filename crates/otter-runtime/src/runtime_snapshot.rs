@@ -267,7 +267,30 @@ impl RuntimeTemplate {
             &self.config.resource_account,
             self.config.work_budget,
             names,
-            [callbacks, reactions, resumes],
+            [callbacks, reactions, resumes, &[]],
+            bytes,
+            || self.build(),
+        )
+    }
+
+    /// Restore generators using the template's named `generator_functions`
+    /// and their prototypes. Installation replaces captured binding values
+    /// and skips the code preceding each yield. Only accept trusted checkpoints.
+    ///
+    /// # Errors
+    /// Rejects missing or mismatched functions, invalid suspension sites
+    /// and ordinary restore errors.
+    pub fn build_from_generator_checkpoint(
+        &self,
+        names: &[&str],
+        generator_functions: &[&str],
+        bytes: &[u8],
+    ) -> Result<Runtime, OtterError> {
+        crate::runtime_context::restore_globals(
+            &self.config.resource_account,
+            self.config.work_budget,
+            names,
+            [&[], &[], &[], generator_functions],
             bytes,
             || self.build(),
         )

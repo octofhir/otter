@@ -335,6 +335,51 @@ and nonportable data reject capture.
 Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.
 
+## Move a synchronous generator at a yield
+
+Select global data roots and authorize the generator functions separately.
+The receiver supplies matching code and prototypes. It validates the source,
+layout and yield position, then resumes on the next iterator operation.
+
+```rust
+use otter_runtime::embedding::{OtterError, Runtime, SourceInput};
+
+fn transfer() -> Result<(), OtterError> {
+    let code = "function* counter(start){const delta=yield start;return start+delta}";
+    let mut donor = Runtime::new();
+    donor.run_script(
+        SourceInput::from_javascript(format!(
+            "{code} globalThis.it=counter(40);it.next()"
+        )),
+        "start.js",
+    )?;
+    let bytes = donor.context().global_object()?
+        .snapshot_with_generators(&["it"], &["counter"])?;
+    drop(donor);
+
+    let template = Runtime::builder()
+        .build_template(SourceInput::from_javascript(code), "worker.js")?;
+    let mut worker = template.build_from_generator_checkpoint(
+        &["it"], &["counter"], &bytes,
+    )?;
+    let result = worker.eval(SourceInput::from_javascript("it.next(2).value"))?;
+    assert_eq!(result.completion_string(), "42");
+    Ok(())
+}
+```
+
+Keep checkpoint bytes private and verify their integrity and freshness.
+Restoration skips earlier code and replaces captured bindings shared with
+other closures. Use a dedicated template and retire the donor to avoid
+duplicating effects. The snapshot preserves shared references, cycles and
+work already charged. The host supplies any remaining global dependencies.
+
+Only ordinary synchronous generators paused at a direct `yield` qualify.
+Drain pending jobs first. Delegation via `yield*`, async generators,
+extra iterator properties and arbitrary native stacks are unsupported.
+Run `cargo test -p otter-runtime --test generator_checkpoint` for handoff,
+abrupt resume and rejection examples.
+
 ## Goals
 
 - Minimize allocations on hot paths.

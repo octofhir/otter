@@ -212,14 +212,46 @@ impl RuntimeGlobalObject<'_> {
         callbacks: &[&str],
         resumes: &[&str],
     ) -> Result<Vec<u8>, OtterError> {
+        self.capture_selected(names, callbacks, resumes, &[])
+    }
+
+    /// Capture ordinary generators parked at direct yields. `names` selects
+    /// global roots and `generator_functions` authorizes owning global functions.
+    /// Iterators may share data and captured bindings. Protect the bytes as
+    /// trusted program state and retire the donor after a successful handoff.
+    ///
+    /// # Errors
+    /// Rejects delegated yields, async generators, expandos, pending jobs
+    /// and unsupported frame or data layouts.
+    pub fn snapshot_with_generators(
+        &self,
+        names: &[&str],
+        generator_functions: &[&str],
+    ) -> Result<Vec<u8>, OtterError> {
+        self.capture_selected(names, &[], &[], generator_functions)
+    }
+
+    fn capture_selected(
+        &self,
+        names: &[&str],
+        callbacks: &[&str],
+        resumes: &[&str],
+        generator_functions: &[&str],
+    ) -> Result<Vec<u8>, OtterError> {
         self.runtime.context().global_object()?;
         if self.runtime.has_pending_external_snapshot_work() {
             return Err(snapshot_error(
                 "global snapshot requires no pending external work",
             ));
         }
-        otter_vm::snapshot::data::capture(&self.runtime.interp, names, callbacks, resumes)
-            .map_err(snapshot_error)
+        otter_vm::snapshot::data::capture(
+            &self.runtime.interp,
+            names,
+            callbacks,
+            resumes,
+            generator_functions,
+        )
+        .map_err(snapshot_error)
     }
 }
 
@@ -236,7 +268,7 @@ impl crate::RuntimeBuilder {
             &self.config.resource_account.clone(),
             self.config.work_budget,
             names,
-            [&[], &[], &[]],
+            [&[], &[], &[], &[]],
             bytes,
             || self.build(),
         )
@@ -247,7 +279,7 @@ pub(crate) fn restore_globals(
     account: &crate::ResourceAccount,
     budget: crate::WorkBudget,
     names: &[&str],
-    [callbacks, reactions, resumes]: [&[&str]; 3],
+    [callbacks, reactions, resumes, generator_functions]: [&[&str]; 4],
     bytes: &[u8],
     build: impl FnOnce() -> Result<Runtime, OtterError>,
 ) -> Result<Runtime, OtterError> {
@@ -257,9 +289,15 @@ pub(crate) fn restore_globals(
             bytes.len() as u64,
         )
         .map_err(|error| OtterError::Resource { error })?;
-    let graph =
-        otter_vm::snapshot::data::GlobalData::decode(bytes, names, callbacks, reactions, resumes)
-            .map_err(snapshot_error)?;
+    let graph = otter_vm::snapshot::data::GlobalData::decode(
+        bytes,
+        names,
+        callbacks,
+        reactions,
+        resumes,
+        generator_functions,
+    )
+    .map_err(snapshot_error)?;
     if !graph.fits_budget(budget) {
         return Err(snapshot_error("snapshot exceeds cumulative work budget"));
     }

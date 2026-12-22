@@ -1,4 +1,4 @@
-//! Portable global data graphs, named callbacks and suspended async frames.
+//! Portable global data graphs, named callbacks and suspended frames.
 //!
 //! # Contents
 //! Iterative capture, bounded structural validation and two-phase restoration.
@@ -8,18 +8,20 @@
 //! cross the boundary. No page, native pointer, bytecode or host authority is
 //! decoded. Every reference resolves before allocation in the target heap.
 //! All restore shells stay in one collector-traced scope until publication.
-//! Async frames include source and layout for comparison only. The host
+//! Async and generator frames include source and layout for comparison only. The host
 //! owns work limits, checkpoint confidentiality and storage integrity.
 //!
 //! # See also
 //! [`super::IsolateSnapshot`] for process-local execution state.
 
-mod awaits;
 #[cfg(test)]
 mod decoder_tests;
+mod frames;
+mod functions;
 mod jobs;
 
 use crate::{Interpreter, Local, NativeCtx, NativeError, NativeScope, Value, array, object};
+use frames::{bindings, generators};
 use otter_gc::{
     image_codec::{ImageReader, ImageWriter},
     raw::RawGc,
@@ -47,6 +49,7 @@ const OBJECT: u8 = 8;
 const BARE: u8 = 9;
 const ARRAY: u8 = 10;
 const PROMISE: u8 = 11;
+const GENERATOR: u8 = 12;
 
 #[derive(Default)]
 struct Encoder {
@@ -97,6 +100,8 @@ impl Encoder {
                 a.raw()
             } else if let Some(p) = value.as_promise() {
                 p.raw()
+            } else if let Some(g) = value.as_generator() {
+                g.raw()
             } else if let Some(o) = value.as_object() {
                 o.raw()
             } else {
@@ -137,7 +142,12 @@ impl Encoder {
         self.value(vm, value)
     }
 
-    fn node(&mut self, vm: &Interpreter, value: Value) -> Result<(), &'static str> {
+    fn node(
+        &mut self,
+        vm: &Interpreter,
+        value: Value,
+        functions: &[(&str, Value)],
+    ) -> Result<(), &'static str> {
         let heap = vm.gc_heap();
         if let Some(a) = value.as_array() {
             if !array::is_ordinary_dense(a, heap) {
@@ -161,6 +171,10 @@ impl Encoder {
             }
             self.output.u8(PROMISE);
             return Ok(());
+        }
+        if let Some(iterator) = value.as_generator() {
+            self.output.u8(GENERATOR);
+            return generators::capture(vm, self, iterator, functions);
         }
         let o = value.as_object().ok_or(UNSUPPORTED)?;
         if o == *vm.global_this()
@@ -203,9 +217,11 @@ pub fn capture(
     names: &[&str],
     callbacks: &[&str],
     resumes: &[&str],
+    generator_functions: &[&str],
 ) -> Result<Vec<u8>, &'static str> {
     check_names(names)?;
     let mut encoder = Encoder::default();
+    let functions = functions::bindings_for(vm, generator_functions)?;
     let spent = vm.work_budget_stats().work_units_executed;
     if spent > MAX_SPENT {
         return Err(LIMIT);
@@ -218,7 +234,7 @@ pub fn capture(
     }
     let mut next = 0;
     while next < encoder.pending.len() {
-        encoder.node(vm, encoder.pending[next])?;
+        encoder.node(vm, encoder.pending[next], &functions)?;
         next += 1;
     }
     if encoder.output.byte_len() > MAX_BYTES {
@@ -243,6 +259,8 @@ struct Node<'a> {
 pub struct GlobalData<'a> {
     spent: u64,
     jobs: jobs::Queue<'a>,
+    environments: Vec<bindings::Environment<'a>>,
+    generators: Vec<(usize, &'a str, frames::Resume<'a>)>,
     roots: Node<'a>,
     nodes: Vec<Node<'a>>,
 }
@@ -322,6 +340,7 @@ impl<'a> GlobalData<'a> {
         callbacks: &[&str],
         reactions: &[&str],
         resumes: &[&str],
+        generator_functions: &[&str],
     ) -> Result<Self, &'static str> {
         check_names(names)?;
         if bytes.len() > MAX_BYTES {
@@ -336,7 +355,14 @@ impl<'a> GlobalData<'a> {
         if spent > MAX_SPENT {
             return Err(LIMIT);
         }
-        let jobs = jobs::decode(&mut reader, callbacks, reactions, resumes)?;
+        let mut environments = Vec::new();
+        let jobs = jobs::decode(
+            &mut reader,
+            callbacks,
+            reactions,
+            resumes,
+            &mut environments,
+        )?;
         let roots = reader.node(OBJECT).ok_or(INVALID)?;
         if !roots
             .fields
@@ -346,9 +372,27 @@ impl<'a> GlobalData<'a> {
         {
             return Err("global snapshot names do not match the host allowlist");
         }
+        if !generator_functions.is_empty() {
+            check_names(generator_functions)?;
+        }
+        let mut generators = Vec::new();
         let mut nodes = Vec::new();
         while nodes.len() < reader.discovered {
             let kind = reader.input.u8().ok_or(INVALID)?;
+            if kind == GENERATOR {
+                let id = nodes.len();
+                let name = reader.input.str().ok_or(INVALID)?;
+                if !generator_functions.contains(&name) {
+                    return Err("unlisted generator function");
+                }
+                let resume = frames::decode(&mut reader, false, &mut environments)?;
+                generators.push((id, name, resume));
+                nodes.push(Node {
+                    kind,
+                    fields: Vec::new(),
+                });
+                continue;
+            }
             if kind == PROMISE {
                 nodes.push(Node {
                     kind,
@@ -367,6 +411,8 @@ impl<'a> GlobalData<'a> {
         }
         Ok(Self {
             jobs,
+            generators,
+            environments,
             spent,
             roots,
             nodes,
@@ -400,6 +446,7 @@ impl<'a> GlobalData<'a> {
                 let mut shells = Vec::with_capacity(self.nodes.len());
                 for node in &self.nodes {
                     shells.push(match node.kind {
+                        GENERATOR => generators::shell(&mut scope)?,
                         PROMISE => {
                             let handle = crate::promise_dispatch::pending_runtime_rooted(
                                 scope.context().interp_mut(),
@@ -428,9 +475,21 @@ impl<'a> GlobalData<'a> {
                 for (node, target) in self.nodes.iter().zip(&shells) {
                     node.fill(&mut scope, *target, &shells, node.has_default_slots())?;
                 }
+                let mut environments = bindings::Environments::new(&self.environments);
+                for (id, name, resume) in &self.generators {
+                    generators::install(
+                        &mut scope,
+                        &shells,
+                        shells[*id],
+                        name,
+                        resume,
+                        &mut environments,
+                    )?;
+                }
                 let global = scope.global_this();
                 self.roots.fill(&mut scope, global, &shells, false)?;
-                jobs::install(&mut scope, &self.jobs, &shells)
+                jobs::install(&mut scope, &self.jobs, &shells, &mut environments)?;
+                environments.install(&mut scope, &shells)
             })
         })?;
         vm.inherit_snapshot_work(self.spent)
@@ -507,9 +566,9 @@ mod tests {
         for spent in [0, 1, MAX_SPENT - 1, MAX_SPENT, MAX_SPENT + 1, u64::MAX] {
             bytes[..8].copy_from_slice(&spent.to_le_bytes());
             for end in 0..bytes.len() {
-                assert!(GlobalData::decode(&bytes[..end], &["x"], &[], &[], &[]).is_err());
+                assert!(GlobalData::decode(&bytes[..end], &["x"], &[], &[], &[], &[]).is_err());
             }
-            let decoded = GlobalData::decode(&bytes, &["x"], &[], &[], &[]);
+            let decoded = GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[]);
             if spent <= MAX_SPENT {
                 assert_eq!(decoded.unwrap().spent, spent);
             } else {
@@ -532,7 +591,7 @@ mod tests {
         image.len(0);
         let mut bytes = image.into_bytes();
         assert_eq!(
-            GlobalData::decode(&bytes, &["x"], &[], &[], &[])
+            GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[])
                 .unwrap()
                 .nodes
                 .len(),
@@ -541,7 +600,7 @@ mod tests {
         for bit in 0..bytes.len() * 8 {
             let mask = 1 << (bit % 8);
             bytes[bit / 8] ^= mask;
-            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], &[], &[], &[]) {
+            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[]) {
                 for node in std::iter::once(&graph.roots).chain(&graph.nodes) {
                     for (_, field) in &node.fields {
                         if let Field::Ref(id) = field {
@@ -557,7 +616,7 @@ mod tests {
     #[test]
     fn rejects_invalid_graphs_before_install() {
         let invalid = |image: ImageWriter| {
-            assert!(GlobalData::decode(&image.into_bytes(), &["x"], &[], &[], &[]).is_err());
+            assert!(GlobalData::decode(&image.into_bytes(), &["x"], &[], &[], &[], &[]).is_err());
         };
         invalid(root(0x80, NULL));
         invalid(root(0, HOLE));

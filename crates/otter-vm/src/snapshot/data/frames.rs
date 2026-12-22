@@ -1,19 +1,19 @@
-//! Transfer ready and Promise-backed async frames without executing their prefix.
+//! Transfer async and synchronous generator frames without replaying guest code.
 //!
 //! # Contents
-//! Verify the selected await site and handler layout, retain registers live
-//! on settlement, and reattach the frame to the ordinary async machinery.
+//! Verify the selected await or yield site and handler layout, retain registers live
+//! on resume, and restore the frame to its job or generator.
 //!
 //! # Invariants
 //! The receiver derives the function ID, PC and destination from its verified
 //! code. No frame pointer, context, native metadata or executable is imported.
-//! Calls completed before await never replay. Later calls read their callee
+//! Calls completed before suspension never replay. Later calls read their callee
 //! and every argument through the receiver's verified instruction schema.
 //! Register layouts and function source must agree. All allocations finish
 //! under traced handles before publishing a job or a pending reaction pair.
 //!
 //! # See also
-//! [`crate::async_ops`] owns execution and result settlement.
+//! [`crate::async_ops`] owns result settlement. [`crate::generator`] owns suspended generators.
 
 use super::{
     Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Reader, Value,
@@ -31,12 +31,13 @@ use std::fmt::Write;
 pub(super) mod bindings;
 mod live;
 
-const UNSUPPORTED: &str = "unsupported suspended async frame";
+pub(super) mod generators;
+const UNSUPPORTED: &str = "unsupported suspended frame";
 const MAX_INSTRUCTIONS: u32 = 512;
 const MAX_SLOTS: usize = 256;
 
 // Only the ordinal crosses the process boundary. A register can be reused
-// by several awaits, so the donor identifies the site by its resume PC.
+// by several suspension sites, so the donor identifies the site by its resume PC.
 enum Selector {
     ResumePc(u32),
     Ordinal(u32),
@@ -47,6 +48,7 @@ struct Site {
     context: ExecutionContext,
     header: VmFrameHeader,
     dst: u16,
+    kind_dst: Option<u16>,
     layout: String,
     bindings: Option<bindings::Layout>,
 }
@@ -67,12 +69,15 @@ fn function_id(vm: &Interpreter, callee: Value) -> Option<u32> {
 
 // Branch and handler destinations always come from local code.
 // Only a direct, compiler-owned closure register can name context slots.
-fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
+fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> Option<Site> {
     let id = function_id(vm, callee)?;
+    if vm.function_realm_id(id) != 0 {
+        return None;
+    }
     let context = vm.function_context(None, id).ok()?;
     let f = context.function(id)?;
-    if !f.is_async
-        || f.is_generator
+    if f.is_async != (suspension == Op::Await)
+        || f.is_generator != (suspension == Op::Yield)
         || f.is_async_generator
         || f.is_method
         || f.is_arrow
@@ -121,13 +126,18 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
                 };
                 bindings.as_mut()?.record(ins.reg(1), coord)?;
             }
-            Op::Await => {
+            Op::GeneratorStart if suspension == Op::Yield => {}
+            op if op == suspension => {
                 if match selector {
                     Selector::ResumePc(next) => next == pc + 1,
                     Selector::Ordinal(index) => index == ordinal,
                 } {
                     header.pc = pc + 1;
-                    selected = Some((ordinal, ins.reg(0)));
+                    selected = Some(if op == Op::Yield {
+                        (ordinal, ins.reg(1), Some(ins.reg(0)))
+                    } else {
+                        (ordinal, ins.reg(0), None)
+                    });
                 }
                 ordinal += 1;
             }
@@ -192,12 +202,13 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
     if let Some(binding) = &bindings {
         binding.describe(vm, callee, &mut layout)?;
     }
-    let (ordinal, dst) = selected?;
+    let (ordinal, dst, kind_dst) = selected?;
     Some(Site {
         ordinal,
         context,
         header,
         dst,
+        kind_dst,
         layout,
         bindings,
     })
@@ -211,8 +222,23 @@ pub(super) fn capture(
     dst: u16,
     fulfilled: Option<bool>,
 ) -> Result<JsPromiseHandle, &'static str> {
-    if cold.generator_owner.is_some()
-        || cold.pending_to_primitive.is_some()
+    if cold.generator_owner.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    capture_frame(vm, encoder, frame, cold, dst, None, fulfilled)?;
+    Ok(cold.async_state.as_ref().ok_or(UNSUPPORTED)?.result_promise)
+}
+
+fn capture_frame(
+    vm: &Interpreter,
+    encoder: &mut Encoder,
+    frame: &ParkedFrameState,
+    cold: &ColdFrame,
+    dst: u16,
+    kind_dst: Option<u16>,
+    fulfilled: Option<bool>,
+) -> Result<(), &'static str> {
+    if cold.pending_to_primitive.is_some()
         || cold.pending_bind_function.is_some()
         || cold.pending_get_iterator.is_some()
         || cold.pending_iterator_next.is_some()
@@ -226,17 +252,27 @@ pub(super) fn capture(
     {
         return Err(UNSUPPORTED);
     }
-    let target = site(vm, frame.self_value, Selector::ResumePc(frame.header.pc))
-        .ok_or("async function has no matching supported await site")?;
+    let target = site(
+        vm,
+        frame.self_value,
+        Selector::ResumePc(frame.header.pc),
+        if kind_dst.is_some() {
+            Op::Yield
+        } else {
+            Op::Await
+        },
+    )
+    .ok_or("function has no matching supported suspension site")?;
     let (regs, args) = frame.checkpoint_inputs();
     if frame.header.function_id != target.header.function_id
+        || kind_dst != target.kind_dst
         || dst != target.dst
         || regs.len() != target.header.register_count as usize
         || args.len() > MAX_SLOTS
     {
         return Err(UNSUPPORTED);
     }
-    encoder.string(target.source().ok_or("async source unavailable")?)?;
+    encoder.string(target.source().ok_or("frame source unavailable")?)?;
     encoder.string(&target.layout)?;
     encoder.output.u32(target.ordinal);
     // A pending frame still needs its registers for possible fulfillment.
@@ -269,7 +305,7 @@ pub(super) fn capture(
     } else {
         encoder.count(0)?;
     }
-    Ok(cold.async_state.as_ref().ok_or(UNSUPPORTED)?.result_promise)
+    Ok(())
 }
 
 pub(super) struct Resume<'a> {
@@ -291,7 +327,7 @@ pub(super) fn decode<'a>(
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
     let ordinal = reader.input.u32().ok_or(INVALID)?;
-    // The selected await needs an instruction after it. Reject impossible
+    // The suspension needs an instruction after it. Reject impossible
     // frames before reserving their vectors or building the target isolate.
     if source.is_empty() || layout.is_empty() || ordinal >= MAX_INSTRUCTIONS - 1 {
         return Err(INVALID);
@@ -371,6 +407,77 @@ impl Resume<'_> {
             name: "async checkpoint",
             reason: "incompatible function or register layout".into(),
         };
+        self.with_frame(
+            scope,
+            shells,
+            callee,
+            Op::Await,
+            environments,
+            |vm, target, frame| {
+                let mut cold = ColdFrame::default();
+                cold.async_state = Some(AsyncFrameState {
+                    result_promise: vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
+                });
+                let Some(fulfilled) = self.fulfilled else {
+                    let parked = crate::generator::alloc_parked_frame(
+                        vm.gc_heap_mut(),
+                        frame,
+                        Some(Box::new(cold)),
+                    )
+                    .map_err(|error| NativeError::OutOfMemory {
+                        name: "async checkpoint",
+                        requested_bytes: error.requested_bytes(),
+                        heap_limit_bytes: error.heap_limit_bytes(),
+                    })?;
+                    // Parking can move the awaited Promise. Read its traced shell again.
+                    let parent = vm.escape_scoped(input).as_promise().ok_or_else(mismatch)?;
+                    let outcome = parent.perform_async_resume_then(
+                        vm.gc_heap_mut(),
+                        parked,
+                        target.dst,
+                        crate::promise::PromiseCapability::none(),
+                        None,
+                        Some(target.context),
+                        Value::undefined(),
+                        0,
+                    );
+                    debug_assert!(outcome.immediate_job.is_none());
+                    return Ok(());
+                };
+                let value = vm.escape_scoped(input);
+                vm.microtasks_mut().enqueue(Microtask {
+                    callee: Value::undefined(),
+                    this_value: Value::undefined(),
+                    args: smallvec::smallvec![value],
+                    context: Some(target.context),
+                    realm_id: 0,
+                    result_capability: None,
+                    async_context: Value::undefined(),
+                    kind: MicrotaskKind::AsyncResume {
+                        frame: Box::new(frame),
+                        cold: Some(Box::new(cold)),
+                        await_dst: target.dst,
+                        fulfilled,
+                    },
+                });
+                Ok(())
+            },
+        )
+    }
+
+    fn with_frame<'s>(
+        &self,
+        scope: &mut NativeScope<'s, '_>,
+        shells: &[Local<'s>],
+        callee: Local<'s>,
+        suspension: Op,
+        environments: &mut bindings::Environments<'_, 's>,
+        install: impl FnOnce(&mut Interpreter, Site, ParkedFrameState) -> Result<(), NativeError>,
+    ) -> Result<(), NativeError> {
+        let mismatch = || NativeError::TypeError {
+            name: "frame checkpoint",
+            reason: "incompatible function or register layout".into(),
+        };
         // A fresh template can still hold a lazy record. Compile only the
         // receiver's own matching source without entering the function.
         scope.with_turn_parts(|vm, _| {
@@ -383,7 +490,7 @@ impl Resume<'_> {
                 }
                 let outer = bindings::context(vm, value).unwrap_or_else(Value::undefined);
                 vm.compile_lazy_body(&code, id, outer).map_err(|error| {
-                    crate::native_function::vm_to_native_error(vm, error, "async checkpoint")
+                    crate::native_function::vm_to_native_error(vm, error, "frame checkpoint")
                 })?;
             }
             // Linking may have forwarded the record to a new chunk. Admit
@@ -402,6 +509,7 @@ impl Resume<'_> {
                     vm,
                     vm.escape_scoped(callee),
                     Selector::Ordinal(self.ordinal),
+                    suspension,
                 )
             })
             .ok_or_else(mismatch)?;
@@ -439,7 +547,7 @@ impl Resume<'_> {
             };
             let mut registers: smallvec::SmallVec<[Value; 8]> =
                 regs.into_iter().map(|v| vm.escape_scoped(v)).collect();
-            if let Some(binding) = target.bindings {
+            if let Some(binding) = &target.bindings {
                 registers[binding.reg] =
                     bindings::context(vm, vm.escape_scoped(callee)).ok_or_else(mismatch)?;
             }
@@ -454,53 +562,7 @@ impl Resume<'_> {
                 crate::JsObject::null(),
                 None,
             );
-            let mut cold = ColdFrame::default();
-            cold.async_state = Some(AsyncFrameState {
-                result_promise: vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
-            });
-            let Some(fulfilled) = self.fulfilled else {
-                let parked = crate::generator::alloc_parked_frame(
-                    vm.gc_heap_mut(),
-                    frame,
-                    Some(Box::new(cold)),
-                )
-                .map_err(|error| NativeError::OutOfMemory {
-                    name: "async checkpoint",
-                    requested_bytes: error.requested_bytes(),
-                    heap_limit_bytes: error.heap_limit_bytes(),
-                })?;
-                // Parking can move the awaited Promise. Read its traced shell again.
-                let parent = vm.escape_scoped(input).as_promise().ok_or_else(mismatch)?;
-                let outcome = parent.perform_async_resume_then(
-                    vm.gc_heap_mut(),
-                    parked,
-                    target.dst,
-                    crate::promise::PromiseCapability::none(),
-                    None,
-                    Some(target.context),
-                    Value::undefined(),
-                    0,
-                );
-                debug_assert!(outcome.immediate_job.is_none());
-                return Ok(());
-            };
-            let value = vm.escape_scoped(input);
-            vm.microtasks_mut().enqueue(Microtask {
-                callee: Value::undefined(),
-                this_value: Value::undefined(),
-                args: smallvec::smallvec![value],
-                context: Some(target.context),
-                realm_id: 0,
-                result_capability: None,
-                async_context: Value::undefined(),
-                kind: MicrotaskKind::AsyncResume {
-                    frame: Box::new(frame),
-                    cold: Some(Box::new(cold)),
-                    await_dst: target.dst,
-                    fulfilled,
-                },
-            });
-            Ok(())
+            install(vm, target, frame)
         })
     }
 }

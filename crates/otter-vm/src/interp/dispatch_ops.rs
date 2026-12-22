@@ -974,7 +974,7 @@ impl Interpreter {
             detached_cold,
             kind_dst,
             value_dst,
-            yielded,
+            Some(yielded),
         );
         // §27.6 — async-generator yield settles the
         // outer `.next()` promise immediately with

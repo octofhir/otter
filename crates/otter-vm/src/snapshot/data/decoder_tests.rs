@@ -51,7 +51,7 @@ fn checkpoint(promises: usize, arrays: usize) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> Result<GlobalData<'_>, &'static str> {
-    GlobalData::decode(bytes, &["data"], &[], &["start"], &[])
+    GlobalData::decode(bytes, &["data"], &[], &["start"], &[], &[])
 }
 
 #[test]

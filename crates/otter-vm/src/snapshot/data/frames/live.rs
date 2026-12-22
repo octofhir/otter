@@ -1,4 +1,4 @@
-//! Registers required to resume a portable async frame.
+//! Registers required to resume a portable await or yield.
 //!
 //! # Contents
 //! Backward data flow over verified branches and exception handlers.
@@ -75,8 +75,12 @@ pub(super) fn on_resume(site: &Site, fulfilled: Option<bool>) -> Option<Live> {
     if fulfilled != Some(false) {
         needed = live[start + 1];
         needed.set(usize::from(site.dst), false)?;
+        if let Some(kind) = site.kind_dst {
+            // The generator driver writes both operands for next/throw/return.
+            needed.set(usize::from(kind), false)?;
+        }
     }
-    if fulfilled != Some(true) {
+    if site.kind_dst.is_none() && fulfilled != Some(true) {
         merge_handler(code, &live, start, &mut needed)?;
     }
     Some(needed)

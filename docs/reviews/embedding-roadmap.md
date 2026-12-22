@@ -29,6 +29,13 @@ reconstructs the register window and preserves OSR eligibility. The host
 can stop or resume at that point. Outer activations still need the original
 guarded stack until they return.
 
+Synchronous generators can also move at direct `yield` instructions.
+The `hot_generator_crosses_process_without_replaying_the_loop` regression
+runs a hot helper on the donor, then resumes the generator in a separate
+interpreter-only process that has no such helper. The receiver supplies
+the matching generator function. Delegated yields and async generators
+remain outside this transfer path.
+
 The `optimized_work_moves_between_workers_at_successive_awaits` regression
 uses three isolates across two threads. The first runs a hot loop, reaches
 an await and releases its stack. The second restores the named async frame,

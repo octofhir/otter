@@ -1,4 +1,4 @@
-//! Nested lexical bindings of suspended named async functions.
+//! Nested lexical bindings of suspended named functions.
 //!
 //! # Contents
 //! Verify scope descriptors, encode each environment once and bind the
@@ -161,7 +161,7 @@ struct Binding<'s> {
 
 fn mismatch() -> NativeError {
     NativeError::TypeError {
-        name: "async checkpoint",
+        name: "frame checkpoint",
         reason: "incompatible lexical environment".into(),
     }
 }

@@ -216,9 +216,10 @@ pub enum NativeResultStatus {
     Yield = 5,
     /// Final engine/control/materialization failure parked in the active
     /// runtime context. Callers preserve it without another throw projection.
-    /// Raw prepublication StackOverflow is normalized only by the published
-    /// interpreter caller, since no child error boundary existed yet.
     Fatal = 6,
+    /// Entry refused before guest execution. The caller owns projection of
+    /// the parked stack error after restoring its source and root map.
+    StackOverflow = 7,
 }
 
 /// Semantic owner of one [`NativeResultPair`].
@@ -343,6 +344,15 @@ impl NativeResultPair {
         }
     }
 
+    /// Report an unentered call with a parked stack error.
+    #[must_use]
+    pub const fn stack_overflow() -> Self {
+        Self {
+            payload_bits: 0,
+            status: NativeResultStatus::StackOverflow as u64,
+        }
+    }
+
     /// Encode an engine failure parked in the active runtime context.
     #[doc(hidden)]
     #[must_use]
@@ -368,12 +378,15 @@ impl NativeResultPair {
             4 => NativeResultStatus::OutOfMemory,
             5 => NativeResultStatus::Yield,
             6 => NativeResultStatus::Fatal,
+            7 => NativeResultStatus::StackOverflow,
             _ => return None,
         };
         let valid = match domain {
             NativeResultDomain::Execution => match status {
                 NativeResultStatus::Success | NativeResultStatus::Throw => true,
-                NativeResultStatus::Continue => self.payload_bits == 0,
+                NativeResultStatus::Continue | NativeResultStatus::StackOverflow => {
+                    self.payload_bits == 0
+                }
                 NativeResultStatus::Fatal => {
                     self.payload_bits == crate::Value::UNDEFINED.to_abi_bits()
                 }
@@ -388,7 +401,8 @@ impl NativeResultPair {
                 }
                 NativeResultStatus::Continue
                 | NativeResultStatus::OutOfMemory
-                | NativeResultStatus::Yield => false,
+                | NativeResultStatus::Yield
+                | NativeResultStatus::StackOverflow => false,
             },
             NativeResultDomain::ExceptionTransition => match status {
                 NativeResultStatus::Success | NativeResultStatus::Throw => true,
@@ -397,7 +411,9 @@ impl NativeResultPair {
                 NativeResultStatus::Fatal => {
                     self.payload_bits == crate::Value::UNDEFINED.to_abi_bits()
                 }
-                NativeResultStatus::OutOfMemory | NativeResultStatus::Yield => false,
+                NativeResultStatus::OutOfMemory
+                | NativeResultStatus::Yield
+                | NativeResultStatus::StackOverflow => false,
             },
             NativeResultDomain::Committed => match status {
                 NativeResultStatus::Success | NativeResultStatus::Throw => true,
@@ -407,7 +423,8 @@ impl NativeResultPair {
                 NativeResultStatus::SideExit
                 | NativeResultStatus::Continue
                 | NativeResultStatus::OutOfMemory
-                | NativeResultStatus::Yield => false,
+                | NativeResultStatus::Yield
+                | NativeResultStatus::StackOverflow => false,
             },
             NativeResultDomain::Probe => match status {
                 NativeResultStatus::Success => true,
@@ -417,7 +434,9 @@ impl NativeResultPair {
                 NativeResultStatus::Fatal => {
                     self.payload_bits == crate::Value::UNDEFINED.to_abi_bits()
                 }
-                NativeResultStatus::Continue | NativeResultStatus::Yield => false,
+                NativeResultStatus::Continue
+                | NativeResultStatus::Yield
+                | NativeResultStatus::StackOverflow => false,
             },
         };
         if valid { Some(status) } else { None }
@@ -611,7 +630,7 @@ mod tests {
         };
         let unknown = NativeResultPair {
             payload_bits: 0,
-            status: 7,
+            status: 8,
         };
         let widened_status = NativeResultPair {
             payload_bits: 0,
@@ -628,6 +647,11 @@ mod tests {
             NativeResultDomain::Probe,
             NativeResultDomain::Execution,
         ] {
+            assert_eq!(
+                NativeResultPair::stack_overflow().validate(domain),
+                (domain == NativeResultDomain::Execution)
+                    .then_some(NativeResultStatus::StackOverflow)
+            );
             assert_eq!(raw_yield.validate(domain), None);
             assert_eq!(unknown.validate(domain), None);
             assert_eq!(widened_status.validate(domain), None);

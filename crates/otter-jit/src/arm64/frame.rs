@@ -38,9 +38,9 @@
 //!   bit one of the return word marks it. A cold boundary initializes and
 //!   publishes the same record before any VM access or collecting operation.
 //! - Only a baseline generation counts its entries toward promotion.
-//! - The native stack limit alone bounds call depth; it rejects entry before
-//!   the reservation, accounting, receiver preparation or frame publication.
-//!   Records carry no depth: the runtime derives it on first use.
+//! - Native stack space is checked before reservation. Logical JavaScript
+//!   depth is checked before accounting, receiver preparation or publication.
+//!   An unpublished frame retains its depth through deferred publication.
 //! - With a spill area, the record names the area's safepoint and its base
 //!   for the body's whole extent; a tier entry saves the interpreter
 //!   record's previous words in the area's top 16 bytes and every exit of a
@@ -299,6 +299,31 @@ pub(crate) fn emit_call_entry(
         );
     }
     dynasm!(ops ; .arch aarch64 ; mov sp, x9 ; sub x21, x29, RECORD_SLOT);
+    // Count the incoming JS frame and any uncached callers. Host records
+    // are transparent, exactly as in Frame::logical_depth. Preserve x9.
+    let walk = ops.new_dynamic_label();
+    let checked = ops.new_dynamic_label();
+    let known = ops.new_dynamic_label();
+    dynasm!(ops ; .arch aarch64
+        ; movz x11, 1
+        ; ldr x10, [x20, NATIVE_FRAME_OFFSET]
+        ; =>walk
+        ; cbz x10, =>checked
+        ; ldr w12, [x10, DEPTH_CALL_SITE]
+        ; cbnz w12, =>known
+        ; ldrb w12, [x10, abi::NATIVE_FRAME_KIND_OFFSET]
+        ; cmp w12, abi::NativeFrameKind::Host as u32
+        ; cinc x11, x11, ne
+        ; ldr x10, [x10, abi::NATIVE_FRAME_CALLER_OFFSET]
+        ; b =>walk
+        ; =>known
+        ; add x11, x11, x12
+        ; =>checked
+        ; ldr x12, [x20, crate::entry::GENERATED_DEPTH_LIMIT_OFFSET]
+        ; cmp x11, x12
+        ; b.hi =>overflow
+        ; str w11, [x21, DEPTH_CALL_SITE]
+    );
     emit_store_saved(ops, spill.saved_pairs);
     if !spill.deferred_frame {
         emit_zero_scratch(ops, spill);
@@ -435,27 +460,12 @@ pub(crate) fn emit_call_entry(
         ; add x15, x29, 48
         ; stp x15, x10, [x21, (abi::NATIVE_FRAME_ACTUALS_OFFSET) as i32]
     );
-    // The depth half stays zero: the runtime derives it on first use.
+    emit_load_u64(ops, 16, u64::from(spill.safepoint));
+    dynasm!(ops ; .arch aarch64 ; str w16, [x21, DEPTH_CALL_SITE + 4]);
     if spill.bytes == 0 {
-        dynasm!(ops
-            ; .arch aarch64
-            ; orr x16, xzr, 0xffff_ffff_0000_0000
-            ; stp x16, xzr, [x21, (abi::NATIVE_FRAME_DEPTH_OFFSET) as i32]
-        );
-    } else if spill.safepoint == abi::NO_SAFEPOINT {
-        dynasm!(ops
-            ; .arch aarch64
-            ; orr x16, xzr, 0xffff_ffff_0000_0000
-            ; mov x17, sp
-            ; stp x16, x17, [x21, (abi::NATIVE_FRAME_DEPTH_OFFSET) as i32]
-        );
+        dynasm!(ops ; .arch aarch64 ; str xzr, [x21, MACHINE_ROOTS]);
     } else {
-        emit_load_u64(ops, 16, u64::from(spill.safepoint) << 32);
-        dynasm!(ops
-            ; .arch aarch64
-            ; mov x17, sp
-            ; stp x16, x17, [x21, (abi::NATIVE_FRAME_DEPTH_OFFSET) as i32]
-        );
+        dynasm!(ops ; .arch aarch64 ; mov x17, sp ; str x17, [x21, MACHINE_ROOTS]);
     }
     if shape.lazy_window {
         // The body reads its formals where the caller pushed them.
@@ -535,9 +545,10 @@ pub(crate) fn emit_publish_deferred_frame(
             dynasm!(ops ; .arch aarch64 ; str xzr, [x17, x16]);
         }
     }
-    emit_load_u64(ops, 16, u64::from(spill.safepoint) << 32);
+    emit_load_u64(ops, 16, u64::from(spill.safepoint));
     dynasm!(ops ; .arch aarch64
-        ; stp x16, x17, [x21, abi::NATIVE_FRAME_DEPTH_OFFSET as i32]
+        ; str w16, [x21, DEPTH_CALL_SITE + 4]
+        ; str x17, [x21, MACHINE_ROOTS]
         ; str x21, [x20, NATIVE_FRAME_OFFSET]
         ; =>published
     );

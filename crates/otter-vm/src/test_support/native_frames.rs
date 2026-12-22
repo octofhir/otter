@@ -77,7 +77,9 @@ pub(crate) fn resume_prepared_frame(
             vm.set_pending_uncaught_throw(result.payload_value());
             Err(VmError::Uncaught)
         }
-        Some(NativeResultStatus::Fatal) => Err(error.unwrap_or(VmError::InvalidOperand)),
+        Some(NativeResultStatus::Fatal | NativeResultStatus::StackOverflow) => {
+            Err(error.unwrap_or(VmError::InvalidOperand))
+        }
         _ => Err(VmError::InvalidOperand),
     }
 }

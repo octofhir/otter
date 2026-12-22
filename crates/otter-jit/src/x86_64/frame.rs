@@ -35,9 +35,9 @@
 //!   A deferred record initially contains only incoming values and its caller
 //!   return anchor. It joins the chain before any allocating or reentrant step;
 //!   a hit executes and returns with the caller remaining published throughout.
-//! - The native stack limit alone bounds call depth; it rejects entry before
-//!   the reservation, accounting, receiver preparation or frame publication.
-//!   Records carry no depth: the runtime derives it on first use.
+//! - Native stack space is checked before reservation. Logical JavaScript
+//!   depth is checked before accounting, receiver preparation or publication.
+//!   An unpublished frame retains its depth through deferred publication.
 //! - Spill roots are zeroed before publication. Tier exits restore both
 //!   previous interpreter root words from the area's top 16 bytes.
 //! - Graph alone saves `rbx` in the unused fixed slot at `[rbp - 48]`;
@@ -292,9 +292,35 @@ pub(crate) fn emit_call_entry(
             ; =>probed
         );
     }
+    // Use only the two entry scratch registers. Stop at a cached depth
+    // and skip Host records in an uncached caller chain.
+    let walk = ops.new_dynamic_label();
+    let checked = ops.new_dynamic_label();
+    let known = ops.new_dynamic_label();
+    let next = ops.new_dynamic_label();
     dynasm!(ops
         ; .arch x64
         ; mov rsp, r11
+        ; mov r11d, 1
+        ; mov r10, [r15 + NATIVE_FRAME_OFFSET as i32]
+        ; =>walk
+        ; test r10, r10
+        ; jz =>checked
+        ; cmp DWORD [r10 + abi::NATIVE_FRAME_DEPTH_OFFSET as i32], 0
+        ; jne =>known
+        ; cmp BYTE [r10 + abi::NATIVE_FRAME_KIND_OFFSET as i32], abi::NativeFrameKind::Host as i8
+        ; je =>next
+        ; inc r11
+        ; =>next
+        ; mov r10, [r10 + abi::NATIVE_FRAME_CALLER_OFFSET as i32]
+        ; jmp =>walk
+        ; =>known
+        ; add r11d, [r10 + abi::NATIVE_FRAME_DEPTH_OFFSET as i32]
+        ; jc =>cold.overflow
+        ; =>checked
+        ; cmp r11, [r15 + crate::entry::GENERATED_DEPTH_LIMIT_OFFSET as i32]
+        ; ja =>cold.overflow
+        ; mov DWORD [rbp + RECORD + abi::NATIVE_FRAME_DEPTH_OFFSET as i32], r11d
     );
     if spill.deferred_frame {
         debug_assert!(shape.lazy_window && !shape.derived);
@@ -310,11 +336,8 @@ pub(crate) fn emit_call_entry(
         } else {
             dynasm!(ops ; .arch x64 ; lea r13, [rsp + spill.bytes as i32]);
         }
-        // The depth stays zero: the runtime derives it on first use. No
-        // helper or collection precedes initialized-frame publication.
         dynasm!(ops ; .arch x64
             ; lea r14, [rbp + RECORD]
-            ; mov DWORD [r14 + abi::NATIVE_FRAME_DEPTH_OFFSET as i32], 0
             ; mov r10, [r15 + NATIVE_FRAME_OFFSET as i32]
             ; mov [r14 + abi::NATIVE_FRAME_CALLER_OFFSET as i32], r10
         );
@@ -544,7 +567,6 @@ pub(crate) fn emit_publish_deferred_frame(
         ; mov [r14 + abi::NATIVE_FRAME_ACTUALS_OFFSET as i32], r11
         ; mov r10, [r15 + NATIVE_FRAME_OFFSET as i32]
         ; mov [r14 + abi::NATIVE_FRAME_CALLER_OFFSET as i32], r10
-        ; mov DWORD [r14 + abi::NATIVE_FRAME_DEPTH_OFFSET as i32], 0
         ; mov DWORD [r14 + abi::NATIVE_FRAME_CALL_SITE_OFFSET as i32], spill.safepoint as i32
     );
     if spill.bytes == 0 {

@@ -1237,6 +1237,11 @@ macro_rules! arm64_call_trampoline {
             "cbz x1, 48f",
             "cmp x1, #{throw_status}",
             "b.eq 50f",
+            "cmp x1, #{overflow_status}",
+            "b.ne 88f",
+            "cbz x0, 50f",
+            "b 89f",
+            "88:",
             "cmp x1, #{fatal_status}",
             "b.ne 89f",
             "cmp x0, #{undefined}",
@@ -1478,6 +1483,7 @@ macro_rules! arm64_call_trampoline {
             continue_status = const super::NativeResultStatus::Continue as u64,
             throw_status = const super::NativeResultStatus::Throw as u64,
             fatal_status = const super::NativeResultStatus::Fatal as u64,
+            overflow_status = const super::NativeResultStatus::StackOverflow as u64,
             trampoline = sym call_trampoline,
             host_entry = sym crate::interp::host_call::host_call_entry,
             interp_entry = sym crate::interp::call_dispatch::interpreter_entry,
@@ -2088,6 +2094,12 @@ pub unsafe extern "C" fn call_trampoline(_ctx: *mut JitCtx) -> NativeResultPair 
         "jz 48f",
         "cmp rdx, {throw_status}",
         "je 50f",
+        "cmp rdx, {overflow_status}",
+        "jne 88f",
+        "test rax, rax",
+        "jz 50f",
+        "jmp 89f",
+        "88:",
         "cmp rdx, {fatal_status}",
         "jne 89f",
         "cmp rax, {undefined}",
@@ -2415,6 +2427,7 @@ pub unsafe extern "C" fn call_trampoline(_ctx: *mut JitCtx) -> NativeResultPair 
         continue_status = const super::NativeResultStatus::Continue as u64,
         throw_status = const super::NativeResultStatus::Throw as u64,
         fatal_status = const super::NativeResultStatus::Fatal as u64,
+        overflow_status = const super::NativeResultStatus::StackOverflow as u64,
         trampoline = sym call_trampoline,
         host_entry = sym crate::interp::host_call::host_call_entry,
         interp_entry = sym crate::interp::call_dispatch::interpreter_entry,
@@ -2455,7 +2468,7 @@ pub unsafe extern "C" fn call_stack_overflow(ctx: *mut JitCtx) -> NativeResultPa
             limit: ctx.generated_depth_limit.min(u64::from(u32::MAX)) as u32,
         });
     }
-    NativeResultPair::fatal_internal()
+    NativeResultPair::stack_overflow()
 }
 
 extern "C" fn invalid_call_request(ctx: *mut JitCtx) -> NativeResultPair {

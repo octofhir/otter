@@ -13,9 +13,9 @@
 //! conversion and suspension cleanup. An activation waiting on a call it
 //! staged stands at the staging instruction until the call completes.
 //! First-use allocation refusals retain their resource class and byte counts.
-//! A completed Fatal pair propagates without another Error allocation. Raw
-//! prepublication StackOverflow is normalized once by the published interpreter
-//! caller, because admission failed before the child had an execution extent.
+//! A completed Fatal pair propagates without another Error allocation.
+//! StackOverflow is projected once by the published caller, interpreted or
+//! compiled, because the rejected child never executed guest code.
 //! Restored parents retain their call PC and resume flag until their queued
 //! child completes; an entry's placeholder completion cannot advance them.
 //!
@@ -163,9 +163,8 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         crate::prepared_call::ResumeInput::Normal
     };
     let frame = ctx.native_frame;
-    let floor = ActivationFloor::at_depth(
-        unsafe { crate::native_abi::Frame::logical_depth(frame) } as usize - 1,
-    );
+    let depth = unsafe { crate::native_abi::Frame::logical_depth(frame) };
+    let floor = ActivationFloor::at_depth(depth as usize - 1);
     let completion = ctx.completion;
     let destination = ctx.completion_destination;
     let generation = ctx.completion_generation;
@@ -173,6 +172,26 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     ctx.completion_destination = u32::MAX;
     ctx.completion_generation = 0;
     let tier_completion = destination == crate::native_abi::TIER_COMPLETION_DESTINATION;
+    let park_error = move |vm: &mut Interpreter, ctx: &mut JitCtx, error| {
+        vm.pending_uncaught_throw = None;
+        // SAFETY: this activation and the trampoline's error slot remain
+        // published through entry refusal and dispatch failure alike.
+        vm.frame_release_cold(unsafe { &mut *frame });
+        if let Some(slot) = unsafe { ctx.error.as_mut() } {
+            *slot = Some(error);
+        }
+    };
+    let fatal = |vm: &mut Interpreter, ctx: &mut JitCtx, error| {
+        park_error(vm, ctx, error);
+        NativeResultPair::fatal_internal()
+    };
+    // The trampoline already published this frame, so its logical depth
+    // includes the callee. Refuse before compilation or any guest effects.
+    if fresh_entry && !tier_completion && u64::from(depth) > ctx.generated_depth_limit {
+        let limit = vm.max_stack_depth;
+        park_error(vm, ctx, VmError::StackOverflow { limit });
+        return NativeResultPair::stack_overflow();
+    }
     // The first entry of a lazy record compiles its body, then enters the
     // body in this activation's place.
     if fresh_entry
@@ -185,16 +204,6 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     {
         return enter_lazy_body(ctx, vm, stack, context, frame);
     }
-    let fatal = move |vm: &mut Interpreter, ctx: &mut JitCtx, error| {
-        vm.pending_uncaught_throw = None;
-        // SAFETY: this activation and the trampoline's error slot remain
-        // published through entry refusal and dispatch failure alike.
-        vm.frame_release_cold(unsafe { &mut *frame });
-        if let Some(slot) = unsafe { ctx.error.as_mut() } {
-            *slot = Some(error);
-        }
-        NativeResultPair::fatal_internal()
-    };
     // The activation's CodeBlock, resolved once for every entry decision
     // below and for the dispatch run itself.
     let function =
@@ -238,20 +247,11 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
             NativeResultPair::fatal_internal()
         };
     }
-    // A completed callee Fatal already passed its allocating throw boundary.
-    // Preserving it prevents a failed Error allocation from being projected a
-    // second time into a smaller RangeError. Prepublication stack admission is
-    // the one raw-trampoline exception: its StackOverflow has no child extent
-    // and still belongs to this published caller's ordinary catch semantics.
+    // Final failures must never retry exception allocation.
     if completion.validate(NativeResultDomain::Execution) == Some(NativeResultStatus::Fatal) {
-        let error = unsafe { ctx.error.as_ref() }
-            .and_then(Option::as_ref)
-            .copied();
-        if !matches!(error, Some(VmError::StackOverflow { .. })) {
-            vm.pending_uncaught_throw = None;
-            vm.frame_release_cold(unsafe { &mut *frame });
-            return completion;
-        }
+        vm.pending_uncaught_throw = None;
+        vm.frame_release_cold(unsafe { &mut *frame });
+        return completion;
     }
     // A call this activation staged has completed. The activation stands
     // at the staging instruction; a call instruction moves past it on a
@@ -303,7 +303,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
                 vm.abandon_pending_ladders(unsafe { &mut *frame });
                 Some(VmError::Uncaught)
             }
-            Some(NativeResultStatus::Fatal) => Some(
+            Some(NativeResultStatus::StackOverflow) => Some(
                 unsafe { ctx.error.as_mut() }
                     .and_then(Option::take)
                     .unwrap_or(VmError::InvalidOperand),
@@ -557,7 +557,9 @@ impl Interpreter {
                 self.set_pending_uncaught_throw(result.payload_value());
                 Err(VmError::Uncaught)
             }
-            Some(NativeResultStatus::Fatal) => Err(error.unwrap_or(VmError::InvalidOperand)),
+            Some(NativeResultStatus::Fatal | NativeResultStatus::StackOverflow) => {
+                Err(error.unwrap_or(VmError::InvalidOperand))
+            }
             _ => Err(VmError::InvalidOperand),
         }
     }

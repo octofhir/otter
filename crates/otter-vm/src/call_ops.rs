@@ -961,9 +961,10 @@ impl Interpreter {
                     Err(VmError::Uncaught)
                 }
                 // SAFETY: the context's error slot outlives the execution.
-                Some(crate::native_abi::NativeResultStatus::Fatal) => {
-                    Err(unsafe { (*(*ctx).error).take() }.unwrap_or(VmError::InvalidOperand))
-                }
+                Some(
+                    crate::native_abi::NativeResultStatus::Fatal
+                    | crate::native_abi::NativeResultStatus::StackOverflow,
+                ) => Err(unsafe { (*(*ctx).error).take() }.unwrap_or(VmError::InvalidOperand)),
                 _ => Err(VmError::InvalidOperand),
             },
         )

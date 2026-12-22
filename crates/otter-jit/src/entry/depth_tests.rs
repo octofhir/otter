@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Known-cell and generic compiled entry over Template and Graph mappings.
-//! - Native-stack refusal before publication; derived logical depth and the
+//! - Native and logical stack refusal before publication; derived logical depth and the
 //!   return address read back from the entered machine frame.
 //! - Typed body observations after the real native entry publishes its frame.
 //!
@@ -460,7 +460,7 @@ fn run_case(
         );
         assert_eq!(
             observation.body_depth,
-            case.caller_depth.map_or(1, |depth| depth + 1),
+            case.caller_depth.map_or(1, |depth| depth.max(1) + 1),
             "{label}"
         );
         assert_eq!(observation.body_actuals, actuals, "{label}");
@@ -476,7 +476,7 @@ fn run_case(
             "{label}"
         );
     } else {
-        assert_eq!(result, NativeResultPair::fatal_internal(), "{label}");
+        assert_eq!(result, NativeResultPair::stack_overflow(), "{label}");
         assert_eq!(error, Some(VmError::StackOverflow { limit: 8 }), "{label}");
         assert_eq!(
             observation.overflow_calls, 1,
@@ -512,7 +512,7 @@ fn known_and_generic_entries_publish_derived_depth_and_real_windows() {
         for code in compile(&view, &table) {
             for generic in [false, true] {
                 for count in [0, 1, 3, 5] {
-                    for caller_depth in [None, Some(7)] {
+                    for caller_depth in [None, Some(0), Some(7)] {
                         run_case(
                             &view,
                             code.as_ref(),
@@ -534,24 +534,26 @@ fn known_and_generic_entries_publish_derived_depth_and_real_windows() {
 }
 
 #[test]
-fn native_stack_refusal_keeps_the_same_unpublished_overflow_return() {
+fn native_and_logical_stack_refusal_keeps_the_same_unpublished_overflow_return() {
     let table = transitions();
     let view = snapshot();
     for code in compile(&view, &table) {
         for generic in [false, true] {
-            run_case(
-                &view,
-                code.as_ref(),
-                &table,
-                generic,
-                1,
-                Case {
-                    caller_depth: Some(7),
-                    accepted: false,
-                    no_native_room: true,
-                    native_caller: false,
-                },
-            );
+            for (depth, no_native_room) in [(7, true), (8, false), (9, false)] {
+                run_case(
+                    &view,
+                    code.as_ref(),
+                    &table,
+                    generic,
+                    1,
+                    Case {
+                        caller_depth: Some(depth),
+                        accepted: false,
+                        no_native_room,
+                        native_caller: false,
+                    },
+                );
+            }
         }
     }
 }

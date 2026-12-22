@@ -423,7 +423,10 @@ pub(crate) extern "C" fn host_call_entry(ctx: *mut JitCtx) -> NativeResultPair {
                 }
             }
             Some(
-                NativeResultStatus::Success | NativeResultStatus::Throw | NativeResultStatus::Fatal,
+                NativeResultStatus::Success
+                | NativeResultStatus::Throw
+                | NativeResultStatus::Fatal
+                | NativeResultStatus::StackOverflow,
             ) => completion,
             _ => NativeResultPair::fatal_internal(),
         };

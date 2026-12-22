@@ -332,9 +332,9 @@ pub struct Frame {
     /// Linkage writes it before the frame becomes the innermost one.
     pub caller: u64,
     /// Logical JavaScript frames in the chain from this record outward, this
-    /// one included, or zero while not yet computed. Linkage writes zero; the
-    /// runtime derives and caches it on first use ([`Frame::logical_depth`]).
-    /// Call depth is bounded by the native stack limit alone.
+    /// one included, or zero while not yet computed. Generated entries set
+    /// it at admission. Other entries use [`Frame::logical_depth`]. Both
+    /// check the JavaScript depth limit independently of native stack space.
     pub depth: u32,
     /// Root recipe of an active collecting C helper, or [`super::NO_SAFEPOINT`].
     /// Suspended JS calls resolve their actual child/request return address

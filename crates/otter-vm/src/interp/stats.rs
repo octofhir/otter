@@ -418,6 +418,7 @@ impl Interpreter {
             native_abi::NativeResultStatus::Throw
             | native_abi::NativeResultStatus::Continue
             | native_abi::NativeResultStatus::Yield
+            | native_abi::NativeResultStatus::StackOverflow
             | native_abi::NativeResultStatus::Fatal => {
                 self.jit_runtime_stats.alloc_value_stub_other = self
                     .jit_runtime_stats

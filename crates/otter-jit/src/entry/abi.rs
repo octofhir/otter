@@ -96,6 +96,8 @@ pub(crate) const VM_THREAD_ACTIVE_REALM_CELL_OFFSET: u32 =
     std::mem::offset_of!(VmThread, active_realm_cell) as u32;
 pub(crate) const GLOBAL_THIS_OFFSET_PTR_OFFSET: u32 =
     std::mem::offset_of!(JitCtx, global_this_offset) as u32;
+pub(crate) const GENERATED_DEPTH_LIMIT_OFFSET: u32 =
+    std::mem::offset_of!(JitCtx, generated_depth_limit) as u32;
 pub(crate) const NATIVE_STACK_LIMIT_OFFSET: u32 =
     std::mem::offset_of!(JitCtx, native_stack_limit) as u32;
 pub(crate) const GENERATED_FEEDBACK_CLEAN_OFFSET: u32 =

@@ -251,7 +251,7 @@ fn stack_limits_reject_before_publishing_a_child() {
         let result = unsafe { call_trampoline(&mut ctx) };
         assert_eq!(
             result.validate(NativeResultDomain::Execution),
-            Some(NativeResultStatus::Fatal)
+            Some(NativeResultStatus::StackOverflow)
         );
         assert!(ctx.native_frame.is_null());
         assert!(matches!(error, Some(VmError::StackOverflow { .. })));
@@ -698,7 +698,7 @@ fn super_origin_moves_before_entry_and_is_cleared_on_stack_admission_failure() {
         incoming.super_origin = source_address as usize as u64;
         ctx.pending_call = incoming;
         let result = unsafe { call_trampoline(&mut ctx) };
-        assert_eq!(result, NativeResultPair::fatal_internal());
+        assert_eq!(result, NativeResultPair::stack_overflow());
         assert!(matches!(error.take(), Some(VmError::StackOverflow { .. })));
         assert_eq!(ctx.native_frame, source_address);
         assert_eq!(ctx.pending_call.super_origin, 0);

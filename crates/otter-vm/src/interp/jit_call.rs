@@ -1099,6 +1099,7 @@ impl Interpreter {
             | NativeResultStatus::Continue
             | NativeResultStatus::OutOfMemory
             | NativeResultStatus::Yield
+            | NativeResultStatus::StackOverflow
             | NativeResultStatus::Fatal => unreachable!("status narrowed above"),
         }
     }
@@ -2814,6 +2815,7 @@ mod tests {
             | NativeResultStatus::Continue
             | NativeResultStatus::OutOfMemory
             | NativeResultStatus::Yield
+            | NativeResultStatus::StackOverflow
             | NativeResultStatus::Fatal => panic!("fixture requires a boxed compiled result"),
         };
 

@@ -11,6 +11,9 @@ import tempfile
 import time
 
 
+HOSTS = ("runtime-local", "runtime", "web")
+
+
 def peak_rss(binary):
     with subprocess.Popen([binary]) as child:
         _, status, usage = os.wait4(child.pid, 0)
@@ -21,9 +24,12 @@ def peak_rss(binary):
 
 
 def measure(host, args, target):
-    package = f"otter-{host}"
-    example = f"empty_{host}"
+    crate = "runtime" if host == "runtime-local" else host
+    package = f"otter-{crate}"
+    example = f"empty_{crate}"
     common = ["--locked", "-p", package]
+    if host == "runtime-local":
+        common.append("--no-default-features")
     tree = subprocess.check_output([
         "cargo", "tree", *common, "--edges", "normal,build", "--prefix", "none",
         "--format", "{p}",
@@ -44,7 +50,7 @@ def measure(host, args, target):
         if event.get("executable") and event["target"]["name"] == example
     )
     return {
-        "host": package, "profile": args.profile, "cold_target": args.cold,
+        "host": f"otter-{host}", "profile": args.profile, "cold_target": args.cold,
         "build_seconds": round(seconds, 3), "dependency_packages": len(packages) - 1,
         "binary_bytes": binary.stat().st_size, "rounds": args.rounds,
         "median_peak_rss_bytes": statistics.median(peak_rss(binary) for _ in range(args.rounds)),
@@ -57,10 +63,12 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--cold", action="store_true",
                         help="build each host in its own temporary empty target")
+    parser.add_argument("--host", choices=HOSTS, action="append",
+                        help="select a host configuration, repeat to compare several")
     args = parser.parse_args()
     if sys.platform not in ("linux", "darwin") or args.rounds < 1:
         parser.error("requires Linux or macOS and a positive number of rounds")
-    for host in ("runtime", "web"):
+    for host in args.host or HOSTS:
         with tempfile.TemporaryDirectory(prefix="otter-footprint-") as target:
             print(json.dumps(measure(host, args, target)), flush=True)
 

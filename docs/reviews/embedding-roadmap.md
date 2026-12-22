@@ -103,7 +103,28 @@ bytes and the median process peak RSS over five fresh launches. The examples
 build one runtime and drop it without running a script. Peak RSS includes
 bootstrap and teardown. The Web example does not initialize a Wasm engine.
 
-On macOS arm64, `--profile dev` with cached dependencies produced these
+To compare only direct hosts, run
+`python3 benchmarks/embedding_footprint.py --profile dev --host runtime-local --host runtime`.
+The local profile disables the runtime's default HTTP feature. Hosts can
+still supply a module provider. The Web crate explicitly enables HTTP.
+
+On macOS arm64 with Rust 1.100.0-beta.7, Cargo dev builds with
+`CARGO_PROFILE_DEV_DEBUG=0` produced the following paired measurements.
+Each row uses the same `empty_runtime` source and five fresh launches.
+
+| Host | Dependencies | Binary bytes | Median peak RSS bytes |
+| --- | ---: | ---: | ---: |
+| Runtime without HTTP | 218 | 113477504 | 19398656 |
+| Runtime with HTTP | 257 | 124566960 | 19955712 |
+
+The local build omitted 39 dependency packages and reduced binary size by
+8.9%. The median peak RSS difference was about 0.53 MiB. These measurements
+cover an empty host and say nothing about script throughput.
+Separate clean target builds took 102.1 s without HTTP and 87.9 s with HTTP
+in one run. Other Cargo jobs overlapped the first build, so these timings
+do not establish a compilation speedup or regression.
+
+An earlier run on macOS arm64 with `--profile dev` and cached dependencies produced these
 measurements. Build times with shared caches are unsuitable for comparisons.
 
 | Host | Dependencies | Binary bytes | Median peak RSS bytes |

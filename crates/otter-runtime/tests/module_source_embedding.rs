@@ -80,6 +80,31 @@ async fn http_entry_and_static_dependency_execute_from_memory() {
     );
 }
 
+#[cfg(not(feature = "http"))]
+#[tokio::test]
+async fn no_transport_requires_a_host_provider_even_with_network_permission() {
+    let mut capabilities = CapabilitySet::sandbox();
+    capabilities.net = Permission::AllowAll;
+    let runtime = Otter::builder().capabilities(capabilities).build().unwrap();
+    let error = runtime
+        .run_module_source(
+            SourceInput::from_javascript("import './dep.js';"),
+            "https://example.test/main.js",
+        )
+        .await
+        .unwrap_err();
+    let otter_runtime::OtterError::Compile { diagnostics } = error else {
+        panic!("expected a module resolution error, got {error:?}");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "MODULE_RESOLUTION_ERROR"
+                && d.message.contains("requires a host provider")),
+        "{diagnostics:?}"
+    );
+}
+
 #[test]
 fn malformed_entry_url_fails_before_execution() {
     let mut runtime = Runtime::builder().build().expect("runtime");

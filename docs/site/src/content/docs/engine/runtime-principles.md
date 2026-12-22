@@ -11,6 +11,23 @@ The target is a CLI-oriented and embeddable JS/TS engine that can be used
 in high-load services without forcing the host application to trust user
 code to be polite.
 
+## Build a host without the bundled HTTP client
+
+For a host that runs local scripts or supplies its own module transport,
+disable the default features of the runtime dependency.
+
+```toml
+[dependencies]
+otter-runtime = { path = "crates/otter-runtime", default-features = false }
+```
+
+The default `http` feature provides the built-in remote module transport
+and `web_fetch_host`. Without it, an authorized remote dependency requires
+an explicit `remote_module_provider` on the builder. Local modules and
+in-memory source entries still work. Capability checks apply to custom
+providers too. Cargo combines features across dependencies. Adding
+`otter-web` enables `http` for its Fetch implementation.
+
 ## Access the default realm from Rust
 
 ```rust

@@ -205,6 +205,7 @@ pub enum RemoteModuleError {
     },
 }
 
+#[cfg(feature = "http")]
 impl RemoteModuleError {
     pub(crate) fn source_error(url: &str, error: otter_resource::SharedSourceError) -> Self {
         match error {

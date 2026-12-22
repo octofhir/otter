@@ -18,7 +18,8 @@
 //!   results; JS callback dispatch stays on the isolate runner.
 //! - Timer tokens stay within JavaScript's exact integer range and are unique
 //!   among currently armed timers on a shared host.
-//! - Event-loop clones and their default remote providers share one HTTP pool.
+//! - With the HTTP feature, event-loop clones share one transport pool.
+//!   Without it, only a host-supplied provider can fetch remote modules.
 //!   A fetch initializes the client when it starts its request, so local-only
 //!   work and custom remote providers do not initialize it.
 //! - The timer drain task owns only its private driver state. Dropping the last
@@ -158,6 +159,7 @@ pub(crate) struct TokioEventLoop {
     // wakes the drain task, allowing runtime shutdown to join it promptly.
     timers: Arc<TimerDriverOwner>,
     owned: Option<Arc<tokio::runtime::Runtime>>,
+    #[cfg(feature = "http")]
     http_client: otter_http_client::Client,
 }
 
@@ -178,6 +180,7 @@ impl TokioEventLoop {
             handle,
             timers,
             owned: None,
+            #[cfg(feature = "http")]
             http_client: remote_http_client(),
         }
     }
@@ -195,6 +198,7 @@ impl TokioEventLoop {
             handle,
             timers,
             owned: Some(runtime),
+            #[cfg(feature = "http")]
             http_client: remote_http_client(),
         })
     }
@@ -226,10 +230,17 @@ impl TokioEventLoop {
     /// connection pool.
     pub(crate) fn remote_module_provider(
         &self,
-    ) -> Arc<dyn crate::module_loader::RemoteModuleProvider> {
-        Arc::new(TokioRemoteModuleProvider {
-            client: self.http_client.clone(),
-        })
+    ) -> Option<Arc<dyn crate::module_loader::RemoteModuleProvider>> {
+        #[cfg(feature = "http")]
+        {
+            Some(Arc::new(TokioRemoteModuleProvider {
+                client: self.http_client.clone(),
+            }))
+        }
+        #[cfg(not(feature = "http"))]
+        {
+            None
+        }
     }
 
     /// Block on a future using the backing Tokio runtime.
@@ -514,11 +525,13 @@ impl TimerDriverInner {
     }
 }
 
+#[cfg(feature = "http")]
 #[derive(Debug)]
 struct TokioRemoteModuleProvider {
     client: otter_http_client::Client,
 }
 
+#[cfg(feature = "http")]
 fn remote_http_client() -> otter_http_client::Client {
     // Redirect authorization is request-specific, so the shared pooled client
     // must return each 3xx to `fetch_remote_module` before another connection
@@ -528,6 +541,7 @@ fn remote_http_client() -> otter_http_client::Client {
         .build()
 }
 
+#[cfg(feature = "http")]
 fn is_followed_redirect(status: otter_http_client::StatusCode) -> bool {
     matches!(
         status,
@@ -539,6 +553,7 @@ fn is_followed_redirect(status: otter_http_client::StatusCode) -> bool {
     )
 }
 
+#[cfg(feature = "http")]
 async fn fetch_remote_module_hop(
     client: otter_http_client::Client,
     request: crate::module_loader::RemoteModuleRequest,
@@ -613,6 +628,7 @@ async fn fetch_remote_module_hop(
     })
 }
 
+#[cfg(feature = "http")]
 impl crate::module_loader::RemoteModuleProvider for TokioRemoteModuleProvider {
     fn fetch(
         &self,

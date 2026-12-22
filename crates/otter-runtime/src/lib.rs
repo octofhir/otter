@@ -141,6 +141,7 @@ pub mod terminal;
 mod timer_delivery;
 mod timer_dispatch;
 mod uncaught;
+#[cfg(feature = "http")]
 pub mod web_fetch_host;
 pub mod web_modules;
 pub mod web_structured_clone;

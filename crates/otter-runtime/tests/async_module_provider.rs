@@ -1,10 +1,13 @@
 //! Async remote-module provider scheduling, caching, and cancellation.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "http")]
 use std::io::{Read, Write};
+#[cfg(feature = "http")]
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "http")]
 use std::thread;
 use std::time::Duration;
 
@@ -125,6 +128,7 @@ fn allowed_net() -> CapabilitySet {
     capabilities
 }
 
+#[cfg(feature = "http")]
 fn spawn_module_redirect(location: String) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect endpoint");
     let address = listener.local_addr().expect("redirect addr");
@@ -141,6 +145,7 @@ fn spawn_module_redirect(location: String) -> (String, thread::JoinHandle<()>) {
     (format!("http://{address}/module.js"), thread)
 }
 
+#[cfg(feature = "http")]
 fn spawn_module_source(source: String) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind module endpoint");
     let address = listener.local_addr().expect("module addr");
@@ -159,6 +164,7 @@ fn spawn_module_source(source: String) -> (String, thread::JoinHandle<()>) {
     (format!("http://{address}/module.js"), thread)
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_provider_authorizes_redirect_before_connection() {
     let denied_listener = TcpListener::bind("127.0.0.1:0").expect("bind denied endpoint");
@@ -229,6 +235,7 @@ async fn default_provider_authorizes_redirect_before_connection() {
     }
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_provider_follows_allowed_redirect_with_final_identity() {
     let (final_url, source_server) = spawn_module_source(

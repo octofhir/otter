@@ -7,7 +7,7 @@
 //! 1. Without `Capability::Net`, an HTTPS import (static or
 //!    dynamic literal) surfaces `MODULE_CAPABILITY_DENIED`
 //!    before any network I/O.
-//! 2. With `Capability::Net` granted, the Layer B loader fetches
+//! 2. With `Capability::Net` granted and HTTP enabled, the Layer B loader fetches
 //!    HTTP module graphs and prepares them off-isolate before
 //!    realm-local evaluation. Direct Layer A runtimes without a
 //!    configured host fetcher still report a resolution error
@@ -45,6 +45,7 @@ async fn run_module_async(entry: &Path) -> Result<(), OtterError> {
 /// Spawn a one-shot HTTP responder on a free local port. Returns
 /// the bound `127.0.0.1:port` address. The server accepts a single
 /// connection, sends `body` as `text/javascript`, and exits.
+#[cfg(feature = "http")]
 async fn spawn_one_shot_http_server(body: String) -> std::net::SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -75,6 +76,7 @@ async fn spawn_one_shot_http_server(body: String) -> std::net::SocketAddr {
     addr
 }
 
+#[cfg(feature = "http")]
 async fn spawn_module_graph_http_server() -> std::net::SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -516,6 +518,7 @@ async fn dynamic_import_forwards_original_throw_value_from_module_init() {
 /// with the namespace. The capability gate must pass for the host;
 /// without it the loader rejects with `MODULE_CAPABILITY_DENIED`
 /// (covered by sibling tests).
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_import_fetches_https_module_with_net_capability() {
     let body =
@@ -553,6 +556,7 @@ async fn dynamic_import_fetches_https_module_with_net_capability() {
         .expect("HTTPS dynamic import must fetch + evaluate");
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_http_import_settles_in_its_origin_realm() {
     let addr = spawn_one_shot_http_server(
@@ -595,6 +599,7 @@ async fn dynamic_http_import_settles_in_its_origin_realm() {
     assert_eq!(default.completion_string(), "undefined");
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_http_import_prepares_static_dependencies_off_isolate() {
     let addr = spawn_module_graph_http_server().await;
@@ -627,6 +632,7 @@ async fn dynamic_http_import_prepares_static_dependencies_off_isolate() {
         .expect("remote dynamic graph must load transitively");
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn module_source_prepares_remote_graph_before_isolate_execution() {
     let addr = spawn_module_graph_http_server().await;
@@ -649,6 +655,7 @@ async fn module_source_prepares_remote_graph_before_isolate_execution() {
         .expect("in-memory remote entry must prepare dependencies off-isolate");
 }
 
+#[cfg(feature = "http")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slow_module_preparation_does_not_block_the_isolate() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

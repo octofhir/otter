@@ -208,7 +208,7 @@ struct ModulePreparation {
     capabilities: crate::CapabilitySet,
     hooks: crate::RuntimeHooks,
     capability_evaluator: crate::RuntimeCapabilityEvaluator,
-    remote_provider: Arc<dyn crate::module_loader::RemoteModuleProvider>,
+    remote_provider: Option<Arc<dyn crate::module_loader::RemoteModuleProvider>>,
     remote_cache: Arc<RemoteModuleCache>,
     /// Ledger remote providers charge while streaming module bodies.
     resource_account: ResourceAccount,
@@ -253,7 +253,7 @@ impl ModulePreparation {
         let remote_provider = config
             .remote_module_provider
             .clone()
-            .unwrap_or_else(|| event_loop.remote_module_provider());
+            .or_else(|| event_loop.remote_module_provider());
         Self {
             loader: RuntimeModuleLoaderState::new(config.loader.clone(), config.expose_internals),
             hosted_modules: config.hosted_modules.clone(),
@@ -495,8 +495,14 @@ impl ModulePreparation {
                 }
                 return Ok(source);
             }
-            let response = self
-                .remote_provider
+            let provider = self.remote_provider.as_ref().ok_or_else(|| {
+                crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
+                    url: current_url.clone(),
+                    message: "remote module loading requires a host provider or the http feature"
+                        .into(),
+                })
+            })?;
+            let response = provider
                 .fetch(crate::module_loader::RemoteModuleRequest {
                     url: current_url.clone(),
                     account: self.resource_account.clone(),

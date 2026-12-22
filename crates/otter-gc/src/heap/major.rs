@@ -15,7 +15,6 @@ use super::{GcHeap, RootSlotVisitor, allocation_limits, sweep};
 use crate::collection_goal::FullGcGoal;
 use crate::compressed::{RawGc, cage_base};
 use crate::header::GcHeader;
-use crate::marking::MarkingState;
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
 use crate::oom::OutOfMemory;
 use std::time::Instant;
@@ -373,7 +372,7 @@ impl GcHeap {
     /// generation's marking, which never enters young cells. Right after a
     /// scavenge the nursery holds only the cells it kept alive.
     pub(super) fn shade_young_edges(&mut self) {
-        let marking: *mut MarkingState = &mut self.marking;
+        let marking = &mut self.marking;
         let trace_table = &self.trace_table;
         for page in self.new_space.from_pages() {
             // SAFETY: STW pause with the nursery buffer published; every
@@ -381,7 +380,7 @@ impl GcHeap {
             unsafe {
                 page.for_each_object(|h, _| {
                     if (*h).type_tag() != crate::header::FREE_TAG {
-                        trace_table.trace(h, &mut |slot| (*marking).shade_from_slot(slot));
+                        trace_table.trace(h, &mut |slot| marking.shade_target(*slot));
                     }
                 });
             }
@@ -495,11 +494,10 @@ impl GcHeap {
             if raw.is_null() || self.is_marked(raw) {
                 continue;
             }
-            let mut slot = raw;
             // SAFETY: `raw` came from a live heap payload inspected
             // during the STW ephemeron phase.
             unsafe {
-                self.marking.shade_from_slot(&mut slot as *mut RawGc);
+                self.marking.shade_target(raw);
             }
             discovered = true;
         }

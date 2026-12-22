@@ -134,15 +134,6 @@ impl GcHeap {
         self.isolate_data.as_mut()?.get_mut()
     }
 
-    /// Visit the filled embedder root slots.
-    pub(super) fn trace_embedder_roots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for slot in &self.embedder_roots {
-            if !slot.get().is_null() {
-                visitor(slot.as_ptr());
-            }
-        }
-    }
-
     /// Push an extra runtime root source onto the heap's LIFO
     /// registration stack.
     ///
@@ -224,22 +215,25 @@ impl GcHeap {
     }
 
     pub(super) fn shade_roots(&mut self, external_visit: &mut RootSlotVisitor<'_>) {
-        let handle_stack: *const HandleStack = &*self.handle_stack;
-        let global_handles: *const GlobalHandleTable = &*self.global_handles;
-        let marking_ptr = &mut self.marking as *mut MarkingState;
-        let mut shade = move |slot: *mut RawGc| {
-            // SAFETY: STW pause; valid slot per visitor contract.
-            unsafe { (*marking_ptr).shade_from_slot(slot) };
-        };
-        // SAFETY: STW pause.
+        let marking = &mut self.marking;
+        // SAFETY: during this pause every source supplies a live target or
+        // null. The marker receives a copy, never a writable root address.
+        let mut mark = |target| unsafe { marking.shade_target(target) };
+        // SAFETY: stopped slot providers lend an initialized slot for this call.
+        let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
+        // SAFETY: the mutator cannot change the handle tables in this pause.
         unsafe {
-            (*handle_stack).visit_slots(&mut shade);
-            (*global_handles).visit_slots(&mut shade);
+            self.handle_stack.visit_slots(&mut shade);
+            self.global_handles.visit_slots(&mut shade);
         }
-        self.trace_embedder_roots(&mut shade);
+        for slot in &self.embedder_roots {
+            mark(slot.get());
+        }
         if let Some(data) = &self.isolate_data {
-            data.visit_old_roots(&mut shade);
+            data.visit_old_roots(&mut mark);
         }
+        // SAFETY: external and frame slots follow the same stopped contract.
+        let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
         external_visit(&mut shade);
         visit_extra_roots_deduped(&self.extra_roots, RootSet::All, &mut shade);
         self.frame_root_providers.trace(&mut shade);

@@ -120,11 +120,12 @@ pub(crate) struct IsolateNames {
 }
 
 impl otter_gc::IsolateData for IsolateNames {
-    fn visit_old_roots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    fn visit_old_roots(&self, visitor: &mut dyn FnMut(RawGc)) {
         self.shapes.trace_roots(visitor);
         for handle in &self.key_strings {
-            if !handle.get().is_null() {
-                visitor(handle.as_ptr().cast::<RawGc>());
+            let raw = handle.get().raw();
+            if !raw.is_null() {
+                visitor(raw);
             }
         }
     }

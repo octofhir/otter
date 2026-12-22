@@ -285,14 +285,11 @@ impl Interpreter {
             "function_kind_prototypes",
             count(|v| self.trace_function_kind_roots(v)),
         );
-        push(
-            "shape_runtime",
-            count(|v| {
-                crate::isolate_names::IsolateNames::of(&self.gc_heap)
-                    .shapes()
-                    .trace_roots(v)
-            }),
-        );
+        let mut pins = 0;
+        crate::isolate_names::IsolateNames::of(&self.gc_heap)
+            .shapes()
+            .trace_roots(&mut |_| pins += 1);
+        push("shape_runtime", pins);
         push(
             "simple_constructor_shapes",
             count(|v| {

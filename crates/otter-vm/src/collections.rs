@@ -2270,6 +2270,34 @@ mod tests {
     }
 
     #[test]
+    fn weakmap_reverse_chain_survives_copy_and_promotion() {
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        // Control the two nursery pauses so the intermediate key starts young.
+        heap.set_gc_stress(0, false);
+        let tail = alloc_weak_map(&mut heap).unwrap();
+        let head = alloc_weak_map(&mut heap).unwrap();
+        let first = Value::object(crate::object::alloc_object_old_for_fixture(&mut heap).unwrap());
+        let middle = young_object_value(&mut heap);
+        weak_map_set(tail, &mut heap, middle, n(42)).unwrap();
+        weak_map_set(head, &mut heap, first, middle).unwrap();
+
+        // Both maps and the first key are tenured. Only the second map
+        // visited by the collector can make the young key reachable.
+        let mut previous = middle.as_raw_gc().unwrap();
+        for _ in 0..2 {
+            heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+            let current = weak_map_get(head, &mut heap, &first).unwrap().unwrap();
+            let moved = current.as_raw_gc().unwrap();
+            assert_ne!(moved, previous);
+            assert_eq!(
+                weak_map_get(tail, &mut heap, &current).unwrap(),
+                Some(n(42))
+            );
+            previous = moved;
+        }
+    }
+
+    #[test]
     fn weakmap_dead_young_key_is_not_observable_after_minor_gc() {
         let mut heap = otter_gc::GcHeap::new().expect("gc heap");
         let mut wm = alloc_weak_map(&mut heap).unwrap();

@@ -357,7 +357,7 @@ async fn direct_isolates_interleave_on_one_thread_and_keep_nested_state() {
             usage.peak(),
             2 * otter_runtime::RUNTIME_THREAD_STACK_BYTES as u64
         );
-        a.force_full_gc();
+        a.force_gc().expect("full collection");
         assert_eq!(
             a.eval(SourceInput::from_javascript("events.join(',')"))
                 .unwrap()
@@ -646,7 +646,7 @@ async fn stop_at_reconstructed_loop_skips_guest_cleanup_and_releases_the_stack()
             .current(),
         0
     );
-    rt.force_full_gc();
+    rt.force_gc().expect("full collection");
     assert_eq!(
         rt.eval(SourceInput::from_javascript(
             "[starts,effects,spin(8)].join(',')"
@@ -775,7 +775,7 @@ async fn yields_preserve_stack_depth_and_unwind_each_frame_once() {
                 .current(),
             0
         );
-        runtime.force_full_gc();
+        runtime.force_gc().expect("full collection");
         assert_eq!(
             runtime
                 .eval(SourceInput::from_javascript("jobs+41"))
@@ -931,7 +931,7 @@ async fn warmed_function_reconstructs_before_pause_without_replaying_caller() {
                 .current(),
             0
         );
-        rt.force_full_gc();
+        rt.force_gc().expect("full collection");
         assert_eq!(
             rt.eval(SourceInput::from_javascript(
                 "[starts,finishes,cleanups,sum(8,arg)].join(',')"
@@ -1074,7 +1074,7 @@ async fn inline_loop_pause_restores_caller_and_callee_before_host_decision() {
                 .current(),
             0
         );
-        rt.force_full_gc();
+        rt.force_gc().expect("full collection");
         assert_eq!(
             rt.eval(SourceInput::from_javascript(
                 "[starts-ends,ends===4096,parent(1,box)].join(',')"

@@ -14,9 +14,7 @@
 use super::roots::visit_extra_roots_deduped;
 use super::{EmptyRoots, GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
-use crate::extra_roots::{ExtraRoots, RootSet};
-use crate::frame_roots::FrameRootProviders;
-use crate::handle::{GlobalHandleTable, HandleStack};
+use crate::extra_roots::RootSet;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
 use std::time::Instant;
@@ -126,35 +124,25 @@ impl GcHeap {
         let mut promoted_gray = Vec::new();
         self.retire_machine_labs();
         self.prepare_collection_observations();
-        // Combine the caller's external_visit with the heap's
-        // own handle-stack and global-handles walk.
-        let handle_stack: *const HandleStack = &*self.handle_stack;
-        let global_handles: *const GlobalHandleTable = &*self.global_handles;
-        let extra_roots: *const Vec<ExtraRoots> = &self.extra_roots;
-        let frame_root_providers: *const FrameRootProviders = &self.frame_root_providers;
-        let embedder_roots: *const Self = self;
-        let mut combined = move |visitor: &mut dyn FnMut(*mut RawGc)| {
-            // SAFETY: STW pause; raw pointers reconstituted to
-            // shared references.
+        // Borrow only the root sources. The scavenger exclusively borrows
+        // the spaces, remembered set and worker state at the same time.
+        let mut combined = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            // SAFETY: the mutator and concurrent marker are stopped.
             unsafe {
-                (*handle_stack).visit_slots(visitor);
-                (*global_handles).visit_slots(visitor);
-                (*embedder_roots).trace_embedder_roots(visitor);
+                self.handle_stack.visit_slots(visitor);
+                self.global_handles.visit_slots(visitor);
+            }
+            for slot in &self.embedder_roots {
+                if !slot.get().is_null() {
+                    visitor(slot.as_ptr());
+                }
             }
             external_visit(visitor);
-            // SAFETY: STW pause; the heap owns the registration stack for the
-            // duration of this root walk.
-            visit_extra_roots_deduped(unsafe { &*extra_roots }, RootSet::Young, visitor);
-            // SAFETY: STW pause; the heap owns the registry for the duration of
-            // this root walk.
-            unsafe { (*frame_root_providers).trace(visitor) };
+            visit_extra_roots_deduped(&self.extra_roots, RootSet::Young, visitor);
+            self.frame_root_providers.trace(visitor);
         };
-        let ephemeron_registry_slots = self.ephemerons.handle_slots();
-        let weak_registry_slots = self.weak_finalization.handle_slots();
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
-            // SAFETY: the registration stack is unchanged during this pause;
-            // no weak owner may allocate or change registrations.
-            let sources = unsafe { &*extra_roots };
+            let sources = &self.extra_roots;
             for (index, source) in sources.iter().enumerate() {
                 if !sources[..index]
                     .iter()
@@ -176,10 +164,9 @@ impl GcHeap {
                 &mut self.new_space,
                 &mut self.old_space,
                 &self.trace_table,
-                &[],
                 &mut combined,
-                &ephemeron_registry_slots,
-                &weak_registry_slots,
+                self.ephemerons.handles_mut(),
+                &mut self.weak_finalization,
                 &mut process_weak,
                 &mut self.remembered_parents,
                 &mut self.host_refs,

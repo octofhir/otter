@@ -19,6 +19,77 @@ execution paths. Measure the same workload before and after each change.
 | 11 | Minimize embedding builds | Measure binary size, dependency count, build time and empty runtime RSS for actual host configurations. |
 | 12 | Combine JS and Wasm accounting | Check shared resource limits and cancellation through nested cross-language calls. |
 
+## Engine safety and collection performance
+
+Keep the current compressed offsets, generated allocation layout and moving
+nursery while tightening the Rust ownership rules. Change producers and
+consumers together. The Rust example drives the same collector as the CLI
+and measures the engine independently of application code.
+
+| Work | Evidence required |
+| --- | --- |
+| Object creation and full collection | Measure an empty request and three batch sizes. Check every object after collection, then drop the guest reference and record retained bytes. |
+| Read-only heap inspection | One page walk classifies fillers, dead and live cells. Forbid unsafe code in the census. Verify that a different Rust type with the same tag cannot inspect or allocate a payload under that registration. |
+| Tracing and relocation | Distinguish read-only marking from writable evacuation slots. Bound writable access by the collection phase. Exercise parallel promotion, weak processing and repeated full collections under moving GC. |
+| VM tracing boundary | Replace raw slot parameters for weak keys with callback-scoped borrows. Check temporary tagged values and stable fields. A safe tracer must be unable to supply a dangling slot or retain writable access. |
+| Root lifetimes | Bind frame registration to the lifetime of its owner. Check nested calls, unwinding and early exits. Compare interpreter and generated frame roots under moving collection. |
+| Allocation and reclamation | Measure allocation separately from nursery evacuation and old-space sweep. Compare zero, partial and full survival. Verify accounting and heap integrity after failed promotion. |
+
+### Tracing and relocation
+
+The census, isolate data and weak registries forbid unsafe code. Isolate
+names and shape pins report old-space references by value. The marker
+receives a copy of each root. The nursery collector borrows the weak
+registries in place and lends each writable edge to a single callback.
+Frame and payload tracers still supply raw slots at the collector boundary.
+The caller must guarantee alignment, lifetime and membership in the heap.
+
+A weak key can become reachable through another table later in the same
+pause. Leave unresolved keys intact until an entire pass including its
+strong descendants evacuates no new objects. Clear dead keys before
+recycling from-space. No callback address survives between passes.
+
+- `cargo test -p otter-gc --test weak_registry_scavenge` checks both table
+  orders, removal of the last strong root and an unrooted cycle.
+- `cargo test -p otter-vm --lib weakmap_reverse_chain` checks lookup after
+  copying and promotion through two VM weak maps.
+- `python3 scripts/dev/gc-stress.py target/debug/otter /tmp/weak-check weakmap_reverse_chain --strides 1-16`
+  compares the JavaScript result in all three execution modes.
+
+The next change starts at `EphemeronVisitor`. The scavenger currently
+bounds the lifetime only after it receives a raw pointer. Move that
+guarantee to the VM producer, including image relocation and marking.
+Keep the physical slot conversion inside the collector.
+
+### Reproduce the collection measurements
+
+```sh
+python3 scripts/dev/gc_unsafe_audit.py
+cargo run --release -p otter-runtime --example object_gc > object_gc.csv
+```
+
+The audit counts rustc diagnostics by kind and source file for the host library
+with default features. It excludes test-only code. Compare the same toolchain,
+target and features. Review the invariants behind each operation separately.
+
+The example uses two kept functions in one direct runtime. Each size has two
+warm-up rounds and eleven reported rounds. Creation includes the Rust call,
+array and three-field literals. The minor and major columns count automatic
+cycles during that call. The next two timings cover explicit `Runtime::force_gc()?`
+calls with the array retained and after clearing it. Verification runs between
+those calls, outside the timed regions. Each explicit call must advance the
+full collection count once. Live bytes describe GC cells after reconciliation.
+Measure process RSS separately to account for native memory and page residency.
+
+Build each revision in a separate target directory. Copy the executables to
+equal-length paths and use the same working directory. The executable path
+can change the live-byte control. See the [object and collection results](../../benchmarks/measurements/2026-12-23-object-gc.md).
+Alternate fresh processes
+and compare per-process medians with repeat runs of the same binary. Keep the
+zero-object control visible because it includes call and array costs. Use
+allocation counts and live bytes to investigate timing changes before
+changing collector policy.
+
 ## Current scope
 
 All twelve rows have checks for the workloads described below. Rows 5

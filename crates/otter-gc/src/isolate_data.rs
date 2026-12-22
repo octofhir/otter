@@ -30,16 +30,17 @@
 //! - [`crate::heap::GcHeap::embedder_root`] — the fixed-slot sibling for
 //!   single handles.
 
-use std::any::{Any, TypeId};
+#![forbid(unsafe_code)]
+
+use std::any::Any;
 
 use crate::compressed::RawGc;
 
 /// Embedder state a [`crate::heap::GcHeap`] owns for its isolate.
 pub trait IsolateData: Any {
-    /// Visit the slot of every strong handle the value holds. Each one names
-    /// an old-space cell, which never moves, so the visitor never rewrites
-    /// a slot.
-    fn visit_old_roots(&self, visitor: &mut dyn FnMut(*mut RawGc));
+    /// Report strong old-space handles by value. Marking never needs a
+    /// writable address for these non-moving roots.
+    fn visit_old_roots(&self, visitor: &mut dyn FnMut(RawGc));
 
     /// Discard ephemeral observations before collection can move or free
     /// their targets. The hook may not allocate, mark or reenter the mutator.
@@ -55,14 +56,12 @@ pub trait IsolateData: Any {
 
 /// The heap's owned embedder value and the type it was installed as.
 pub(crate) struct IsolateDataSlot {
-    type_id: TypeId,
     data: Box<dyn IsolateData>,
 }
 
 impl IsolateDataSlot {
     pub(crate) fn new<T: IsolateData>(data: T) -> Self {
         Self {
-            type_id: TypeId::of::<T>(),
             data: Box::new(data),
         }
     }
@@ -70,23 +69,13 @@ impl IsolateDataSlot {
     /// The value as `T`, when it was installed as `T`.
     #[inline]
     pub(crate) fn get<T: IsolateData>(&self) -> Option<&T> {
-        if self.type_id != TypeId::of::<T>() {
-            return None;
-        }
-        // SAFETY: `type_id` was recorded from the concrete type boxed into
-        // `data`, and it equals `T`'s, so the box holds a `T`.
-        Some(unsafe { &*std::ptr::from_ref::<dyn IsolateData>(&*self.data).cast::<T>() })
+        (self.data.as_ref() as &dyn Any).downcast_ref()
     }
 
     /// [`Self::get`] for mutation.
     #[inline]
     pub(crate) fn get_mut<T: IsolateData>(&mut self) -> Option<&mut T> {
-        if self.type_id != TypeId::of::<T>() {
-            return None;
-        }
-        // SAFETY: as in `get`; the unique borrow of the slot is the unique
-        // borrow of its value.
-        Some(unsafe { &mut *std::ptr::from_mut::<dyn IsolateData>(&mut *self.data).cast::<T>() })
+        (self.data.as_mut() as &mut dyn Any).downcast_mut()
     }
 
     pub(crate) fn prepare_collection(&self) {
@@ -97,7 +86,7 @@ impl IsolateDataSlot {
         self.data.sweep_weak(heap);
     }
 
-    pub(crate) fn visit_old_roots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) fn visit_old_roots(&self, visitor: &mut dyn FnMut(RawGc)) {
         self.data.visit_old_roots(visitor);
     }
 }
@@ -109,13 +98,13 @@ mod tests {
     struct Counter(u32);
 
     impl IsolateData for Counter {
-        fn visit_old_roots(&self, _visitor: &mut dyn FnMut(*mut RawGc)) {}
+        fn visit_old_roots(&self, _visitor: &mut dyn FnMut(RawGc)) {}
     }
 
     struct Other;
 
     impl IsolateData for Other {
-        fn visit_old_roots(&self, _visitor: &mut dyn FnMut(*mut RawGc)) {}
+        fn visit_old_roots(&self, _visitor: &mut dyn FnMut(RawGc)) {}
     }
 
     #[test]

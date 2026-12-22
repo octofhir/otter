@@ -994,7 +994,9 @@ fn force_gc_native(
     ctx: &mut otter_vm::NativeCtx<'_>,
     _args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, otter_vm::NativeError> {
-    let _ = ctx.interp_mut().force_gc();
+    ctx.interp_mut()
+        .force_gc()
+        .map_err(otter_vm::NativeError::from)?;
     Ok(otter_vm::Value::undefined())
 }
 

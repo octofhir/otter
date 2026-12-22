@@ -64,7 +64,7 @@ fn seeded_sequences_survive_gc_and_match_across_tiers_and_isolates() {
         peer.set_math_random_seed(Some(0));
         let first = run(&mut rt, draw);
         assert_eq!(&first, reference.get_or_insert_with(|| first.clone()));
-        rt.force_full_gc();
+        rt.force_gc().expect("full collection");
         assert_eq!(run(&mut peer, draw), first);
         let second = run(&mut rt, draw);
         assert_ne!(second, first);

@@ -30,7 +30,7 @@ use crate::isolate_names::IsolateNames;
 use crate::property_atom::{AtomId, AtomizedPropertyKey};
 use crate::string::{JsStringHandle, gc_body::alloc_old_string_body_with_roots};
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 use otter_gc::{GcHeap, HandleScope};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -576,9 +576,9 @@ impl ShapeInterner {
     }
 
     /// Only the distinct current-turn pins are strong roots.
-    pub(crate) fn trace_roots(&self, visitor: &mut SlotVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut dyn FnMut(RawGc)) {
         for shape in self.tables.borrow().pinned.values() {
-            visitor(std::ptr::from_ref(shape).cast_mut().cast::<RawGc>());
+            visitor(shape.raw());
         }
     }
 

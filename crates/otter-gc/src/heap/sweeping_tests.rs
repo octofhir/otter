@@ -105,3 +105,37 @@ fn a_sweep_behind_its_pause_keeps_kept_and_new_cells_and_drops_the_dead() {
     assert_eq!(chain(&heap, 1), expected_fresh);
     assert!(heap.gc_stats().gc_cycles >= 2);
 }
+
+#[test]
+fn whole_dead_pages_reclaim_plain_and_owned_payloads_exactly_once() {
+    use crate::test_support::OpaqueLeaf;
+
+    let mut heap = GcHeap::new().expect("heap");
+    heap.set_gc_stress(0, false);
+    let witness = Arc::new(());
+    for marker in 0..12_000 {
+        heap.alloc_old(OpaqueLeaf { payload: marker }).unwrap();
+        heap.alloc_old(Cell {
+            next: RawGc::NULL,
+            marker,
+            _witness: Some(Arc::clone(&witness)),
+        })
+        .unwrap();
+    }
+    let before = heap.census().old;
+    assert!(before.page_count > 1);
+    assert_eq!(before.object_count, 24_000);
+    assert_eq!(Arc::strong_count(&witness), 12_001);
+
+    heap.collect_full(&mut |_| {}).unwrap();
+    assert_eq!(
+        heap.gc_stats().last_gc_reclaimed_bytes as u64,
+        before.live_bytes
+    );
+    assert_eq!(heap.census().old.object_count, 0);
+    assert_eq!(Arc::strong_count(&witness), 1);
+
+    heap.collect_full(&mut |_| {}).unwrap();
+    assert_eq!(heap.gc_stats().last_gc_reclaimed_bytes, 0);
+    assert_eq!(Arc::strong_count(&witness), 1);
+}

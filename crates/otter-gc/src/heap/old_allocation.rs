@@ -191,7 +191,7 @@ impl GcHeap {
                 "GC body alignment exceeds OBJECT_ALIGNMENT; box the over-aligned field",
             )
         };
-        if self.trace_table.get(T::TYPE_TAG).is_none() {
+        if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
         let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;

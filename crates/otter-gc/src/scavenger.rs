@@ -246,27 +246,40 @@ struct Worker<'s> {
     parent_old: bool,
 }
 
-/// Read one slot. A root slot may be visited by two workers.
-#[inline(always)]
-unsafe fn load_slot(slot: *mut RawGc) -> u32 {
-    // SAFETY: caller passes a dereferenceable, 4-aligned slot.
-    unsafe { AtomicU32::from_ptr(slot.cast::<u32>()).load(Ordering::Relaxed) }
-}
+/// A writable edge confined to a single stopped trace callback. Multiple
+/// workers can see the same edge, so this never creates a unique reference.
+struct RelocationSlot<'slot>(&'slot AtomicU32);
 
-/// Write one slot; see [`load_slot`].
-#[inline(always)]
-unsafe fn store_slot(slot: *mut RawGc, offset: u32) {
-    // SAFETY: caller passes a dereferenceable, 4-aligned slot.
-    unsafe { AtomicU32::from_ptr(slot.cast::<u32>()).store(offset, Ordering::Relaxed) }
+impl RelocationSlot<'_> {
+    /// # Safety
+    /// The tracer lends an initialized, writable, atomically aligned word
+    /// until the callback returns. Concurrent accesses must also be atomic.
+    #[inline(always)]
+    unsafe fn visit<R>(
+        ptr: *mut RawGc,
+        visit: impl for<'slot> FnOnce(RelocationSlot<'slot>) -> R,
+    ) -> R {
+        // SAFETY: the caller supplies the word for this call only. The
+        // higher-ranked visitor cannot retain its borrow.
+        visit(RelocationSlot(unsafe { AtomicU32::from_ptr(ptr.cast()) }))
+    }
+
+    #[inline(always)]
+    fn load(&self) -> RawGc {
+        RawGc(self.0.load(Ordering::Relaxed))
+    }
+
+    #[inline(always)]
+    fn relocate(self, target: RawGc) {
+        self.0.store(target.0, Ordering::Relaxed);
+    }
 }
 
 /// Run a full scavenge.
 ///
-/// `root_slots` is a list of `*mut RawGc` slot addresses. The
-/// scavenger may rewrite each in place. `external_visit` is a
-/// hook for additional root sources (handle stack, global
-/// handles); each call yields the additional slots.
-/// `ephemeron_registry_slots` and `weak_registry_slots` are non-root registry
+/// `visit_roots` lends one writable slot at a time, including handles
+/// and active frame roots. Each slot is consumed before the callback returns.
+/// `tables` and `weak_registry` contain non-root registry
 /// entries. Ephemeron tables are scanned after ordinary strong reachability:
 /// their keys are updated only if already live, and their values become strong
 /// only for such live keys. Remaining weak registry slots are rewritten only
@@ -280,8 +293,9 @@ unsafe fn store_slot(slot: *mut RawGc, offset: u32) {
 /// # Safety
 ///
 /// - The mutator must be paused for the duration of the call.
-/// - Every `*mut RawGc` from `root_slots` and `external_visit`
-///   must address a valid slot inside the cage (or null).
+/// - Every `*mut RawGc` from `visit_roots`
+///   must be a writable, atomically aligned word containing a live
+///   compressed target or zero. Slots may live outside the cage.
 /// - The trace table must register every type tag occurring in
 ///   from-space and old-space, and its trace callbacks must be object-local.
 #[allow(clippy::too_many_arguments)]
@@ -289,10 +303,9 @@ pub unsafe fn scavenge(
     new_space: &mut NewSpace,
     old_space: &mut OldSpace,
     trace_table: &TraceTable,
-    root_slots: &[*mut RawGc],
-    external_visit: &mut RootSlotVisitor<'_>,
-    ephemeron_registry_slots: &[*mut RawGc],
-    weak_registry_slots: &[*mut RawGc],
+    visit_roots: &mut RootSlotVisitor<'_>,
+    tables: &mut [RawGc],
+    weak_registry: &mut crate::finalize::WeakFinalizationRegistry,
     process_weak: &mut crate::heap::WeakRefProcessor<'_>,
     remembered_parents: &mut Vec<RawGc>,
     host_refs: &mut crate::host_refs::HostRefTable,
@@ -373,21 +386,13 @@ pub unsafe fn scavenge(
     };
     let mut main = Worker::new(&shared);
 
-    // 1) Root slots, explicit and external (handle stack, global handles).
-    for &slot in root_slots {
+    // 1) Visit all roots before dispatching helpers.
+    let mut root = |ptr| {
         main.stats.root_slots_scanned += 1;
-        // SAFETY: caller guarantees slot is a valid pointer.
-        unsafe { main.visit(slot, None) };
-    }
-    let main_ptr = &mut main as *mut Worker<'_>;
-    external_visit(&mut move |slot: *mut RawGc| {
-        // SAFETY: `main` is alive on the surrounding stack frame and no
-        // other worker runs yet.
-        unsafe {
-            (*main_ptr).stats.root_slots_scanned += 1;
-            (*main_ptr).visit(slot, None);
-        }
-    });
+        // SAFETY: the root provider lends a live slot for this call.
+        unsafe { RelocationSlot::visit(ptr, |slot| main.visit(slot, None)) };
+    };
+    visit_roots(&mut root);
 
     // 2) Remembered parents and every copied body, on every worker.
     if workers > 1 {
@@ -414,17 +419,12 @@ pub unsafe fn scavenge(
     // SAFETY: registry slots are valid non-root slots supplied by the heap;
     // the helpers are idle.
     unsafe {
-        main.process_ephemeron_fixpoint(ephemeron_registry_slots);
-        for &slot in weak_registry_slots {
-            main.process_weak_registry_slot(slot);
+        main.process_ephemeron_fixpoint(tables);
+        for entry in weak_registry.handles_mut() {
+            *entry = main.resolve_observation(*entry).unwrap_or(RawGc::NULL);
         }
+        process_weak(&mut |raw| main.resolve_observation(raw));
     }
-    process_weak(&mut |mut raw| {
-        // SAFETY: owner observations name heap-issued handles. The mutator
-        // and helpers are paused, and from-space still holds forwarding words.
-        unsafe { main.process_weak_registry_slot(&mut raw) };
-        (!raw.is_null()).then_some(raw)
-    });
 
     let main_output = main.finish();
     let helper_outputs = shared
@@ -687,9 +687,9 @@ impl<'s> Worker<'s> {
     ///
     /// # Safety
     ///
-    /// `slot` must be a dereferenceable `*mut RawGc` under the STW pause.
+    /// The target and optional parent are live in this worker's heap.
     #[inline(always)]
-    unsafe fn visit(&mut self, slot: *mut RawGc, parent_header: Option<*mut GcHeader>) {
+    unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent_header: Option<*mut GcHeader>) {
         // SAFETY: slot is dereferenceable per precondition.
         unsafe {
             if self.in_dirty_scan {
@@ -698,7 +698,7 @@ impl<'s> Worker<'s> {
                 // policy.
                 self.stats.slots_scanned += 1;
             }
-            let raw = load_slot(slot);
+            let RawGc(raw) = slot.load();
             if raw == 0 {
                 return;
             }
@@ -706,7 +706,7 @@ impl<'s> Worker<'s> {
             if self.shared.verify {
                 verify_child_slot(
                     &*self.shared.trace_table,
-                    slot,
+                    slot.0.as_ptr().cast(),
                     raw,
                     header_ptr,
                     parent_header,
@@ -743,14 +743,14 @@ impl<'s> Worker<'s> {
     #[inline(never)]
     unsafe fn evacuate_slot(
         &mut self,
-        slot: *mut RawGc,
+        slot: RelocationSlot<'_>,
         header: *mut GcHeader,
         parent_header: Option<*mut GcHeader>,
     ) {
         // SAFETY: per docstring.
         unsafe {
             let new_offset = self.evacuate(header);
-            store_slot(slot, new_offset);
+            slot.relocate(RawGc(new_offset));
             self.stats.slot_updates += 1;
             // Generational invariant: evacuation itself can mint an
             // old->young edge — the parent may already be old/promoted
@@ -1088,9 +1088,8 @@ impl<'s> Worker<'s> {
         unsafe {
             self.parent_old = is_old_body(header);
             let table = self.shared.trace_table;
-            let this = self as *mut Self;
-            let mut visitor = move |slot: *mut RawGc| {
-                (*this).visit(slot, Some(header));
+            let mut visitor = |ptr| {
+                RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
             };
             match kind {
                 TraceKind::Full => (*table).trace(header, &mut visitor),
@@ -1099,101 +1098,42 @@ impl<'s> Worker<'s> {
         }
     }
 
-    /// Update a non-root registry slot if its young target survived.
+    /// Resolve a weak observation without making its target reachable.
     ///
     /// # Safety
-    ///
-    /// `slot` must be a dereferenceable registry slot; no other worker
-    /// runs. Unlike [`Self::visit`], this never evacuates the target; it
-    /// observes whether ordinary strong tracing already forwarded the object.
-    unsafe fn process_weak_registry_slot(&mut self, slot: *mut RawGc) {
-        // SAFETY: slot is dereferenceable per precondition.
+    /// Helpers have joined and the source nursery still owns its forwarding
+    /// words. The input names an initialized cell of this heap or is null.
+    #[inline]
+    unsafe fn forwarded_target(&self, raw: RawGc) -> Option<RawGc> {
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: the stopped heap retains both semispaces until the flip.
         unsafe {
-            let raw = (*slot).0;
-            if raw == 0 {
-                return;
-            }
-            let header_ptr = self.shared.cage.add(raw as usize) as *mut GcHeader;
-            if !(*header_ptr).is_young() {
-                return;
-            }
-            if Page::space_of(header_ptr as *const u8) == SpaceKind::NewTo {
-                return;
-            }
-            if (*header_ptr).is_forwarded() {
-                (*slot).0 = GcHeader::read_forwarding_offset(header_ptr);
-                self.stats.slot_updates += 1;
+            let header = self.shared.cage.add(raw.0 as usize).cast::<GcHeader>();
+            if !(*header).is_young() || Page::space_of(header.cast()) == SpaceKind::NewTo {
+                Some(raw)
+            } else if (*header).is_forwarded() {
+                Some(RawGc(GcHeader::read_forwarding_offset(header)))
             } else {
-                *slot = RawGc::NULL;
+                None
             }
         }
     }
 
-    /// Update a non-root registry slot if it is currently known live.
-    ///
-    /// Returns `true` when the slot points at an old object or a forwarded
-    /// young object. Young objects that have not been forwarded are left
-    /// untouched here because an ephemeron value discovered later in the same
-    /// fixpoint may still make the table reachable.
+    /// Resolve a non-root handle and count actual relocations. Clearing
+    /// a dead registry handle does not count as a traced edge rewrite.
     ///
     /// # Safety
-    ///
-    /// As [`Self::process_weak_registry_slot`].
-    unsafe fn update_registry_slot_if_forwarded(&mut self, slot: *mut RawGc) -> bool {
-        // SAFETY: slot is dereferenceable per precondition.
-        unsafe {
-            let raw = (*slot).0;
-            if raw == 0 {
-                return false;
-            }
-            let header_ptr = self.shared.cage.add(raw as usize) as *mut GcHeader;
-            if !(*header_ptr).is_young() {
-                return true;
-            }
-            if Page::space_of(header_ptr as *const u8) == SpaceKind::NewTo {
-                return true;
-            }
-            if (*header_ptr).is_forwarded() {
-                (*slot).0 = GcHeader::read_forwarding_offset(header_ptr);
-                self.stats.slot_updates += 1;
-                return true;
-            }
-            false
-        }
-    }
-
-    /// Update a weak ephemeron key slot.
-    ///
-    /// Returns `true` when the key is live for this minor collection. Dead
-    /// young keys are nulled in place so VM weak-table lookups stop
-    /// observing them.
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::process_weak_registry_slot`].
-    unsafe fn process_ephemeron_key_slot(&mut self, slot: *mut RawGc) -> bool {
-        // SAFETY: slot is dereferenceable per precondition.
-        unsafe {
-            let raw = (*slot).0;
-            if raw == 0 {
-                return false;
-            }
-            let header_ptr = self.shared.cage.add(raw as usize) as *mut GcHeader;
-            if !(*header_ptr).is_young() {
-                return true;
-            }
-            if Page::space_of(header_ptr as *const u8) == SpaceKind::NewTo {
-                return true;
-            }
-            if (*header_ptr).is_forwarded() {
-                (*slot).0 = GcHeader::read_forwarding_offset(header_ptr);
-                self.stats.slot_updates += 1;
-                return true;
-            }
-            *slot = RawGc::NULL;
+    /// Same as [`Self::forwarded_target`].
+    #[inline]
+    unsafe fn resolve_observation(&mut self, raw: RawGc) -> Option<RawGc> {
+        // SAFETY: the caller keeps both spaces through the weak pass.
+        let live = unsafe { self.forwarded_target(raw) };
+        if live.is_some_and(|target| target != raw) {
             self.stats.slot_updates += 1;
-            false
         }
+        live
     }
 
     /// Process ephemeron tables until no more young keys/tables/values are
@@ -1203,9 +1143,9 @@ impl<'s> Worker<'s> {
     ///
     /// # Safety
     ///
-    /// `ephemeron_registry_slots` must address valid non-root registry
+    /// `tables` must address valid non-root registry
     /// slots; no other worker runs.
-    unsafe fn process_ephemeron_fixpoint(&mut self, ephemeron_registry_slots: &[*mut RawGc]) {
+    unsafe fn process_ephemeron_fixpoint(&mut self, tables: &mut [RawGc]) {
         // SAFETY: caller guarantees slot validity under STW.
         unsafe {
             loop {
@@ -1218,16 +1158,13 @@ impl<'s> Worker<'s> {
                     self.stats.promoted_large_bytes,
                 );
 
-                for &slot in ephemeron_registry_slots {
-                    if !self.update_registry_slot_if_forwarded(slot) {
-                        continue;
+                let mut pending_keys = false;
+                for entry in tables.iter_mut() {
+                    // A later table may make this table or its keys reachable.
+                    if let Some(raw) = self.resolve_observation(*entry) {
+                        *entry = raw;
+                        pending_keys |= self.trace_ephemeron_table(raw.as_header_ptr());
                     }
-                    let raw = (*slot).0;
-                    if raw == 0 {
-                        continue;
-                    }
-                    let header_ptr = self.shared.cage.add(raw as usize) as *mut GcHeader;
-                    self.trace_ephemeron_table(header_ptr);
                 }
 
                 self.drain_local();
@@ -1238,40 +1175,63 @@ impl<'s> Worker<'s> {
                     self.stats.promoted_large_bytes,
                 ) == before
                 {
+                    // Only now are unforwarded keys known dead. Revisit
+                    // their owners instead of retaining temporary slot addresses.
+                    for entry in tables {
+                        *entry = self.resolve_observation(*entry).unwrap_or(RawGc::NULL);
+                        if pending_keys && !entry.is_null() {
+                            (*self.shared.trace_table).trace_ephemerons(
+                                entry.as_header_ptr(),
+                                &mut |key, _| {
+                                    RelocationSlot::visit(key, |slot| {
+                                        let raw = slot.load();
+                                        if !raw.is_null() && self.forwarded_target(raw).is_none() {
+                                            slot.relocate(RawGc::NULL);
+                                            self.stats.slot_updates += 1;
+                                        }
+                                    });
+                                },
+                            );
+                        }
+                    }
                     break;
                 }
-            }
-
-            for &slot in ephemeron_registry_slots {
-                self.process_weak_registry_slot(slot);
             }
         }
     }
 
-    /// Trace one live ephemeron table.
+    /// Trace one live table. Return whether any key is still unresolved.
     ///
     /// # Safety
     ///
     /// `header` is a live table header whose type tag is registered; no
     /// other worker runs.
-    unsafe fn trace_ephemeron_table(&mut self, header: *mut GcHeader) {
+    unsafe fn trace_ephemeron_table(&mut self, header: *mut GcHeader) -> bool {
         // SAFETY: per docstring.
         unsafe {
             let table = self.shared.trace_table;
             self.parent_old = is_old_body(header);
-            let this = self as *mut Self;
-            let mut visitor = move |key_slot: *mut RawGc,
-                                    visit_value_slots: &mut crate::trace::EphemeronValueVisitor<
-                '_,
-            >| {
-                if (*this).process_ephemeron_key_slot(key_slot) {
-                    let mut strong_visitor = |slot: *mut RawGc| {
-                        (*this).visit(slot, Some(header));
+            let mut pending = false;
+            let mut visitor = |key, values: &mut crate::trace::EphemeronValueVisitor<'_>| {
+                let live = RelocationSlot::visit(key, |slot| {
+                    let raw = slot.load();
+                    let Some(target) = self.resolve_observation(raw) else {
+                        pending |= !raw.is_null();
+                        return false;
                     };
-                    visit_value_slots(&mut strong_visitor);
+                    if raw != target {
+                        slot.relocate(target);
+                    }
+                    true
+                });
+                if live {
+                    values(&mut |ptr| {
+                        RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
+                    });
                 }
             };
             (*table).trace_ephemerons(header, &mut visitor);
+            pending
         }
     }
 }
@@ -1452,10 +1412,9 @@ mod tests {
                 &mut new_space,
                 &mut old_space,
                 &trace_table,
-                &[&mut root as *mut RawGc],
-                &mut |_| {},
-                &[],
-                &[],
+                &mut |visit| visit(&mut root),
+                &mut [],
+                &mut crate::finalize::WeakFinalizationRegistry::default(),
                 &mut |_| {},
                 &mut remembered,
                 &mut crate::host_refs::HostRefTable::default(),

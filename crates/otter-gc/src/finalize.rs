@@ -25,6 +25,8 @@
 //! - <https://tc39.es/ecma262/#sec-weak-ref-objects>
 //! - <https://tc39.es/ecma262/#sec-finalization-registry-objects>
 
+#![forbid(unsafe_code)]
+
 use crate::compressed::RawGc;
 
 /// Per-heap raw-handle registry for weak references and finalizers.
@@ -95,17 +97,11 @@ impl WeakFinalizationRegistry {
         self.finalization_registries.retain(|raw| is_marked(*raw));
     }
 
-    /// Mutable raw slots for young-generation relocation.
-    ///
-    /// These slots are not roots. The scavenger rewrites a slot only when the
-    /// registered object was already forwarded through ordinary roots; otherwise
-    /// it nulls the entry so the registry can prune it.
-    pub fn handle_slots(&mut self) -> Vec<*mut RawGc> {
+    /// Borrow the non-root entries in place for stopped weak processing.
+    pub(crate) fn handles_mut(&mut self) -> impl Iterator<Item = &mut RawGc> {
         self.weak_refs
             .iter_mut()
-            .chain(self.finalization_registries.iter_mut())
-            .map(|raw| raw as *mut RawGc)
-            .collect()
+            .chain(&mut self.finalization_registries)
     }
 
     /// Drop entries nulled by a young-generation collection.

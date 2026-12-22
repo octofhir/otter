@@ -62,9 +62,7 @@ impl GcHeap {
 
     /// Register a [`SafeFinalize`] body so the sweeper calls
     /// `finalize_safe` on dead instances before their storage is
-    /// reclaimed. Idempotent; must be paired with an earlier
-    /// `register_traceable::<T>()` (the lazy `alloc_*` path
-    /// handles the trace registration for you).
+    /// reclaimed. Also registers the payload type.
     pub fn register_finalize<T: Traceable + crate::trace::SafeFinalize>(&mut self) {
         // A new hook can apply to bodies already present at restore.
         if self
@@ -216,8 +214,7 @@ impl GcHeap {
     }
 
     /// Register a [`crate::trace::ReleaseHostRefs`] body so the sweep
-    /// releases its host-ref slots when it dies. Must be paired with an
-    /// earlier `register_traceable::<T>()`.
+    /// releases its host-ref slots when it dies. Also registers the payload type.
     pub fn register_host_release<T: Traceable + crate::trace::ReleaseHostRefs>(&mut self) {
         Arc::make_mut(&mut self.trace_table).register_host_release::<T>();
     }

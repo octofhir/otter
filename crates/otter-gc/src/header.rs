@@ -486,6 +486,15 @@ impl GcHeader {
         self.flags.fetch_or(FLAG_FORWARDED, Ordering::Release);
     }
 
+    /// Read both decisions for an old-space sweep from the same flag byte.
+    /// Marking has finished. Flag updates still use atomic read-modify-write
+    /// because a concurrent mutator can remember a surviving parent.
+    #[inline]
+    pub(crate) fn sweep_status(&self) -> (bool, bool) {
+        let flags = self.flags.load(Ordering::Acquire);
+        (flags & MARK_COLOR_MASK != 0, flags & FLAG_SWEPT != 0)
+    }
+
     /// True iff the sweeper has already finalized + dropped this dead
     /// object. Guards against a second `drop_in_place` on a later
     /// sweep (see [`FLAG_SWEPT`]).

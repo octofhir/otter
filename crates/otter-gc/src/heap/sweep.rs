@@ -15,7 +15,7 @@
 //! - The cycle pins its immutable dispatch table until all walks finish.
 //! - Each page is walked by exactly one thread. The walk writes only that
 //!   page's dead cells (a filler over each maximal dead run and the swept
-//!   flag) and its survivors' mark color through the header's atomic flags.
+//!   flag for cells that need cleanup) and its survivors' mark color through the header's atomic flags.
 //!   The page header is written only by the collecting thread, when it
 //!   applies the page's [`SweptPage`].
 //! - No reclamation hook runs during a walk: a dead cell with a drop,
@@ -221,40 +221,46 @@ unsafe fn sweep_page(base: usize, trace_table: &TraceTable, totals: &mut SweepTo
         free_ranges: Vec::new(),
         reclaim: Vec::new(),
     };
-    let record = |h: *mut GcHeader, swept: &mut SweptPage, totals: &mut SweepTotals| {
-        // SAFETY: `h` is a dead cell of this page.
-        unsafe {
-            let tag = (*h).type_tag();
-            if trace_table.needs_cleanup(tag) {
-                swept.reclaim.push((h as usize, tag));
+    if swept.dead {
+        // No allocator or subsequent sweep will see these headers. The page
+        // is reaped as a unit, so leave plain cells untouched. Keep the swept
+        // bit for hooks in case a destructor unwinds during application.
+        let mut offset = PAGE_HEADER_SIZE;
+        while offset < cursor {
+            // SAFETY: the claimed page contains valid headers to the cursor.
+            let h = unsafe { &*page.add(offset).cast::<GcHeader>() };
+            let size = h.size_bytes() as usize;
+            if size == 0 {
+                break;
             }
-            (*h).set_swept();
-            totals.reclaimed += (*h).size_bytes() as usize;
+            let tag = h.type_tag();
+            if tag != FREE_TAG && !h.is_swept() {
+                totals.reclaimed += size;
+                if trace_table.needs_cleanup(tag) {
+                    h.set_swept();
+                    swept.reclaim.push((base + offset, tag));
+                }
+            }
+            offset += align_up(size, CELL_SIZE);
         }
-    };
+        return swept;
+    }
     let mut run_start: Option<usize> = None;
     let mut run_bytes = 0usize;
     let mut offset = PAGE_HEADER_SIZE;
     while offset < cursor {
-        // SAFETY: every header below the cursor is valid.
-        let h = unsafe { page.add(offset) }.cast::<GcHeader>();
-        let size = unsafe { (*h).size_bytes() } as usize;
+        // SAFETY: this worker owns the walk of valid headers below the
+        // cursor. The borrow ends before a dead run can be overwritten.
+        let h = unsafe { &*page.add(offset).cast::<GcHeader>() };
+        let size = h.size_bytes() as usize;
         if size == 0 {
             break;
         }
         let aligned = align_up(size, CELL_SIZE);
-        let tag = unsafe { (*h).type_tag() };
-        let filler = tag == FREE_TAG;
-        // SAFETY: `h` is a cell of this page; its color is final.
-        let marked = !filler && unsafe { (*h).is_marked() };
-        if swept.dead {
-            // Reaped whole: only its corpses' hooks are recorded.
-            if !filler && unsafe { !(*h).is_swept() } {
-                record(h, &mut swept, totals);
-            }
-        } else if marked {
-            // SAFETY: as above; the color is an atomic flag.
-            unsafe { (*h).clear_mark() };
+        let tag = h.type_tag();
+        let (marked, already_swept) = h.sweep_status();
+        if tag != FREE_TAG && marked {
+            h.clear_mark();
             let index = tag as usize;
             totals.live_count[index] = totals.live_count[index].wrapping_add(1);
             totals.live_bytes[index] = totals.live_bytes[index].wrapping_add(size);
@@ -275,22 +281,24 @@ unsafe fn sweep_page(base: usize, trace_table: &TraceTable, totals: &mut SweepTo
         } else {
             // Reclaim exactly once: a second drop would double-free what
             // the payload owns. Fillers own nothing.
-            if !filler && unsafe { !(*h).is_swept() } {
-                record(h, &mut swept, totals);
+            if tag != FREE_TAG && !already_swept {
+                if trace_table.needs_cleanup(tag) {
+                    swept.reclaim.push((base + offset, tag));
+                }
+                h.set_swept();
+                totals.reclaimed += size;
             }
             run_start.get_or_insert(offset);
             run_bytes += aligned;
         }
         offset += aligned;
     }
-    if !swept.dead {
-        if let Some(start) = run_start {
-            // The final dead run touches the bump cursor: it returns to
-            // bump allocation.
-            debug_assert_eq!(start + run_bytes, cursor);
-            swept.bump_cursor = start;
-        }
-        totals.retained = totals.retained.saturating_add(swept.allocated as u64);
+    if let Some(start) = run_start {
+        // The final dead run touches the bump cursor: it returns to
+        // bump allocation.
+        debug_assert_eq!(start + run_bytes, cursor);
+        swept.bump_cursor = start;
     }
+    totals.retained = totals.retained.saturating_add(swept.allocated as u64);
     swept
 }

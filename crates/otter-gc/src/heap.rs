@@ -142,6 +142,7 @@ pub use registration::SharedLayouts;
 mod roots;
 #[path = "heap/verification.rs"]
 mod verification;
+pub(crate) mod walk;
 use allocation_limits::{
     EXTERNAL_ALLOCATION_SOFT_LIMIT, INITIAL_OLD_GENERATION_SIZE, cage_hardcap_bytes,
     concurrent_marking_start,

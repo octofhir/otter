@@ -12,15 +12,6 @@
 use crate::*;
 
 impl Runtime {
-    /// Force a full garbage collection cycle — mark, ephemeron fixpoint,
-    /// WeakRef/FinalizationRegistry processing (cleanup callbacks are
-    /// enqueued as microtasks), then sweep. This is the `--expose-gc`
-    /// collection, also run before the `'exit'` event so finalization
-    /// WeakRefs resolve the way Node's do at shutdown.
-    pub fn force_full_gc(&mut self) {
-        let _ = self.interp.force_gc();
-    }
-
     /// Configured heap cap in bytes (`0` = disabled).
     ///
     /// Allocations against the [`otter_gc::GcHeap`] and string allocations
@@ -457,10 +448,12 @@ impl Runtime {
     /// between-turn code-reclamation policy uses the same complete collection
     /// internally before its liveness census.
     ///
-    /// The walker delegates to
-    /// [`otter_vm::runtime_state::RuntimeState::trace_roots`]
-    /// via [`otter_vm::Interpreter::force_gc`], which
-    /// owns the heap and does the split-borrow internally.
+    /// A successful cycle releases unused physical payload and queues
+    /// finalization callbacks for a later microtask checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`OtterError::OutOfMemory`] if the collector cannot reserve
+    /// space to evacuate the nursery.
     pub fn force_gc(&mut self) -> Result<(), OtterError> {
         self.interp.force_gc().map_err(Into::into)
     }

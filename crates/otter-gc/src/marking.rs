@@ -211,23 +211,15 @@ impl MarkingState {
         }
     }
 
-    /// Mark the header reached from a [`RawGc`] slot, no-op if
-    /// the slot is null.
+    /// Shade a compressed reference during the stopped marking pass.
     ///
     /// # Safety
-    ///
-    /// `slot` must address a valid initialised `RawGc` pointing
-    /// inside the cage (or null).
-    pub unsafe fn shade_from_slot(&mut self, slot: *mut RawGc) {
-        // SAFETY: by precondition slot is dereferenceable and
-        // (if non-null) points at a live cage object.
-        unsafe {
-            let raw = (*slot).0;
-            if raw == 0 {
-                return;
-            }
-            let header = cage_base().add(raw as usize) as *mut GcHeader;
-            self.shade_gray(header);
+    /// The target must be null or a live cell of this heap.
+    #[inline]
+    pub(crate) unsafe fn shade_target(&mut self, target: RawGc) {
+        if !target.is_null() {
+            // SAFETY: the root or tracer supplied a live compressed offset.
+            unsafe { self.shade_gray(target.as_header_ptr()) };
         }
     }
 

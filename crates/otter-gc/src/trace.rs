@@ -19,9 +19,8 @@
 //!
 //! # Invariants
 //!
-//! - Two registrations under the same `T::TYPE_TAG` must agree on
-//!   the trace function. `register` enforces this with a
-//!   `debug_assert`.
+//! - Each tag identifies one Rust type. Registration and typed inspection
+//!   use TypeId because distinct types can share machine code.
 //! - A trace function may not allocate, may not run user JS, and
 //!   may not enter the same heap recursively. Ordinary tracing
 //!   must visit every strong [`crate::compressed::RawGc`] / `Gc<T>`
@@ -42,6 +41,7 @@
 
 use crate::compressed::RawGc;
 use crate::header::GcHeader;
+use std::any::TypeId;
 
 /// Visitor passed into a [`TraceFn`]. The argument is a pointer
 /// to a slot holding a compressed offset; the GC may read the
@@ -410,6 +410,8 @@ type ImageTraceFn = unsafe fn(*mut GcHeader, &crate::Relocation);
 #[derive(Clone)]
 pub struct TraceTable {
     table: [Option<TraceFn>; 256],
+    // Unit cannot be a payload (zero-sized), so it marks unused tags.
+    types: [TypeId; 256],
     remembered_table: [Option<TraceFn>; 256],
     /// Concurrent-marking visits of the types that opted in, with whether
     /// each takes the cell's layout lock.
@@ -449,6 +451,7 @@ impl TraceTable {
     pub const fn new() -> Self {
         Self {
             table: [None; 256],
+            types: [TypeId::of::<()>(); 256],
             remembered_table: [None; 256],
             concurrent_table: [None; 256],
             ephemeron_table: [None; 256],
@@ -462,6 +465,11 @@ impl TraceTable {
             name_table: [None; 256],
             map_word_table: [crate::cell_map::MapWord::Internal; 256],
         }
+    }
+
+    #[inline]
+    pub(crate) fn registered_as<T: Traceable>(&self) -> bool {
+        self.types[T::TYPE_TAG as usize] == TypeId::of::<T>()
     }
 
     /// Register a [`Traceable`] implementation. The wrapper
@@ -478,7 +486,7 @@ impl TraceTable {
                 "GC payloads need room for the scavenger's forwarding offset"
             );
         }
-        debug_assert!(
+        assert!(
             T::TYPE_TAG != crate::header::FREE_TAG,
             "FREE_TAG is reserved for free-space fillers"
         );
@@ -575,12 +583,14 @@ impl TraceTable {
             }
         }
         let tag = T::TYPE_TAG as usize;
-        if let Some(existing) = self.table[tag] {
+        if self.table[tag].is_some() {
             assert!(
-                existing as *const () == trace_wrapper::<T> as *const (),
-                "trace tag {tag} already registered with a different fn",
+                self.registered_as::<T>(),
+                "trace tag {tag} already registered with a different type"
             );
+            return;
         }
+        self.types[tag] = TypeId::of::<T>();
         self.table[tag] = Some(trace_wrapper::<T>);
         self.image_trace_once[tag] = T::IMAGE_TRACE_ONCE;
         self.image_trace[tag] = Some(image_wrapper::<T>);
@@ -707,8 +717,7 @@ impl TraceTable {
     }
 
     /// Register the host-ref release wrapper for a type that opts into
-    /// [`ReleaseHostRefs`]. Must be paired with an earlier
-    /// [`Self::register`] call for the same type tag.
+    /// [`ReleaseHostRefs`]. Also registers the payload type.
     pub fn register_host_release<T: Traceable + ReleaseHostRefs>(&mut self) {
         unsafe fn release_wrapper<T: Traceable + ReleaseHostRefs>(
             header: *mut GcHeader,
@@ -724,12 +733,7 @@ impl TraceTable {
             }
         }
         let tag = <T as Traceable>::TYPE_TAG as usize;
-        if let Some(existing) = self.host_release_table[tag] {
-            debug_assert!(
-                existing as *const () == release_wrapper::<T> as *const (),
-                "host-release tag {tag} already registered with a different fn",
-            );
-        }
+        self.register::<T>();
         self.host_release_table[tag] = Some(release_wrapper::<T>);
         self.cleanup_table[tag] = true;
     }
@@ -742,8 +746,7 @@ impl TraceTable {
     }
 
     /// Register the restore-time sever wrapper for a type that opts
-    /// into [`SeverRestoredPayload`]. Must be paired with an earlier
-    /// [`Self::register`] call for the same type tag.
+    /// into [`SeverRestoredPayload`]. Also registers the payload type.
     pub fn register_sever_restored<T: Traceable + SeverRestoredPayload>(&mut self) {
         unsafe fn sever_wrapper<T: Traceable + SeverRestoredPayload>(header: *mut GcHeader) {
             // SAFETY: by the [`Traceable`] safety contract, `header`
@@ -756,18 +759,12 @@ impl TraceTable {
             }
         }
         let tag = <T as Traceable>::TYPE_TAG as usize;
-        if let Some(existing) = self.sever_restored_table[tag] {
-            debug_assert!(
-                existing as *const () == sever_wrapper::<T> as *const (),
-                "sever-restored tag {tag} already registered with a different fn",
-            );
-        }
+        self.register::<T>();
         self.sever_restored_table[tag] = Some(sever_wrapper::<T>);
     }
 
     /// Register the finalize wrapper for a type that opts into
-    /// [`SafeFinalize`]. Must be paired with an earlier
-    /// [`Self::register`] call for the same type tag.
+    /// [`SafeFinalize`]. Also registers the payload type.
     pub fn register_finalize<T: Traceable + SafeFinalize>(&mut self) {
         unsafe fn finalize_wrapper<T: Traceable + SafeFinalize>(header: *mut GcHeader) {
             // SAFETY: by the [`Traceable`] safety contract,
@@ -780,12 +777,7 @@ impl TraceTable {
             }
         }
         let tag = <T as Traceable>::TYPE_TAG as usize;
-        if let Some(existing) = self.finalize_table[tag] {
-            debug_assert!(
-                existing as *const () == finalize_wrapper::<T> as *const (),
-                "finalize tag {tag} already registered with a different fn",
-            );
-        }
+        self.register::<T>();
         self.finalize_table[tag] = Some(finalize_wrapper::<T>);
         self.cleanup_table[tag] = true;
     }

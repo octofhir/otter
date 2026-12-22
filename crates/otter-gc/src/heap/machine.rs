@@ -304,8 +304,8 @@ impl GcHeap {
             address + aligned <= carve.end,
             "a group's cells exceed the bytes carved for them"
         );
-        debug_assert!(
-            self.trace_table.get(T::TYPE_TAG).is_some(),
+        assert!(
+            self.trace_table.registered_as::<T>(),
             "a placed type was never allocated"
         );
         carve.next += aligned;

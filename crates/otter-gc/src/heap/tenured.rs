@@ -158,7 +158,7 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        if self.trace_table.get(T::TYPE_TAG).is_none() {
+        if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
         let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;

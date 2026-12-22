@@ -17,6 +17,8 @@
 //! - <https://tc39.es/ecma262/#sec-weakmap-objects>
 //! - <https://tc39.es/ecma262/#sec-weakset-objects>
 
+#![forbid(unsafe_code)]
+
 use crate::compressed::RawGc;
 
 /// Per-heap registry of GC-managed weak collection payloads.
@@ -46,16 +48,9 @@ impl EphemeronRegistry {
         self.tables.retain(|raw| is_marked(*raw));
     }
 
-    /// Mutable raw slots for young-generation relocation.
-    ///
-    /// These slots are not roots. The scavenger rewrites a slot only when the
-    /// table was already forwarded through an ordinary strong root; otherwise
-    /// it nulls the entry so the registry can prune it.
-    pub fn handle_slots(&mut self) -> Vec<*mut RawGc> {
-        self.tables
-            .iter_mut()
-            .map(|raw| raw as *mut RawGc)
-            .collect()
+    /// Borrow the non-root entries in place for stopped weak processing.
+    pub(crate) fn handles_mut(&mut self) -> &mut [RawGc] {
+        &mut self.tables
     }
 
     /// Drop entries nulled by a young-generation collection.

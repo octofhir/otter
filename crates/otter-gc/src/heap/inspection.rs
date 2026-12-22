@@ -50,7 +50,7 @@ impl GcHeap {
     where
         F: FnMut(*mut GcHeader),
     {
-        debug_assert!(self.sweeping.is_none(), "finish the sweep before walking");
+        assert!(self.sweeping.is_none(), "finish the sweep before walking");
         self.sync_lab();
         // SAFETY: STW pause + valid pages.
         unsafe {
@@ -92,7 +92,7 @@ impl GcHeap {
     /// from-space, large, young large. Lets [`crate::census`] attribute
     /// objects to a space without opening up the space fields.
     pub(crate) fn census_spaces(&self) -> [(crate::page::SpaceKind, &[crate::page::Page]); 4] {
-        debug_assert!(self.sweeping.is_none(), "finish the sweep before walking");
+        assert!(self.sweeping.is_none(), "finish the sweep before walking");
         self.sync_lab();
         [
             (crate::page::SpaceKind::Old, self.old_space.pages()),

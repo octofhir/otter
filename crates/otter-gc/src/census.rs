@@ -40,10 +40,12 @@
 //! - [`crate::snapshot`] — reachability + retained size.
 //! - [`crate::devtools_snapshot`] — Chrome `.heapsnapshot` export.
 
+#![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
 
-use crate::header::FREE_TAG;
 use crate::heap::GcHeap;
+pub use crate::heap::walk::LivePayload;
 use crate::page::SpaceKind;
 use crate::trace::Traceable;
 
@@ -206,39 +208,19 @@ impl GcHeap {
     /// allocates only Rust-side vectors.
     #[must_use]
     pub fn census(&self) -> HeapCensus {
-        let mut spaces = self.census_spaces().map(|(space, pages)| {
+        let [old, young, large, young_large] = self.inspection_spaces().map(|space| {
             let mut acc = SpaceAccumulator::new();
-            let mut allocated = 0u64;
-            for page in pages {
-                allocated += page.header().allocated_bytes as u64;
-                // SAFETY: every header up to `bump_cursor` was written by
-                // the matching `bump_alloc`; single-mutator STW contract
-                // means no allocator path is concurrently advancing it.
-                unsafe {
-                    page.for_each_object(|header, _| {
-                        let tag = (*header).type_tag();
-                        let size = (*header).size_bytes() as u64;
-                        if tag == FREE_TAG {
-                            acc.filler_bytes += size;
-                            return;
-                        }
-                        if (*header).is_swept() || (*header).is_forwarded() {
-                            return;
-                        }
-                        acc.counts[tag as usize] += 1;
-                        acc.bytes[tag as usize] += size;
-                        acc.object_count += 1;
-                        acc.live_bytes += size;
-                    });
-                }
-            }
-            (space, acc.finish(self, space, pages.len(), allocated))
+            let (allocated, fillers) = space.visit(|body| {
+                let tag = usize::from(body.type_tag());
+                let size = body.size_bytes();
+                acc.counts[tag] += 1;
+                acc.bytes[tag] += size;
+                acc.object_count += 1;
+                acc.live_bytes += size;
+            });
+            acc.filler_bytes = fillers;
+            acc.finish(self, space.kind, space.page_count(), allocated)
         });
-        // `census_spaces` yields old, young, large, young large in that order.
-        let young_large = std::mem::replace(&mut spaces[3].1, empty_space(SpaceKind::NewLarge));
-        let large = std::mem::replace(&mut spaces[2].1, empty_space(SpaceKind::Large));
-        let young = std::mem::replace(&mut spaces[1].1, empty_space(SpaceKind::NewFrom));
-        let old = std::mem::replace(&mut spaces[0].1, empty_space(SpaceKind::Old));
         HeapCensus {
             old,
             young,
@@ -260,89 +242,15 @@ impl GcHeap {
         T: Traceable,
         F: FnMut(SpaceKind, &T),
     {
-        let want = T::TYPE_TAG;
-        for (space, pages) in self.census_spaces() {
-            for page in pages {
-                // SAFETY: headers up to `bump_cursor` are valid (see
-                // `census`). A header tagged `want` precedes exactly one
-                // `T` payload — `TraceTable::register` rejects a second
-                // type claiming a live tag — so the cast is type-correct.
-                unsafe {
-                    page.for_each_object(|header, _| {
-                        if (*header).type_tag() != want
-                            || (*header).is_swept()
-                            || (*header).is_forwarded()
-                        {
-                            return;
-                        }
-                        let payload = (header as *const u8)
-                            .add(std::mem::size_of::<crate::header::GcHeader>())
-                            .cast::<T>();
-                        visit(space, &*payload);
-                    });
+        if self.trace_table().registered_as::<T>() {
+            self.for_each_live_body(|space, body| {
+                if let Some(value) = body.downcast::<T>() {
+                    visit(space, value);
                 }
-            }
+            });
         }
     }
-}
 
-/// One live body met by [`GcHeap::for_each_live_body`].
-///
-/// The page walk and the payload cast stay inside the GC: a caller asks for
-/// the body as a concrete type and gets it only when the header's tag is
-/// that type's.
-#[derive(Clone, Copy)]
-pub struct LivePayload<'h> {
-    header: *const crate::header::GcHeader,
-    _heap: std::marker::PhantomData<&'h GcHeap>,
-}
-
-impl<'h> LivePayload<'h> {
-    /// `Traceable::TYPE_TAG` of the body.
-    #[must_use]
-    pub fn type_tag(self) -> u8 {
-        // SAFETY: the walk hands out only valid live headers.
-        unsafe { (*self.header).type_tag() }
-    }
-
-    /// The body's handle.
-    #[must_use]
-    pub fn raw(self) -> crate::compressed::RawGc {
-        crate::compressed::RawGc(
-            (self.header as usize - crate::compressed::cage_base_addr()) as u32,
-        )
-    }
-
-    /// The body's typed handle, when it is a `T`.
-    #[must_use]
-    pub fn handle<T: Traceable>(self) -> Option<crate::compressed::Gc<T>> {
-        if self.type_tag() != T::TYPE_TAG {
-            return None;
-        }
-        // SAFETY: a header tagged `T::TYPE_TAG` precedes exactly one `T`
-        // payload (see `downcast`), and a handle names a body by its header.
-        Some(unsafe { crate::compressed::Gc::from_offset(self.raw().0) })
-    }
-
-    /// The body as `T`, when it is one.
-    #[must_use]
-    pub fn downcast<T: Traceable>(self) -> Option<&'h T> {
-        if self.type_tag() != T::TYPE_TAG {
-            return None;
-        }
-        // SAFETY: a header tagged `T::TYPE_TAG` precedes exactly one `T`
-        // payload — `TraceTable::register` rejects a second type claiming a
-        // live tag — and the heap outlives `'h`.
-        unsafe {
-            let payload = (self.header as *const u8)
-                .add(std::mem::size_of::<crate::header::GcHeader>())
-                .cast::<T>();
-            Some(&*payload)
-        }
-    }
-}
-
-impl GcHeap {
     /// Visit every live body once, in one walk of the pages, whatever its
     /// type. [`Self::for_each_live_payload`] walks the heap once per type;
     /// a caller interested in many types dispatches on
@@ -352,42 +260,9 @@ impl GcHeap {
     where
         F: FnMut(SpaceKind, LivePayload<'_>),
     {
-        for (space, pages) in self.census_spaces() {
-            for page in pages {
-                // SAFETY: headers up to `bump_cursor` are valid (see
-                // `census`); swept, forwarded and filler headers carry no
-                // live body.
-                unsafe {
-                    page.for_each_object(|header, _| {
-                        if (*header).is_swept()
-                            || (*header).is_forwarded()
-                            || (*header).type_tag() == FREE_TAG
-                        {
-                            return;
-                        }
-                        visit(
-                            space,
-                            LivePayload {
-                                header,
-                                _heap: std::marker::PhantomData,
-                            },
-                        );
-                    });
-                }
-            }
+        for space in self.inspection_spaces() {
+            space.visit(|body| visit(space.kind, body));
         }
-    }
-}
-
-fn empty_space(space: SpaceKind) -> SpaceCensus {
-    SpaceCensus {
-        space,
-        page_count: 0,
-        allocated_bytes: 0,
-        object_count: 0,
-        live_bytes: 0,
-        filler_bytes: 0,
-        rows: Vec::new(),
     }
 }
 
@@ -396,6 +271,40 @@ mod tests {
     use super::*;
     use crate::compressed::CAGE_TEST_LOCK;
     use crate::test_support::OpaqueLeaf;
+
+    // Same tag and layout as OpaqueLeaf, different Rust type.
+    struct OtherLeaf {
+        _payload: u64,
+    }
+
+    impl crate::trace::SafeTraceable for OtherLeaf {
+        const TYPE_TAG: u8 = OpaqueLeaf::TYPE_TAG;
+
+        fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+    }
+
+    #[test]
+    fn typed_walk_checks_registered_identity_and_collection_liveness() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        let mut heap = GcHeap::new().expect("heap");
+        let leaf = heap.alloc(OpaqueLeaf { payload: 42 }).expect("alloc");
+        let mut count = 0;
+        heap.for_each_live_body(|_, body| {
+            assert_eq!(body.handle::<OpaqueLeaf>().unwrap().raw(), leaf.raw());
+            assert!(body.handle::<OtherLeaf>().is_none());
+            assert!(body.downcast::<OtherLeaf>().is_none());
+            count += 1;
+        });
+        assert_eq!(count, 1);
+        heap.for_each_live_payload::<OtherLeaf, _>(|_, _| panic!("tag collision"));
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = heap.alloc(OtherLeaf { _payload: 7 });
+        }));
+        assert!(rejected.is_err());
+        heap.collect_full(&mut |_| {}).expect("collect");
+        heap.for_each_live_body(|_, _| panic!("dead body"));
+        assert_eq!(heap.census().young.live_bytes, 0);
+    }
 
     #[test]
     fn census_counts_allocated_bodies() {
@@ -444,7 +353,12 @@ mod tests {
             heap.alloc(OpaqueLeaf { payload }).expect("alloc");
         }
         let census = heap.census();
-        for space in [&census.old, &census.young, &census.large] {
+        for space in [
+            &census.old,
+            &census.young,
+            &census.large,
+            &census.young_large,
+        ] {
             let count: u64 = space.rows.iter().map(|r| r.object_count).sum();
             let bytes: u64 = space.rows.iter().map(|r| r.bytes).sum();
             assert_eq!(count, space.object_count, "{:?}", space.space);

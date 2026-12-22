@@ -1240,7 +1240,7 @@ fn resumed_call_uses_receiver_function_and_all_live_arguments() -> Result<(), Ot
         "worker.js",
     )?;
     let mut worker = template.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)?;
-    worker.force_full_gc();
+    worker.force_gc()?;
     assert!(worker.run_one_microtask()?);
     let global = worker.context().global_object()?;
     assert_eq!(global.get("starts")?, Some(G::Number(1.)));

@@ -601,11 +601,118 @@ fn pending_await_requires_a_portable_producer() -> Result<(), OtterError> {
 }
 
 #[test]
+fn await_handlers_preserve_locals_and_abrupt_completions() -> Result<(), OtterError> {
+    for (body, expected) in [
+        (
+            "const x=40;try{await failure} catch(e){return x+e} finally{log+='F'}",
+            "F42",
+        ),
+        ("try{return 42}finally{await 1;log+='F'}", "F42"),
+        ("try{throw 42}finally{await 1;log+='F'}", "FE42"),
+        (
+            "try{throw 40}catch(e){const y=await 2;return e+y}finally{log+='F'}",
+            "F42",
+        ),
+        (
+            "try{try{await failure}finally{log+='I'}}catch(e){return e+40}finally{log+='F'}",
+            "IF42",
+        ),
+        ("try{return 1}finally{await failure}", "E2"),
+    ] {
+        let code = format!(
+            "async function work(){{{body}}} function done(x){{log+=x}} function fail(x){{log+='E'+x}}"
+        );
+        let setup = if body.contains("failure") {
+            "globalThis.failure=Promise.reject(2);"
+        } else {
+            ""
+        };
+        let mut rt = Runtime::new();
+        rt.run_script_deferred(
+            SourceInput::from_javascript(format!(
+                "{code} {setup} globalThis.log='';globalThis.out=work();out.then(done,fail)"
+            )),
+            "donor.js",
+        )?;
+        let names = &["log", "out"];
+        let handlers = &["done", "fail"];
+        let bytes = rt
+            .context()
+            .global_object()?
+            .snapshot_with_async_frames(names, handlers, &["work"])
+            .unwrap_or_else(|err| panic!("{body}: {err}"));
+        rt.run_microtasks()?;
+        assert_eq!(
+            rt.context().global_object()?.get("log")?,
+            Some(G::String(expected.into())),
+            "{body}"
+        );
+        drop(rt);
+        let template =
+            Runtime::builder().build_template(SourceInput::from_javascript(code), "target.js")?;
+        let mut target =
+            template.build_from_async_checkpoint(names, &[], handlers, &["work"], &bytes)?;
+        target.force_gc()?;
+        target.run_microtasks()?;
+        assert_eq!(
+            target.context().global_object()?.get("log")?,
+            Some(G::String(expected.into())),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_handler_keeps_both_paths_and_checks_landing_layout() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(){const a=40;const b=39;try{const y=await p;answer=a+y}catch(e){answer=b+e}finally{runs++}}";
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{BODY} function produce(){{return 2}} globalThis.answer=0;globalThis.runs=0;
+        globalThis.p=Promise.resolve().then(produce);globalThis.out=work();"
+        )),
+        "donor.js",
+    )?;
+    let names = &["answer", "runs", "out"];
+    let bytes =
+        rt.context()
+            .global_object()?
+            .snapshot_with_async_frames(names, &["produce"], &["work"])?;
+    drop(rt);
+    for (action, expected) in [("return 2", 42.), ("throw 2", 41.)] {
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(format!("function produce(){{{action}}} {BODY}")),
+            "target.js",
+        )?;
+        let restore = |data: &[u8]| {
+            template.build_from_async_checkpoint(names, &[], &["produce"], &["work"], data)
+        };
+        let mut broken = bytes.clone();
+        let landing = broken.windows(2).position(|w| w == b" h").unwrap() + 2;
+        broken[landing] ^= 1;
+        assert!(restore(&broken).is_err());
+        let mut target = restore(&bytes)?;
+        target.force_gc()?;
+        target.run_microtasks()?;
+        assert_eq!(
+            target.context().global_object()?.get("answer")?,
+            Some(G::Number(expected))
+        );
+        assert_eq!(
+            target.context().global_object()?.get("runs")?,
+            Some(G::Number(1.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unsupported_frames_remain_resumable_locally() -> Result<(), OtterError> {
     let mut rt = Runtime::new();
     rt.run_script_deferred(
         SourceInput::from_javascript(
-            "globalThis.n=0;async function two(){try{await 1;n++;await 2;n++}finally{n+=0}} two();",
+            "globalThis.n=0;async function two(){await 1;while(n<2){n++}} two();",
         ),
         "two.js",
     )?;

@@ -58,12 +58,15 @@ They verify target-side rebinding, argument and result aliases, settlement
 and recovery of the unexecuted tail after a throw. Pending native Promise
 chains rooted at ready named reactions retain ordered branches and both
 settlement paths. The decoder walks the subscriptions iteratively with a
-shared limit of 4,096 jobs and subscriptions. Ready frames of named straight-line
+shared limit of 4,096 jobs and subscriptions. Ready frames of named
 async functions carry local values and a result Promise into a matching
 receiver template. Tests cover cross-process transfer and successive
 checkpoints at different awaits in the same invocation without replay.
 Pending awaits on native results of captured jobs preserve subscription
-order and resume on either settlement path. Whole-realm persistence,
+order and resume on either settlement path. Forward branches and nested
+handlers retain live locals and pending returns or throws across `finally`.
+Tests mutate and truncate pending subscriptions and reject altered handler
+layouts. Whole-realm persistence,
 waits on external producers, general suspension points and
 native stack migration remain open.
 

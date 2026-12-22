@@ -483,6 +483,63 @@ mod tests {
     }
 
     #[test]
+    fn pending_frame_mutations_preserve_reference_and_producer_invariants() {
+        let mut w = ImageWriter::new();
+        w.u64(0);
+        w.len(1);
+        w.str("start");
+        w.u8(1);
+        w.u8(NULL);
+        w.u8(REFERENCE);
+        w.u32(0);
+        w.len(1);
+        w.u8(2);
+        w.str("work");
+        w.str("source");
+        w.str("layout");
+        w.u32(0);
+        w.u8(0);
+        for _ in 0..2 {
+            w.len(1);
+            w.u8(REFERENCE);
+            w.u32(0);
+        }
+        w.u8(REFERENCE);
+        w.u32(1);
+        w.len(0);
+        w.len(1);
+        w.u8(0);
+        w.str("out");
+        w.u8(REFERENCE);
+        w.u32(1);
+        w.u8(PROMISE);
+        w.u8(PROMISE);
+        let mut bytes = w.into_bytes();
+        let check = |data: &[u8]| {
+            let Ok(graph) = GlobalData::decode(data, &["out"], &[], &["start"], &["work"]) else {
+                return false;
+            };
+            assert_eq!(graph.nodes.len(), 2);
+            assert!(graph.nodes.iter().all(|node| node.kind == PROMISE));
+            assert_eq!(graph.jobs.links.len(), 1);
+            let link = &graph.jobs.links[0];
+            assert_eq!((link.parent, link.result), (0, 1));
+            true
+        };
+        assert!(check(&bytes));
+        for end in 0..bytes.len() {
+            assert!(!check(&bytes[..end]));
+        }
+        for offset in 0..bytes.len() {
+            for bit in 0..8 {
+                bytes[offset] ^= 1 << bit;
+                check(&bytes);
+                bytes[offset] ^= 1 << bit;
+            }
+        }
+    }
+
+    #[test]
     fn result_nodes_require_one_native_producer() {
         for (count, kind, valid) in [
             (0, PROMISE, false),

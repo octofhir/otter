@@ -1,4 +1,4 @@
-//! Portable global data graphs, named callbacks and ready async frames.
+//! Portable global data graphs, named callbacks and suspended async frames.
 //!
 //! # Contents
 //! Iterative capture, bounded structural validation and two-phase restoration.

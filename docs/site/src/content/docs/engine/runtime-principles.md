@@ -158,7 +158,7 @@ a captured job or one of its downstream subscriptions. For example, given
 `p = Promise.resolve(40).then(produce)` and `out = work(p)`, list
 `produce` as a Promise handler and `work` as an async frame. The receiver
 attaches the frame to `p` in the original subscription order. Only settlement
-queues the resume. A rejection propagates to `out` and its rejection handlers.
+queues the resume. An uncaught rejection propagates to `out` and its rejection handlers.
 The frame counts as one subscription against the shared 4,096 limit.
 A selected Promise awaiting a separate host resolver has no portable producer
 and prevents capture. Include the result Promise in the selected globals
@@ -192,8 +192,8 @@ fn transfer_await() -> Result<(), OtterError> {
 
 The prefix increments `starts` once. The receiver restores the local
 `saved` and completes `out` with 41. The two lists before `frames` authorize
-ordinary callbacks and Promise handlers. A rejected await unwinds into
-the restored result Promise. Named downstream subscriptions still apply.
+ordinary callbacks and Promise handlers. A rejected await enters the innermost applicable
+handler or rejects the restored result Promise. Named downstream subscriptions still apply.
 
 **Treat these bytes as sensitive and trusted.** They include the function's
 source text, arguments and register values. Protect confidentiality, integrity
@@ -201,15 +201,21 @@ and freshness. Restoring a frame skips all checks in the prefix. The receiver
 compares the source and register layout to its own function and derives the
 resume location from its own verified code. It never compiles snapshot text.
 
-A named straight-line async function may contain multiple awaits. Each
+A named async function may contain multiple awaits. Each
 portable frame records the zero-based ordinal of its own await. The receiver
 rejects a missing site and derives the destination register locally. Authorizing
 a function permits entry after **any** of its supported awaits. An ordinal
 changed to another valid site cannot be detected by the layout check.
 
-Limits are 512 instructions, 256 registers and 256 arguments per function.
+Forward branches and nested `try/catch/finally` blocks can cross a checkpoint.
+The receiver checks the ordered handler ranges, targets and exception
+registers against its own code. A checkpoint inside `finally` retains the
+pending return value or exception. While settlement is unknown, capture
+keeps registers needed by either outcome. Unused registers become `undefined`.
+
+Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
 Only a subset of ordinary value operations is accepted. Materialized
-arguments objects, captured contexts, exception handlers, generators
+arguments objects, captured contexts, backward jumps, generators
 and nonportable data reject capture.
 Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.

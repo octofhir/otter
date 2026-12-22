@@ -1,7 +1,8 @@
 //! Transfer ready and Promise-backed async frames without executing their prefix.
 //!
 //! # Contents
-//! Verify the selected await site, encode JS inputs and reattach the frame.
+//! Verify the selected await site and handler layout, retain registers live
+//! on settlement, and reattach the frame to the ordinary async machinery.
 //!
 //! # Invariants
 //! The receiver derives the function ID, PC and destination from its verified
@@ -49,8 +50,8 @@ impl Site {
     }
 }
 
-// Only straight-line JavaScript operations. Internal context slots, iterator
-// state, special receivers and hidden control transfers are not portable.
+// Forward control flow only. Handler destinations always come from local code.
+// Context slots, iterator state and special receivers are not portable.
 fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
     let id = callee.as_function().or_else(|| {
         callee
@@ -66,7 +67,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         || f.is_arrow
         || f.needs_arguments
         || f.has_rest
-        || !f.handlers.is_empty()
+        || f.handlers.len() > 512
         || f.contains_direct_eval
         || f.lazy.is_some()
         || !f.scopes.is_empty()
@@ -80,6 +81,17 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         return None;
     }
     let mut layout = format!("{} {}", f.param_count, f.is_strict);
+    for handler in &f.handlers {
+        if handler.target < handler.end {
+            return None;
+        }
+        write!(
+            layout,
+            " h{}.{}.{}.{}",
+            handler.start, handler.end, handler.target, handler.exception
+        )
+        .ok()?;
+    }
     let mut selected = None;
     let mut ordinal = 0;
     for pc in 0..code.instruction_count() {
@@ -95,7 +107,13 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
                 }
                 ordinal += 1;
             }
-            Op::Nop
+            Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::JumpIfNullish => {
+                if !matches!(code.operand(ins, 0)?, Operand::Imm32(delta) if delta >= 0) {
+                    return None;
+                }
+            }
+            Op::EqualImm
+            | Op::Nop
             | Op::LoadUndefined
             | Op::LoadNull
             | Op::LoadTrue
@@ -127,8 +145,10 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         }
         write!(layout, " {}", ins.op.mnemonic()).ok()?;
         for index in 0..code.operand_count(ins) {
-            if let Operand::Register(reg) = code.operand(ins, index)? {
-                write!(layout, ".{reg}").ok()?;
+            match code.operand(ins, index)? {
+                Operand::Register(reg) => write!(layout, ".{reg}").ok()?,
+                Operand::Imm32(n) => write!(layout, ":{n}").ok()?,
+                Operand::ConstIndex(_) => {}
             }
         }
     }
@@ -143,6 +163,102 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
         dst,
         layout,
     })
+}
+
+#[derive(Clone, Copy, Default)]
+struct Live([u64; MAX_SLOTS / 64]);
+
+impl Live {
+    fn contains(self, reg: usize) -> bool {
+        self.0[reg / 64] & (1 << (reg % 64)) != 0
+    }
+
+    fn set(&mut self, reg: usize, keep: bool) -> Option<()> {
+        let word = self.0.get_mut(reg / 64)?;
+        let mask = 1 << (reg % 64);
+        if keep {
+            *word |= mask;
+        } else {
+            *word &= !mask;
+        }
+        Some(())
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (word, extra) in self.0.iter_mut().zip(other.0) {
+            *word |= extra;
+        }
+    }
+}
+
+// Forward edges allow a single reverse pass. At the suspended instruction
+// the input has already been consumed. Only fulfillment writes the output.
+// A throw reaches the innermost handler with the pre-operation registers,
+// except for the exception slot filled by the unwinder.
+fn live_on_resume(site: &Site, fulfilled: Option<bool>) -> Option<Live> {
+    use otter_bytecode::opcode_schema::{RegisterSource, operand_spec_at};
+    let code = site.context.exec_function(site.header.function_id)?;
+    let start = site.header.pc as usize - 1;
+    let end = code.instruction_count() as usize;
+    let mut live = vec![Live::default(); end + 1];
+    for pc in (start..end).rev() {
+        let ins = code.instr_at_index(pc)?;
+        let mut needed = live[pc + 1];
+        match ins.op {
+            Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::Throw => {
+                needed = Live::default()
+            }
+            Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::JumpIfNullish => {
+                let Operand::Imm32(delta) = code.operand(ins, 0)? else {
+                    return None;
+                };
+                let target = live.get(pc + 1 + usize::try_from(delta).ok()?)?;
+                if ins.op == Op::Jump {
+                    needed = *target;
+                } else {
+                    needed.merge(*target);
+                }
+            }
+            _ => {}
+        }
+        if pc == start && fulfilled == Some(false) {
+            needed = Live::default();
+        }
+        // Collect reads separately so an aliased output never kills an input.
+        let mut reads = Live::default();
+        for index in 0..code.operand_count(ins) {
+            let spec = operand_spec_at(ins.op, index)?;
+            let access = spec.register_access;
+            let Some(source) = spec.register_source else {
+                continue;
+            };
+            let base = match (source, code.operand(ins, index)?) {
+                (RegisterSource::RegisterOperand, Operand::Register(r)) => usize::from(r),
+                (RegisterSource::Imm32RegisterIndex, Operand::Imm32(r)) => {
+                    usize::try_from(r).ok()?
+                }
+                _ => return None,
+            };
+            for reg in base..base + usize::from(access.width()) {
+                if access.writes() {
+                    needed.set(reg, false)?;
+                }
+                if access.reads() && pc != start {
+                    reads.set(reg, true)?;
+                }
+            }
+        }
+        needed.merge(reads);
+        if (pc != start || fulfilled != Some(true))
+            && let Some(handler) = code.control_flow().handler_at(pc as u32)
+        {
+            let mut landing = *live.get(handler.target as usize)?;
+            landing.set(usize::from(handler.exception), false)?;
+            needed.merge(landing);
+        }
+        live[pc] = needed;
+    }
+    Some(live[start])
 }
 
 pub(super) fn capture(
@@ -190,15 +306,14 @@ pub(super) fn capture(
     }
     encoder.output.u8(u8::from(global));
     encoder.count(regs.len())?;
+    let live = live_on_resume(&target, fulfilled).ok_or(UNSUPPORTED)?;
     for (idx, &value) in regs.iter().enumerate() {
-        // Fulfillment replaces the destination before dispatch. Rejection
-        // unwinds directly since a portable frame has no exception handlers.
         encoder.value(
             vm,
-            if fulfilled == Some(false) || idx == dst as usize {
-                Value::undefined()
-            } else {
+            if live.contains(idx) {
                 value
+            } else {
+                Value::undefined()
             },
         )?;
     }

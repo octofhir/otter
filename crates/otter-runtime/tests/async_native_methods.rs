@@ -606,3 +606,48 @@ async fn ordered_host_results_preserve_admission_order_and_inline_semantics()
     otter.handle().shutdown_and_wait().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordered_callbacks_observe_the_same_clock_and_random_stream_across_runs()
+-> Result<(), OtterError> {
+    let mut observations = Vec::new();
+    for (first, second) in [(40, 1), (1, 40), (10, 10)] {
+        let capture = LogCapture::new();
+        let otter = Otter::builder()
+            .ordered_host_completions(true)
+            .guest_time_millis(1234)
+            .math_random_seed(17)
+            .console_sink(capture.clone())
+            .global_classes([GlobalClass::from_intrinsic::<SleeperIntrinsic>()])
+            .build()?;
+        otter
+            .handle()
+            .run_script(
+                SourceInput::from_javascript(format!(
+                    r#"
+                const s = new Sleeper("test");
+                function record(label) {{
+                    console.log([label,Date.now(),Math.random()].join('|'));
+                }}
+                s.wait({first}).then(()=>record("first"));
+                s.boom().catch(e=>record(e.name));
+                s.wait({second}).then(()=>record("second"));
+            "#
+                )),
+                "ordered-inputs.js",
+            )
+            .await?;
+        let log = capture.snapshot();
+        assert_eq!(log.len(), 3);
+        for (entry, label) in log.iter().zip(["first", "RangeError", "second"]) {
+            assert!(entry.starts_with(&format!("{label}|1234|")), "{log:?}");
+        }
+        observations.push(log);
+        otter.handle().shutdown_and_wait().await;
+    }
+    assert!(
+        observations.windows(2).all(|pair| pair[0] == pair[1]),
+        "{observations:?}"
+    );
+    Ok(())
+}

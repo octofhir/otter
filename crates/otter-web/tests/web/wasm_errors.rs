@@ -1097,3 +1097,101 @@ fn wasm_import_type_check_uses_sizes_after_the_last_getter() {
     );
     assert_eq!(eval_string(&mut rt, &source), "1");
 }
+
+#[test]
+fn imported_javascript_shares_the_wasm_budget_and_cannot_swallow_cancellation() {
+    use otter_runtime::{WorkBudget, WorkBudgetExceededAction};
+    use std::time::Duration;
+
+    let module = bytes(
+        r#"(module
+        (import "env" "run" (func $run))
+        (global $completed (mut i32) (i32.const 0))
+        (func (export "completed") (result i32) global.get $completed)
+        (func (export "invoke")
+            call $run
+            i32.const 1 global.set $completed))"#,
+    );
+    for cancel in [false, true] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut rt = Runtime::builder()
+            .with_web_apis()
+            .work_budget(WorkBudget {
+                on_exceeded: WorkBudgetExceededAction::Reject,
+                max_work_units_per_turn: (!cancel).then_some(20000),
+                ..WorkBudget::default()
+            })
+            .extension_installer(RuntimeExtensionInstaller::new(move |realm| {
+                let tx = tx.clone();
+                realm.install_native_global_call(
+                    "entered",
+                    0,
+                    RuntimeNativeCall::Dynamic(Arc::new(
+                        move |_: &mut RuntimeNativeCtx<'_>,
+                              _: ValueWindow<'_>,
+                              _: ValueWindow<'_>| {
+                            let _ = tx.send(());
+                            Ok(RuntimeValue::undefined())
+                        },
+                    )),
+                )?;
+                Ok(())
+            }))
+            .build()
+            .unwrap();
+        eval_string(
+            &mut rt,
+            &format!(
+                r#"
+            globalThis.caught=0;
+            globalThis.calls=0;
+            function run(){{
+                calls++;
+                if(calls>1) return;
+                try {{
+                    entered();
+                    for(let i=0;i<100000000;i++){{}}
+                }} catch(e) {{ caught++; }}
+            }}
+            globalThis.api=new WebAssembly.Instance(
+                new WebAssembly.Module(new Uint8Array([{module}])),{{env:{{run}}}}
+            ).exports;
+            api.completed()
+        "#
+            ),
+        );
+        let interrupt = rt.interrupt_handle();
+        let worker = cancel.then(|| {
+            std::thread::spawn(move || {
+                rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                interrupt.interrupt();
+            })
+        });
+        let result = rt.run_script(
+            SourceInput::from_javascript("try { api.invoke() } catch(e) { caught++ }"),
+            "nested.js",
+        );
+        if let Some(worker) = worker {
+            worker.join().unwrap();
+            assert!(matches!(result, Err(OtterError::Interrupted)), "{result:?}");
+            rt.interrupt_handle().reset();
+        } else {
+            assert!(
+                matches!(result,Err(OtterError::Runtime{ref diagnostic}) if diagnostic.code=="BUDGET_EXCEEDED"),
+                "{result:?}"
+            );
+            assert_eq!(rt.budget_report().execution.budget_rejections, 1);
+        }
+        assert_eq!(
+            eval_string(&mut rt, "[calls,caught,api.completed()].join(',')"),
+            "1,0,0"
+        );
+        assert_eq!(
+            eval_string(
+                &mut rt,
+                "api.invoke();[calls,caught,api.completed()].join(',')"
+            ),
+            "2,0,1"
+        );
+    }
+}

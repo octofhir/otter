@@ -534,3 +534,198 @@ async fn direct_optimized_loop_resumes_after_tier_up() {
     );
     assert!(pauses > 10);
 }
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn yielded_optimized_loop_preserves_live_aliases_like_interpreter() {
+    use otter_runtime::embedding::Runtime;
+    let mut oracle = None;
+    for tier in [
+        JitSelection::InterpreterOnly,
+        JitSelection::ProductionTiered,
+    ] {
+        let rt = Box::new(
+            Runtime::builder()
+                .jit_compile_threads(0)
+                .jit_selection(tier)
+                .work_budget(budget())
+                .build()
+                .unwrap(),
+        );
+        let source = SourceInput::from_javascript(
+            r#"
+            let entries=0, exits=0;
+            function work(box) {
+                let saved=box.item;
+                entries++;
+                try {
+                    for(let i=0;i<2048;i++) {
+                        if ((i & 511) === 0) box.item = {next:saved, n:i};
+                        saved.n = (saved.n + i) | 0;
+                    }
+                    if (box.item.next !== saved) throw 1;
+                    return saved.n;
+                } finally { exits++; }
+            }
+            let total=0;
+            for(let i=0;i<64;i++) total+=work({item:{n:i}});
+            [entries, exits, total].join(',');
+        "#,
+        );
+        let mut pauses = 0;
+        let (mut rt, result) = rt
+            .run_script_with_yields(source, "alias.js", |_| {
+                pauses += 1;
+                async { WorkSliceDecision::Resume }
+            })
+            .await;
+        assert!(pauses > 10);
+        let value = result.unwrap().completion_string().to_owned();
+        if let Some(expected) = &oracle {
+            let stats = rt.execution_stats();
+            assert!(
+                stats.jit_optimized_entries
+                    + stats.jit_optimized_osr_entries
+                    + stats.jit_generated_optimizing_entries
+                    > 0,
+                "{stats:?}"
+            );
+            assert_eq!(&value, expected);
+        } else {
+            assert_eq!(value, format!("64,64,{}", 64 * 2047 * 1024 + 63 * 32));
+            oracle = Some(value);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn yields_preserve_stack_depth_and_unwind_each_frame_once() {
+    use otter_runtime::embedding::{ResourceClass, Runtime};
+    for tier in [
+        JitSelection::InterpreterOnly,
+        JitSelection::Template,
+        JitSelection::ProductionTiered,
+    ] {
+        let runtime = Box::new(
+            Runtime::builder()
+                .jit_selection(tier)
+                .jit_compile_threads(0)
+                .max_stack_depth(32)
+                .work_budget(budget())
+                .build()
+                .unwrap(),
+        );
+        let source = SourceInput::from_javascript(
+            r#"
+            var entries=0, exits=0, caught=false, jobs=0;
+            function descend(n) {
+                entries++;
+                try {
+                    let sum=0;
+                    for(let i=0;i<128;i++) sum+=i;
+                    if(n>0) return descend(n-1)+1;
+                    return 0;
+                } finally { exits++; }
+            }
+            try { descend(100); } catch(e) { caught=e instanceof RangeError; }
+            queueMicrotask(()=>{jobs++});
+            [entries,exits,caught].join(',');
+        "#,
+        );
+        let mut pauses = 0;
+        let (mut runtime, result) = runtime
+            .run_script_with_yields(source, "depth.js", |_| {
+                pauses += 1;
+                async { WorkSliceDecision::Resume }
+            })
+            .await;
+        assert!(pauses > 1, "{tier:?}");
+        assert_eq!(
+            result.unwrap().completion_string(),
+            "31,31,true",
+            "{tier:?}"
+        );
+        assert_eq!(
+            runtime
+                .resource_account()
+                .snapshot()
+                .get(ResourceClass::WorkerStackBytes)
+                .current(),
+            0
+        );
+        runtime.force_full_gc();
+        assert_eq!(
+            runtime
+                .eval(SourceInput::from_javascript("jobs+41"))
+                .unwrap()
+                .completion_string(),
+            "42"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn short_isolate_finishes_while_a_peer_yields_and_another_waits_for_io() {
+    use otter_runtime::embedding::{ResourceAccount, ResourceClass, Runtime};
+    use std::cell::Cell;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let account = ResourceAccount::default();
+    let make = || {
+        Box::new(
+            Runtime::builder()
+                .resource_account(account.clone())
+                .work_budget(budget())
+                .build()
+                .unwrap(),
+        )
+    };
+    let (mut tx, rx) = tokio::io::duplex(1);
+    let mut input = Some(rx);
+    let waiting = make().run_script_with_yields(script(), "waiting.js", move |_| {
+        let reader = input.take();
+        async move {
+            if let Some(mut reader) = reader {
+                assert_eq!(reader.read_u8().await.unwrap(), 42);
+            }
+            WorkSliceDecision::Resume
+        }
+    });
+    let visits = Cell::new(0);
+    let long = make().run_script_with_yields(script(), "long.js", |_| {
+        visits.set(visits.get() + 1);
+        async { WorkSliceDecision::Resume }
+    });
+    let quick = async {
+        // Poll both long commands first. Even an immediately ready Resume
+        // must hand control back to this executor before the next slice.
+        assert_eq!(visits.get(), 1);
+        let mut peer = make();
+        let answer = peer.eval(SourceInput::from_javascript("6*7")).unwrap();
+        assert_eq!(answer.completion_string(), "42");
+        assert_eq!(
+            account
+                .snapshot()
+                .get(ResourceClass::WorkerStackBytes)
+                .current(),
+            2 * otter_runtime::RUNTIME_THREAD_STACK_BYTES as u64
+        );
+        tx.write_u8(42).await.unwrap();
+    };
+    let ((_, first), (_, second), ()) = timeout(Duration::from_secs(10), async {
+        tokio::join!(biased; waiting,long,quick)
+    })
+    .await
+    .unwrap();
+    assert!(visits.get() > 1);
+    for result in [first, second] {
+        assert_eq!(result.unwrap().completion_string(), "1:199990000");
+    }
+    assert_eq!(
+        account
+            .snapshot()
+            .get(ResourceClass::WorkerStackBytes)
+            .current(),
+        0
+    );
+}

@@ -185,6 +185,13 @@ panic = "unwind"
 opt-level = 3
 debug = 1
 
+# Opt-in for size-sensitive hosts. Keep unwinding and the release tier policy.
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+debug = 0
+strip = "symbols"
+
 # Profiling build: release codegen with full debug info. Request frame pointers
 # explicitly when they are needed:
 # `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p otter-cli`

@@ -1,5 +1,7 @@
 //! The startup image a product executable carries in its own data section.
 //!
+//! The `startup-image` feature reserves the section for a post-link writer.
+//! Without it the executable carries no reservation and starts normally.
 //! A runtime build ends with a heap, code and side state that every run of the
 //! same executable rebuilds identically. The product writes that state once,
 //! after linking, into a section this module reserves in the executable
@@ -35,6 +37,7 @@
 //! # See also
 //! - [`crate::snapshot::IsolateSnapshot::decode`] — what the image holds.
 
+#[cfg(feature = "startup-image")]
 use std::cell::UnsafeCell;
 
 /// Bytes the section reserves for an image.
@@ -57,6 +60,7 @@ const MASKED_MARKER: [u8; 16] = {
 
 const MARKER_MASK: u8 = 0xa5;
 
+#[cfg(feature = "startup-image")]
 #[repr(C, align(16))]
 struct Section {
     marker: [u8; 16],
@@ -64,12 +68,15 @@ struct Section {
     bytes: [u8; CAPACITY],
 }
 
+#[cfg(feature = "startup-image")]
 struct SectionCell(UnsafeCell<Section>);
 
+#[cfg(feature = "startup-image")]
 // SAFETY: the section is written only by the post-link writer, before any
 // process runs; at run time every access only reads it.
 unsafe impl Sync for SectionCell {}
 
+#[cfg(feature = "startup-image")]
 #[used]
 #[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__otter_image"))]
 #[cfg_attr(
@@ -89,8 +96,16 @@ pub struct StartupImage {
 }
 
 impl StartupImage {
-    /// The image written into this executable, or `None` when its section
-    /// is still empty.
+    /// The image written into this executable. A build without a reserved
+    /// section always returns `None`.
+    #[cfg(not(feature = "startup-image"))]
+    #[must_use]
+    pub fn of_this_executable() -> Option<Self> {
+        None
+    }
+
+    /// The image written into this executable, or `None` for an empty section.
+    #[cfg(feature = "startup-image")]
     #[must_use]
     pub fn of_this_executable() -> Option<Self> {
         let section = std::hint::black_box(SECTION.0.get());

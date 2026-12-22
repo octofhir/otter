@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 default = ["http"]
+startup-image = ["otter-vm/startup-image"]
 http = ["dep:otter-http-client"]
 
 [dependencies]

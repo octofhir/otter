@@ -96,6 +96,49 @@ GeneratedCodeBytes before publication. Tests cover exact admission,
 repeated instances, import failure, start traps, GC and store teardown.
 Wasmtime compiler scratch space still falls outside the ledger.
 
+## Executable size by profile
+
+The CLI explicitly enables `otter-runtime/startup-image`. Embedders that
+patch a startup image into their own executable must also enable this
+feature. Other builds omit the reserved section. In-memory templates and
+portable checkpoints do not use this section.
+
+The following measurements use the same direct `empty_runtime` example
+without HTTP on macOS arm64. Dev builds used `CARGO_PROFILE_DEV_DEBUG=0`.
+The startup-image column indicates an empty reservation in the executable.
+The last column measures a separate copy produced by the system `strip`.
+Mach-O alignment and signing can change the size slightly on each rewrite.
+
+| Profile | Startup image | File bytes | Stripped copy bytes |
+| --- | --- | ---: | ---: |
+| dev | enabled | 113456096 | 75119056 |
+| dev | disabled | 105022864 | 66682248 |
+| release | enabled | 36957168 | 32967304 |
+| compact | enabled | 32060640 | 32060664 |
+| compact | disabled | 23569488 | 23569528 |
+
+The compact local host without an image reservation reached a median peak
+RSS of 8,601,600 bytes across five launches. Both compact builds already
+strip symbols during linking.
+
+With the reservation enabled, `size -m` reports 8,388,640 bytes in
+`__otter_image`, including its header and alignment. In the dev build
+`__text` accounts for 31,541,288 bytes and `__LINKEDIT` for 53,051,392
+bytes. Stripping removes only part of the latter. In release the machine
+code occupies 13,731,240 bytes. The two constant sections together take
+8,409,840 bytes. These are executable sizes, independent of the heap limit.
+
+A separate release run with the default HTTP feature and no startup-image
+reservation measured 33,197,056 bytes, or 28,215,152 bytes after stripping.
+This configuration differs in both features from the release row above.
+
+Reproduce the local host measurements with
+`python3 benchmarks/embedding_footprint.py --profile compact --host runtime-local --stripped-size`.
+To measure a reserved build use
+`cargo build --locked -p otter-runtime --example empty_runtime --no-default-features --features startup-image --profile compact`.
+The workspace `compact` profile optimizes for size. Runtime performance
+requires a separate workload comparison.
+
 ## Empty host footprint
 
 Run `python3 benchmarks/embedding_footprint.py --cold` on macOS or Linux
@@ -107,10 +150,11 @@ bootstrap and teardown. The Web example does not initialize a Wasm engine.
 
 To compare only direct hosts, run
 `python3 benchmarks/embedding_footprint.py --profile dev --host runtime-local --host runtime`.
-The local profile disables the runtime's default HTTP feature. Hosts can
+The local host disables the runtime's default HTTP feature. Hosts can
 still supply a module provider. The Web crate explicitly enables HTTP.
 
-On macOS arm64 with Rust 1.100.0-beta.7, Cargo dev builds with
+Before the startup-image reservation became optional, Cargo dev builds
+on macOS arm64 with Rust 1.100.0-beta.7 and
 `CARGO_PROFILE_DEV_DEBUG=0` produced the following paired measurements.
 Each row uses the same `empty_runtime` source and five fresh launches.
 

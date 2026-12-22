@@ -683,7 +683,8 @@ impl OtterBuilder {
     /// Bootstrap the runtime this builder declares, encode it as the
     /// executable's startup image and write it into the executable file at
     /// `executable` ([`otter_vm::startup_image::write_into_executable`]);
-    /// answers the image's length.
+    /// answers the image's length. The target must be built with the
+    /// `startup-image` feature to reserve its section.
     ///
     /// # Errors
     /// Returns [`OtterError`] if the bootstrap, the capture or the write

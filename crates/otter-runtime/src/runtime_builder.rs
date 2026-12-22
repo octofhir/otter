@@ -428,6 +428,7 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Enable the `startup-image` Cargo feature to reserve space in the executable.
     /// Restore from the executable's startup image instead of running the
     /// bootstrap, when it carries one written for the same API surface this
     /// builder declares ([`Runtime::encode_startup_image`],

@@ -49,18 +49,26 @@ def measure(host, args, target):
         Path(event["executable"]) for event in map(json.loads, output.splitlines())
         if event.get("executable") and event["target"]["name"] == example
     )
-    return {
+    result = {
         "host": f"otter-{host}", "profile": args.profile, "cold_target": args.cold,
         "build_seconds": round(seconds, 3), "dependency_packages": len(packages) - 1,
         "binary_bytes": binary.stat().st_size, "rounds": args.rounds,
         "median_peak_rss_bytes": statistics.median(peak_rss(binary) for _ in range(args.rounds)),
     }
+    if args.stripped_size:
+        # Leave the executable used for RSS and any Cargo artifacts untouched.
+        stripped = Path(target) / "stripped"
+        subprocess.run(["strip", "-o", stripped, binary], check=True)
+        result["stripped_binary_bytes"] = stripped.stat().st_size
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", default="release")
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--stripped-size", action="store_true",
+                        help="also measure a temporary copy stripped with the system strip tool")
     parser.add_argument("--cold", action="store_true",
                         help="build each host in its own temporary empty target")
     parser.add_argument("--host", choices=HOSTS, action="append",

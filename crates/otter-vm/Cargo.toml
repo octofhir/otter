@@ -26,6 +26,9 @@ arc_with_non_send_sync = "allow"
 # that, so allow it here (the perf win is real and measured).
 unnecessary_lazy_evaluations = "allow"
 
+[features]
+startup-image = []
+
 [dependencies]
 corosensei = "0.3.4"
 otter-bytecode = { workspace = true }

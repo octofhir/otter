@@ -28,6 +28,38 @@ in-memory source entries still work. Capability checks apply to custom
 providers too. Cargo combines features across dependencies. Adding
 `otter-web` enables `http` for its Fetch implementation.
 
+## Reserve space for an executable startup image
+
+Enable the `startup-image` feature of `otter-runtime` when the host writes
+a bootstrap image into its own executable after linking. The Otter CLI
+enables it explicitly. This reserves 8 MiB plus the section header even
+when the section is empty. Without it the runtime bootstraps normally
+and writing an image into that executable fails. In-memory templates
+and portable data checkpoints work in both configurations.
+
+## Package a smaller executable
+
+Build the direct host example from the workspace root with
+`cargo build -p otter-runtime --example empty_runtime --no-default-features --profile compact`.
+The `compact` profile uses ThinLTO, a single codegen unit, size optimization,
+unwinding and symbol stripping. The `http` feature is independent of this
+profile. Retain a symbolized build for debugging and measure execution
+speed on the host workload before choosing a deployment profile.
+
+For an application in a different workspace, set the profile at that
+workspace's root. Cargo uses the final application's profile settings.
+
+```toml
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug = 0
+strip = "symbols"
+```
+
 ## Access the default realm from Rust
 
 ```rust

@@ -417,6 +417,8 @@ pub struct RuntimeExecutionStats {
     pub jit_optimized_entry_yields: u64,
     /// Optimized loop yields delivered after restoring the interpreter window.
     pub jit_optimized_osr_yields: u64,
+    /// Optimized pauses that also restored inlined calls.
+    pub jit_optimized_inline_yields: u64,
     /// Optimizing-tier deopts resumed on reconstructed interpreter frames.
     pub jit_optimized_deopts: u64,
     /// Function-entry compile attempts across native tiers.

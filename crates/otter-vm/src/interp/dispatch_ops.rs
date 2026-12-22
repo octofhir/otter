@@ -920,7 +920,7 @@ impl Interpreter {
             detached_cold,
             kind_dst,
             value_dst,
-            yielded,
+            Some(yielded),
         );
         // §27.6.3.8 AsyncGeneratorYield — a delegating
         // suspension settles the outer request with the inner

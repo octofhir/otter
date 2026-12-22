@@ -474,19 +474,10 @@ impl JsGenerator {
         cold: Option<Box<crate::cold_frame::ColdFrame>>,
         kind_dst: u16,
         value_dst: u16,
-        yielded: crate::Value,
+        yielded: Option<crate::Value>,
     ) {
-        let barrier_value = yielded;
-        record_parked_frame_writes(heap, self.inner, &frame, cold.as_deref());
-        heap.with_payload(self.inner, |body| {
-            body.frame = Some(Box::new(frame));
-            body.cold = cold;
-            body.resume_kind_dst = kind_dst;
-            body.resume_dst = value_dst;
-            body.yielded = Some(yielded);
-            body.delegating = true;
-        });
-        heap.record_write(self.inner, &barrier_value);
+        self.park_after_yield(heap, frame, cold, kind_dst, value_dst, yielded);
+        heap.with_payload(self.inner, |body| body.delegating = true);
     }
 
     /// `true` while parked on `Op::YieldDelegate`.

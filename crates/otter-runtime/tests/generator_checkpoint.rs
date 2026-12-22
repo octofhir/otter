@@ -1,7 +1,7 @@
 //! Synchronous generator handoff across isolate boundaries.
 //!
 //! # Contents
-//! Successive yields, identity, abrupt resumes and admission failures.
+//! Successive yields, delegated stacks, identity, abrupt resumes and admission failures.
 //!
 //! # Invariants
 //! Only checkpoint bytes travel. A receiver supplies the generator function and
@@ -172,7 +172,7 @@ fn failed_capture_leaves_the_generator_resumable() -> Result<(), OtterError> {
 }
 
 #[test]
-fn refuses_unstarted_finished_delegated_and_async_iterators() -> Result<(), OtterError> {
+fn refuses_unstarted_finished_foreign_and_async_iterators() -> Result<(), OtterError> {
     for source in [
         "function* g(){yield 1} globalThis.it=g()",
         "function* g(){yield 1} globalThis.it=g();it.next();it.next()",
@@ -478,5 +478,84 @@ fn only_async_frame_holds_generator_while_awaiting() -> Result<(), OtterError> {
     let global = worker.context().global_object()?;
     assert_eq!(global.get("starts")?, Some(G::Number(1.)));
     assert_eq!(global.get("answer")?, Some(G::Number(42.)));
+    Ok(())
+}
+
+#[test]
+fn delegated_stack_moves_to_another_worker() -> Result<(), OtterError> {
+    const CODE:&str="
+        function* leaf(n){starts++;try{const x=yield n;return n+x}catch(e){return n-e}finally{ends++}}
+        function* middle(n){starts++;const x=yield* leaf(n);return x+1}
+        function* outer(n){starts++;const x=yield* middle(n);yield x;return x+1}";
+    const ROOTS: &[&str] = &["it", "starts", "ends"];
+    const OWNERS: &[&str] = &["outer", "middle", "leaf"];
+    let mut donor = Runtime::new();
+    donor.eval(SourceInput::from_javascript(format!(
+        "{CODE} globalThis.starts=0;globalThis.ends=0;globalThis.it=outer(40);it.next()"
+    )))?;
+    donor.force_gc()?;
+    let global = donor.context().global_object()?;
+    assert!(
+        global
+            .snapshot_with_generators(ROOTS, &["outer", "middle"])
+            .is_err()
+    );
+    let bytes = global.snapshot_with_generators(ROOTS, OWNERS)?;
+    drop(donor);
+    // A receiver must not execute a replacement for the cached intrinsic.
+    let changed = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!(
+            "{CODE} Object.getPrototypeOf(leaf.prototype).next=function(){{throw 1}}"
+        )),
+        "changed.js",
+    )?;
+    assert!(
+        changed
+            .build_from_generator_checkpoint(ROOTS, OWNERS, &bytes)
+            .is_err()
+    );
+    let next = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || {
+            let template = Runtime::builder()
+                .build_template(SourceInput::from_javascript(CODE), "worker.js")?;
+            for (op, expected) in [("throw(1)", "40,false,3,1"), ("return(8)", "8,true,3,1")] {
+                let mut worker = template.build_from_generator_checkpoint(ROOTS, OWNERS, &bytes)?;
+                worker.force_gc()?;
+                assert_eq!(
+                    worker
+                        .eval(SourceInput::from_javascript(format!(
+                            "const r=it.{op};[r.value,r.done,starts,ends].join(',')"
+                        )))?
+                        .completion_string(),
+                    expected
+                );
+            }
+            let mut worker = template.build_from_generator_checkpoint(ROOTS, OWNERS, &bytes)?;
+            worker.force_gc()?;
+            assert_eq!(
+                worker
+                    .eval(SourceInput::from_javascript("it.next(1).value"))?
+                    .completion_string(),
+                "42"
+            );
+            worker
+                .context()
+                .global_object()?
+                .snapshot_with_generators(ROOTS, &["outer"])
+        })
+        .unwrap()
+        .join()
+        .unwrap()?;
+    let template =
+        Runtime::builder().build_template(SourceInput::from_javascript(CODE), "finish.js")?;
+    let mut last = template.build_from_generator_checkpoint(ROOTS, &["outer"], &next)?;
+    assert_eq!(
+        last.eval(SourceInput::from_javascript(
+            "[it.next().value,starts,ends].join(',')"
+        ))?
+        .completion_string(),
+        "43,3,1"
+    );
     Ok(())
 }

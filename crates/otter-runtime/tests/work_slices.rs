@@ -942,3 +942,146 @@ async fn warmed_function_reconstructs_before_pause_without_replaying_caller() {
         );
     }
 }
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn inline_loop_pause_restores_caller_and_callee_before_host_decision() {
+    use otter_runtime::embedding::{ResourceClass, Runtime};
+    for stop in [false, true] {
+        let mut rt = Box::new(
+            Runtime::builder()
+                .jit_compile_threads(0)
+                .jit_selection(JitSelection::ProductionTiered)
+                .work_budget(budget())
+                .build()
+                .unwrap(),
+        );
+        const SETUP: &str = r#"
+            "use strict"; let starts=0,ends=0;
+            function leaf(n){let s=0;for(let i=0;i<n;i++)s=(s+(i&7))|0;return s}
+            function parent(n,box){
+                let s=0;
+                for(let i=0;i<n;i++){
+                    starts++;
+                    const v=leaf(32);
+                    ends++;
+                    s=(s+v)|0;
+                }
+                return s+box.x
+            }
+            const box={x:7};
+        "#;
+        const JOB: &str = r#"
+            "use strict";
+            function* job(){const saved=parent(4096,box);const delta=yield saved;return saved+delta}
+            function* wrapper(){return yield* job()}
+        "#;
+        const RUN: &str = "globalThis.it=wrapper();it.next().value";
+        rt.eval(SourceInput::from_javascript(SETUP)).unwrap();
+        rt.eval(SourceInput::from_javascript(JOB)).unwrap();
+        rt.eval(SourceInput::from_javascript(
+            r#"
+            // Fund the inline body on the compact OSR generation first.
+            for(let i=0;i<4096;i++)leaf(8);
+            parent(8,box);
+            parent(32000,box);
+            starts=0;ends=0;
+        "#,
+        ))
+        .unwrap();
+        let before = rt.execution_stats();
+        let (mut rt, result) = rt
+            .run_script_with_yields(
+                SourceInput::from_javascript(if stop { "parent(4096,box)" } else { RUN }),
+                "inline-pause.js",
+                |stats| async move {
+                    if stop && stats.optimized_inline_yields > 0 {
+                        WorkSliceDecision::Stop
+                    } else {
+                        WorkSliceDecision::Resume
+                    }
+                },
+            )
+            .await;
+        let stats = rt.execution_stats();
+        assert!(
+            stats.jit_optimized_inline_yields > 0,
+            "{stats:?} {result:?}"
+        );
+        assert_eq!(stats.jit_optimized_deopts, before.jit_optimized_deopts);
+        assert_eq!(
+            stats.jit_generated_optimizing_deopts,
+            before.jit_generated_optimizing_deopts
+        );
+        if stop {
+            assert!(matches!(result, Err(OtterError::Interrupted)), "{result:?}");
+        } else {
+            let mut oracle = Runtime::builder()
+                .jit_selection(JitSelection::InterpreterOnly)
+                .build()
+                .unwrap();
+            oracle.eval(SourceInput::from_javascript(SETUP)).unwrap();
+            oracle.eval(SourceInput::from_javascript(JOB)).unwrap();
+            let expected = oracle.eval(SourceInput::from_javascript(RUN)).unwrap();
+            assert_eq!(
+                result.unwrap().completion_string(),
+                expected.completion_string()
+            );
+            assert_eq!(expected.completion_string(), "458759");
+            const ROOTS: &[&str] = &["it"];
+            const OWNERS: &[&str] = &["wrapper", "job"];
+            let spent = rt.work_budget_stats().work_units_executed;
+            let bytes = rt
+                .context()
+                .global_object()
+                .unwrap()
+                .snapshot_with_generators(ROOTS, OWNERS)
+                .unwrap();
+            // The receiver has neither parent nor leaf. Prefix replay would fail.
+            let actual = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(move || {
+                    let template = Runtime::builder()
+                        .jit_selection(JitSelection::InterpreterOnly)
+                        .build_template(SourceInput::from_javascript(JOB), "receiver.js")
+                        .unwrap();
+                    let mut worker = template
+                        .build_from_generator_checkpoint(ROOTS, OWNERS, &bytes)
+                        .unwrap();
+                    assert_eq!(worker.work_budget_stats().work_units_executed, spent);
+                    worker.force_gc().unwrap();
+                    worker
+                        .eval(SourceInput::from_javascript("it.next(1).value"))
+                        .unwrap()
+                        .completion_string()
+                        .to_owned()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(
+                actual,
+                oracle
+                    .eval(SourceInput::from_javascript("it.next(1).value"))
+                    .unwrap()
+                    .completion_string()
+            );
+        }
+        assert_eq!(
+            rt.resource_account()
+                .snapshot()
+                .get(ResourceClass::WorkerStackBytes)
+                .current(),
+            0
+        );
+        rt.force_full_gc();
+        assert_eq!(
+            rt.eval(SourceInput::from_javascript(
+                "[starts-ends,ends===4096,parent(1,box)].join(',')"
+            ))
+            .unwrap()
+            .completion_string(),
+            if stop { "1,false,119" } else { "0,true,119" }
+        );
+    }
+}

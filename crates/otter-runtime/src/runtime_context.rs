@@ -223,13 +223,13 @@ impl RuntimeGlobalObject<'_> {
         )
     }
 
-    /// Capture ordinary generators parked at direct yields. `names` selects
+    /// Capture synchronous generators parked at yield or yield* sites. `names` selects
     /// global roots and `generator_functions` authorizes owning global functions.
     /// Iterators may share data and captured bindings. Protect the bytes as
     /// trusted program state and retire the donor after a successful handoff.
     ///
     /// # Errors
-    /// Rejects delegated yields, async generators, expandos, pending jobs
+    /// Rejects non-generator delegates, custom next methods, async generators, expandos, pending jobs
     /// and unsupported frame or data layouts.
     pub fn snapshot_with_generators(
         &self,

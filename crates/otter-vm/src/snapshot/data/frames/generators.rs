@@ -5,8 +5,9 @@
 //!
 //! # Invariants
 //! Both hosts authorize an own global generator function. The receiver
-//! supplies its prototype, function and identity. Only a normal yield can
-//! travel. No delegation, pending request or expando travels.
+//! supplies its prototype, function and identity. Delegation requires
+//! another authorized generator and a cached intrinsic next method.
+//! The graph owns each iterator once, including nested delegates.
 //!
 //! # See also
 //! The shared frame codec verifies the function and reconstructs registers.
@@ -17,6 +18,87 @@ use crate::generator::JsGenerator;
 
 const INVALID: &str = "expected an ordinary synchronous generator at yield";
 
+/// A synchronous `yield*` jumps back to its dispatch loop. Its first
+/// CallWithThis consumes the cached next method and the iterator. Derive
+/// both registers from local bytecode, never from checkpoint metadata.
+pub(super) struct Delegate {
+    pub(super) next: usize,
+    iterator: usize,
+}
+
+impl Delegate {
+    pub(super) fn at(code: &crate::CodeBlock, pc: usize) -> Option<Self> {
+        use otter_bytecode::{Op, Operand};
+        let jump = code.instr_at_index(pc + 1)?;
+        if jump.op != Op::Jump {
+            return None;
+        }
+        let Operand::Imm32(delta) = code.operand(jump, 0)? else {
+            return None;
+        };
+        let start = (pc + 2).checked_add_signed(delta as isize)?;
+        for index in start..pc {
+            let call = code.instr_at_index(index)?;
+            if call.op == Op::CallWithThis {
+                let Operand::Register(next) = code.operand(call, 1)? else {
+                    return None;
+                };
+                let Operand::Register(iterator) = code.operand(call, 2)? else {
+                    return None;
+                };
+                return Some(Self {
+                    next: usize::from(next),
+                    iterator: usize::from(iterator),
+                });
+            }
+        }
+        None
+    }
+
+    pub(super) fn validate(
+        &self,
+        vm: &Interpreter,
+        regs: &[Value],
+        live: super::live::Live,
+    ) -> Result<(), &'static str> {
+        if regs
+            .get(self.iterator)
+            .and_then(|v| v.as_generator())
+            .is_none()
+            || !vm.is_generator_next(*regs.get(self.next).ok_or(INVALID)?)
+            || !live.contains(self.iterator)
+            || !live.contains(self.next)
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(&self, vm: &Interpreter, regs: &mut [Value]) -> Result<(), NativeError> {
+        if regs
+            .get(self.iterator)
+            .and_then(|v| v.as_generator())
+            .is_none()
+        {
+            return Err(mismatch());
+        }
+        let prototype = vm
+            .shared_generator_object_prototype(false)
+            .ok_or_else(mismatch)?;
+        let desc = crate::object::get_own_descriptor(prototype, vm.gc_heap(), "next")
+            .ok_or_else(mismatch)?;
+        let crate::object::DescriptorKind::Data { value } = desc.kind else {
+            return Err(mismatch());
+        };
+        let slot = regs.get_mut(self.next).ok_or_else(mismatch)?;
+        if !slot.is_undefined() || !vm.is_generator_next(value) {
+            return Err(mismatch());
+        }
+        *slot = value;
+        Ok(())
+    }
+}
+
 pub(in crate::snapshot::data) fn capture(
     vm: &Interpreter,
     encoder: &mut Encoder,
@@ -26,7 +108,6 @@ pub(in crate::snapshot::data) fn capture(
     iterator.with_body(vm.gc_heap(), |body| {
         if body.is_async
             || body.done
-            || body.delegating
             || body.expando.is_some()
             || body.resume_dst == JsGenerator::RESUME_DST_NONE
             || body.yielded.is_some()
@@ -96,7 +177,13 @@ pub(in crate::snapshot::data) fn install<'s>(
             let mut cold = ColdFrame::default();
             cold.generator_owner = Some(iterator);
             // Publish the traced frame before the receiver allocates its prototype.
-            iterator.park_after_yield(
+            let park = if site.delegate.is_some() {
+                JsGenerator::park_after_yield_delegate
+            } else {
+                JsGenerator::park_after_yield
+            };
+            park(
+                &iterator,
                 vm.gc_heap_mut(),
                 frame,
                 Some(Box::new(cold)),

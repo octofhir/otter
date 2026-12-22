@@ -12,7 +12,7 @@
 //! - Baseline windows and optimizing canonical homes are rooted at the poll;
 //!   optimizing code publishes its exact safepoint before entering this call.
 //!   Invalidated active generations retain those root and deopt records.
-//! - A gated optimizing poll with no inline descendants can release its
+//! - A gated optimizing poll with a safepoint can release its
 //!   native body before suspension. The owning frame consumes that yield.
 //!
 //! # See also
@@ -73,10 +73,7 @@ impl RuntimeCall<'_> {
                 // SAFETY: the stack walk is over. The branded call has
                 // exclusive access to this still-published frame.
                 let frame = unsafe { self.frame.as_mut() };
-                if vm
-                    .jit_anchored_safepoint(frame, 0)?
-                    .is_some_and(|map| map.inline_frames.is_empty())
-                {
+                if vm.jit_anchored_safepoint(frame, 0)?.is_some() {
                     // The batch is charged. Resume after the machine epilogue
                     // has reconstructed the exact interpreter register window.
                     vm.frame_ensure_cold(frame).yield_on_optimized_exit = true;

@@ -231,6 +231,8 @@ pub struct WorkBudgetStats {
     pub optimized_entry_yields: u64,
     /// Yields after reconstructing loops entered through optimized OSR.
     pub optimized_osr_yields: u64,
+    /// Subset of optimized entry and OSR yields that restored inline descendants.
+    pub optimized_inline_yields: u64,
     /// Hard budget rejections caused by budget enforcement.
     pub budget_rejections: u64,
 }

@@ -21,9 +21,9 @@ execution paths. Measure the same workload before and after each change.
 
 ## Current scope
 
-Rows 1–4, 6–8 and 10–12 have checks for the workloads below. Rows 5
-and 9 support specific handoffs between workers. A cooperative loop poll
-without inline descendants returns the optimizing body to the interpreter
+All twelve rows have checks for the workloads described below. Rows 5
+and 9 distinguish pausing locally from transferring between workers. A cooperative loop poll
+with a safepoint returns the optimizing body to the interpreter
 before yielding. This applies to both optimized function entry and OSR.
 The VM reconstructs the register window and preserves OSR eligibility.
 The host can stop or resume at that point. Outer activations still need
@@ -36,11 +36,26 @@ unchanged optimizing deopt counters and stack reservation release.
 It passed alongside the two OSR pause regressions at GC strides 1–16
 on macOS arm64.
 
-Synchronous generators can also move at direct `yield` instructions.
+An optimized poll inside a spliced loop restores its callers and stages
+the descendant calls in order before the host decision. The
+`inline_loop_pause_restores_caller_and_callee_before_host_decision` test
+earns a production inline, checks every surrounding effect on resume,
+and verifies cancellation discards the pending calls. Both paths keep
+optimizing deopt counters unchanged. After resume the task reaches a
+delegated yield and transfers to an interpreter-only worker without
+the loop functions. The test compares both results with an uninterrupted
+interpreter, verifies cumulative work and runs under GC strides 1–16
+on macOS arm64. The transfer happens at the yield. The earlier host pause
+inside optimized code remains thread-local.
+
+Synchronous generators can move at `yield` and between authorized
+generators at `yield*`. The `delegated_stack_moves_to_another_worker`
+test transfers three nested generators across threads, exercises abrupt
+resumes and moves the surviving outer frame back at a subsequent yield.
 The `hot_generator_crosses_process_without_replaying_the_loop` regression
 runs a hot helper on the donor, then resumes the generator in a separate
 interpreter-only process that has no such helper. The receiver supplies
-the matching generator function. Delegated yields and async generators
+the matching generator function. Custom delegate methods and async generators
 remain outside this transfer path.
 
 The `mixed_jobs_and_generator_share_state_across_two_handoffs` regression
@@ -97,8 +112,7 @@ a queued microtask under all three tier policies. The direct async API
 `Box<Runtime>::run_script_with_yields` keeps the complete call chain on a
 guarded stack, returning the thread to the local executor at each pause.
 Two direct isolates can interleave on one thread. The dedicated handle
-path still parks its own thread. Portable frame reconstruction and
-migration remain separate work.
+path still parks its own thread. Portable handoff requires a supported JS suspension point.
 
 Guest clock and Math.random controls work on direct and managed runtimes.
 In-process templates capture the current stream position. Managed isolates

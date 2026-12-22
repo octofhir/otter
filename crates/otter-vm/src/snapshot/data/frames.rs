@@ -49,6 +49,7 @@ struct Site {
     header: VmFrameHeader,
     dst: u16,
     kind_dst: Option<u16>,
+    delegate: Option<generators::Delegate>,
     layout: String,
     bindings: Option<bindings::Layout>,
 }
@@ -127,16 +128,23 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
                 bindings.as_mut()?.record(ins.reg(1), coord)?;
             }
             Op::GeneratorStart if suspension == Op::Yield => {}
-            op if op == suspension => {
+            Op::SymbolLoad | Op::LoadElement | Op::IteratorClose | Op::NewError | Op::TypeOf
+                if suspension == Op::Yield => {}
+            op if op == suspension || (suspension == Op::Yield && op == Op::YieldDelegate) => {
                 if match selector {
                     Selector::ResumePc(next) => next == pc + 1,
                     Selector::Ordinal(index) => index == ordinal,
                 } {
                     header.pc = pc + 1;
-                    selected = Some(if op == Op::Yield {
-                        (ordinal, ins.reg(1), Some(ins.reg(0)))
+                    let delegate = if op == Op::YieldDelegate {
+                        Some(generators::Delegate::at(code, pc as usize)?)
                     } else {
-                        (ordinal, ins.reg(0), None)
+                        None
+                    };
+                    selected = Some(if suspension == Op::Yield {
+                        (ordinal, ins.reg(1), Some(ins.reg(0)), delegate)
+                    } else {
+                        (ordinal, ins.reg(0), None, None)
                     });
                 }
                 ordinal += 1;
@@ -204,13 +212,14 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
     if let Some(binding) = &bindings {
         binding.describe(vm, callee, &mut layout)?;
     }
-    let (ordinal, dst, kind_dst) = selected?;
+    let (ordinal, dst, kind_dst, delegate) = selected?;
     Some(Site {
         ordinal,
         context,
         header,
         dst,
         kind_dst,
+        delegate,
         layout,
         bindings,
     })
@@ -288,10 +297,16 @@ fn capture_frame(
     encoder.output.u8(u8::from(global));
     encoder.count(regs.len())?;
     let live = live::on_resume(&target, fulfilled).ok_or(UNSUPPORTED)?;
+    if let Some(delegate) = &target.delegate {
+        delegate.validate(vm, regs, live)?;
+    }
     for (idx, &value) in regs.iter().enumerate() {
         encoder.value(
             vm,
-            if live.contains(idx) && !target.bindings.as_ref().is_some_and(|b| b.reg == idx) {
+            if live.contains(idx)
+                && !target.delegate.as_ref().is_some_and(|d| d.next == idx)
+                && !target.bindings.as_ref().is_some_and(|b| b.reg == idx)
+            {
                 value
             } else {
                 Value::undefined()
@@ -552,6 +567,9 @@ impl Resume<'_> {
             if let Some(binding) = &target.bindings {
                 registers[binding.reg] =
                     bindings::context(vm, vm.escape_scoped(callee)).ok_or_else(mismatch)?;
+            }
+            if let Some(delegate) = &target.delegate {
+                delegate.restore(vm, &mut registers)?;
             }
             let frame = ParkedFrameState::from_inputs(
                 target.header,

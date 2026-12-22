@@ -11,7 +11,8 @@
 //! their owned inputs transfer through the common trampoline. A restored frame
 //! waiting on a restored callee stands at its call instruction and moves past
 //! it when the callee returns. A committed source operation is never replayed,
-//! and dispatch stays above its caller floor.
+//! and dispatch stays above its caller floor. A cooperative inline poll
+//! publishes every descendant before yielding and skips deopt feedback.
 //!
 //! # See also
 //! - [`crate::active_frame`] for checked frame access.
@@ -63,10 +64,9 @@ impl Interpreter {
         frames: &[crate::deopt::DeoptFrame<Value>],
         exit: SideExit,
     ) -> Result<(), VmError> {
-        // Assembly will complete this restored chain without another bail, so
-        // this preparation is the only place that charges the optimizing tier's
-        // bounded reoptimization budget. An installed generation that keeps
-        // exiting is discarded on the same rule as every other entry path.
+        // Assembly completes the restored chain without a second exit.
+        // Validate all frames before distinguishing a cooperative poll from
+        // an exit that charges the optimizing tier's reoptimization budget.
         let outermost = frames.first().ok_or(VmError::InvalidOperand)?;
         let owner = context
             .for_function(outermost.function_id)
@@ -104,32 +104,45 @@ impl Interpreter {
                 return Err(VmError::InvalidOperand);
             }
         }
-        // SAFETY: the entry remains published until this continuation returns;
-        // copying its windows below performs only host allocation, never GC.
-        // The speculation that exited lives in the innermost spliced body, so
-        // its site is the one an arithmetic exit widens.
-        let innermost = frames.last().expect("validated nonempty frame chain");
-        let (site_fid, site_pc) = (innermost.function_id, innermost.resume_pc);
-        // The physical generation was entered and exits here, whichever of
-        // its spliced bodies took the exit.
-        let callee_code_object_id = u64::from(native.code_object_id);
-        let callee_resume_pc = exit.logical_pc();
-        self.record_jit_debug_event(|| crate::JitDebugEvent::EnteredGenerationDeopt {
-            callee_function_id: outermost.function_id,
-            callee_code_object_id,
-            callee_tier: crate::jit_debug::JitDebugTier::Optimizing,
-            callee_resume_pc,
-            exit_reason: exit.reason(),
-            exit_action: exit.action(),
-        });
-        self.note_jit_optimized_bail_at(
-            context,
-            outermost.function_id,
-            u64::from(native.code_object_id),
-            exit,
-            (site_fid, site_pc),
-            false,
-        );
+        let scheduling = self
+            .frame_cold(native)
+            .is_some_and(|cold| cold.yield_on_optimized_exit);
+        if scheduling {
+            if !Self::is_poll_handoff(exit)
+                || native.header.kind != crate::native_abi::NativeFrameKind::Optimizing
+                || frames.len() < 2
+                || exit.logical_pc() != outermost.resume_pc
+            {
+                return Err(VmError::InvalidOperand);
+            }
+        } else {
+            // The speculation that exited lives in the innermost spliced body, so
+            // its site is the one an arithmetic exit widens.
+            let innermost = frames.last().expect("validated nonempty frame chain");
+            let (site_fid, site_pc) = (innermost.function_id, innermost.resume_pc);
+            // The physical generation was entered and exits here, whichever of
+            // its spliced bodies took the exit.
+            let callee_code_object_id = u64::from(native.code_object_id);
+            let callee_resume_pc = exit.logical_pc();
+            self.record_jit_debug_event(|| crate::JitDebugEvent::EnteredGenerationDeopt {
+                callee_function_id: outermost.function_id,
+                callee_code_object_id,
+                callee_tier: crate::jit_debug::JitDebugTier::Optimizing,
+                callee_resume_pc,
+                exit_reason: exit.reason(),
+                exit_action: exit.action(),
+            });
+            self.note_jit_optimized_bail_at(
+                context,
+                outermost.function_id,
+                u64::from(native.code_object_id),
+                exit,
+                (site_fid, site_pc),
+                false,
+            );
+        }
+        // The entry remains published. Reconstruction uses host allocation
+        // only until the complete pending chain is visible to the collector.
         // The outer recipe writes back into its existing physical activation.
         // Descendants are owned entry inputs until assembly creates their extents.
         // Every frame but the innermost waits on its restored callee: its
@@ -200,12 +213,14 @@ impl Interpreter {
                     call.set_construct();
                 }
             }
-            self.record_jit_debug_event(|| crate::JitDebugEvent::InlineDeoptFrame {
-                index: (index + 1) as u32,
-                total: frames.len() as u32,
-                function_id: deopt.function_id,
-                resume_pc: deopt.resume_pc,
-            });
+            if !scheduling {
+                self.record_jit_debug_event(|| crate::JitDebugEvent::InlineDeoptFrame {
+                    index: (index + 1) as u32,
+                    total: frames.len() as u32,
+                    function_id: deopt.function_id,
+                    resume_pc: deopt.resume_pc,
+                });
+            }
             descendants.push(call);
         }
         let mut child = None;
@@ -215,6 +230,21 @@ impl Interpreter {
         }
         if let Some(child) = child {
             stack.push(*child);
+        }
+        if scheduling {
+            // The outer window and the complete pending chain are rooted.
+            // Consume the poll before waiting so a subsequent OSR can own
+            // the same physical activation without inheriting its origin.
+            let cold = self.frame_cold_mut(native).ok_or(VmError::InvalidOperand)?;
+            cold.yield_on_optimized_exit = false;
+            let osr = cold.osr_origin.take().is_some();
+            let count = &mut self.work_budget_stats.optimized_inline_yields;
+            *count = count.saturating_add(1);
+            if let Err(error) = self.yield_reconstructed_loop(osr) {
+                drop(stack.take_pending());
+                self.frame_release_cold(native);
+                return Err(error);
+            }
         }
         Ok(())
     }

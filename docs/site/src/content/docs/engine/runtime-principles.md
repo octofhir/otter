@@ -374,9 +374,16 @@ other closures. Use a dedicated template and retire the donor to avoid
 duplicating effects. The snapshot preserves shared references, cycles and
 work already charged. The host supplies any remaining global dependencies.
 
-Only ordinary synchronous generators paused at a direct `yield` qualify.
-Drain pending jobs first when using `snapshot_with_generators`. Delegation via `yield*`, async generators,
-extra iterator properties and arbitrary native stacks are unsupported.
+For `yield* inner()`, authorize the outer function and `inner` in the
+generator list. Every active delegate must be a suspended synchronous
+generator. The receiver checks its own intrinsic `next` method before
+rebinding the cached method. The iterator chain resumes without calling
+the factories again. After delegation ends, a subsequent direct yield
+can travel with just the remaining active functions.
+
+Drain pending jobs first when using `snapshot_with_generators`. Custom
+delegates, async generators, extra iterator properties and arbitrary
+native stacks are unsupported.
 Run `cargo test -p otter-runtime --test generator_checkpoint` for handoff,
 abrupt resume and rejection examples.
 
@@ -914,7 +921,7 @@ assert_eq!(a?.completion_string(), "100000");
 assert_eq!(b?.completion_string(), "42");
 ```
 
-At an optimizing backedge poll without inlined frames, a cooperative
+At an optimizing backedge poll with a safepoint, a cooperative
 pause first returns the active loop to its interpreter register window.
 This works for a function already optimized at call time and for a loop
 that entered through on-stack replacement (OSR). The host can resume at
@@ -924,9 +931,11 @@ the loop remains eligible for OSR.
 
 `WorkBudgetStats::optimized_entry_yields` counts these pauses for optimized
 function calls, including generated calls. `optimized_osr_yields` counts
-those from OSR. Both contribute to `forced_yields`. An outer caller can
-still own a native frame, and a poll with live inline descendants still
-pauses on its original stack.
+those from OSR. Both contribute to `forced_yields`.
+`optimized_inline_yields` counts the subset that reconstructed inlined
+calls. The interpreter stages those calls before the host decision.
+Stopping drops them. Resuming completes each pending return once.
+Outer physical callers can still own native frames.
 
 Each live run reserves 16 MiB of `WorkerStackBytes` before compilation.
 This is virtual stack capacity. Resident memory depends on stack use.

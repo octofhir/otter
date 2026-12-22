@@ -1,7 +1,7 @@
 //! Transfer simple ready async frames without executing their prefix.
 //!
 //! # Contents
-//! Verify the single await site, encode JS inputs and reattach the frame.
+//! Verify the selected await site, encode JS inputs and reattach the frame.
 //!
 //! # Invariants
 //! The receiver derives the function ID, PC and destination from its verified
@@ -28,7 +28,15 @@ use std::fmt::Write;
 const UNSUPPORTED: &str = "unsupported suspended async frame";
 const MAX_SLOTS: usize = 256;
 
+// Only the ordinal crosses the process boundary. A register can be reused
+// by several awaits, so the donor identifies the site by its resume PC.
+enum Selector {
+    ResumePc(u32),
+    Ordinal(u32),
+}
+
 struct Site {
+    ordinal: u32,
     context: ExecutionContext,
     header: VmFrameHeader,
     dst: u16,
@@ -43,7 +51,7 @@ impl Site {
 
 // Only straight-line JavaScript operations. Internal context slots, iterator
 // state, special receivers and hidden control transfers are not portable.
-fn site(vm: &Interpreter, callee: Value) -> Option<Site> {
+fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
     let id = callee.as_function().or_else(|| {
         callee
             .as_closure(vm.gc_heap())
@@ -72,13 +80,20 @@ fn site(vm: &Interpreter, callee: Value) -> Option<Site> {
         return None;
     }
     let mut layout = format!("{} {}", f.param_count, f.is_strict);
-    let mut dst = None;
+    let mut selected = None;
+    let mut ordinal = 0;
     for pc in 0..code.instruction_count() {
         let ins = code.instr_at_index(pc as usize)?;
         match ins.op {
-            Op::Await if dst.is_none() => {
-                header.pc = pc + 1;
-                dst = Some(ins.reg(0));
+            Op::Await => {
+                if match selector {
+                    Selector::ResumePc(next) => next == pc + 1,
+                    Selector::Ordinal(index) => index == ordinal,
+                } {
+                    header.pc = pc + 1;
+                    selected = Some((ordinal, ins.reg(0)));
+                }
+                ordinal += 1;
             }
             Op::Nop
             | Op::LoadUndefined
@@ -120,10 +135,12 @@ fn site(vm: &Interpreter, callee: Value) -> Option<Site> {
     if header.pc >= code.instruction_count() {
         return None;
     }
+    let (ordinal, dst) = selected?;
     Some(Site {
+        ordinal,
         context,
         header,
-        dst: dst?,
+        dst,
         layout,
     })
 }
@@ -150,11 +167,10 @@ pub(super) fn capture(
     {
         return Err(UNSUPPORTED);
     }
-    let target =
-        site(vm, frame.self_value).ok_or("async function has no supported single await site")?;
+    let target = site(vm, frame.self_value, Selector::ResumePc(frame.header.pc))
+        .ok_or("async function has no matching supported await site")?;
     let (regs, args) = frame.checkpoint_inputs();
     if frame.header.function_id != target.header.function_id
-        || frame.header.pc != target.header.pc
         || dst != target.dst
         || regs.len() != target.header.register_count as usize
         || args.len() > MAX_SLOTS
@@ -163,6 +179,7 @@ pub(super) fn capture(
     }
     encoder.string(target.source().ok_or("async source unavailable")?)?;
     encoder.string(&target.layout)?;
+    encoder.output.u32(target.ordinal);
     encoder.output.u8(u8::from(fulfilled));
     let global = frame.this_value.as_object() == Some(*vm.global_this());
     if !global && !frame.this_value.is_undefined() {
@@ -191,6 +208,7 @@ pub(super) fn capture(
 }
 
 pub(super) struct Resume<'a> {
+    ordinal: u32,
     source: &'a str,
     layout: &'a str,
     fulfilled: bool,
@@ -202,6 +220,7 @@ pub(super) struct Resume<'a> {
 pub(super) fn decode<'a>(reader: &mut Reader<'a>) -> Result<Resume<'a>, &'static str> {
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
+    let ordinal = reader.input.u32().ok_or(INVALID)?;
     let mut flag = || match reader.input.u8() {
         Some(0) => Ok(false),
         Some(1) => Ok(true),
@@ -220,6 +239,7 @@ pub(super) fn decode<'a>(reader: &mut Reader<'a>) -> Result<Resume<'a>, &'static
             .collect::<Result<Vec<_>, _>>()
     };
     Ok(Resume {
+        ordinal,
         source,
         layout,
         fulfilled,
@@ -243,7 +263,13 @@ impl Resume<'_> {
             reason: "incompatible function or register layout".into(),
         };
         let target = scope
-            .with_turn_parts(|vm, _| site(vm, vm.escape_scoped(callee)))
+            .with_turn_parts(|vm, _| {
+                site(
+                    vm,
+                    vm.escape_scoped(callee),
+                    Selector::Ordinal(self.ordinal),
+                )
+            })
             .ok_or_else(mismatch)?;
         if target.source() != Some(self.source)
             || target.layout != self.layout
@@ -311,6 +337,7 @@ mod tests {
         let mut input = ImageWriter::new();
         input.str("source");
         input.str("layout");
+        input.u32(0);
         let flags = input.byte_len();
         input.u8(1);
         input.u8(0);

@@ -190,11 +190,17 @@ and freshness. Restoring a frame skips all checks in the prefix. The receiver
 compares the source and register layout to its own function and derives the
 resume location from its own verified code. It never compiles snapshot text.
 
-This path supports named straight-line async functions with one await, up to
-512 instructions, 256 registers and 256 arguments. Only a subset of ordinary
-value operations is accepted. Materialized arguments objects, captured
-contexts, exception handlers, generators and nonportable data reject
-capture. Select all global data used after the await explicitly. A refused
+A named straight-line async function may contain multiple awaits. Each
+queued frame records the zero-based ordinal of its own await. The receiver
+rejects a missing site and derives the destination register locally. Authorizing
+a function permits entry after **any** of its supported awaits. An ordinal
+changed to another valid site cannot be detected by the layout check.
+
+Limits are 512 instructions, 256 registers and 256 arguments per function.
+Only a subset of ordinary value operations is accepted. Materialized
+arguments objects, captured contexts, exception handlers, generators
+and nonportable data reject capture.
+Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.
 
 ## Goals

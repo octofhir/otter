@@ -197,7 +197,7 @@ impl RuntimeGlobalObject<'_> {
         self.snapshot_with_async_frames(names, callbacks, &[])
     }
 
-    /// Also export ready frames of explicitly named single-await functions.
+    /// Also export ready frames of explicitly named straight-line async functions.
     /// The bytes include function source text, arguments and frame data.
     /// Store privately and protect integrity before handing off.
     ///

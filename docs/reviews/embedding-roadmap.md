@@ -58,9 +58,10 @@ They verify target-side rebinding, argument and result aliases, settlement
 and recovery of the unexecuted tail after a throw. Pending native Promise
 chains rooted at ready named reactions retain ordered branches and both
 settlement paths. The decoder walks the subscriptions iteratively with a
-shared limit of 4,096 jobs and subscriptions. A ready named single-await
-frame can carry local values and a result Promise into a matching receiver
-template. The cross-process test verifies that the prefix runs once.
+shared limit of 4,096 jobs and subscriptions. Ready frames of named straight-line
+async functions carry local values and a result Promise into a matching
+receiver template. Tests cover cross-process transfer and successive
+checkpoints at different awaits in the same invocation without replay.
 Whole-realm persistence, unsettled waits, general suspension points and
 native stack migration remain open.
 

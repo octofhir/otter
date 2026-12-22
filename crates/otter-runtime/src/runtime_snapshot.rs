@@ -249,7 +249,7 @@ impl RuntimeTemplate {
     }
 
     /// Like [`Self::build_from_checkpoint`], also authorizing entry after
-    /// the single await in each explicitly named async function.
+    /// any supported await in each explicitly named async function.
     /// Only restore checkpoints from a trusted source: entry skips the prefix.
     ///
     /// # Errors

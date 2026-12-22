@@ -466,11 +466,69 @@ fn rejected_await_settles_through_restored_catch() -> Result<(), OtterError> {
 }
 
 #[test]
+fn checkpoint_again_at_second_await() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(x){steps++; const a=await x; steps++; const b=await (a+2); steps++; return a+b;}";
+    let names = &["steps", "out", "answer"];
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(SourceInput::from_javascript(format!(
+        "{BODY} function done(n){{answer=n}} globalThis.steps=0;globalThis.answer=0;globalThis.out=work(20);out.then(done)"
+    )), "donor.js")?;
+    let first = donor
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(names, &["done"], &["work"])?;
+    drop(donor);
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!("function done(n){{answer=n}} {BODY}")),
+        "target.js",
+    )?;
+    let restore = |bytes: &[u8]| {
+        template.build_from_async_checkpoint(names, &[], &["done"], &["work"], bytes)
+    };
+    let mut middle = restore(&first)?;
+    // Stop the drain between the first resume and the job it enqueues.
+    middle.run_script_deferred(
+        SourceInput::from_javascript("queueMicrotask(()=>{throw 'pause'})"),
+        "pause.js",
+    )?;
+    assert!(middle.run_microtasks().is_err());
+    middle.force_gc()?;
+    let global = middle.context().global_object()?;
+    assert_eq!(global.get("steps")?, Some(G::Number(2.)));
+    let mut second = global.snapshot_with_async_frames(names, &["done"], &["work"])?;
+    drop(middle);
+    let mut target = restore(&second)?;
+    target.force_gc()?;
+    target.run_microtasks()?;
+    assert_eq!(
+        target.context().global_object()?.get("steps")?,
+        Some(G::Number(3.))
+    );
+    assert_eq!(
+        target.context().global_object()?.get("answer")?,
+        Some(G::Number(42.))
+    );
+
+    // The ordinal follows the source and length-prefixed layout.
+    let layout = second
+        .windows(BODY.len())
+        .position(|s| s == BODY.as_bytes())
+        .unwrap()
+        + BODY.len();
+    let offset =
+        layout + 4 + u32::from_le_bytes(second[layout..layout + 4].try_into().unwrap()) as usize;
+    assert_eq!(&second[offset..offset + 4], &1u32.to_le_bytes());
+    second[offset..offset + 4].copy_from_slice(&2u32.to_le_bytes());
+    assert!(restore(&second).is_err());
+    Ok(())
+}
+
+#[test]
 fn unsupported_frames_remain_resumable_locally() -> Result<(), OtterError> {
     let mut rt = Runtime::new();
     rt.run_script_deferred(
         SourceInput::from_javascript(
-            "globalThis.n=0;async function two(){await 1;n++;await 2;n++} two();",
+            "globalThis.n=0;async function two(){try{await 1;n++;await 2;n++}finally{n+=0}} two();",
         ),
         "two.js",
     )?;

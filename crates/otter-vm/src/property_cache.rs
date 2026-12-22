@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - [`PropertyActionCache`] owns one fixed set-associative scalar table.
-//! - [`Rows`] owns private, cache-line-aligned storage for the isolate.
+//! - [`Rows`] allocates private, aligned storage on first publication or JIT use.
+//!   Empty probes and GC visits never allocate the table.
 //! - Independent load and store facts share each key and retained proof owners.
 //! - [`jit`] describes the same entries to all generated property probes.
 //!
@@ -36,7 +37,7 @@
 //! - `crate::object::shape_transition` owns the one add-property replay kernel.
 //! - `crate::cache_ir` owns bounded per-site programs over the same semantics.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 
 use crate::cache_ir;
@@ -286,27 +287,22 @@ mod rows;
 use rows::Rows;
 
 /// One fixed key table for independent property read and write actions.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct PropertyActionCache {
-    entries: Rows,
+    entries: OnceCell<Rows>,
     /// Next replacement for each full set. Unrelated inserts preserve the
     /// addresses cached by sites, and replace at most one key and its owners.
-    victims: Box<[Cell<u8>]>,
+    victims: OnceCell<Box<[Cell<u8>]>>,
     /// Proof owners of the rows that have any, by row index.
     owners: RefCell<rustc_hash::FxHashMap<u32, ActionOwners>>,
 }
 
-impl Default for PropertyActionCache {
-    fn default() -> Self {
-        Self {
-            entries: Rows::new(),
-            victims: vec![Cell::new(0); SETS].into_boxed_slice(),
-            owners: RefCell::new(rustc_hash::FxHashMap::default()),
-        }
-    }
-}
-
 impl PropertyActionCache {
+    /// A row address remains stable even when the interpreter moves.
+    fn rows(&self) -> &Rows {
+        self.entries.get_or_init(Rows::new)
+    }
+
     /// Take row `index`'s proof owners, leaving it none.
     fn take_owners(&self, index: usize) -> ActionOwners {
         self.owners
@@ -358,9 +354,10 @@ impl PropertyActionCache {
     }
 
     fn find(&self, shape: ShapeId, atom: AtomId) -> Option<usize> {
+        let entries = self.entries.get()?;
         let start = Self::set_start(shape, atom);
         (start..start + WAYS).find(|&index| {
-            let entry = self.entries[index].get();
+            let entry = entries[index].get();
             entry.receiver_shape_id == shape && entry.atom == atom
         })
     }
@@ -394,7 +391,7 @@ impl PropertyActionCache {
             }
             _ => 0,
         };
-        self.entries[index].set(entry);
+        self.rows()[index].set(entry);
     }
 
     fn record_way(&self, shape: ShapeId, atom: AtomId) -> usize {
@@ -402,17 +399,21 @@ impl PropertyActionCache {
             return index;
         }
         let start = Self::set_start(shape, atom);
+        let entries = self.rows();
         let index = (start..start + WAYS)
-            .find(|&index| self.entries[index].get().receiver_shape_id == ShapeId::UNASSIGNED)
+            .find(|&index| entries[index].get().receiver_shape_id == ShapeId::UNASSIGNED)
             .unwrap_or_else(|| {
-                let victim = &self.victims[start / WAYS];
+                let victims = self
+                    .victims
+                    .get_or_init(|| vec![Cell::new(0); SETS].into_boxed_slice());
+                let victim = &victims[start / WAYS];
                 let way = usize::from(victim.get());
                 victim.set(((way + 1) % WAYS) as u8);
                 let index = start + way;
                 self.take_owners(index);
                 index
             });
-        self.entries[index].set(PropertyActionEntry {
+        entries[index].set(PropertyActionEntry {
             receiver_shape_id: shape,
             atom,
             ..PropertyActionEntry::EMPTY
@@ -430,7 +431,7 @@ impl PropertyActionCache {
             return None;
         }
         let index = self.find(object::shape_id(obj, heap), key.atom().id())?;
-        Some((index, self.entries[index].get()))
+        Some((index, self.rows()[index].get()))
     }
 
     pub(crate) fn probe_load(
@@ -535,7 +536,7 @@ impl PropertyActionCache {
         // layout identity: every receiver of the shape shares the answer.
         let shape = object::shape_body::id_of(object::shape(obj, heap));
         let index = self.record_way(shape, key.atom().id());
-        let mut entry = self.entries[index].get();
+        let mut entry = self.rows()[index].get();
         entry.clear_load();
         entry.load_action = action;
         entry.load_validity = validity.as_ref().map_or(0, |cell| cell.address());
@@ -562,7 +563,7 @@ impl PropertyActionCache {
         }
         let shape = object::shape_body::id_of(object::shape(obj, heap));
         let index = self.find(shape, key.atom().id())?;
-        let entry = self.entries[index].get();
+        let entry = self.rows()[index].get();
         let validity = self.load_owner(index);
         match entry.load_action {
             PropertyLoadAction::DictionaryNonExistent => validity
@@ -623,7 +624,7 @@ impl PropertyActionCache {
             return;
         };
         let index = self.record_way(object::shape_id(obj, heap), key.atom().id());
-        let mut entry = self.entries[index].get();
+        let mut entry = self.rows()[index].get();
         entry.clear_load();
         entry.load_validity = validity.as_ref().map_or(0, |cell| cell.address());
         if let Some(resolved) = resolved {
@@ -737,7 +738,7 @@ impl PropertyActionCache {
             owner
         };
         let index = self.record_way(transition.from_shape_id, transition.atom_id);
-        let mut entry = self.entries[index].get();
+        let mut entry = self.rows()[index].get();
         entry.store_action = PropertyStoreAction::AddOwn;
         entry.store_slot = transition.slot;
 
@@ -795,7 +796,7 @@ impl PropertyActionCache {
                     entry.receiver_shape_id,
                     entry.atom,
                     target_id,
-                    || self.entries[index].get().target_shape,
+                    || self.rows()[index].get().target_shape,
                     &kind,
                     entry.store_slot,
                     value,
@@ -816,7 +817,10 @@ impl PropertyActionCache {
     /// must still clear the weak word before its cell can be reused.
     pub(crate) fn sweep_dead_holders(&self, heap: &otter_gc::GcHeap) {
         let dead = |shape: object::ShapeHandle| !shape.is_null() && !heap.is_marked(shape.raw());
-        for (index, way) in self.entries.iter().enumerate() {
+        let Some(entries) = self.entries.get() else {
+            return;
+        };
+        for (index, way) in entries.iter().enumerate() {
             let mut entry = way.get();
             if dead(entry.store_receiver) || dead(entry.store_owner) {
                 way.set(PropertyActionEntry::EMPTY);
@@ -836,13 +840,16 @@ impl PropertyActionCache {
 
     /// Trace each append child at its actual scalar word, with no mirrored row.
     pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        let Some(entries) = self.entries.get() else {
+            return;
+        };
         // Every append retains its replay kind, even an unconditional own
         // add. Own overwrites and loads have no child to trace.
         for (&index, owners) in self.owners.borrow().iter() {
             if owners.store.is_none() {
                 continue;
             }
-            let way = &self.entries[index as usize];
+            let way = &entries[index as usize];
             if !way.get().target_shape.is_null() {
                 // SAFETY: the initialized Cell owns this interior word for the
                 // entire fixed table lifetime. ShapeHandle and RawGc have the

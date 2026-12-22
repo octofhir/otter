@@ -536,6 +536,7 @@ impl otter_gc::SafeTraceable for JsStringBody {
         otter_gc::cell_map::MapWord::of_type(JS_STRING_BODY_TYPE_TAG);
     const TYPE_TAG: u8 = JS_STRING_BODY_TYPE_TAG;
 
+    #[inline]
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
         match self.kind {
             STRING_REPR_CONS | STRING_REPR_BUFFERED => {

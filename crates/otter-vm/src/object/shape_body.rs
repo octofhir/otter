@@ -435,6 +435,7 @@ impl otter_gc::SafeTraceable for ShapeBody {
     const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = SHAPE_BODY_TYPE_TAG;
 
+    #[inline]
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
         use crate::pelt::PeltField as _;
         if !self.parent.is_null() {

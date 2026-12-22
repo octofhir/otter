@@ -965,3 +965,31 @@ fn lease_identity_queries_the_single_shared_account() {
         0
     );
 }
+
+#[test]
+fn compact_message_lease_charges_empty_payload_and_rolls_back_on_rejection() {
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(ResourceClass::QueuedMessageBytes, 3)
+            .build(),
+    );
+    let empty = account.reserve_queued_message(0).unwrap();
+    let full = account.reserve_queued_message(3).unwrap();
+    assert!(account.reserve_queued_message(1).is_err());
+    let snapshot = account.snapshot();
+    assert_eq!(snapshot.get(ResourceClass::QueuedMessages).current(), 2);
+    assert_eq!(snapshot.get(ResourceClass::QueuedMessages).peak(), 2);
+    assert_eq!(snapshot.get(ResourceClass::QueuedMessageBytes).current(), 3);
+    drop(full);
+    let snapshot = account.snapshot();
+    assert_eq!(snapshot.get(ResourceClass::QueuedMessages).current(), 1);
+    assert_eq!(snapshot.get(ResourceClass::QueuedMessageBytes).current(), 0);
+    drop(empty);
+    assert_eq!(
+        account
+            .snapshot()
+            .get(ResourceClass::QueuedMessages)
+            .current(),
+        0
+    );
+}

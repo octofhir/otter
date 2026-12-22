@@ -17,7 +17,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// Number of independently accounted resource classes.
-pub(crate) const RESOURCE_CLASS_COUNT: usize = 12;
+pub(crate) const RESOURCE_CLASS_COUNT: usize = 13;
 
 /// A resource category with an independent usage counter and optional limit.
 ///
@@ -52,6 +52,8 @@ pub enum ResourceClass {
     Timers,
     /// In-flight host operations.
     HostOperations,
+    /// Heap image bytes being restored concurrently on this account.
+    SnapshotRestoreBytes,
 }
 
 impl ResourceClass {
@@ -69,6 +71,7 @@ impl ResourceClass {
         Self::QueuedMessageBytes,
         Self::Timers,
         Self::HostOperations,
+        Self::SnapshotRestoreBytes,
     ];
 
     /// Number of variants in [`ResourceClass`].
@@ -90,6 +93,7 @@ impl ResourceClass {
             Self::QueuedMessageBytes => "queued message bytes",
             Self::Timers => "timers",
             Self::HostOperations => "host operations",
+            Self::SnapshotRestoreBytes => "snapshot restore bytes",
         }
     }
 

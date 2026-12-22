@@ -53,7 +53,9 @@ mod limits;
 mod shared_source;
 mod snapshot;
 
-pub use account::{ResourceAccount, ResourceLease, ResourceLeaseSet, ResourceReservation};
+pub use account::{
+    QueuedMessageLease, ResourceAccount, ResourceLease, ResourceLeaseSet, ResourceReservation,
+};
 pub use class::ResourceClass;
 pub use compile_scope::{CompileSource, SourceCompileScope};
 pub use error::ResourceError;

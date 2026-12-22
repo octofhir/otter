@@ -584,11 +584,21 @@ impl GcHeap {
     /// Book the bytes a restored image brought in against the heap cap and
     /// the growth trigger, and its bodies (`(count, bytes)` per type tag) in
     /// the statistics, as ordinary old-space allocations would have.
-    pub(crate) fn account_restored_image(&mut self, live_bytes: u64, by_type: &[(usize, usize)]) {
+    /// Return the number of restored bodies needing terminal hooks under
+    /// this heap's registrations, including large regions.
+    pub(crate) fn account_restored_image(
+        &mut self,
+        live_bytes: u64,
+        by_type: &[(usize, usize)],
+    ) -> usize {
+        let mut disposal = 0;
         self.tracked_bytes = self.tracked_bytes.saturating_add(live_bytes);
         for (tag, &(count, bytes)) in by_type.iter().enumerate() {
             if count == 0 {
                 continue;
+            }
+            if self.trace_table.needs_disposal(tag as u8) {
+                disposal += count;
             }
             self.gc_stats.live_objects = self.gc_stats.live_objects.wrapping_add(count);
             self.gc_stats.live_bytes = self.gc_stats.live_bytes.wrapping_add(bytes);
@@ -597,5 +607,6 @@ impl GcHeap {
             row.live_count = row.live_count.wrapping_add(count as u64);
             self.rows_live_bytes = self.rows_live_bytes.wrapping_add(bytes);
         }
+        disposal
     }
 }

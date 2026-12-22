@@ -137,6 +137,7 @@ mod observation;
 mod old_allocation;
 #[path = "heap/registration.rs"]
 mod registration;
+pub use registration::SharedLayouts;
 #[path = "heap/roots.rs"]
 mod roots;
 #[path = "heap/verification.rs"]
@@ -377,12 +378,17 @@ pub struct GcHeap {
     reserved_bytes: u64,
     new_space: NewSpace,
     old_space: OldSpace,
+    /// Closed prefix of restored old pages and its terminal hooks, in page
+    /// order. The first sweep invalidates this before any ranges can be reused.
+    restored_disposal: Option<RestoredDisposal>,
     large_space: LargeObjectSpace,
     /// Young large cells: counted against the nursery's capacity, kept in
     /// place by a scavenge, which moves a survivor's page to
     /// [`Self::large_space`] and releases the rest.
     young_large_space: LargeObjectSpace,
-    trace_table: TraceTable,
+    /// Share immutable dispatch entries. A new registration detaches this
+    /// heap from other isolates and any active background sweep.
+    trace_table: Arc<TraceTable>,
     /// Isolate-local interner for the non-GC addresses bodies point at.
     /// Per-heap, not process-global, so index order is a property of
     /// this isolate's install sequence alone.
@@ -507,7 +513,9 @@ pub struct GcHeap {
     /// emergency collection.
     always_allocate_depth: u32,
     stats: HeapStats,
-    gc_stats: GcStats,
+    /// Keep the 256 per-tag accounting rows out of isolate moves, like the
+    /// trace table. Each heap still owns its counters for its entire lifetime.
+    gc_stats: Box<GcStats>,
     /// Cooperative-cancellation flag; flipped to `true` when the
     /// cap rejects an allocation. Watchdogs may poll this between
     /// safepoints to short-circuit, but the **primary** OOM signal
@@ -600,9 +608,10 @@ impl GcHeap {
             new_space,
             tenure_all: false,
             old_space: OldSpace::new(),
+            restored_disposal: None,
             large_space: LargeObjectSpace::new(),
             young_large_space: LargeObjectSpace::new_young(),
-            trace_table: TraceTable::new(),
+            trace_table: Arc::clone(&registration::EMPTY_TABLE),
             external_refs: std::sync::Arc::default(),
             read_right: std::sync::Arc::default(),
             host_refs: crate::host_refs::HostRefTable::default(),
@@ -622,7 +631,7 @@ impl GcHeap {
             shared_external: Arc::new(SharedExternalState::default()),
             external_ledger: None,
             stats: HeapStats::default(),
-            gc_stats: GcStats::default(),
+            gc_stats: Box::default(),
             max_heap_bytes: cap,
             tracked_bytes: 0,
             reserved_bytes: 0,
@@ -717,6 +726,11 @@ impl std::fmt::Debug for GcHeap {
     }
 }
 
+struct RestoredDisposal {
+    pages: usize,
+    bodies: Vec<RawGc>,
+}
+
 impl Drop for GcHeap {
     fn drop(&mut self) {
         self.marking.stop_concurrent(&mut self.gc_threads);
@@ -726,37 +740,43 @@ impl Drop for GcHeap {
         // returns cage memory, but Rust payloads may own external resources
         // (host data, strings, buffers, reservation tokens) that must be
         // finalized and dropped before those pages disappear.
-        let dispose_page = |page: &crate::page::Page| {
-            // SAFETY: the heap has exclusive ownership during Drop; every
-            // non-filler, non-swept header precedes one live registered body.
-            unsafe {
-                page.for_each_object(|header, _| {
-                    let tag = (*header).type_tag();
-                    // This is the final walk. There is no later sweep to
-                    // consume a swept bit on a cell without cleanup. Leave
-                    // those headers untouched, including on shared pages.
-                    if !self.trace_table.needs_cleanup(tag)
-                        || tag == crate::header::FREE_TAG
-                        || (*header).is_swept()
-                        || (*header).is_forwarded()
-                    {
-                        return;
-                    }
-                    if let Some(finalize) = self.trace_table.get_finalize(tag) {
-                        finalize(header);
-                    }
-                    if let Some(drop_fn) = self.trace_table.get_drop(tag) {
-                        drop_fn(header);
-                    }
-                    (*header).set_swept();
-                });
+        // SAFETY: both sources below provide exclusively owned headers.
+        // The host reference table drops as a whole with the heap.
+        let dispose = |header: *mut crate::header::GcHeader| unsafe {
+            let tag = (*header).type_tag();
+            if !self.trace_table.needs_cleanup(tag)
+                || tag == crate::header::FREE_TAG
+                || (*header).is_swept()
+                || (*header).is_forwarded()
+            {
+                return;
             }
+            if let Some(finalize) = self.trace_table.get_finalize(tag) {
+                finalize(header);
+            }
+            if let Some(drop_fn) = self.trace_table.get_drop(tag) {
+                drop_fn(header);
+            }
+            (*header).set_swept();
+        };
+        let dispose_page = |page: &crate::page::Page| {
+            // SAFETY: all allocation buffers are retired and sweeps complete.
+            unsafe { page.for_each_object(|header, _| dispose(header)) };
         };
 
         for page in self.new_space.from_pages() {
             dispose_page(page);
         }
-        for page in self.old_space.pages() {
+        let mut old = self.old_space.pages();
+        if let Some(index) = &self.restored_disposal {
+            // Adopted pages have no free ranges or open tails before sweep.
+            // Their headers therefore stay put even across minor collections.
+            for body in &index.bodies {
+                dispose(body.as_header_ptr());
+            }
+            old = &old[index.pages..];
+        }
+        for page in old {
             dispose_page(page);
         }
         for page in self.large_space.pages() {
@@ -784,6 +804,89 @@ mod allocation_group_tests;
 mod tests {
     use super::*;
     use crate::test_support::OpaqueLeaf;
+
+    #[test]
+    fn restored_disposal_tracks_only_closed_pages_until_sweep_or_late_registration() {
+        use std::sync::Mutex;
+        static EVENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        struct Owned(u32);
+        impl crate::SafeTraceable for Owned {
+            const TYPE_TAG: u8 = 1;
+            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                EVENTS.lock().unwrap().push(self.0);
+            }
+        }
+        struct Finalized(u32);
+        impl crate::SafeTraceable for Finalized {
+            const TYPE_TAG: u8 = 2;
+            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+        }
+        impl crate::trace::SafeFinalize for Finalized {
+            fn finalize_safe(&mut self) {
+                EVENTS.lock().unwrap().push(self.0);
+            }
+        }
+
+        let _guard = crate::compressed::CAGE_TEST_LOCK.lock().unwrap();
+        let mut source = GcHeap::new().unwrap();
+        source.set_tenure_all(true);
+        source.alloc(Owned(1)).unwrap();
+        source.alloc(OpaqueLeaf { payload: 0 }).unwrap();
+        source.alloc(Finalized(2)).unwrap();
+        let without_hook = source.capture_old_space().unwrap();
+        source.register_finalize::<Finalized>();
+        let image = source.capture_old_space().unwrap();
+        let restore = |image: &crate::HeapImage, early: bool| {
+            let mut heap = GcHeap::new().unwrap();
+            heap.register_traceable::<Owned>();
+            heap.register_traceable::<OpaqueLeaf>();
+            heap.register_traceable::<Finalized>();
+            if early {
+                heap.register_finalize::<Finalized>();
+            }
+            // SAFETY: both heaps use identical trace registrations and the
+            // payloads contain only integers, with no foreign ownership.
+            unsafe { heap.restore_old_space(image) }.unwrap();
+            heap.set_tenure_all(true);
+            heap
+        };
+        let take = || std::mem::take(&mut *EVENTS.lock().unwrap());
+        let extra = restore(&without_hook, true);
+        assert!(extra.restored_disposal.is_none());
+        drop(extra);
+        assert_eq!(take(), [1, 2]);
+
+        let mut fast = restore(&image, true);
+        fast.alloc(Owned(3)).unwrap();
+        fast.collect_minor(EmptyRoots).unwrap();
+        let index = fast.restored_disposal.as_ref().unwrap();
+        assert_eq!(index.bodies.len(), 2);
+        assert!(index.pages < fast.old_space.page_count());
+        drop(fast);
+        assert_eq!(take(), [1, 2, 3]);
+
+        let mut late = restore(&image, false);
+        assert_eq!(late.restored_disposal.as_ref().unwrap().bodies.len(), 1);
+        late.register_finalize::<Finalized>();
+        assert!(late.restored_disposal.is_none());
+        drop(late);
+        assert_eq!(take(), [1, 2]);
+
+        let mut swept = restore(&image, true);
+        swept.collect_full(&mut |_| {}).unwrap();
+        assert!(swept.restored_disposal.is_none());
+        let mut reclaimed = take();
+        reclaimed.sort_unstable();
+        assert_eq!(reclaimed, [1, 2]);
+        swept.alloc(Owned(4)).unwrap();
+        drop(swept);
+        assert_eq!(take(), [4]);
+        drop(source);
+        assert_eq!(take(), [1, 2]);
+    }
 
     #[test]
     fn terminal_disposal_finalizes_and_drops_mixed_pages_once() {

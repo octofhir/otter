@@ -149,7 +149,7 @@ impl GcHeap {
             )
         };
         if self.trace_table.get(T::TYPE_TAG).is_none() {
-            self.trace_table.register::<T>();
+            self.register_traceable::<T>();
         }
         let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
         let aligned = align_up(total, CELL_SIZE);
@@ -290,7 +290,7 @@ impl GcHeap {
         };
         // Lazy register so callers never forget. Idempotent.
         if self.trace_table.get(T::TYPE_TAG).is_none() {
-            self.trace_table.register::<T>();
+            self.register_traceable::<T>();
         }
         let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
         let aligned = align_up(total, CELL_SIZE);

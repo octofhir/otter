@@ -610,25 +610,16 @@ impl ShapeInterner {
 
     /// Reconstruct the one authority from admitted, relocated live pages without GC allocation.
     /// Derived source-to-state associations start empty; structural child identity does not.
-    pub(crate) fn rebuild_restored(heap: &mut GcHeap, shapes: Vec<ShapeHandle>) {
+    pub(crate) fn rebuild_restored(heap: &mut GcHeap, shapes: Vec<ShapeHandle>, children: usize) {
         let mut tables = WeakShapeTables::default();
-        // Dictionary partners have no ordinary id. Count actual transitions
-        // before sizing the indexes to avoid growing them during each restore.
-        let children = shapes
-            .iter()
-            .filter(|&&shape| {
-                !shape_body::is_dictionary_of(shape)
-                    && !heap.read_payload(shape, ShapeBody::is_root)
-            })
-            .count();
+        // Capture excludes dictionary partners and counts actual transitions.
+        debug_assert!(children <= shapes.len());
         tables.handles_by_id.reserve(shapes.len());
         tables.transitions.reserve(children);
         tables.children.reserve(children);
         let mut keys = Vec::with_capacity(children);
         for shape in shapes {
-            if shape_body::is_dictionary_of(shape) {
-                continue;
-            }
+            debug_assert!(!shape_body::is_dictionary_of(shape));
             let (id, root, atom, key) = heap.read_payload(shape, |body| {
                 (
                     body.id(),
@@ -644,6 +635,7 @@ impl ShapeInterner {
                 keys.push((atom, key));
             }
         }
+        debug_assert_eq!(keys.len(), children);
         let isolate = IsolateNames::of_mut(heap);
         for (atom, key) in keys {
             if let Some(key) = key.as_string()

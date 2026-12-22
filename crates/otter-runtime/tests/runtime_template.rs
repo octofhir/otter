@@ -1,7 +1,7 @@
 //! Reusable default-realm templates across direct and managed isolates.
 //!
 //! # Contents
-//! Heap independence, admission and per-isolate scheduling.
+//! Heap independence, concurrent restore limits and per-isolate scheduling.
 //!
 //! # Invariants
 //! A donor occupies no slot after capture. Each restore owns its mutations.
@@ -264,6 +264,40 @@ fn large_backing_store_keeps_references_and_isolate_ownership() {
 }
 
 #[test]
+fn template_restore_charges_only_in_flight_image_bytes() {
+    let class = ResourceClass::SnapshotRestoreBytes;
+    let limit = 16 << 20;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, limit).build());
+    let template = Runtime::builder()
+        .resource_account(account.clone())
+        .build_template(init(), "seed.js")
+        .unwrap();
+    let bytes = template.heap_image_bytes();
+    assert!(bytes > 0 && bytes < limit);
+    // Simulate a concurrent restore leaving one byte too little headroom.
+    let other = account.reserve_exact(class, limit - bytes + 1).unwrap();
+    assert!(matches!(
+        template.clone().build(),
+        Err(OtterError::Resource {
+            error: ResourceError::Exhausted {
+                class: ResourceClass::SnapshotRestoreBytes,
+                requested, ..
+            }
+        }) if requested == bytes
+    ));
+    assert_eq!(account.snapshot().get(ResourceClass::Isolates).current(), 0);
+    drop(other);
+    let other = account.reserve_exact(class, limit - bytes).unwrap();
+    let first = template.build().unwrap();
+    let second = template.build().unwrap();
+    assert_eq!(account.snapshot().get(class).peak(), limit);
+    drop(other);
+    assert_eq!(account.snapshot().get(class).current(), 0);
+    assert_eq!(account.snapshot().get(class).rejections(), 1);
+    drop((first, second));
+}
+
+#[test]
 fn restore_admission_includes_large_cells_before_copying() {
     fn restore_bytes(rows: usize) -> u64 {
         let source = format!("const data = new Array({rows}).fill({{ n: 1 }});");
@@ -271,7 +305,7 @@ fn restore_admission_includes_large_cells_before_copying() {
         donor.eval(SourceInput::from_javascript(&source)).unwrap();
         donor.force_gc().unwrap();
         let image = donor.capture_isolate_snapshot().unwrap();
-        match Runtime::from_isolate_snapshot_with(
+        let requested = match Runtime::from_isolate_snapshot_with(
             &image,
             otter_runtime::embedding::SnapshotRuntimeOptions {
                 max_heap_bytes: 1,
@@ -283,7 +317,12 @@ fn restore_admission_includes_large_cells_before_copying() {
                 heap_limit_bytes: 1,
             }) => requested_bytes,
             _ => panic!("one-byte cap must reject the complete image"),
-        }
+        };
+        let usage = image.resource_account().snapshot();
+        let restore = usage.get(ResourceClass::SnapshotRestoreBytes);
+        assert!(restore.peak() > 0);
+        assert_eq!(restore.current(), 0);
+        requested
     }
     // Adding 40,000 references must increase the restore charge even
     // when their backing store lives outside ordinary old-space pages.
@@ -476,4 +515,93 @@ fn restored_native_descriptors_and_boxed_values_survive_collection() {
         first.call_global("probe", &[]).unwrap().completion_string(),
         "payload/42/7"
     );
+}
+
+#[test]
+fn restored_inline_and_overflow_properties_keep_aliases_across_collection() {
+    let template = Runtime::builder()
+        .build_template(
+            SourceInput::from_javascript(
+                r#"
+                const owner = { first: { n: 1 } };
+                for (let i = 0; i < 48; i++) owner["k" + i] = { n: i };
+                owner.alias = owner.first;
+                Object.defineProperty(owner, "last", { get() { return this.k47; } });
+                function read() {
+                    return [owner.alias === owner.first, owner.first.n,
+                            owner.k20.n, owner.last.n].join(",");
+                }
+                function update() {
+                    owner.alias.n++;
+                    owner.k47 = { n: 99 };
+                }
+                "#,
+            ),
+            "overflow.js",
+        )
+        .unwrap();
+    let mut first = template.build().unwrap();
+    let mut second = template.build().unwrap();
+    drop(template);
+    first.force_gc().unwrap();
+    assert_eq!(
+        first.call_global("read", &[]).unwrap().completion_string(),
+        "true,1,20,47"
+    );
+    first.call_global("update", &[]).unwrap();
+    first.force_gc().unwrap();
+    second.force_gc().unwrap();
+    assert_eq!(
+        first.call_global("read", &[]).unwrap().completion_string(),
+        "true,2,20,99"
+    );
+    assert_eq!(
+        second.call_global("read", &[]).unwrap().completion_string(),
+        "true,1,20,47"
+    );
+}
+
+#[test]
+fn accessor_pairs_share_captured_state_only_within_their_restored_isolate() {
+    let template = Runtime::builder()
+        .build_template(
+            SourceInput::from_javascript(
+                r#"
+                function makeBox() {
+                    let value = { n: 1 };
+                    return {
+                        get item() { return value; },
+                        set item(next) { value = next; },
+                        get alias() { return value; }
+                    };
+                }
+                const box = makeBox();
+                const pair = Object.getOwnPropertyDescriptor(box, "item");
+                function update(n) { box.item = { n }; }
+                function inspect() {
+                    const desc = Object.getOwnPropertyDescriptor(box, "item");
+                    return [desc.get === pair.get, desc.set === pair.set,
+                            box.item === box.alias, box.item.n].join(",");
+                }
+                "#,
+            ),
+            "accessors.js",
+        )
+        .unwrap();
+    let mut a = template.build().unwrap();
+    let mut b = template.build().unwrap();
+    drop(template);
+    a.force_gc().unwrap();
+    a.call_global("update", &[otter_runtime::CallArgument::Number(42.0)])
+        .unwrap();
+    for (runtime, expected) in [(&mut a, "true,true,true,42"), (&mut b, "true,true,true,1")] {
+        runtime.force_gc().unwrap();
+        assert_eq!(
+            runtime
+                .call_global("inspect", &[])
+                .unwrap()
+                .completion_string(),
+            expected
+        );
+    }
 }

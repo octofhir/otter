@@ -17,7 +17,7 @@
 use std::collections::TryReserveError;
 
 use otter_runtime::{
-    ResourceAccount, ResourceClass, ResourceError, ResourceLeaseSet, ResourceLimits,
+    QueuedMessageLease, ResourceAccount, ResourceClass, ResourceError, ResourceLimits,
 };
 
 const MAX_BINDING_QUEUED_MESSAGES: u64 = 4_096;
@@ -54,17 +54,13 @@ impl TransportPayloadBudget {
     /// Admit and copy one payload before it crosses a call or task boundary.
     pub(crate) fn copy_from(&self, source: &[u8]) -> Result<QueuedPayload, TransportPayloadError> {
         let bytes = u64::try_from(source.len()).map_err(|_| TransportPayloadError::TooLarge)?;
-        let requests = [
-            (ResourceClass::QueuedMessages, 1),
-            (ResourceClass::QueuedMessageBytes, bytes),
-        ];
         let binding = self
             .binding
-            .reserve_exact_many(requests)
+            .reserve_queued_message(bytes)
             .map_err(TransportPayloadError::BindingBudget)?;
         let runtime = self
             .runtime
-            .reserve_exact_many(requests)
+            .reserve_queued_message(bytes)
             .map_err(TransportPayloadError::RuntimeBudget)?;
 
         let mut owned = Vec::new();
@@ -112,8 +108,8 @@ impl QueuedPayload {
 
 /// Paired queue charges retained while payload ownership is handed off.
 pub(crate) struct TransportPayloadLease {
-    _binding: ResourceLeaseSet,
-    _runtime: ResourceLeaseSet,
+    _binding: QueuedMessageLease,
+    _runtime: QueuedMessageLease,
 }
 
 /// Failure to retain a native transport payload.

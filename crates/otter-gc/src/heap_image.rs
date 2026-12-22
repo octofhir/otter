@@ -47,6 +47,8 @@
 //!   borrows its static section until restore copies each page into the cage.
 //! - Large in-process regions on macOS can use private copy-on-write pages.
 //!   All restores own independent writable bytes and pay full logical usage.
+//! - Relocation indexes terminal hooks on closed ordinary old pages. A sweep
+//!   or new finalizer invalidates that index before disposal can use it.
 //! - Restored pages are old-generation and unmarked. The image carries no
 //!   mark state; a restore starts a fresh collection cycle.
 //! - An image never crosses an executable or type-layout boundary. It
@@ -54,7 +56,7 @@
 //!   wrote it ([`HeapImage::encode`] / [`HeapImage::decode`]); static
 //!   pointers then move with the executable as one unit, and the VM slides
 //!   them by the image anchor's displacement after the page restore.
-//! - Each page records offsets of all bodies with sever hooks in walk order.
+//! - Each page records offsets of bodies with sever or disposal hooks in walk order.
 //!   A body that owns storage outside the heap
 //!   would otherwise restore as a second owner. A registered sever hook must
 //!   replace such fields without reading or dropping the copied value before
@@ -190,17 +192,17 @@ struct PageImage {
     /// Bytes `[0, bump_cursor)` of the region — its header followed by
     /// every object it had bump-allocated.
     bytes: Cow<'static, [u8]>,
-    /// Page-relative u32 offsets in little-endian order. Startup images
+    /// Page-relative u32 byte offsets, with bit zero marking a required sever
+    /// hook. Ordinary header alignment leaves this bit available. Startup images
     /// borrow these bytes directly even if the section is unaligned.
-    sever_offsets: Cow<'static, [u8]>,
+    hook_offsets: Cow<'static, [u8]>,
 }
 
-fn sever_offsets(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&word| u32::from_le_bytes(word) as usize)
+fn hook_offsets(bytes: &[u8]) -> impl Iterator<Item = (usize, bool)> + '_ {
+    bytes.as_chunks::<4>().0.iter().map(|&word| {
+        let packed = u32::from_le_bytes(word);
+        ((packed & !1) as usize, packed & 1 != 0)
+    })
 }
 
 /// A captured old generation.
@@ -253,7 +255,7 @@ impl HeapImage {
     pub fn byte_len(&self) -> usize {
         self.pages
             .iter()
-            .map(|p| p.bytes.len() + p.sever_offsets.len())
+            .map(|p| p.bytes.len() + p.hook_offsets.len())
             .sum()
     }
 
@@ -267,7 +269,7 @@ impl HeapImage {
             out.u32(page.cage_offset);
             out.u32(page.span_pages);
             out.bytes(&page.bytes);
-            out.bytes(&page.sever_offsets);
+            out.bytes(&page.hook_offsets);
         }
     }
 
@@ -298,7 +300,7 @@ impl HeapImage {
                 return None;
             }
             let mut previous = 0;
-            for offset in sever_offsets(offsets) {
+            for (offset, _) in hook_offsets(offsets) {
                 if offset <= previous
                     || offset < crate::page::PAGE_HEADER_SIZE
                     || !offset.is_multiple_of(crate::page::CELL_SIZE)
@@ -309,7 +311,7 @@ impl HeapImage {
                 previous = offset;
             }
             pages.push(PageImage {
-                sever_offsets: Cow::Borrowed(offsets),
+                hook_offsets: Cow::Borrowed(offsets),
                 cage_offset,
                 span_pages,
                 bytes: Cow::Borrowed(bytes),
@@ -375,6 +377,7 @@ impl Relocation {
     /// captured page — a caller holding one of those was holding something
     /// the image never described.
     #[must_use]
+    #[inline]
     pub fn relocate(&self, offset: u32) -> Option<u32> {
         if offset == 0 {
             return None;
@@ -428,26 +431,29 @@ impl GcHeap {
 
     // Use the same selector for exact admission and capture. The captured
     // trace registrations are part of the unsafe restore contract.
-    fn visit_sever_offsets(&self, page: &Page, mut visit: impl FnMut(u32)) {
+    fn visit_hook_offsets(&self, page: &Page, mut visit: impl FnMut(u32)) {
         // SAFETY: capture visits initialized headers in quiescent old space.
         unsafe {
             page.for_each_object(|header, offset| {
                 let tag = (*header).type_tag();
-                if tag != FREE_TAG && self.trace_table().get_sever_restored(tag).is_some() {
-                    visit(u32::try_from(offset).expect("page offset fits the cage"));
+                let sever = self.trace_table().get_sever_restored(tag).is_some();
+                if tag != FREE_TAG && (sever || self.trace_table().needs_disposal(tag)) {
+                    let offset = u32::try_from(offset).expect("page offset fits the cage");
+                    debug_assert_eq!(offset & 1, 0);
+                    visit(offset | u32::from(sever));
                 }
             });
         }
     }
 
-    /// Exact byte length of the page buffers and sever lists for the next capture,
+    /// Exact byte length of the page buffers and hook lists for the next capture,
     /// provided the heap is unchanged. Includes headers and bump-space gaps.
     #[must_use]
     pub fn old_space_image_bytes(&self) -> u64 {
         self.image_pages()
             .map(|page| {
                 let mut bytes = page.header().bump_cursor as u64;
-                self.visit_sever_offsets(page, |_| bytes += 4);
+                self.visit_hook_offsets(page, |_| bytes += 4);
                 bytes
             })
             .sum()
@@ -473,11 +479,11 @@ impl GcHeap {
             // header plus every object bump-allocated into it.
             let bytes = unsafe { std::slice::from_raw_parts(page.base_ptr(), len) }.to_vec();
             let mut offsets = Vec::new();
-            self.visit_sever_offsets(page, |offset| {
+            self.visit_hook_offsets(page, |offset| {
                 offsets.extend_from_slice(&offset.to_le_bytes())
             });
             pages.push(PageImage {
-                sever_offsets: Cow::Owned(offsets.into_boxed_slice().into_vec()),
+                hook_offsets: Cow::Owned(offsets.into_boxed_slice().into_vec()),
                 cage_offset: page.cage_offset(),
                 span_pages: header.span_pages,
                 bytes: Cow::Owned(bytes),
@@ -592,8 +598,10 @@ impl GcHeap {
         // host-data vtable, a malloc'd table) would crash the very
         // relocation walk below. Registered hooks overwrite those
         // fields with process-local state, without reading them.
+        let mut disposal = Vec::new();
+        let mut indexed = 0;
         for (entry, (_, page)) in image.pages.iter().zip(&placed) {
-            for offset in sever_offsets(&entry.sever_offsets) {
+            for (offset, sever_required) in hook_offsets(&entry.hook_offsets) {
                 // SAFETY: capture recorded only live registered headers at
                 // these offsets. Placement preserves the entire page prefix,
                 // and the restore contract requires identical registrations.
@@ -603,11 +611,19 @@ impl GcHeap {
                         .add(offset)
                         .cast::<crate::header::GcHeader>();
                     let tag = (*header).type_tag();
-                    let sever = self
-                        .trace_table()
-                        .get_sever_restored(tag)
-                        .ok_or(ImageError::UnregisteredTypeTag { type_tag: tag })?;
-                    sever(header);
+                    if sever_required {
+                        let sever = self
+                            .trace_table()
+                            .get_sever_restored(tag)
+                            .ok_or(ImageError::UnregisteredTypeTag { type_tag: tag })?;
+                        sever(header);
+                    }
+                    if self.trace_table().needs_disposal(tag) {
+                        indexed += 1;
+                        if page.header().space == SpaceKind::Old {
+                            disposal.push(RawGc(page.cage_offset() + offset as u32));
+                        }
+                    }
                 }
             }
         }
@@ -661,16 +677,7 @@ impl GcHeap {
                         failure = Some(ImageError::UnregisteredTypeTag { type_tag: tag });
                         return;
                     };
-                    let mut relocate = |slot: *mut RawGc| {
-                        let old = *slot;
-                        if old.is_null() {
-                            return;
-                        }
-                        if let Some(new) = relocation.relocate(old.0) {
-                            *slot = RawGc(new);
-                        }
-                    };
-                    trace(header, &mut relocate);
+                    trace(header, &relocation);
                     if self.trace_table().needs_image_retrace(tag) {
                         retrace.push(header);
                     }
@@ -702,7 +709,16 @@ impl GcHeap {
         for (_, page) in placed {
             self.adopt_restored_old_page(page);
         }
-        self.account_restored_image(image.live_bytes, &restored);
+        // A destination-only finalizer may require more hooks than the
+        // captured list contains. Count all regions on both sides, including
+        // large ones, and retain the ordinary full walk on any mismatch.
+        let expected = self.account_restored_image(image.live_bytes, &restored);
+        if indexed == expected {
+            // SAFETY: the captured offsets are unique and in page order.
+            // Every indexed body requires disposal under the target table,
+            // so equal counts prove coverage. Large pages are walked separately.
+            unsafe { self.index_restored_disposal(disposal) };
+        }
         Ok(relocation)
     }
 }
@@ -724,7 +740,7 @@ mod tests {
                     cage_offset: i * size,
                     span_pages,
                     bytes: Cow::Borrowed(&[]),
-                    sever_offsets: Cow::Borrowed(&[]),
+                    hook_offsets: Cow::Borrowed(&[]),
                 })
                 .collect(),
             object_count: 0,
@@ -893,10 +909,16 @@ mod tests {
         struct Direct {
             edge: RawGc,
             visits: u32,
+            image_visits: u32,
         }
         impl crate::SafeTraceable for Direct {
             const TYPE_TAG: u8 = 1;
             const IMAGE_TRACE_ONCE: bool = true;
+            const IMAGE_SLOTS: Option<fn(&mut Self, &mut crate::trace::SlotVisitor<'_>)> =
+                Some(|body, visit| {
+                    body.image_visits += 1;
+                    visit(&mut body.edge);
+                });
 
             fn trace_slots_safe(&mut self, visit: &mut crate::trace::SlotVisitor<'_>) {
                 self.visits += 1;
@@ -925,6 +947,7 @@ mod tests {
             .alloc(Direct {
                 edge: leaf.raw(),
                 visits: 0,
+                image_visits: 0,
             })
             .unwrap();
         let derived = source
@@ -944,7 +967,8 @@ mod tests {
         let direct = map.relocate_gc(direct).unwrap();
         let derived = map.relocate_gc(derived).unwrap();
         target.read_payload(direct, |body| {
-            assert_eq!(body.visits, before + 1);
+            assert_eq!(body.visits, before);
+            assert_eq!(body.image_visits, 1);
             assert_eq!(body.edge, map.relocate_raw(leaf.raw()).unwrap());
         });
         target.read_payload(derived, |body| {

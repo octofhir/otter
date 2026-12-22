@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use otter_resource::{ResourceAccount, ResourceClass, ResourceLeaseSet, ResourceLimits};
+use otter_resource::{QueuedMessageLease, ResourceAccount, ResourceClass, ResourceLimits};
 
 use crate::{OtterError, RuntimeKeepAlive, RuntimeLiveness, RuntimeTask, RuntimeTaskSpawner};
 
@@ -250,17 +250,13 @@ impl IpcPayloadBudget {
         if bytes > MAX_IPC_MESSAGE_BYTES {
             return Err(IpcPayloadError::TooLarge);
         }
-        let requests = [
-            (ResourceClass::QueuedMessages, 1),
-            (ResourceClass::QueuedMessageBytes, bytes),
-        ];
         let family = self
             .family
-            .reserve_exact_many(requests)
+            .reserve_queued_message(bytes)
             .map_err(|_| IpcPayloadError::FamilyBudget)?;
         let runtime = self
             .runtime
-            .reserve_exact_many(requests)
+            .reserve_queued_message(bytes)
             .map_err(|_| IpcPayloadError::RuntimeBudget)?;
         Ok(IpcPayloadLeases {
             _family: family,
@@ -271,8 +267,8 @@ impl IpcPayloadBudget {
 
 /// Queue charges retained with one incoming or outgoing payload.
 struct IpcPayloadLeases {
-    _family: ResourceLeaseSet,
-    _runtime: ResourceLeaseSet,
+    _family: QueuedMessageLease,
+    _runtime: QueuedMessageLease,
 }
 
 #[derive(Debug)]

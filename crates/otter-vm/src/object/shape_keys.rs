@@ -191,6 +191,7 @@ impl otter_gc::SafeTraceable for ShapeKeysBody {
     const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = SHAPE_KEYS_BODY_TYPE_TAG;
 
+    #[inline]
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
         for slot in 0..self.len as usize {
             // SAFETY: entries `0..len` are initialized and live with the body.

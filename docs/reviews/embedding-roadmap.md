@@ -1,0 +1,31 @@
+# Embedding roadmap
+
+Each row describes a separate check for an Otter embedding workload.
+Keep the public host boundary in `otter-runtime` and the existing VM and JIT
+execution paths. Measure the same workload before and after each change.
+
+| Order | Work | Acceptance check |
+| --- | --- | --- |
+| 1 | Reduce restore and teardown costs | Compare direct calls and template scripts at 0 and 1,024 rows on one and four threads. Track p50, p95, teardown and throughput. |
+| 2 | Share immutable data | Compare peak RSS for 40 live isolates. Check mutation isolation, donor disposal and full collection. Measure writable page sharing separately from dispatch metadata. |
+| 3 | Account for resource use | Test exact limits, rejection before work, and release after failure for restore, compilation, host calls and queued operations. |
+| 4 | Suspend interpreter work | Release the worker at a safe boundary. Resume nested calls, exceptions and microtasks with each host effect observed once. |
+| 5 | Suspend optimized work | Reconstruct the same continuation from generated code. Compare against the interpreter under moving GC. |
+| 6 | Schedule isolates | Show progress for a short task while long computations yield and other tasks wait for I/O. Check cancellation and shutdown. |
+| 7 | Control nondeterminism | Run with host time, entropy and ordered completions. Compare observations across repeated executions. |
+| 8 | Persist idle snapshots | Restore in a fresh process with validated references, explicit host bindings and bounded decoding. |
+| 9 | Persist suspended state | Preserve frames, jobs and spent work. Reject unsupported pending external effects before publication. |
+| 10 | Exercise failure paths | Inject allocation failures, check stack bounds and fuzz snapshot decoding. |
+| 11 | Minimize embedding builds | Measure binary size, dependency count, build time and empty runtime RSS for actual host configurations. |
+| 12 | Combine JS and Wasm accounting | Check shared resource limits and cancellation through nested cross-language calls. |
+
+## Current scope
+
+The first three rows are in progress. Restore uses private GC counters and
+shared dispatch metadata. The account limits concurrent restore input bytes.
+Page relocation still updates private objects. Yielding currently parks the
+isolate thread, so a parked call cannot yet release that worker to a scheduler.
+
+Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
+for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)
+for the reference execution model.

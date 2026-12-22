@@ -79,7 +79,7 @@ pub struct JitPropertyActionCache {
 impl PropertyActionCache {
     pub(crate) fn jit_layout(&self) -> JitPropertyActionCache {
         JitPropertyActionCache {
-            table_addr: self.entries[0].as_ptr() as usize,
+            table_addr: self.rows()[0].as_ptr() as usize,
             entry_bytes: size_of::<PropertyActionEntry>() as u32,
             set_mask: (SETS - 1) as u32,
             ways: WAYS as u32,

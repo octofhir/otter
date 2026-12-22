@@ -23,12 +23,13 @@
 //!   slide, and the image names no dynamic closure. In process, admitted
 //!   bytecode is shared by `Arc` and dynamic closures are Arc-clones at
 //!   their captured host-ref indices.
-//! - One walk dispatches VM-specific repairs after keyed state is installed.
+//! - Captured offsets select VM-specific repairs after keyed state is installed.
 //! - Weak collections, `WeakRef`s and `FinalizationRegistry`s rejoin the
 //!   collector's weak registries before anything can collect.
 //! - Host payloads are severed; the host's run services give the declared
 //!   bootstrap host objects fresh ones.
-//! - Supplied account admission precedes page restoration and shape-floor publication.
+//! - The supplied account holds the image byte charge during VM reconstruction,
+//!   including code admission, and releases it on every return.
 //! - Each restored code directory owns private atom IDs. Function slots
 //!   start empty. Headers restore compiled lazy bodies' entry layouts before
 //!   their first call, including when their chunks remain dormant.
@@ -44,8 +45,6 @@
 //! - `crate::snapshot` — the capture half.
 //! - `otter-gc/src/heap_image.rs` — the unsafe low-level page operation whose
 //!   capture provenance this safe wrapper establishes.
-
-mod bodies;
 
 use crate::snapshot::IsolateSnapshot;
 use crate::{Interpreter, object, symbol::SymbolRegistry};
@@ -97,6 +96,12 @@ impl Interpreter {
     ) -> Result<Self, otter_gc::ImageError> {
         let dynamic_natives = &snapshot.dynamic_natives;
         let snapshot = &snapshot.data;
+        // Limit concurrent image work independently of retained storage and
+        // guest fuel. Keep the lease until the entire VM is ready or fails.
+        let _restore = account.reserve_exact(
+            otter_resource::ResourceClass::SnapshotRestoreBytes,
+            snapshot.heap_image_bytes(),
+        )?;
         // Admit code before touching heap pages or the process-wide shape floor.
         // No externally visible owner is published if any fresh table refuses.
         let mut names = crate::property_atom::NameInterner::from_snapshot(
@@ -410,7 +415,11 @@ impl Interpreter {
             }
         }
 
-        let families = bodies::finish_restored_heap(&mut interp.gc_heap, snapshot.image_slide);
+        let families = snapshot.bodies.finish_restored_heap(
+            &mut interp.gc_heap,
+            &relocation,
+            snapshot.image_slide,
+        )?;
         std::sync::Arc::get_mut(&mut interp.compile_shared)
             .expect("no compiler thread shares a restoring isolate")
             .constructor_families = families;
@@ -477,6 +486,7 @@ mod tests {
         .expect("decode");
         assert!(input.is_empty());
         assert_eq!(decoded.atom_names(), snapshot.atom_names());
+        assert_eq!(decoded.data.bodies, snapshot.data.bodies);
         let restored = Interpreter::from_isolate_snapshot(&decoded, &account).expect("restore");
         let entries = decoded.data.external_refs.addresses();
         assert!(!entries.is_empty());

@@ -89,7 +89,7 @@ fn inherited_numeric_load_and_own_append_keep_independent_values() {
             .property_cache
             .find(object::shape_body::id_of(source), property.atom().id())
             .unwrap();
-        let entry = vm.property_cache.entries[index].get();
+        let entry = vm.property_cache.rows()[index].get();
         assert_eq!(entry.load_slot, resolved.hit.slot);
         assert_eq!(entry.store_slot, 0);
         let PropertyProbe::Resolved(load) =
@@ -267,7 +267,7 @@ fn inherited_load_and_own_append_preserve_independent_slots_and_writability() {
                 key.atom().id(),
             )
             .expect("independent store fact survives weak load clearing");
-        let original = vm.property_cache.entries[original_way].get();
+        let original = vm.property_cache.rows()[original_way].get();
         assert_eq!(original.load_action, PropertyLoadAction::Unknown);
         assert_eq!(original.store_action, PropertyStoreAction::AddOwn);
         assert_eq!(original.target_shape, child);
@@ -467,11 +467,16 @@ fn rows_reserve_a_bounded_table_and_start_empty_with_no_owners() {
         "reserved rows {bytes} exceed their {budget}-byte budget"
     );
     let table = PropertyActionCache::default();
-    assert_eq!(table.entries.len(), entries);
+    assert!(table.entries.get().is_none());
+    assert!(table.find(ShapeId::from_raw(1), AtomId::NONE).is_none());
+    table.trace_roots(&mut |_| panic!("empty cache has no roots"));
+    assert!(table.entries.get().is_none());
     let addr = table.jit_layout().table_addr;
-    assert_eq!(addr, table.entries.as_ptr() as usize);
+    assert_eq!(table.rows().len(), entries);
+    assert!(table.victims.get().is_none());
+    assert_eq!(addr, table.rows().as_ptr() as usize);
     assert!(addr.is_multiple_of(align_of::<PropertyActionEntry>()));
-    assert!(table.entries.iter().all(|row| {
+    assert!(table.rows().iter().all(|row| {
         let row = row.get();
         row.receiver_shape_id == ShapeId::UNASSIGNED
             && row.load_action == PropertyLoadAction::Unknown
@@ -479,4 +484,23 @@ fn rows_reserve_a_bounded_table_and_start_empty_with_no_owners() {
             && row.target_shape.is_null()
     }));
     assert!(table.owners.borrow().is_empty());
+}
+
+#[test]
+fn restored_cache_stays_unallocated_through_gc_and_publishes_one_jit_address() {
+    let source = Interpreter::new().unwrap();
+    let image = source.capture_isolate_snapshot().unwrap();
+    let mut vm = Interpreter::from_isolate_snapshot(&image, &Default::default()).unwrap();
+    assert!(vm.property_cache.entries.get().is_none());
+    vm.force_gc().unwrap();
+    assert!(vm.property_cache.entries.get().is_none());
+
+    let global = *vm.global_this();
+    let property = key(&mut vm, "Object");
+    assert!(resolved_data_slot(&vm, global, property).is_some());
+    let entries = vm.property_cache.entries.get().expect("recorded load");
+    let address = entries.as_ptr() as usize;
+    assert_eq!(vm.property_cache.jit_layout().table_addr, address);
+    vm.force_gc().unwrap();
+    assert_eq!(vm.property_cache.jit_layout().table_addr, address);
 }

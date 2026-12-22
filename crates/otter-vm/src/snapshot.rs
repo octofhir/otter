@@ -64,6 +64,8 @@
 //! - `otter-gc/src/heap_image.rs` — pages and relocation.
 //! - `otter-gc/src/external_refs.rs` — process-local static addresses.
 
+mod bodies;
+
 use otter_gc::raw::RawGc;
 use std::sync::Arc;
 
@@ -97,10 +99,10 @@ pub struct SharedIsolateSnapshot {
 }
 
 impl SharedIsolateSnapshot {
-    /// Bytes retained by shared heap page buffers and their sever offsets.
+    /// Bytes retained by shared heap page buffers, hook offsets and VM repair offsets.
     #[must_use]
     pub fn heap_image_bytes(&self) -> u64 {
-        self.data.image.byte_len() as u64
+        self.data.heap_image_bytes()
     }
 
     /// Bind the captured host references on the restoring thread.
@@ -117,9 +119,16 @@ impl SharedIsolateSnapshot {
     }
 }
 
+impl SnapshotData {
+    pub(crate) fn heap_image_bytes(&self) -> u64 {
+        self.image.byte_len() as u64 + self.bodies.bytes()
+    }
+}
+
 pub(crate) struct SnapshotData {
     /// The old generation, verbatim.
     pub(crate) image: otter_gc::HeapImage,
+    pub(crate) bodies: bodies::BodyIndex,
     /// Frozen admitted code and ranges. Restores own fresh execution state;
     /// captured closures retain their function IDs within that directory.
     pub(crate) code_space: crate::code_space::snapshot::CodeSpaceSnapshot,
@@ -246,9 +255,11 @@ impl crate::Interpreter {
         // from a record (a regexp's compiled pattern). Anything else would
         // restore as a second owner of the writer's memory.
         let table = self.gc_heap().trace_table();
+        let mut counts = bodies::Counts::default();
         let mut unrestorable: Option<&'static str> = None;
         self.gc_heap().for_each_live_body(|_space, body| {
             let tag = body.type_tag();
+            counts.count(body);
             if unrestorable.is_none()
                 && table.owns_outside_storage(tag)
                 && table.get_sever_restored(tag).is_none()
@@ -274,12 +285,12 @@ impl crate::Interpreter {
         if let Some(type_name) = undeclared_host_data {
             return Err(otter_gc::ImageError::ForeignPayloadNotCapturable { type_name });
         }
-        let bytes = self.gc_heap().old_space_image_bytes();
+        let bytes = self.gc_heap().old_space_image_bytes() + counts.bytes();
         let page_lease = self
             .resource_account()
             .reserve_exact(otter_resource::ResourceClass::ExternalBytes, bytes)?;
         let image = self.capture_heap_image()?;
-        debug_assert_eq!(image.byte_len() as u64, bytes);
+        let mut bodies = counts.allocate();
         let code_space = self.snapshot_code_space()?;
         let dynamic_natives = crate::native_function::snapshot_dynamic_natives(self.gc_heap());
         let fixed_roots = self.capture_snapshot_roots();
@@ -308,6 +319,7 @@ impl crate::Interpreter {
         let mut array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)> =
             Vec::new();
         self.gc_heap().for_each_live_body(|_space, body| {
+            bodies.record(body);
             if let Some(cell) = body.downcast::<crate::regexp::RegExpPatternBody>() {
                 regexp_payloads.push((
                     body.raw(),
@@ -326,6 +338,7 @@ impl crate::Interpreter {
                 array_indexed_records.push((body.raw(), sidecar.indexed_snapshot()));
             }
         });
+        debug_assert_eq!(image.byte_len() as u64 + bodies.bytes(), bytes);
         if array_sidecar_with_content {
             return Err(otter_gc::ImageError::ForeignPayloadNotCapturable {
                 type_name: "ArrayExoticSlots",
@@ -351,6 +364,7 @@ impl crate::Interpreter {
                 image_slide: 0,
                 _page_lease: Some(page_lease),
                 image,
+                bodies,
                 code_space,
                 fixed_roots,
                 iterator_prototype_roots,
@@ -421,6 +435,10 @@ impl IsolateSnapshot {
                 out.u32(raw.0);
             }
         };
+        out.len(self.data.bodies.transitions);
+        for offsets in &self.data.bodies.offsets {
+            raw_list(out, offsets);
+        }
         raw_list(out, &self.data.fixed_roots);
         raw_list(out, &self.data.iterator_prototype_roots);
         raw_list(out, &self.data.function_kind_prototype_roots);
@@ -508,6 +526,13 @@ impl IsolateSnapshot {
                 .map(|_| input.u32().map(RawGc))
                 .collect::<Option<Vec<_>>>()
         };
+        let mut bodies = bodies::BodyIndex {
+            transitions: input.len()?,
+            ..Default::default()
+        };
+        for offsets in &mut bodies.offsets {
+            *offsets = raw_list(input)?;
+        }
         let fixed_roots = raw_list(input)?;
         let iterator_prototype_roots = raw_list(input)?.try_into().ok()?;
         let function_kind_prototype_roots = raw_list(input)?.try_into().ok()?;
@@ -579,6 +604,7 @@ impl IsolateSnapshot {
             data: Arc::new(SnapshotData {
                 _page_lease: None,
                 image,
+                bodies,
                 code_space,
                 fixed_roots,
                 iterator_prototype_roots,

@@ -5,7 +5,7 @@
 //! - External/host tables, weak registries and post-mark processing.
 //!
 //! # Invariants
-//! - Registrations belong to this heap and retain their current indices.
+//! - Pristine heaps can adopt a shared table. Local mutations detach it.
 //! - Weak post-mark processing completes before reclamation.
 //!
 //! # See also
@@ -18,11 +18,46 @@ use crate::extra_roots::ExtraRoots;
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
 use crate::trace::{TraceTable, Traceable};
 
+use std::sync::{Arc, LazyLock, OnceLock};
+
+pub(super) static EMPTY_TABLE: LazyLock<Arc<TraceTable>> = LazyLock::new(Arc::default);
+
+/// Immutable type and hook registrations shared by fresh heaps.
+/// The initializer must only register layouts. Per-isolate state such as
+/// post-mark processing is installed separately on every heap.
+pub struct SharedLayouts {
+    register: fn(&mut GcHeap),
+    table: OnceLock<Arc<TraceTable>>,
+}
+
+impl SharedLayouts {
+    /// Bind the initializer and its cache together for the lifetime of a VM.
+    pub const fn new(register: fn(&mut GcHeap)) -> Self {
+        Self {
+            register,
+            table: OnceLock::new(),
+        }
+    }
+
+    /// Preserve existing registrations and never publish a customized table.
+    pub fn install(&self, heap: &mut GcHeap) {
+        if !Arc::ptr_eq(&heap.trace_table, &EMPTY_TABLE) {
+            (self.register)(heap);
+            return;
+        }
+        let table = self.table.get_or_init(|| {
+            (self.register)(heap);
+            Arc::clone(&heap.trace_table)
+        });
+        heap.trace_table = Arc::clone(table);
+    }
+}
+
 impl GcHeap {
     /// Register a [`Traceable`] type so allocations of `T` can be
     /// traced during marking and scavenging.
     pub fn register_traceable<T: Traceable>(&mut self) {
-        self.trace_table.register::<T>();
+        Arc::make_mut(&mut self.trace_table).register::<T>();
     }
 
     /// Register a [`SafeFinalize`] body so the sweeper calls
@@ -31,7 +66,15 @@ impl GcHeap {
     /// `register_traceable::<T>()` (the lazy `alloc_*` path
     /// handles the trace registration for you).
     pub fn register_finalize<T: Traceable + crate::trace::SafeFinalize>(&mut self) {
-        self.trace_table.register_finalize::<T>();
+        // A new hook can apply to bodies already present at restore.
+        if self
+            .trace_table
+            .get_finalize(<T as Traceable>::TYPE_TAG)
+            .is_none()
+        {
+            self.restored_disposal = None;
+        }
+        Arc::make_mut(&mut self.trace_table).register_finalize::<T>();
     }
 
     /// Register a GC-managed weak collection table for ephemeron
@@ -176,13 +219,13 @@ impl GcHeap {
     /// releases its host-ref slots when it dies. Must be paired with an
     /// earlier `register_traceable::<T>()`.
     pub fn register_host_release<T: Traceable + crate::trace::ReleaseHostRefs>(&mut self) {
-        self.trace_table.register_host_release::<T>();
+        Arc::make_mut(&mut self.trace_table).register_host_release::<T>();
     }
 
     /// Register the restore-time foreign-ownership sever hook. See
     /// [`crate::trace::SeverRestoredPayload`].
     pub fn register_sever_restored<T: Traceable + crate::trace::SeverRestoredPayload>(&mut self) {
-        self.trace_table.register_sever_restored::<T>();
+        Arc::make_mut(&mut self.trace_table).register_sever_restored::<T>();
     }
 
     /// Install the embedder's weak-semantics pass. The VM installs it once
@@ -221,5 +264,35 @@ impl GcHeap {
     /// finalization cell. Resets the flag.
     pub fn take_weak_cleanup_due(&mut self) -> bool {
         std::mem::take(&mut self.weak_cleanup_due)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compressed::CAGE_TEST_LOCK;
+    use crate::test_support::{OpaqueLeaf, OpaquePair};
+
+    #[test]
+    fn shared_layouts_preserve_private_registrations_before_and_after_install() {
+        let _guard = CAGE_TEST_LOCK.lock().unwrap();
+        let layouts = SharedLayouts::new(GcHeap::register_traceable::<OpaqueLeaf>);
+        let mut customized = GcHeap::new().unwrap();
+        customized.register_traceable::<OpaquePair>();
+        layouts.install(&mut customized);
+        assert!(customized.trace_table().get(OpaquePair::TYPE_TAG).is_some());
+        assert!(customized.trace_table().get(OpaqueLeaf::TYPE_TAG).is_some());
+
+        let mut first = GcHeap::new().unwrap();
+        let mut second = GcHeap::new().unwrap();
+        layouts.install(&mut first);
+        layouts.install(&mut second);
+        assert!(std::ptr::eq(first.trace_table(), second.trace_table()));
+        assert!(first.trace_table().get(OpaqueLeaf::TYPE_TAG).is_some());
+        assert!(first.trace_table().get(OpaquePair::TYPE_TAG).is_none());
+        first.register_traceable::<OpaquePair>();
+        assert!(!std::ptr::eq(first.trace_table(), second.trace_table()));
+        assert!(first.trace_table().get(OpaquePair::TYPE_TAG).is_some());
+        assert!(second.trace_table().get(OpaquePair::TYPE_TAG).is_none());
     }
 }

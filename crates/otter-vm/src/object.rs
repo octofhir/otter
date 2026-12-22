@@ -521,7 +521,7 @@ pub const ACCESSOR_CELL_TYPE_TAG: u8 = 0x2F;
 /// absent getter/setter — an accessor descriptor cannot carry an `undefined`
 /// function, so the sentinel is unambiguous.
 #[derive(otter_macros::Pelt)]
-#[pelt(tag = ACCESSOR_CELL_TYPE_TAG)]
+#[pelt(tag = ACCESSOR_CELL_TYPE_TAG, image_trace_once)]
 pub struct AccessorCellBody {
     /// `[[Get]]` — a callable, or `undefined` when absent.
     pub getter: Value,
@@ -2506,6 +2506,33 @@ impl ObjectBody {
             v(self.exotic.slot_ptr());
         }
     }
+
+    #[inline]
+    fn trace_owned_slots<const FOLLOW_SLAB: bool>(&mut self, v: &mut SlotVisitor<'_>) {
+        self.trace_fixed_slots(v);
+        // Fixed handles have been rewritten before capacity/count are read.
+        // Live slots fill the in-object prefix first, then the slab suffix
+        // from its first word: two contiguous runs.
+        let count = self.slot_count();
+        if count == 0 {
+            return;
+        }
+        let inline = self.inline_capacity();
+        let values = self.inline_values_ptr();
+        for index in 0..count.min(inline) {
+            // SAFETY: `index` is below both the live count and the reserved
+            // in-object capacity.
+            unsafe { (*values.add(index)).trace_value_slot_mut(v) };
+        }
+        if FOLLOW_SLAB && count > inline {
+            // SAFETY: every live overflow slot has a reserved suffix slab.
+            let words = unsafe { (*self.slab_body_ptr()).words_ptr() };
+            for index in 0..count - inline {
+                // SAFETY: the suffix holds `count - inline` live words.
+                unsafe { (*words.add(index)).trace_value_slot_mut(v) };
+            }
+        }
+    }
 }
 
 impl otter_gc::SafeTraceable for ObjectBody {
@@ -2524,30 +2551,12 @@ impl otter_gc::SafeTraceable for ObjectBody {
     /// never visits on its own. Once an object has spilled, its in-object
     /// words remain live and are traced independently of the overflow suffix.
     fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
-        self.trace_fixed_slots(v);
-        // Fixed handles have been rewritten before capacity/count are read.
-        // Live slots fill the in-object prefix first, then the slab suffix
-        // from its first word: two contiguous runs.
-        let count = self.slot_count();
-        if count == 0 {
-            return;
-        }
-        let inline = self.inline_capacity();
-        let values = self.inline_values_ptr();
-        for index in 0..count.min(inline) {
-            // SAFETY: `index` is below both the live count and the reserved
-            // in-object capacity.
-            unsafe { (*values.add(index)).trace_value_slot_mut(v) };
-        }
-        if count > inline {
-            // SAFETY: every live overflow slot has a reserved suffix slab.
-            let words = unsafe { (*self.slab_body_ptr()).words_ptr() };
-            for index in 0..count - inline {
-                // SAFETY: the suffix holds `count - inline` live words.
-                unsafe { (*words.add(index)).trace_value_slot_mut(v) };
-            }
-        }
+        self.trace_owned_slots::<true>(v);
     }
+
+    // Whole-image relocation visits every SlotSlabBody independently.
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> =
+        Some(Self::trace_owned_slots::<false>);
 
     /// The pending payload has no in-object tail yet: its slot values are
     /// the allocation caller's rooted buffer, copied in by the initializer.
@@ -2811,6 +2820,15 @@ fn slot_meta_table_for_install(
 /// Register GC layouts that object allocation paths may publish without going
 /// through `GcHeap::alloc<T>`.
 pub fn register_gc_traceables(heap: &mut otter_gc::GcHeap) {
+    use otter_gc::heap::SharedLayouts;
+    static LAYOUTS: SharedLayouts = SharedLayouts::new(register_vm_layouts);
+    // Every full collection of a VM heap applies JavaScript weak semantics
+    // between strong marking and sweep, whatever triggered it.
+    heap.set_post_mark_processor(crate::weak_refs::post_mark_processor);
+    LAYOUTS.install(heap);
+}
+
+fn register_vm_layouts(heap: &mut otter_gc::GcHeap) {
     macro_rules! register {
         ($($body:ty,)*) => {$( heap.register_traceable::<$body>(); )*};
     }
@@ -2820,9 +2838,6 @@ pub fn register_gc_traceables(heap: &mut otter_gc::GcHeap) {
     // walked by type tag before anything has been allocated into it.
     // `every_allocated_type_tag_is_registered` fails if this list falls
     // behind the types a real build produces.
-    // Every full collection of a VM heap applies JavaScript weak semantics
-    // between strong marking and sweep, whatever triggered it.
-    heap.set_post_mark_processor(crate::weak_refs::post_mark_processor);
     heap.register_host_release::<crate::native_function::NativeFunctionBody>();
     heap.register_sever_restored::<ExoticSlots>();
     heap.register_sever_restored::<crate::constructor_layout::ConstructorLayoutBody>();

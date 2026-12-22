@@ -82,25 +82,71 @@ In-process snapshots reserve `ResourceClass::ExternalBytes` on the donor
 account before copying heap pages. Cloning a template shares that reservation
 until the final image owner drops. `template.heap_image_bytes()` reports these
 buffers including page headers, gaps and four bytes per body with a
-registered hook to detach donor-owned state. Capture records the offsets
-of these bodies on each page. Restore runs their hooks before tracing
-any references. Large arrays can occupy multiple
+hook to detach donor-owned state, a finalizer or a destructor. These hooks
+share one offset per body. Restore detaches donor state before tracing
+any references and records terminal hooks for disposal. The same reservation includes four bytes per entry in
+the VM index for ordinary shapes, constructor layouts, arrays, weak collections,
+weak references, finalization registries and native functions. A body
+with a page hook and a VM index entry contributes both offsets.
+After relocation the VM uses these lists to rebuild private tables and
+refresh array guards without scanning every heap object. Native entries
+need adjustment only when the executable has moved. Capture counts shape
+transitions once to size the private indexes on restore. Dictionary shapes
+remain in the heap graph and have no entry in the ordinary shape index.
+
+Use `ResourceClass::SnapshotRestoreBytes` to limit the total size of heap
+images undergoing VM reconstruction on the same account. Each restore
+reserves the image size before rebuilding names, code directories or pages.
+The reservation includes the page hooks and VM repair offsets counted by
+`template.heap_image_bytes()`. It ends when the VM is ready or reconstruction
+fails. A live isolate continues to count against the isolate limit.
+
+For example, a 16 MiB limit admits two concurrent 8 MiB images. A third
+restore returns `ResourceError::Exhausted` until one reservation ends.
+The limit measures input volume. It does not bound elapsed time, include
+temporary side tables or consume the guest's execution budget.
+
+Fresh VM heaps share an immutable table of GC tracing and cleanup functions.
+An isolate that registers another type or hook gets a private copy. A running
+background sweep retains its original table until completion. Allocation
+counters, weak registries and host references belong to each heap.
+
+Large arrays can occupy multiple
 contiguous pages. Their backing storage counts toward both the retained
-image and each restored heap's admission check. Code and VM side tables are excluded
+image and each restored heap's admission check. Code and per-isolate VM side tables are excluded
 from this number. Restoring copies and relocates the heap, so allow memory
 for each live instance. Startup images borrow their static page bytes.
 
 During restore, the collector maps captured page numbers to destination
 page numbers in a temporary table. The table spans the lowest to highest
 captured page starts, at two bytes per page and at most 32 KiB per restore.
-Gaps have no destination. A body updates strong slots before its weak
+Gaps have no destination. Each body type receives the page map in its
+restore handler and rewrites slots while they are live. An accessor cell
+holds just the getter and setter values and needs a single pass.
+An object relocates its fixed handles and live
+inline properties. Its overflow slab relocates the remaining property
+values when the collector visits the slab itself. Ordinary scavenges
+still follow these values through remembered objects.
+A body updates strong slots before its weak
 entries so the weak table can find its relocated backing store. The collector
 then revisits bodies that may derive addresses from other relocated cells.
 New GC types get both visits by default. Set `IMAGE_TRACE_ONCE` only if
 the first visit completes all updates, including any cached addresses.
 This setting does not change tracing during ordinary collections.
 
-Each isolate reserves a private 4 MiB property action table. On macOS,
+The disposal list covers objects on restored ordinary old pages that
+need a finalizer or destructor. It belongs to the live
+isolate and retains no GC roots. Until the first full sweep these pages
+are closed to allocation, so disposal can visit just the recorded objects.
+New pages, young objects and large allocations use their normal walks.
+If the destination needs additional hooks missing from the image, it uses
+the full walk. The first full sweep or new finalizer registration discards the list
+and restores the full disposal walk.
+
+An isolate reserves its private 4 MiB property action table on the first
+cache insertion or when JIT compilation requests the table address.
+An empty lookup or collection leaves it unallocated. The 16 KiB of
+replacement counters are allocated on the first full-set eviction. On macOS,
 Otter requests anonymous writable pages so that repeatedly creating
 isolates can avoid clearing a recycled allocation. Other platforms and
 failed mapping requests use the zeroed Rust allocation. Both paths keep

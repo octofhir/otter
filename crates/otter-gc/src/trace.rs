@@ -27,7 +27,8 @@
 //!   must visit every strong [`crate::compressed::RawGc`] / `Gc<T>`
 //!   slot. Ephemeron tracing must expose weak keys separately from
 //!   conditionally-strong values.
-//! - Image relocation visits strong edges before ephemerons in one dispatch.
+//! - Image relocation passes the page map to the typed wrapper. Its local
+//!   visitor rewrites strong slots before ephemerons and never retains slots.
 //! - Image restore retraces bodies after relocation unless their type declares
 //!   that visiting the slots once completes all address updates.
 //! - Remembered-parent tracing may restrict its walk to mutated slots, but
@@ -132,6 +133,11 @@ pub trait Traceable: 'static {
     /// - not retain references to the visitor,
     /// - not read past the object's payload.
     unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>);
+
+    /// Optional strong-slot walk for whole-image relocation. An owner may
+    /// omit duplicate visits to slots in another body traced by the image.
+    /// The default uses ordinary tracing.
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> = None;
 
     /// Walk the young edges of an old object recorded by the write barrier.
     ///
@@ -298,6 +304,10 @@ pub trait SafeTraceable: 'static {
     /// precondition).
     fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>);
 
+    /// See [`Traceable::IMAGE_SLOTS`]. Every slot stored in this body must
+    /// still be relocated, including handles to separate backing stores.
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> = None;
+
     /// Safe counterpart to [`Traceable::trace_remembered_slots`]. The default
     /// visits every strong slot; specialized bodies must preserve every young
     /// edge, including targets left young by the visitor.
@@ -342,6 +352,8 @@ pub trait SafeTraceable: 'static {
 
 impl<T: SafeTraceable> Traceable for T {
     const TYPE_TAG: u8 = <Self as SafeTraceable>::TYPE_TAG;
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> =
+        <Self as SafeTraceable>::IMAGE_SLOTS;
     const IMAGE_TRACE_ONCE: bool = <Self as SafeTraceable>::IMAGE_TRACE_ONCE;
     const MAP_WORD: crate::cell_map::MapWord = <Self as SafeTraceable>::MAP_WORD;
 
@@ -389,8 +401,13 @@ impl<T: SafeTraceable> Traceable for T {
     }
 }
 
+/// Identical payload contract to [`TraceFn`]. Only the image walk passes
+/// the relocation map, allowing each typed wrapper to inline slot updates.
+type ImageTraceFn = unsafe fn(*mut GcHeader, &crate::Relocation);
+
 /// A 256-entry array of [`TraceFn`] pointers, indexed by
 /// [`GcHeader::type_tag`]. Empty slots stay `None`.
+#[derive(Clone)]
 pub struct TraceTable {
     table: [Option<TraceFn>; 256],
     remembered_table: [Option<TraceFn>; 256],
@@ -409,7 +426,7 @@ pub struct TraceTable {
     cleanup_table: [bool; 256],
     sever_restored_table: [Option<SeverRestoredFn>; 256],
     image_trace_once: [bool; 256],
-    image_trace: [Option<TraceFn>; 256],
+    image_trace: [Option<ImageTraceFn>; 256],
     /// Sweep-time finalizers for bodies that impl [`SafeFinalize`].
     /// `None` for every other tag. Fires *before* `drop_table`.
     finalize_table: [Option<unsafe fn(*mut GcHeader)>; 256],
@@ -530,13 +547,30 @@ impl TraceTable {
         // A single typed dispatch lets types without weak entries compile
         // away the second visit. Strong slots must move before following
         // backing-store handles to their weak entries.
-        unsafe fn image_wrapper<T: Traceable>(header: *mut GcHeader, visit: &mut SlotVisitor<'_>) {
-            // SAFETY: both registered wrappers operate on this same live T.
+        unsafe fn image_wrapper<T: Traceable>(
+            header: *mut GcHeader,
+            relocation: &crate::Relocation,
+        ) {
+            // SAFETY: both wrappers operate on this same live T and expose
+            // writable slots only for the duration of the visitor. A shared
+            // slot already rewritten into a destination page is left alone.
             unsafe {
-                trace_wrapper::<T>(header, visit);
+                let mut visit = |slot: *mut RawGc| {
+                    if let Some(offset) = relocation.relocate((*slot).0) {
+                        *slot = RawGc(offset);
+                    }
+                };
+                if let Some(trace) = T::IMAGE_SLOTS {
+                    // As in trace_wrapper, registration guarantees that the
+                    // header precedes a fully initialized, exclusive T.
+                    let payload = header.cast::<u8>().add(size_of::<GcHeader>()).cast::<T>();
+                    trace(&mut *payload, &mut visit);
+                } else {
+                    trace_wrapper::<T>(header, &mut visit);
+                }
                 ephemeron_wrapper::<T>(header, &mut |key, values| {
                     visit(key);
-                    values(visit);
+                    values(&mut visit);
                 });
             }
         }
@@ -564,7 +598,7 @@ impl TraceTable {
         }
     }
 
-    pub(crate) fn image_trace(&self, tag: u8) -> Option<TraceFn> {
+    pub(crate) fn image_trace(&self, tag: u8) -> Option<ImageTraceFn> {
         self.image_trace[tag as usize]
     }
 
@@ -578,6 +612,12 @@ impl TraceTable {
     #[must_use]
     pub fn needs_cleanup(&self, tag: u8) -> bool {
         self.cleanup_table[tag as usize]
+    }
+
+    /// Host references drop with the table. Only these hooks run per body
+    /// when disposing of the entire heap.
+    pub(crate) fn needs_disposal(&self, tag: u8) -> bool {
+        self.get_drop(tag).is_some() || self.get_finalize(tag).is_some()
     }
 
     /// What a cell of `tag` keeps in its first body word;

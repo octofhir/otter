@@ -105,6 +105,18 @@ impl GcHeap {
         ]
     }
 
+    /// Record terminal hooks for the closed old pages just adopted.
+    ///
+    /// # Safety
+    /// The list must contain exactly the old-space bodies with finalizers or
+    /// destructors, in page order, and no handles from any other space.
+    pub(crate) unsafe fn index_restored_disposal(&mut self, bodies: Vec<RawGc>) {
+        self.restored_disposal = Some(super::RestoredDisposal {
+            pages: self.old_space.page_count(),
+            bodies,
+        });
+    }
+
     /// Trace the slots of a single object — exposed for the
     /// snapshot writer.
     ///

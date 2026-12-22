@@ -58,7 +58,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use otter_gc::raw::RawGc;
-use otter_resource::{ResourceClass, ResourceLease, ResourceLeaseSet};
+use otter_resource::{QueuedMessageLease, ResourceClass, ResourceLease, ResourceLeaseSet};
 use otter_vm::binary::array_buffer::SharedBody;
 use otter_vm::binary::{JsArrayBuffer, TypedArrayKind};
 use otter_vm::host_completion::{HostCompletionAdmission, HostCompletionOutcome};
@@ -732,7 +732,7 @@ fn build_worker_object(
 /// Dropping them — on dispatch, cancellation, or enqueue failure — returns
 /// the family and main-ledger charges atomically per account.
 struct WorkerMessageLeases {
-    _family: ResourceLeaseSet,
+    _family: QueuedMessageLease,
     _main: ResourceLeaseSet,
 }
 
@@ -750,10 +750,7 @@ fn admit_worker_message(
     }
     let family_leases = family
         .account
-        .reserve_exact_many([
-            (ResourceClass::QueuedMessages, 1),
-            (ResourceClass::QueuedMessageBytes, bytes),
-        ])
+        .reserve_queued_message(bytes)
         .map_err(|err| type_err(api, format!("worker message queue limit: {err}")))?;
     let main_leases = account
         .reserve_exact_many([

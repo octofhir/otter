@@ -242,9 +242,9 @@ pub use otter_compiler::{
     CompiledModuleMetadata, LiveBindingSlot,
 };
 pub use otter_resource::{
-    ResourceAccount, ResourceClass, ResourceError, ResourceLease, ResourceLeaseSet, ResourceLimits,
-    ResourceLimitsBuilder, ResourceReservation, ResourceSnapshot, ResourceSnapshotEntry,
-    SharedSource, SharedSourceBuilder, SharedSourceError,
+    QueuedMessageLease, ResourceAccount, ResourceClass, ResourceError, ResourceLease,
+    ResourceLeaseSet, ResourceLimits, ResourceLimitsBuilder, ResourceReservation, ResourceSnapshot,
+    ResourceSnapshotEntry, SharedSource, SharedSourceBuilder, SharedSourceError,
 };
 /// Canonical intrinsic Error class selector for scoped native allocation.
 pub use otter_vm::ErrorKind as RuntimeErrorKind;

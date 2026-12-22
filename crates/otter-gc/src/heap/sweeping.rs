@@ -80,7 +80,9 @@ impl GcHeap {
         limits: Option<u64>,
     ) {
         debug_assert!(self.sweeping.is_none());
-        let sweep = OldSweep::new(self.old_space.pages(), &self.trace_table);
+        // A sweep can free or repurpose any restored header.
+        self.restored_disposal = None;
+        let sweep = OldSweep::new(self.old_space.pages(), self.trace_table.clone());
         self.old_space.begin_sweep();
         let behind = goal == FullGcGoal::Throughput
             && sweep.page_count() >= CONCURRENT_SWEEP_MIN_PAGES

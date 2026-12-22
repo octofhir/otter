@@ -12,6 +12,7 @@
 //! - [`SweepTotals`] — live statistics and reclaimed bytes of every walk.
 //!
 //! # Invariants
+//! - The cycle pins its immutable dispatch table until all walks finish.
 //! - Each page is walked by exactly one thread. The walk writes only that
 //!   page's dead cells (a filler over each maximal dead run and the swept
 //!   flag) and its survivors' mark color through the header's atomic flags.
@@ -32,7 +33,7 @@
 //!   applying finished pages and completing it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::header::{FREE_TAG, GcHeader};
 use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, Page, PageHeader, align_up};
@@ -95,18 +96,14 @@ pub(super) struct OldSweep {
     pages: Box<[usize]>,
     next: AtomicUsize,
     finished: AtomicUsize,
-    trace_table: *const TraceTable,
+    trace_table: Arc<TraceTable>,
     swept: Mutex<Vec<SweptPage>>,
     totals: Mutex<SweepTotals>,
 }
 
-// SAFETY: pages are claimed exclusively through `next`; the trace table is
-// only read and outlives the cycle; results are handed over under locks.
-unsafe impl Sync for OldSweep {}
-
 impl OldSweep {
     /// A cycle over `pages`, which the collection's pause just marked.
-    pub(super) fn new(pages: &[Page], trace_table: &TraceTable) -> Box<Self> {
+    pub(super) fn new(pages: &[Page], trace_table: Arc<TraceTable>) -> Box<Self> {
         Box::new(Self {
             pages: pages.iter().map(|page| page.base_ptr() as usize).collect(),
             next: AtomicUsize::new(0),
@@ -145,8 +142,7 @@ impl OldSweep {
     /// cursors are valid and whose colors are final, and the invariants of
     /// the module hold for every page not yet applied.
     pub(super) unsafe fn sweep_pages(&self, limit: usize) -> usize {
-        // SAFETY: the trace table outlives the cycle.
-        let trace_table = unsafe { &*self.trace_table };
+        let trace_table = &self.trace_table;
         let mut totals = SweepTotals::default();
         let mut walked = 0;
         while walked < limit {

@@ -4,6 +4,7 @@
 //! - [`ResourceAccount`] owns the shared counters.
 //! - [`ResourceReservation`] represents provisional charged capacity.
 //! - [`ResourceLease`] represents exact retained usage.
+//! - [`QueuedMessageLease`] retains a message and its bytes in two words.
 //! - [`ResourceLeaseSet`] represents an atomic set of exact retained charges.
 //!
 //! # Invariants
@@ -124,6 +125,31 @@ impl ResourceAccount {
         I: IntoIterator<Item = R>,
         R: Borrow<(ResourceClass, u64)>,
     {
+        let amounts = self.charge_many(requests)?;
+        Ok(ResourceLeaseSet {
+            shared: Arc::clone(&self.shared),
+            amounts,
+        })
+    }
+
+    /// Charge one queued message and its payload together. Queue entries
+    /// store only the byte count since the message count is always one.
+    pub fn reserve_queued_message(&self, bytes: u64) -> Result<QueuedMessageLease, ResourceError> {
+        self.charge_many([
+            (ResourceClass::QueuedMessages, 1),
+            (ResourceClass::QueuedMessageBytes, bytes),
+        ])?;
+        Ok(QueuedMessageLease {
+            shared: Arc::clone(&self.shared),
+            bytes,
+        })
+    }
+
+    fn charge_many<I, R>(&self, requests: I) -> Result<[u64; RESOURCE_CLASS_COUNT], ResourceError>
+    where
+        I: IntoIterator<Item = R>,
+        R: Borrow<(ResourceClass, u64)>,
+    {
         let (amounts, aggregation_overflows) = aggregate_requests(requests);
         let mut state = lock_state(&self.shared);
         let mut next_currents = [0; RESOURCE_CLASS_COUNT];
@@ -156,10 +182,7 @@ impl ResourceAccount {
         }
         drop(state);
 
-        Ok(ResourceLeaseSet {
-            shared: Arc::clone(&self.shared),
-            amounts,
-        })
+        Ok(amounts)
     }
 
     /// Remaining capacity for one class, accounting for every owner sharing
@@ -353,6 +376,22 @@ impl fmt::Debug for ResourceLease {
 impl Drop for ResourceLease {
     fn drop(&mut self) {
         release(&self.shared, self.class, self.amount);
+    }
+}
+
+/// One queued message whose count and byte charges are released atomically.
+#[must_use = "keep the lease while the message remains queued"]
+pub struct QueuedMessageLease {
+    shared: SharedState,
+    bytes: u64,
+}
+
+impl Drop for QueuedMessageLease {
+    fn drop(&mut self) {
+        let mut amounts = [0; RESOURCE_CLASS_COUNT];
+        amounts[ResourceClass::QueuedMessages.index()] = 1;
+        amounts[ResourceClass::QueuedMessageBytes.index()] = self.bytes;
+        release_many(&self.shared, &amounts);
     }
 }
 

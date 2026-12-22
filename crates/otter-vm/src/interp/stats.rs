@@ -23,6 +23,11 @@ use crate::*;
 /// Turn work units between two clock reads of a work-budget checkpoint.
 const WORK_BUDGET_CLOCK_UNITS: u64 = 1024;
 
+enum SliceEnd {
+    TurnComplete,
+    Yield,
+}
+
 impl Interpreter {
     /// Return the current per-slice work budget policy.
     #[must_use]
@@ -76,30 +81,47 @@ impl Interpreter {
 
     pub(crate) fn begin_work_budget_turn(&mut self) {
         if self.work_budget_depth == 0 {
-            self.work_budget_stats.begin_turn();
-            self.work_budget_slice_started_at = Some(std::time::Instant::now());
-            self.work_budget_clock_due = 0;
-            self.work_budget_elapsed_nanos = 0;
-            let heap = RuntimeHeapSnapshot::from_heap(&mut self.gc_heap);
-            self.work_budget_heap_start = Some(heap);
+            self.start_work_slice();
         }
         self.work_budget_depth = self.work_budget_depth.saturating_add(1);
     }
 
     pub(crate) fn finish_work_budget_turn(&mut self) {
         self.work_budget_depth = self.work_budget_depth.saturating_sub(1);
-        if self.work_budget_depth == 0
-            && let Some(started_at) = self.work_budget_slice_started_at.take()
-        {
-            if let Some(start_heap) = self.work_budget_heap_start.take() {
-                let end_heap = RuntimeHeapSnapshot::from_heap(&mut self.gc_heap);
-                self.work_budget_stats
-                    .record_turn_heap_delta(start_heap, end_heap);
-            }
-            self.work_budget_stats
-                .finish_turn(started_at.elapsed(), self.work_budget);
-            self.publish_work_budget_telemetry();
+        if self.work_budget_depth == 0 {
+            self.finish_work_slice(SliceEnd::TurnComplete);
         }
+    }
+
+    // Entering a turn and resuming a suspended turn both start a new slice.
+    // Neither the elapsed clock nor allocation deltas span the host wait.
+    fn start_work_slice(&mut self) {
+        debug_assert!(self.work_budget_slice_started_at.is_none());
+        self.work_budget_stats.begin_turn();
+        self.work_budget_slice_started_at = Some(std::time::Instant::now());
+        self.work_budget_clock_due = 0;
+        self.work_budget_elapsed_nanos = 0;
+        self.work_budget_heap_start = Some(RuntimeHeapSnapshot::from_heap(&mut self.gc_heap));
+    }
+
+    // A cancelled yield already published the final slice. Unwinding its
+    // enclosing turn must neither publish it twice nor start another slice.
+    fn finish_work_slice(&mut self, reason: SliceEnd) -> bool {
+        let Some(started_at) = self.work_budget_slice_started_at.take() else {
+            return false;
+        };
+        if let Some(start_heap) = self.work_budget_heap_start.take() {
+            let end_heap = RuntimeHeapSnapshot::from_heap(&mut self.gc_heap);
+            self.work_budget_stats
+                .record_turn_heap_delta(start_heap, end_heap);
+        }
+        if matches!(reason, SliceEnd::Yield) {
+            self.work_budget_stats.record_forced_yield();
+        }
+        self.work_budget_stats
+            .finish_turn(started_at.elapsed(), self.work_budget);
+        self.publish_work_budget_telemetry();
+        true
     }
 
     /// An observing budget never checks: callers on every native call and
@@ -157,18 +179,9 @@ impl Interpreter {
     }
 
     fn rotate_work_budget_slice(&mut self) -> Result<(), VmError> {
-        let Some(started_at) = self.work_budget_slice_started_at.take() else {
+        if !self.finish_work_slice(SliceEnd::Yield) {
             return Ok(());
-        };
-        if let Some(start_heap) = self.work_budget_heap_start.take() {
-            let end_heap = RuntimeHeapSnapshot::from_heap(&mut self.gc_heap);
-            self.work_budget_stats
-                .record_turn_heap_delta(start_heap, end_heap);
         }
-        self.work_budget_stats.record_forced_yield();
-        self.work_budget_stats
-            .finish_turn(started_at.elapsed(), self.work_budget);
-        self.publish_work_budget_telemetry();
 
         // No guest work or telemetry lock spans the wait. The same stack
         // remains live and no later macrotask may overtake this one.
@@ -183,11 +196,7 @@ impl Interpreter {
             std::thread::yield_now();
         }
 
-        self.work_budget_stats.begin_turn();
-        self.work_budget_slice_started_at = Some(std::time::Instant::now());
-        self.work_budget_clock_due = 0;
-        self.work_budget_elapsed_nanos = 0;
-        self.work_budget_heap_start = Some(RuntimeHeapSnapshot::from_heap(&mut self.gc_heap));
+        self.start_work_slice();
         Ok(())
     }
 

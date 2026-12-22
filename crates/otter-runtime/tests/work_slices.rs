@@ -222,3 +222,71 @@ async fn paused_script_keeps_priority_over_the_next_command() {
     assert_eq!(next.unwrap().completion_string(), "199990000");
     handle.shutdown_and_wait().await;
 }
+
+#[tokio::test]
+async fn nested_exceptions_and_microtasks_preserve_host_effects_across_yields() {
+    use otter_runtime::embedding::{ConsoleLevel, ConsoleSink};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct Log(Mutex<Vec<String>>);
+    impl ConsoleSink for Log {
+        fn write(&self, _: ConsoleLevel, fields: &[String]) {
+            self.0.lock().unwrap().push(fields.join(" "));
+        }
+    }
+
+    for tier in [
+        JitSelection::InterpreterOnly,
+        JitSelection::Template,
+        JitSelection::ProductionTiered,
+    ] {
+        let log = Arc::new(Log::default());
+        let otter = Otter::builder()
+            .console_sink(log.clone())
+            .jit_compile_threads(0)
+            .jit_selection(tier)
+            .work_budget(budget())
+            .build()
+            .unwrap();
+        let script = SourceInput::from_javascript(
+            r#"
+            function work(phase) {
+                console.log(phase);
+                let n = 0;
+                for (let i = 0; i < 10000; ++i) n += i;
+                return n;
+            }
+            function inner() {
+                queueMicrotask(() => console.log(work("job")));
+                throw work("inner");
+            }
+            function outer() {
+                try { inner(); }
+                catch (e) { return e + work("catch"); }
+                finally { work("finally"); }
+            }
+            outer();
+        "#,
+        );
+        let mut paused = [false; 4];
+        let result = otter
+            .handle()
+            .run_script_with_yields(script, "<nested>", |_| {
+                if let Some(phase @ 0..=3) = log.0.lock().unwrap().len().checked_sub(1) {
+                    paused[phase] = true;
+                }
+                async { WorkSliceDecision::Resume }
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.completion_string(), "99990000", "{tier:?}");
+        assert_eq!(
+            *log.0.lock().unwrap(),
+            ["inner", "catch", "finally", "job", "49995000"],
+            "{tier:?}"
+        );
+        assert_eq!(paused, [true; 4], "{tier:?}");
+        otter.handle().shutdown_and_wait().await;
+    }
+}

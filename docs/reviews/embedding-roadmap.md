@@ -31,8 +31,15 @@ isolates on an M1. In a 25-round single-thread comparison with direct calls,
 median restore time rose from 72.62 to 73.25 µs for an empty table and
 from 87.33 to 88.54 µs for 1,024 rows. Track this cost alongside memory
 when evaluating further sharing.
-Page relocation still updates private objects. Yielding currently parks the
-isolate thread, so a parked call cannot yet release that worker to a scheduler.
+Page relocation still updates private objects.
+
+A managed script now reuses one request channel and one reply channel
+for all its yields. The VM closes the active slice before waiting and
+starts a new one only after admission. The `work_slices` integration test
+checks the ordered console effects of nested throws, catch, finally and
+a queued microtask under all three tier policies. Yielding still parks
+the isolate thread. Releasing that worker requires retaining the active
+frames and job state independently of the Rust call stack.
 
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)

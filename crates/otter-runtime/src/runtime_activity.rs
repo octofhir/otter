@@ -335,7 +335,22 @@ impl std::fmt::Debug for RuntimeKeepAlive {
 /// arrives. Installed per isolate by the runner, like the timer
 /// scheduler.
 pub(crate) struct SpawnerCompletionSink {
+    pub(crate) order: Option<std::sync::Weak<crate::completion_order::CompletionOrder>>,
     pub(crate) spawner: RuntimeTaskSpawner,
+}
+
+impl SpawnerCompletionSink {
+    fn delivery_order(
+        &self,
+    ) -> Result<Option<Arc<crate::completion_order::CompletionOrder>>, String> {
+        self.order
+            .as_ref()
+            .map(|weak| {
+                weak.upgrade()
+                    .ok_or_else(|| "host completion queue closed".to_owned())
+            })
+            .transpose()
+    }
 }
 
 struct HostCompletionTask {
@@ -369,6 +384,16 @@ impl otter_vm::host_completion::HostCompletionSink for SpawnerCompletionSink {
         job: otter_vm::host_completion::HostCompletionJob,
         outcome: otter_vm::host_completion::HostCompletionOutcome,
     ) -> Result<(), String> {
+        if let Some(order) = self.delivery_order()? {
+            let spawner = self.spawner.clone();
+            return order.post(admission, move |credit| {
+                // The ticket was validated against this sink. The owned
+                // guaranteed credit already includes the bounded inbox slot.
+                spawner
+                    .enqueue_guaranteed(credit, HostCompletionTask { job }, outcome)
+                    .expect("admission from this isolate's completion pool");
+            });
+        }
         self.spawner
             .enqueue_guaranteed(admission, HostCompletionTask { job }, outcome)
             .map_err(|error| error.to_string())
@@ -379,15 +404,24 @@ impl otter_vm::host_completion::HostCompletionSink for SpawnerCompletionSink {
         admission: otter_vm::host_completion::HostCompletionAdmission,
         outcome: otter_vm::host_completion::HostCompletionOutcome,
     ) -> Result<(), String> {
+        let admission = match self.delivery_order()? {
+            Some(order) => order.inline(admission)?,
+            None => admission,
+        };
         self.spawner
             .finish_guaranteed(admission, outcome)
             .map_err(|error| error.to_string())
     }
 
     fn admit(&self) -> Result<otter_vm::host_completion::HostCompletionAdmission, String> {
-        self.spawner
+        let credit = self
+            .spawner
             .admit_guaranteed(RuntimeLiveness::Ref)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        match self.delivery_order()? {
+            Some(order) => order.admit(credit),
+            None => Ok(credit),
+        }
     }
 
     fn with_executor_context(&self, f: &mut dyn FnMut()) {

@@ -2632,8 +2632,12 @@ fn run_isolate(
         completion_pool: completion_pool.clone(),
     });
     runtime.install_timer_scheduler(timer_scheduler);
+    // Pending futures only borrow this queue weakly. Shutdown must release
+    // completed payloads even when the oldest future never resolves.
+    let order = runtime.config.ordered_host_completions.then(Arc::default);
     runtime.install_host_completion_sink(Arc::new(
         crate::runtime_activity::SpawnerCompletionSink {
+            order: order.as_ref().map(Arc::downgrade),
             spawner: runtime
                 .runtime_task_spawner()
                 .expect("isolate runner constructs the runtime with a task spawner"),
@@ -2665,6 +2669,7 @@ fn run_isolate(
         completion_pool: completion_pool.clone(),
     };
     runner.run_until_idle();
+    drop(order);
 }
 
 /// Timer scheduler installed on the [`crate::Runtime`] inside the

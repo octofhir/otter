@@ -30,6 +30,15 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Deliver pending async native results in admission order on managed
+    /// isolates. An earlier pending operation holds later results. Enable
+    /// only for independent operations. Inline results still settle immediately.
+    #[must_use]
+    pub fn ordered_host_completions(mut self, enabled: bool) -> Self {
+        self.config.ordered_host_completions = enabled;
+        self
+    }
+
     /// Fix the JavaScript clock to a Unix timestamp in milliseconds.
     /// Building rejects values outside the ECMAScript Date range.
     #[must_use]

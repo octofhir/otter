@@ -568,3 +568,41 @@ fn synchronous_authored_error_messages_keep_their_original_text() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordered_host_results_preserve_admission_order_and_inline_semantics()
+-> Result<(), OtterError> {
+    use otter_runtime::embedding::ResourceClass;
+    let capture = LogCapture::new();
+    let otter = Otter::builder()
+        .ordered_host_completions(true)
+        .console_sink(capture.clone())
+        .global_classes([GlobalClass::from_intrinsic::<SleeperIntrinsic>()])
+        .build()?;
+    otter
+        .handle()
+        .run_script(
+            SourceInput::from_javascript(
+                r#"
+        const s = new Sleeper("a");
+        s.wait(60).then(x => console.log(x));
+        s.quick().then(x => console.log("inline:" + x));
+        s.boom().catch(e => console.log(e.name));
+        s.wait(1).then(x => console.log(x));
+    "#,
+            ),
+            "ordered.js",
+        )
+        .await?;
+    assert_eq!(
+        capture.snapshot(),
+        ["inline:1", "a+60", "RangeError", "a+1"]
+    );
+    assert_eq!(otter.activity_stats().pending_ref_host_ops, 0);
+    let usage = otter.resource_snapshot();
+    for class in [ResourceClass::HostOperations, ResourceClass::QueuedTasks] {
+        assert_eq!(usage.get(class).current(), 0);
+    }
+    otter.handle().shutdown_and_wait().await;
+    Ok(())
+}

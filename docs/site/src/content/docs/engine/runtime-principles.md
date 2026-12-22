@@ -450,6 +450,22 @@ and templates retain the current guest timestamp setting and the stream's
 position at capture. Restores advance independently. These controls leave
 cryptographic randomness, host I/O and asynchronous delivery order alone.
 
+### Ordering asynchronous native results
+
+For independent native operations on a managed isolate, use
+`Otter::builder().ordered_host_completions(true)` or set the same option
+on a `RuntimeBuilder` that builds a handle. The default delivers results
+as they become ready. With ordering enabled, pending futures still run
+concurrently, but the inbox receives their settlement jobs in admission
+order. Rejections use the same queue. A cancelled admission leaves no gap.
+
+An immediately ready future still settles in the calling turn. Script
+timers, worker messages, dynamic imports and custom completion sinks keep
+their own scheduling rules. A waiting result retains its original host
+operation and queue credits. A slow first operation therefore delays all
+later pending results. Leave ordering disabled when an earlier operation
+depends on JavaScript observing a later result.
+
 ### Sharing one executor thread across direct isolates
 
 Use `Box<Runtime>::run_script_with_yields` on a local executor. It consumes

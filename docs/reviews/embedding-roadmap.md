@@ -45,8 +45,10 @@ path still parks its own thread. Portable frame reconstruction and
 migration remain separate work.
 
 Guest clock and Math.random controls work on direct and managed runtimes.
-In-process templates capture the current stream position. Host completion
-ordering and portable state across processes remain open.
+In-process templates capture the current stream position. Managed isolates
+can deliver pending async native settlements in admission order. Timer
+and worker ordering remain independent. Portable state across processes
+remains open.
 
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)

@@ -11,7 +11,6 @@ use smallvec::SmallVec;
 
 use crate::Value;
 use crate::abstract_ops::{self, ToPrimitiveHint};
-use crate::date::now_ms;
 use crate::{JsString, NativeCtx, NativeError};
 
 // §21.4.3 Date statics — trampolines that route to the typed
@@ -69,11 +68,10 @@ fn date_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
     if !ctx.is_construct_call() {
         // §21.4.2.1 — `Date(...)` as a function ignores its arguments
         // and returns the current time rendered as a string.
-        let text = crate::date::prototype::local_date_time_string(
-            &mut ctx.interp_mut().local_time_zone,
-            now_ms(),
-        )
-        .unwrap_or_else(|| "Invalid Date".to_string());
+        let zone = &mut ctx.interp_mut().local_time_zone;
+        let now = zone.now_ms();
+        let text = crate::date::prototype::local_date_time_string(zone, now)
+            .unwrap_or_else(|| "Invalid Date".to_string());
         let value =
             JsString::from_str(&text, ctx.heap_mut()).map_err(|err| NativeError::TypeError {
                 name: "Date",

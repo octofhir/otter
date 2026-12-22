@@ -259,7 +259,19 @@ native_math!(native_hypot, Hypot);
 native_math!(native_sign, Sign);
 native_math!(native_clz32, Clz32);
 native_math!(native_imul, Imul);
-native_math!(native_random, Random);
+pub(crate) fn native_random(
+    ctx: &mut NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
+    let vm = ctx.interp_mut();
+    let number = if let Some(state) = &mut vm.math_random_state {
+        *state = state.wrapping_add(SPLITMIX_STEP);
+        splitmix_number(*state ^ u64::from(vm.active_realm_id))
+    } else {
+        random_number()
+    };
+    Ok(Value::number(number))
+}
 
 fn impl_abs(args: &[NumberValue]) -> NumberValue {
     let f = first_or_nan(args);
@@ -532,6 +544,15 @@ fn impl_imul(args: &[NumberValue]) -> NumberValue {
     NumberValue::Smi(ai.wrapping_mul(bi))
 }
 
+const SPLITMIX_STEP: u64 = 0x9E3779B97F4A7C15;
+
+fn splitmix_number(mut z: u64) -> NumberValue {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    z ^= z >> 31;
+    NumberValue::Double((z >> 11) as f64 / (1u64 << 53) as f64)
+}
+
 /// §21.3.2.27 Math.random() — non-cryptographic pseudo-random.
 /// Uses a process-local SplitMix64 stream seeded from the system
 /// clock. This is intentionally not cryptographic.
@@ -557,17 +578,9 @@ pub fn random_number() -> NumberValue {
     }
 
     loop {
-        let next = s.wrapping_add(0x9E3779B97F4A7C15);
+        let next = s.wrapping_add(SPLITMIX_STEP);
         match SEED.compare_exchange_weak(s, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => {
-                let mut z = next;
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-                z ^= z >> 31;
-                // Map upper 53 bits into `[0, 1)`.
-                let bits = (z >> 11) as f64 / (1u64 << 53) as f64;
-                return NumberValue::Double(bits);
-            }
+            Ok(_) => return splitmix_number(next),
             Err(0) => {
                 let init = initial_seed();
                 s = SEED

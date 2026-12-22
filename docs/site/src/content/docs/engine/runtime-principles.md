@@ -417,6 +417,39 @@ changes the absolute ceiling while preserving previous charges.
 allowance. Raising the ceiling allows subsequent calls. A rejected script
 has already stopped and its earlier effects remain visible.
 
+### Controlling guest time and Math.random
+
+Use the same settings on `Runtime::builder()` and `Otter::builder()`. The
+clock accepts Unix milliseconds in the ECMAScript Date range, including
+times before 1970. A zero seed is valid.
+
+```rust
+use otter_runtime::embedding::{Runtime, SourceInput};
+
+let mut runtime = Runtime::builder()
+    .guest_time_millis(1_700_000_000_123)
+    .math_random_seed(42)
+    .build()?;
+let result = runtime.eval(SourceInput::from_javascript(
+    "[Date.now(), Math.random()].join(',')",
+))?;
+runtime.set_guest_time_millis(None)?;
+runtime.set_math_random_seed(None);
+```
+
+The wall clock covers `Date()`, `Date.now()`, zero-argument `new Date()`,
+`Temporal.Now` and the omitted date in `Intl.DateTimeFormat`. Time zones
+still come from the host. Execution deadlines, work accounting and timers
+continue to run on host time. Explicit date arguments retain their value.
+
+A seeded isolate advances its own pseudo-random stream across calls and
+mixes in the active realm ID. Equal seeds reproduce the same sequence for
+the same order of draws and realm IDs. The direct setters change subsequent
+reads. Passing `None` restores the respective host default. Runtime snapshots
+and templates retain the current guest timestamp setting and the stream's
+position at capture. Restores advance independently. These controls leave
+cryptographic randomness, host I/O and asynchronous delivery order alone.
+
 ### Sharing one executor thread across direct isolates
 
 Use `Box<Runtime>::run_script_with_yields` on a local executor. It consumes

@@ -22,7 +22,7 @@ use crate::ValueWindow;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
 
-use super::{make_date, now_ms};
+use super::make_date;
 use crate::object::{self, JsObject};
 use crate::{Value, VmError};
 
@@ -99,7 +99,7 @@ pub fn call_static(
     use otter_bytecode::method_id::DateMethod as M;
     match method {
         // §21.4.3.1 Date.now() — current epoch ms as a Number.
-        M::Now => Ok(Value::number_f64(now_ms())),
+        M::Now => Ok(Value::number_f64(zone.now_ms())),
         // §21.4.3.2 Date.parse(str).
         M::Parse => {
             let Some(s) = args.first().and_then(|v| v.as_string(heap)) else {
@@ -144,7 +144,7 @@ pub fn construct_time_value(
     heap: &GcHeap,
 ) -> f64 {
     match args.len() {
-        0 => now_ms(),
+        0 => zone.now_ms(),
         1 => {
             let v = &args[0];
             if let Some(s) = v.as_string(heap) {

@@ -874,6 +874,8 @@ pub struct Interpreter {
     /// Host local time zone for `Date`'s local-time getters, resolved on first
     /// use and kept for this isolate. See [`date::LocalTimeZone`].
     pub(crate) local_time_zone: date::LocalTimeZone,
+    /// Optional deterministic Math.random state, private to this isolate.
+    math_random_state: Option<u64>,
     /// §13.2.8.4 GetTemplateObject realm cache — one frozen
     /// template-strings object per tagged-template site, keyed by
     /// `(chunk function_base, site index)`.

@@ -75,15 +75,21 @@ pub fn now_ms() -> f64 {
 /// cache would let one isolate observe another's resolution.
 #[derive(Debug, Default)]
 pub struct LocalTimeZone {
+    /// Guest wall time only. Execution deadlines use the host monotonic clock.
+    pub(crate) fixed_millis: Option<i64>,
     /// `None` until first use. The inner `Option` records a host that offers
     /// no usable zone, so the failure is resolved once too.
     resolved: Option<Option<temporal::TimeZone>>,
 }
 
 impl LocalTimeZone {
+    pub(crate) fn now_ms(&self) -> f64 {
+        self.fixed_millis.map_or_else(now_ms, |ms| ms as f64)
+    }
+
     fn zone(&mut self) -> Option<&temporal::TimeZone> {
         self.resolved
-            .get_or_insert_with(|| crate::temporal::host::now().time_zone().ok())
+            .get_or_insert_with(|| crate::temporal::host::now(None).time_zone().ok())
             .as_ref()
     }
 

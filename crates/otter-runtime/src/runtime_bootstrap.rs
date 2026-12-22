@@ -147,6 +147,7 @@ impl Runtime {
                 message: format!("snapshot restore failed: {other}"),
             },
         })?;
+        config.install_guest_inputs(&mut interp)?;
         interp.set_max_stack_depth(config.max_stack_depth);
         // Host services are host machinery, not heap state: a restored
         // isolate wires its run's own.
@@ -319,6 +320,7 @@ impl Runtime {
         // every later one re-trace it, for objects that were never going to
         // die, so the build runs tenured and the nursery starts empty.
         interp.gc_heap_mut().set_tenure_all(true);
+        config.install_guest_inputs(&mut interp)?;
         interp.set_max_stack_depth(config.max_stack_depth);
         interp.insert_host_service(commonjs::CommonJsHost(Arc::clone(&commonjs)));
         interp.set_allow_blocking_atomics_wait(config.allow_blocking_atomics_wait);

@@ -11,6 +11,27 @@
 
 use crate::*;
 
+pub(super) fn apply_guest_time(
+    interp: &mut Interpreter,
+    millis: Option<i64>,
+) -> Result<(), OtterError> {
+    if interp.set_guest_time_millis(millis) {
+        Ok(())
+    } else {
+        Err(OtterError::Usage {
+            message: "guest time is outside the ECMAScript Date range".into(),
+        })
+    }
+}
+
+impl RuntimeConfig {
+    pub(super) fn install_guest_inputs(&self, interp: &mut Interpreter) -> Result<(), OtterError> {
+        apply_guest_time(interp, self.guest_time_millis)?;
+        interp.set_math_random_seed(self.math_random_seed);
+        Ok(())
+    }
+}
+
 impl Runtime {
     /// Start configuring a new runtime.
     #[must_use]
@@ -38,6 +59,22 @@ impl Runtime {
     #[must_use]
     pub fn lazy_function_bodies_compiled(&self) -> u64 {
         self.interp.lazy_bodies_compiled()
+    }
+
+    /// Set the guest wall clock for Date, Temporal.Now and implicit Intl
+    /// date formatting. Pass None to resume system time. Timers, timeouts
+    /// and work accounting always keep using the host clock.
+    ///
+    /// # Errors
+    /// Returns a usage error for values outside the ECMAScript Date range.
+    pub fn set_guest_time_millis(&mut self, millis: Option<i64>) -> Result<(), OtterError> {
+        apply_guest_time(&mut self.interp, millis)
+    }
+
+    /// Reset this isolate's Math.random stream. None restores the default
+    /// host stream. This setting has no effect on cryptographic randomness.
+    pub fn set_math_random_seed(&mut self, seed: Option<u64>) {
+        self.interp.set_math_random_seed(seed);
     }
 
     /// Cooperative cancellation handle.

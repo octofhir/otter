@@ -193,7 +193,7 @@ impl RuntimeBuilder {
             })?;
         Ok(RuntimeTemplate {
             image: Arc::new(image),
-            config: Arc::new(donor.config.clone()),
+            config: Arc::new(donor.capture_config()),
         })
     }
 }

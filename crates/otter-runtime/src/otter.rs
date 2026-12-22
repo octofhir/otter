@@ -356,6 +356,21 @@ impl OtterBuilder {
         self
     }
 
+    /// Fix the JavaScript clock to a Unix timestamp in milliseconds.
+    /// Building rejects values outside the ECMAScript Date range.
+    #[must_use]
+    pub fn guest_time_millis(mut self, value: i64) -> Self {
+        self.runtime = self.runtime.guest_time_millis(value);
+        self
+    }
+
+    /// Start a repeatable Math.random stream for each new isolate.
+    #[must_use]
+    pub fn math_random_seed(mut self, value: u64) -> Self {
+        self.runtime = self.runtime.math_random_seed(value);
+        self
+    }
+
     /// Set the cumulative and per-slice budget the managed isolate runs under.
     ///
     /// The policy is installed before the isolate's first turn and is readable

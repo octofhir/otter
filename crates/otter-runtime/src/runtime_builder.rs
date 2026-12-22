@@ -30,6 +30,21 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Fix the JavaScript clock to a Unix timestamp in milliseconds.
+    /// Building rejects values outside the ECMAScript Date range.
+    #[must_use]
+    pub fn guest_time_millis(mut self, value: i64) -> Self {
+        self.config.guest_time_millis = Some(value);
+        self
+    }
+
+    /// Start a repeatable Math.random stream for each new isolate.
+    #[must_use]
+    pub fn math_random_seed(mut self, value: u64) -> Self {
+        self.config.math_random_seed = Some(value);
+        self
+    }
+
     /// Set the cumulative and per-slice work budget the isolate runs under.
     ///
     /// This is the CPU half of the same budget model the resource ledger owns

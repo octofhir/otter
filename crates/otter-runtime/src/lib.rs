@@ -552,6 +552,8 @@ pub(crate) struct RuntimeConfig {
     /// Child isolates inherit it through the cloned config, so a worker
     /// cannot execute under a looser CPU policy than its parent.
     pub(crate) work_budget: WorkBudget,
+    guest_time_millis: Option<i64>,
+    math_random_seed: Option<u64>,
     max_heap_bytes: u64,
     timeout: Duration,
     max_stack_depth: u32,
@@ -631,6 +633,8 @@ impl Default for RuntimeConfig {
                 host_operations: completion_admission::DEFAULT_HOST_OPERATION_CAPACITY,
                 timers: completion_admission::DEFAULT_TIMER_CAPACITY,
             },
+            guest_time_millis: None,
+            math_random_seed: None,
             work_budget: WorkBudget::default(),
             max_heap_bytes: DEFAULT_MAX_HEAP_BYTES,
             timeout: DEFAULT_TIMEOUT,

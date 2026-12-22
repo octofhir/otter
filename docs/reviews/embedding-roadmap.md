@@ -21,7 +21,7 @@ execution paths. Measure the same workload before and after each change.
 
 ## Current scope
 
-The first six rows have implementation and measurement work in progress. Restore uses private GC counters and
+The first seven rows have implementation and measurement work in progress. Restore uses private GC counters and
 shared dispatch metadata. The account independently limits concurrent restore bytes and UTF-8
 compiler inputs. `compilation_budget` covers admission, cache hits, retries,
 dynamic imports and concurrent host preparation. `completion_admission`
@@ -43,6 +43,10 @@ guarded stack, returning the thread to the local executor at each pause.
 Two direct isolates can interleave on one thread. The dedicated handle
 path still parks its own thread. Portable frame reconstruction and
 migration remain separate work.
+
+Guest clock and Math.random controls work on direct and managed runtimes.
+In-process templates capture the current stream position. Host completion
+ordering and portable state across processes remain open.
 
 Use [Runtime principles](../site/src/content/docs/engine/runtime-principles.md)
 for the current host contract and [Jillclimb](https://github.com/openai/jillclimb)

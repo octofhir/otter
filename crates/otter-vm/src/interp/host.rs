@@ -8,8 +8,8 @@
 //! plus rooted host-construction scopes.
 //!
 //! # Invariants
-//! - Interpreter services here are isolate-owned and never discover the active
-//!   execution stack through TLS or raw pointers.
+//! - Interpreter services belong to the isolate. A local execution supplies
+//!   its guarded stack bounds only while the current entry runs on that stack.
 //! - Generated code enforces recursion and native-stack limits through
 //!   immutable bounds captured by its outer compiled entry; only host-side
 //!   synchronous re-entry mutates `sync_reentry_depth`.
@@ -461,6 +461,27 @@ impl Interpreter {
         } else {
             floor.saturating_add(NATIVE_STACK_RESERVE_BYTES)
         }
+    }
+
+    /// Copy host controls at capture time, including progress through a seeded stream.
+    #[must_use]
+    pub fn guest_inputs(&self) -> (Option<i64>, Option<u64>) {
+        (self.local_time_zone.fixed_millis, self.math_random_state)
+    }
+
+    /// Pin guest wall time to an epoch in the ECMAScript Date range.
+    /// An invalid value returns false without changing the current clock.
+    pub fn set_guest_time_millis(&mut self, millis: Option<i64>) -> bool {
+        if millis.is_some_and(|ms| ms.unsigned_abs() > 8_640_000_000_000_000) {
+            return false;
+        }
+        self.local_time_zone.fixed_millis = millis;
+        true
+    }
+
+    /// Start a repeatable guest Math.random stream, or return to host defaults.
+    pub fn set_math_random_seed(&mut self, seed: Option<u64>) {
+        self.math_random_state = seed;
     }
 
     /// Install the parse + compile callback used by eval and native dynamic

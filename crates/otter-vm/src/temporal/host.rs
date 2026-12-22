@@ -13,7 +13,7 @@
 //!   An identifier the zone database does not know is `UTC`, as in node.
 //! - On unix the lookup is one environment read and at most one `readlink`
 //!   and one file read: no platform framework is loaded for it.
-//! - The clock is the system wall clock.
+//! - The guest clock uses a supplied epoch when fixed by the host.
 //!
 //! # See also
 //! - [`super::now`] — `Temporal.Now`.
@@ -26,12 +26,15 @@ use temporal::{TemporalError, TemporalResult, TimeZone};
 
 /// The host's wall clock and time zone.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HostSystem;
+pub struct HostSystem(Option<i64>);
 
 impl HostHooks for HostSystem {}
 
 impl HostClock for HostSystem {
     fn get_host_epoch_nanoseconds(&self) -> TemporalResult<EpochNanoseconds> {
+        if let Some(ms) = self.0 {
+            return Ok(EpochNanoseconds::from(i128::from(ms) * 1_000_000));
+        }
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| TemporalError::general("the system clock is before 1970"))
@@ -54,8 +57,8 @@ impl HostTimeZone for HostSystem {
 
 /// A `Temporal.Now` view of the host.
 #[must_use]
-pub const fn now() -> temporal::now::Now<HostSystem> {
-    temporal::now::Now::new(HostSystem)
+pub const fn now(fixed_millis: Option<i64>) -> temporal::now::Now<HostSystem> {
+    temporal::now::Now::new(HostSystem(fixed_millis))
 }
 
 /// The IANA identifier of the zone the host runs in.

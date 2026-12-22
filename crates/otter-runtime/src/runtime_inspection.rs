@@ -360,6 +360,12 @@ impl Runtime {
         self.restored_from_snapshot
     }
 
+    pub(super) fn capture_config(&self) -> RuntimeConfig {
+        let mut config = self.config.clone();
+        (config.guest_time_millis, config.math_random_seed) = self.interp.guest_inputs();
+        config
+    }
+
     /// Capture an in-process runtime image tied to this isolate's complete
     /// runtime configuration and resource account.
     ///
@@ -368,7 +374,7 @@ impl Runtime {
     pub fn capture_isolate_snapshot(&self) -> Result<RuntimeSnapshot, otter_gc::ImageError> {
         Ok(RuntimeSnapshot {
             isolate: self.interp.capture_isolate_snapshot()?,
-            donor_config: self.config.clone(),
+            donor_config: self.capture_config(),
         })
     }
 

@@ -15,14 +15,14 @@ use crate::{NativeCtx, NativeError, Value};
 const CLASS: &str = "Temporal.Now";
 
 pub fn instant(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let inst = crate::temporal::host::now()
+    let inst = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .instant()
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::Instant(inst))
 }
 
 pub fn time_zone_id(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let tz = crate::temporal::host::now()
+    let tz = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .time_zone()
         .map_err(|e| temporal_err(e, CLASS))?;
     let id = tz.identifier().map_err(|e| temporal_err(e, CLASS))?;
@@ -34,7 +34,7 @@ pub fn zoned_date_time_iso(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let tz = optional_time_zone(ctx, args)?;
-    let zdt = crate::temporal::host::now()
+    let zdt = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .zoned_date_time_iso(tz)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::ZonedDateTime(zdt))
@@ -62,7 +62,7 @@ pub fn plain_date_time_iso(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let tz = optional_time_zone(ctx, args)?;
-    let pdt = crate::temporal::host::now()
+    let pdt = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .plain_date_time_iso(tz)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainDateTime(pdt))
@@ -73,7 +73,7 @@ pub fn plain_date_iso(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let tz = optional_time_zone(ctx, args)?;
-    let pd = crate::temporal::host::now()
+    let pd = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .plain_date_iso(tz)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainDate(pd))
@@ -84,7 +84,7 @@ pub fn plain_time_iso(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let tz = optional_time_zone(ctx, args)?;
-    let pt = crate::temporal::host::now()
+    let pt = crate::temporal::host::now(ctx.interp_mut().local_time_zone.fixed_millis)
         .plain_time_iso(tz)
         .map_err(|e| temporal_err(e, CLASS))?;
     make_temporal(ctx, TemporalPayload::PlainTime(pt))

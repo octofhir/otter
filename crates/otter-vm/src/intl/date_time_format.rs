@@ -1183,10 +1183,7 @@ fn arg_to_civil_inner(
             payload,
         ))
     } else {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now = ctx.interp_mut().local_time_zone.now_ms() as i64;
         Ok(epoch_millis_to_civil_for_payload(
             &mut ctx.interp_mut().local_time_zone,
             now,

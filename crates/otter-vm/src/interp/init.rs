@@ -182,6 +182,7 @@ impl Interpreter {
             jit_code_registry.entry_directory(),
         ));
         let mut interp = Self {
+            math_random_state: None,
             local_time_zone: crate::date::LocalTimeZone::default(),
             template_objects: rustc_hash::FxHashMap::default(),
             mutator: crate::mutator_owned::MutatorToken::new(),

@@ -21,7 +21,33 @@ execution paths. Measure the same workload before and after each change.
 
 ## Current scope
 
-The first seven rows have implementation and measurement work in progress. Restore uses private GC counters and
+Rows 1–4, 6–8 and 10–12 have checks for the workloads below. Two
+portability questions remain in rows 5 and 9. Optimized execution resumes
+on its original guarded stack. Portable checkpoints support named async
+frames at await sites. An arbitrary paused native call chain cannot yet be
+detached, serialized and resumed by another worker.
+
+The three-isolate test in `work_slices` runs on one executor thread.
+A short command finishes while a peer waits for I/O and another computes
+in slices. The stack regression uses a limit of 32 including the script.
+All three policies must execute 31 recursive bodies, unwind 31 finally
+handlers, catch RangeError and run a subsequent microtask. Generated
+entries check logical depth before publication. The caller projects an
+entry refusal at its own call site, so final engine failures stay terminal.
+A separate hot loop keeps an object live while replacing its original
+property. It checks identity, mutations and finally counts against the
+interpreter after repeated pauses. Both regressions passed with
+`OTTER_GC_STRESS` set to each stride from 1 through 16 on macOS arm64.
+
+The checkpoint decoder tests exercise 4,096 seeded mutations and a cyclic
+graph at the value and subscription limits on a 256 KiB thread stack.
+The async checkpoint test checks spent work across a process boundary.
+The ordered native completion test varies completion timing across three
+runs while holding guest clock and random inputs fixed. The Wasm tests
+cross from JavaScript through Wasm to a JavaScript callback, exercise
+interruption and cumulative work exhaustion, then reuse the store.
+
+Restore uses private GC counters and
 shared dispatch metadata. The account independently limits concurrent restore bytes and UTF-8
 compiler inputs. `compilation_budget` covers admission, cache hits, retries,
 dynamic imports and concurrent host preparation. `completion_admission`
@@ -106,6 +132,44 @@ Wasm and translated asm.js charge each loaded image once against
 GeneratedCodeBytes before publication. Tests cover exact admission,
 repeated instances, import failure, start traps, GC and store teardown.
 Wasmtime compiler scratch space still falls outside the ledger.
+
+## Restore, first request and teardown
+
+On macOS arm64 with default HTTP support, build the embedding benchmark
+with `CARGO_PROFILE_RELEASE_FAST_DEBUG=0 cargo build --locked --profile release-fast -p otter-runtime --bench embedding`.
+Run `python3 benchmarks/embedding.py <binary> --direct --rounds 5 --runs 200 --rows 0 1024 --threads 1 4`.
+These are medians across five rounds of 200 requests per thread. Times
+are in microseconds. Response includes restore. Throughput includes
+teardown. Both modes build a fresh isolate from the same template per
+request. Direct invokes the named function. Script evaluates `lookup()`.
+
+| Mode | Rows | Threads | Restore p50 | Response p50 | Response p95 | Teardown p50 | Requests/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| direct | 0 | 1 | 78.58 | 81.88 | 84.58 | 7.67 | 11002 |
+| script | 0 | 1 | 79.08 | 89.88 | 95.92 | 8.62 | 9937 |
+| direct | 0 | 4 | 95.42 | 100.96 | 332.58 | 12.67 | 20938 |
+| script | 0 | 4 | 96.83 | 117.50 | 374.62 | 16.21 | 18019 |
+| direct | 1024 | 1 | 93.67 | 105.42 | 120.79 | 10.88 | 8263 |
+| script | 1024 | 1 | 93.71 | 113.21 | 120.83 | 11.75 | 7816 |
+| direct | 1024 | 4 | 110.29 | 125.62 | 398.42 | 16.62 | 17793 |
+| script | 1024 | 4 | 111.67 | 141.08 | 472.54 | 20.29 | 15458 |
+
+For 1,024 rows and four threads, direct dispatch handled 15.1% more
+requests per second than script evaluation. At one thread their p95
+responses were within 0.1 µs. These numbers compare two ways to call
+the same build. They do not measure the cost of the depth guard.
+
+For writable data, run the same harness with
+`--resident 40 --rows 262144 --rounds 3`. Each new isolate verifies
+the initial array value before editing. Peak RSS covers the process
+with the entire cohort alive. The measurements include other runtime
+allocations and cannot isolate the cost of an individual copied page.
+
+| Writes per isolate | Median peak RSS (MiB) | Median batch (ms) |
+| --- | ---: | ---: |
+| None | 49.27 | 6.61 |
+| Every 16,384th element | 58.86 | 7.93 |
+| All elements | 129.38 | 47.05 |
 
 ## Executable size by profile
 

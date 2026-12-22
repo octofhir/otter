@@ -24,6 +24,22 @@ impl Runtime {
         self.with_direct_timeout(Self::run_microtasks_unbounded)
     }
 
+    /// Consume one queued job. Returns false if empty or already draining.
+    /// Newly scheduled jobs follow the original FIFO tail. Call
+    /// [`Self::run_microtasks`] to finish rejection reporting, finalization
+    /// and dynamic imports before starting another turn.
+    ///
+    /// # Errors
+    /// Propagates the same job failures as [`Self::run_microtasks`].
+    pub fn run_one_microtask(&mut self) -> Result<bool, OtterError> {
+        self.with_direct_timeout(|runtime| {
+            runtime
+                .interp
+                .run_one_microtask(|ctx, _| uncaught::dispatch(ctx))
+                .map_err(map_vm_error)
+        })
+    }
+
     pub(super) fn run_microtasks_unbounded(&mut self) -> Result<(), OtterError> {
         if self.interp.microtasks().has_any_pending()
             || self.interp.has_pending_checkpoint_effects()

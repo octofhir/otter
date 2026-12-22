@@ -184,6 +184,7 @@ fn rejection_without_fifo_jobs_still_needs_a_checkpoint() -> Result<(), OtterErr
         "reject.js",
     )?;
     assert!(rt.has_pending_work());
+    assert!(!rt.run_one_microtask()?);
     assert!(rt.context().global_object()?.snapshot(&["n"]).is_err());
     rt.run_microtasks()?;
     assert!(!rt.has_pending_work());
@@ -509,12 +510,7 @@ fn checkpoint_again_at_second_await() -> Result<(), OtterError> {
         template.build_from_async_checkpoint(names, &[], &["done"], &["work"], bytes)
     };
     let mut middle = restore(&first)?;
-    // Stop the drain between the first resume and the job it enqueues.
-    middle.run_script_deferred(
-        SourceInput::from_javascript("queueMicrotask(()=>{throw 'pause'})"),
-        "pause.js",
-    )?;
-    assert!(middle.run_microtasks().is_err());
+    assert!(middle.run_one_microtask()?);
     middle.force_gc()?;
     let global = middle.context().global_object()?;
     assert_eq!(global.get("steps")?, Some(G::Number(2.)));
@@ -763,11 +759,7 @@ fn repeated_loop_await_keeps_values_read_only_on_the_next_iteration() -> Result<
         rt = template.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)?;
         rt.force_gc()?;
         if iteration < 3 {
-            rt.run_script_deferred(
-                SourceInput::from_javascript("queueMicrotask(()=>{throw 'pause'})"),
-                "pause.js",
-            )?;
-            assert!(rt.run_microtasks().is_err());
+            assert!(rt.run_one_microtask()?);
         } else {
             rt.run_microtasks()?;
         }
@@ -1080,5 +1072,178 @@ fn heap_failure_installing_captured_data_discards_the_queued_frame() -> Result<(
         target.context().global_object()?.get("answer")?,
         Some(G::Number(SIZE as f64))
     );
+    Ok(())
+}
+
+#[test]
+fn one_job_leaves_the_tail_before_nested_jobs_even_after_failure() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.log='';
+         queueMicrotask(()=>{log+='a';queueMicrotask(()=>log+='c')});
+         queueMicrotask(()=>{log+='b';throw Error('stop')})",
+        ),
+        "step.js",
+    )?;
+    assert!(rt.run_one_microtask()?);
+    rt.force_gc()?;
+    assert_eq!(
+        rt.context().global_object()?.get("log")?,
+        Some(G::String("a".into()))
+    );
+    assert!(rt.run_one_microtask().is_err());
+    rt.force_gc()?;
+    assert!(rt.run_one_microtask()?);
+    assert!(!rt.run_one_microtask()?);
+    assert_eq!(
+        rt.context().global_object()?.get("log")?,
+        Some(G::String("abc".into()))
+    );
+    Ok(())
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn optimized_work_moves_between_workers_at_successive_awaits() -> Result<(), OtterError> {
+    use otter_runtime::JitSelection;
+    use otter_runtime::embedding::{
+        ResourceClass, WorkBudget, WorkBudgetExceededAction, WorkSliceDecision,
+    };
+    const BODY: &str = "
+        function hot(n) {
+            let total=0;
+            for(let i=0;i<n;i++) total=(total+(i&7))|0;
+            return total;
+        }
+        async function work(){
+            steps++;
+            const first=await hot(262144);
+            steps++;
+            const second=await hot(262144);
+            steps++;
+            answer=first+second;
+        }";
+    const NAMES: &[&str] = &["steps", "answer", "out"];
+    let builder = || {
+        Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(JitSelection::ProductionTiered)
+            .work_budget(WorkBudget {
+                on_exceeded: WorkBudgetExceededAction::Yield,
+                max_work_units_per_turn: Some(1024),
+                ..WorkBudget::default()
+            })
+    };
+    let resume = |_| async { WorkSliceDecision::Resume };
+    let donor = Box::new(builder().build()?);
+    let (donor, result) = donor
+        .run_script_deferred_with_yields(
+            SourceInput::from_javascript(format!(
+                "{BODY} globalThis.steps=0;globalThis.answer=0;globalThis.out=work()"
+            )),
+            "donor.js",
+            resume,
+        )
+        .await;
+    result?;
+    assert!(donor.work_budget_stats().optimized_osr_yields > 0);
+    assert_eq!(
+        donor
+            .resource_account()
+            .snapshot()
+            .get(ResourceClass::WorkerStackBytes)
+            .current(),
+        0
+    );
+    let spent = donor.work_budget_stats().work_units_executed;
+    let first = donor
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(NAMES, &[], &["work"])?;
+    drop(donor);
+
+    let (second, charged) = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let template = builder()
+                        .build_template(SourceInput::from_javascript(BODY), "worker.js")?;
+                    let mut worker = Box::new(template.build_from_async_checkpoint(
+                        NAMES,
+                        &[],
+                        &[],
+                        &["work"],
+                        &first,
+                    )?);
+                    assert_eq!(worker.work_budget_stats().work_units_executed, spent);
+                    worker.force_gc()?;
+                    let (worker, result) = worker.run_one_microtask_with_yields(resume).await;
+                    assert!(result?);
+                    let stats = worker.work_budget_stats();
+                    assert!(stats.optimized_osr_yields > 0);
+                    assert!(stats.work_units_executed > spent);
+                    assert_eq!(
+                        worker
+                            .resource_account()
+                            .snapshot()
+                            .get(ResourceClass::WorkerStackBytes)
+                            .current(),
+                        0
+                    );
+                    let global = worker.context().global_object()?;
+                    assert_eq!(global.get("steps")?, Some(G::Number(2.)));
+                    assert_eq!(global.get("answer")?, Some(G::Number(0.)));
+                    let bytes = global.snapshot_with_async_frames(NAMES, &[], &["work"])?;
+                    Ok::<_, OtterError>((bytes, stats.work_units_executed))
+                })
+        })
+        .unwrap()
+        .join()
+        .unwrap()?;
+    let template = builder().build_template(SourceInput::from_javascript(BODY), "final.js")?;
+    let mut target = template.build_from_async_checkpoint(NAMES, &[], &[], &["work"], &second)?;
+    assert_eq!(target.work_budget_stats().work_units_executed, charged);
+    target.force_gc()?;
+    target.run_microtasks()?;
+    let global = target.context().global_object()?;
+    assert_eq!(global.get("steps")?, Some(G::Number(3.)));
+    assert_eq!(global.get("answer")?, Some(G::Number(1835008.)));
+    Ok(())
+}
+
+#[test]
+fn resumed_call_uses_receiver_function_and_all_live_arguments() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(x,y){const a=prefix(x);await y;answer=combine(x,y,a)}";
+    let names = &["starts", "answer", "out"];
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "function prefix(x){{starts++;return x+10}} {BODY}
+         globalThis.starts=0;globalThis.answer=0;globalThis.out=work(2,3)"
+        )),
+        "sender.js",
+    )?;
+    let bytes = donor
+        .context()
+        .global_object()?
+        .snapshot_with_async_frames(names, &[], &["work"])?;
+    drop(donor);
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!(
+            "function combine(x,y,a){{return 100*x+10*y+a}} {BODY}"
+        )),
+        "worker.js",
+    )?;
+    let mut worker = template.build_from_async_checkpoint(names, &[], &[], &["work"], &bytes)?;
+    worker.force_full_gc();
+    assert!(worker.run_one_microtask()?);
+    let global = worker.context().global_object()?;
+    assert_eq!(global.get("starts")?, Some(G::Number(1.)));
+    assert_eq!(global.get("answer")?, Some(G::Number(242.)));
     Ok(())
 }

@@ -203,7 +203,7 @@ impl Interpreter {
         self.work_slice_gate = gate;
     }
 
-    fn rotate_work_budget_slice(&mut self) -> Result<(), VmError> {
+    pub(crate) fn rotate_work_budget_slice(&mut self) -> Result<(), VmError> {
         if !self.finish_work_slice(SliceEnd::Yield) {
             return Ok(());
         }
@@ -337,11 +337,9 @@ impl Interpreter {
         // Optimized bodies the compiler threads finished are installed at the
         // isolate's loop polls and tier decisions.
         self.install_finished_optimized_compiles();
-        let checkpoint = self.poll_work_budget_checkpoint()?;
-        if checkpoint == WorkBudgetCheckpoint::Yield {
-            self.rotate_work_budget_slice()?;
-        }
-        Ok(checkpoint)
+        // The poll owner chooses between an immediate rotation and a
+        // handoff to the interpreter after materializing the OSR window.
+        self.poll_work_budget_checkpoint()
     }
 
     /// Address of the inline back-edge fuel counter, handed to compiled code so

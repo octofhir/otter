@@ -9,6 +9,8 @@
 //! # Invariants
 //! Drains that run outside `run`'s rooted scope must push the
 //! interpreter's extra roots before touching the heap.
+//! A single host step runs one FIFO record under the same root and budget
+//! guards. Only a full checkpoint processes end-of-turn rejections.
 //! Each ordinary microtask publishes one activation stack for native or
 //! bytecode execution, and nested dispatch releases back to that task's floor.
 //! Async reaction result promises remain in traced anchors across parking and
@@ -503,16 +505,46 @@ impl Interpreter {
         &mut self,
         mut report: impl FnMut(&mut NativeCtx<'_>, &RunError) -> Result<bool, NativeError>,
     ) -> Result<(), RunError> {
-        if self.microtasks.begin_drain().is_none() {
-            return Ok(());
+        self.with_microtask_drain(false, &mut report).map(|_| ())
+    }
+
+    /// Consume at most one queued job, leaving checkpoint effects pending.
+    /// Returns false for an empty queue or a nested drain.
+    ///
+    /// # Errors
+    /// Propagates the same failures as [`Self::drain_microtasks`].
+    pub fn run_one_microtask(
+        &mut self,
+        mut report: impl FnMut(&mut NativeCtx<'_>, &RunError) -> Result<bool, NativeError>,
+    ) -> Result<bool, RunError> {
+        self.with_microtask_drain(true, &mut report)
+    }
+
+    fn with_microtask_drain(
+        &mut self,
+        single: bool,
+        report: &mut impl FnMut(&mut NativeCtx<'_>, &RunError) -> Result<bool, NativeError>,
+    ) -> Result<bool, RunError> {
+        let admitted = if single {
+            self.microtasks.begin_step()
+        } else {
+            self.microtasks.begin_drain().is_some()
+        };
+        if !admitted {
+            return Ok(false);
         }
         let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
         let _extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
         self.begin_work_budget_turn();
-        let result = self.drain_microtasks_inner(&mut report);
+        let result = if single {
+            self.record_runtime_microtask_drain_started();
+            self.drain_in_flight(report)
+        } else {
+            self.drain_microtasks_inner(report)
+        };
         self.microtasks.end_drain();
         self.finish_work_budget_turn();
-        result
+        result.map(|()| true)
     }
 
     pub(crate) fn drain_microtasks_inner(
@@ -543,57 +575,63 @@ impl Interpreter {
             }
             // Waiting jobs stay in the queue's traced owner through every
             // budget checkpoint and every predecessor's collecting call.
-            while self.microtasks.has_in_flight() {
-                if let Err(error) = self.enforce_work_budget_checkpoint() {
-                    return Err(RunError {
-                        error,
-                        frames: Vec::new(),
-                        detail: self.take_error_detail(),
-                    });
-                }
-                let task = self
-                    .microtasks
-                    .next_in_flight()
-                    .expect("checked queued job");
-                if !self.job_realm_is_live(task.realm_id) {
-                    // Dropping the existing record releases its parked state
-                    // and source lease. Disposed jobs do not settle or reenter.
-                    continue;
-                }
-                self.record_runtime_microtask_executed();
-                let realm_id = task.realm_id;
-                let outcome = self.with_handle_scope(|vm, scope| {
-                    let ambient = vm.async_context();
-                    let ambient = vm.scoped_value(scope, ambient);
-                    vm.set_async_context(task.async_context);
-                    // Capture RunError and its source diagnostics inside the
-                    // owning realm; the realm boundary itself carries VmError.
-                    let outcome = vm.with_host_realm_id(realm_id, |vm| {
-                        let context = task.context.clone();
-                        let outcome = vm.invoke_microtask(context.as_ref(), task);
-                        Ok(match outcome {
-                            Ok(()) => Ok(()),
-                            Err(error) => {
-                                vm.report_microtask_failure(context.as_ref(), error, report)
-                            }
-                        })
-                    });
-                    vm.set_async_context(vm.escape_scoped(ambient));
-                    match outcome {
-                        Ok(outcome) => outcome,
-                        Err(error) => Err(RunError {
-                            error,
-                            frames: Vec::new(),
-                            detail: vm.take_error_detail(),
-                        }),
-                    }
-                });
-                outcome?;
-            }
+            self.drain_in_flight(report)?;
             if !self.microtasks.has_any_pending() {
                 return Ok(());
             }
         }
+    }
+
+    fn drain_in_flight(
+        &mut self,
+        report: &mut impl FnMut(&mut NativeCtx<'_>, &RunError) -> Result<bool, NativeError>,
+    ) -> Result<(), RunError> {
+        while self.microtasks.has_in_flight() {
+            if let Err(error) = self.enforce_work_budget_checkpoint() {
+                return Err(RunError {
+                    error,
+                    frames: Vec::new(),
+                    detail: self.take_error_detail(),
+                });
+            }
+            let task = self
+                .microtasks
+                .next_in_flight()
+                .expect("checked queued job");
+            if !self.job_realm_is_live(task.realm_id) {
+                // Dropping the existing record releases its parked state
+                // and source lease. Disposed jobs do not settle or reenter.
+                continue;
+            }
+            self.record_runtime_microtask_executed();
+            let realm_id = task.realm_id;
+            let outcome = self.with_handle_scope(|vm, scope| {
+                let ambient = vm.async_context();
+                let ambient = vm.scoped_value(scope, ambient);
+                vm.set_async_context(task.async_context);
+                // Capture RunError and its source diagnostics inside the
+                // owning realm; the realm boundary itself carries VmError.
+                let outcome = vm.with_host_realm_id(realm_id, |vm| {
+                    let context = task.context.clone();
+                    let outcome = vm.invoke_microtask(context.as_ref(), task);
+                    Ok(match outcome {
+                        Ok(()) => Ok(()),
+                        Err(error) => vm.report_microtask_failure(context.as_ref(), error, report),
+                    })
+                });
+                vm.set_async_context(vm.escape_scoped(ambient));
+                match outcome {
+                    Ok(outcome) => outcome,
+                    Err(error) => Err(RunError {
+                        error,
+                        frames: Vec::new(),
+                        detail: vm.take_error_detail(),
+                    }),
+                }
+            });
+            outcome?;
+        }
+        Ok(())
     }
 
     /// Offer one catchable failure before restoring its job realm/async

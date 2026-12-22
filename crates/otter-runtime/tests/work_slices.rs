@@ -438,6 +438,23 @@ async fn direct_stack_limit_rejects_before_script_effects() {
             .completion_string(),
         "undefined"
     );
+    rt.run_script_deferred(
+        SourceInput::from_javascript("globalThis.done=0;queueMicrotask(()=>done++)"),
+        "queued.js",
+    )
+    .unwrap();
+    let (mut rt, denied) = rt
+        .run_one_microtask_with_yields(|_| async { WorkSliceDecision::Resume })
+        .await;
+    assert!(matches!(denied, Err(OtterError::Resource { .. })));
+    assert!(rt.run_one_microtask().unwrap());
+    assert!(!rt.run_one_microtask().unwrap());
+    assert_eq!(
+        rt.eval(SourceInput::from_javascript("done"))
+            .unwrap()
+            .completion_string(),
+        "1"
+    );
 }
 
 #[tokio::test]
@@ -533,6 +550,111 @@ async fn direct_optimized_loop_resumes_after_tier_up() {
         "{stats:?}"
     );
     assert!(pauses > 10);
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn optimized_osr_yields_reconstruct_the_active_loop_before_resuming() {
+    use otter_runtime::embedding::Runtime;
+    let rt = Box::new(
+        Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(JitSelection::ProductionTiered)
+            .work_budget(budget())
+            .build()
+            .unwrap(),
+    );
+    let mut pauses = 0;
+    let (mut rt, result) = rt
+        .run_script_with_yields(
+            SourceInput::from_javascript(
+                r#"
+        function run(n) {
+            let total = 0;
+            const original = { n: 7 };
+            let current = original;
+            for (let i=0; i<n; i++) {
+                total = (total + (i & original.n)) | 0;
+                if ((i & 2047) === 0) current = { source: original, i: i };
+            }
+            if (current.source !== original || current.i !== n - 2048) throw 1;
+            return total;
+        }
+        run(262144)
+    "#,
+            ),
+            "osr-yield.js",
+            |stats| {
+                pauses += 1;
+                assert_eq!(stats.forced_yields, pauses);
+                async { WorkSliceDecision::Resume }
+            },
+        )
+        .await;
+    assert_eq!(result.unwrap().completion_string(), "917504");
+    let stats = rt.execution_stats();
+    assert!(stats.jit_optimized_osr_yields > 1, "{stats:?}");
+    assert!(stats.jit_optimized_osr_entries >= stats.jit_optimized_osr_yields);
+    assert!(pauses >= stats.jit_optimized_osr_yields);
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[tokio::test(flavor = "current_thread")]
+async fn stop_at_reconstructed_loop_skips_guest_cleanup_and_releases_the_stack() {
+    use otter_runtime::embedding::{ResourceClass, Runtime};
+    let rt = Box::new(
+        Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(JitSelection::ProductionTiered)
+            .work_budget(budget())
+            .build()
+            .unwrap(),
+    );
+    let (mut rt, result) = rt
+        .run_script_with_yields(
+            SourceInput::from_javascript(
+                r#"
+        var starts=0, effects=0;
+        function spin(n) {
+            starts++;
+            let total=0;
+            for (let i=0; i<n; i++) total = (total + (i & 7)) | 0;
+            effects++;
+            return total;
+        }
+        try { spin(262144); } catch(e) { effects++; } finally { effects++; }
+    "#,
+            ),
+            "stop-osr.js",
+            |stats| async move {
+                if stats.optimized_osr_yields == 1 {
+                    WorkSliceDecision::Stop
+                } else {
+                    WorkSliceDecision::Resume
+                }
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(OtterError::Interrupted)), "{result:?}");
+    let stats = rt.work_budget_stats();
+    assert_eq!(stats.optimized_osr_yields, 1);
+    assert_eq!(stats.turns_started, stats.turns_finished);
+    assert_eq!(
+        rt.resource_account()
+            .snapshot()
+            .get(ResourceClass::WorkerStackBytes)
+            .current(),
+        0
+    );
+    rt.force_full_gc();
+    assert_eq!(
+        rt.eval(SourceInput::from_javascript(
+            "[starts,effects,spin(8)].join(',')"
+        ))
+        .unwrap()
+        .completion_string(),
+        "1,0,28"
+    );
 }
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]

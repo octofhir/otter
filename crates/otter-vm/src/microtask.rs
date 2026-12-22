@@ -22,6 +22,8 @@
 //!   so the GC root walk sees them while their predecessors execute
 //!   (parked async frames in the queue carry raw register slots a
 //!   scavenge must rewrite).
+//! - A host step transfers only the first pending job. The tail stays
+//!   traced ahead of newly enqueued jobs, without a linear queue rebuild.
 //! - **Reentrant `drain_depth`**: nested `drain_microtasks()` calls
 //!   from inside a microtask are no-ops — the outermost drain
 //!   absorbs all pending work.
@@ -287,6 +289,20 @@ impl MicrotaskQueue {
         }
         self.drain_depth = 1;
         Some(self.next_generation())
+    }
+
+    /// Admit a single FIFO record without moving the unexecuted tail.
+    /// A refused budget checkpoint returns it through ordinary end_drain.
+    pub(crate) fn begin_step(&mut self) -> bool {
+        if self.drain_depth != 0 || self.pending.is_empty() {
+            return false;
+        }
+        debug_assert!(self.in_flight.is_empty());
+        self.drain_depth = 1;
+        self.generation += 1;
+        self.in_flight
+            .push_back(self.pending.pop_front().expect("pending job"));
+        true
     }
 
     /// Move the next FIFO generation while retaining the single drain extent.

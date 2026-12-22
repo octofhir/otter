@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! [`Runtime::run_script_with_yields`] releases the caller to its local
-//! executor between VM work slices.
+//! executor between VM work slices. Deferred scripts and individual
+//! microtasks can return a quiescent stack before a portable checkpoint.
 //!
 //! # Invariants
 //! The future owns the runtime until completion. The native stack is
@@ -35,8 +36,62 @@ impl Runtime {
         self: Box<Self>,
         source: SourceInput,
         specifier: &str,
-        mut decide: F,
+        decide: F,
     ) -> (Box<Self>, Result<ExecutionResult, OtterError>)
+    where
+        F: FnMut(WorkBudgetStats) -> Fut,
+        Fut: Future<Output = WorkSliceDecision>,
+    {
+        let specifier = specifier.to_owned();
+        self.with_work_slices(decide, move |runtime| {
+            runtime.run_script(source, &specifier)
+        })
+        .await
+    }
+
+    /// Run [`Self::run_script_deferred`] cooperatively. Pending jobs remain
+    /// available for capture when the returned runtime has released its stack.
+    ///
+    /// # Errors
+    /// Reports the same budget, stack and guest errors as [`Self::run_script_with_yields`].
+    pub async fn run_script_deferred_with_yields<F, Fut>(
+        self: Box<Self>,
+        source: SourceInput,
+        specifier: &str,
+        decide: F,
+    ) -> (Box<Self>, Result<(), OtterError>)
+    where
+        F: FnMut(WorkBudgetStats) -> Fut,
+        Fut: Future<Output = WorkSliceDecision>,
+    {
+        let specifier = specifier.to_owned();
+        self.with_work_slices(decide, move |runtime| {
+            runtime.run_script_deferred(source, &specifier)
+        })
+        .await
+    }
+
+    /// Run [`Self::run_one_microtask`] with cooperative pauses inside the job.
+    /// Only the returned runtime can be checkpointed between jobs.
+    ///
+    /// # Errors
+    /// Reports admission, interruption and job failures.
+    pub async fn run_one_microtask_with_yields<F, Fut>(
+        self: Box<Self>,
+        decide: F,
+    ) -> (Box<Self>, Result<bool, OtterError>)
+    where
+        F: FnMut(WorkBudgetStats) -> Fut,
+        Fut: Future<Output = WorkSliceDecision>,
+    {
+        self.with_work_slices(decide, Self::run_one_microtask).await
+    }
+
+    async fn with_work_slices<T: 'static, F, Fut>(
+        self: Box<Self>,
+        mut decide: F,
+        run: impl FnOnce(&mut Self) -> Result<T, OtterError> + 'static,
+    ) -> (Box<Self>, Result<T, OtterError>)
     where
         F: FnMut(WorkBudgetStats) -> Fut,
         Fut: Future<Output = WorkSliceDecision>,
@@ -52,13 +107,12 @@ impl Runtime {
             Err(error) => return (self, Err(error.into())),
         };
         let interrupt = self.interp.interrupt_handle();
-        let specifier = specifier.to_owned();
         let task = LocalExecution::new(
             RUNTIME_THREAD_STACK_BYTES,
             self,
             move |mut runtime, gate| {
                 runtime.interp.set_work_slice_gate(Some(gate));
-                let result = runtime.run_script(source, &specifier);
+                let result = run(&mut runtime);
                 runtime.interp.set_work_slice_gate(None);
                 (runtime, result)
             },

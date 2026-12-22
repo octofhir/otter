@@ -196,6 +196,49 @@ scans prevent capture. Use
 `run_microtasks` to service a local checkpoint, including pending rejection
 notifications when the FIFO itself is empty.
 
+### Stop between queued jobs
+
+After `run_script_deferred` or a restore, `runtime.run_one_microtask()?`
+consumes at most one FIFO record. It returns false if the queue is empty
+or another drain is active. A job can enqueue more work. Those jobs follow
+the previous tail, including when the current job throws. The VM keeps the
+tail traced in place. A budget refusal before dispatch leaves the first
+record queued.
+
+To share a local executor during a long job, use the same yielding budget
+and decision callback as for `run_script_with_yields`.
+
+```rust
+use otter_runtime::embedding::{
+    Runtime, SourceInput, WorkBudget, WorkBudgetExceededAction, WorkSliceDecision,
+};
+
+let runtime = Box::new(Runtime::builder().work_budget(WorkBudget {
+    on_exceeded: WorkBudgetExceededAction::Yield,
+    max_work_units_per_turn: Some(1024),
+    ..WorkBudget::default()
+}).build()?);
+let resume = |_| async { WorkSliceDecision::Resume };
+let source = SourceInput::from_javascript(
+    "async function work(){const a = await 20; const b = await 22; answer = a+b}
+     globalThis.answer = 0; globalThis.out = work();"
+);
+let (runtime, result) = runtime
+    .run_script_deferred_with_yields(source, "job.js", resume).await;
+result?;
+let (runtime, stepped) = runtime.run_one_microtask_with_yields(resume).await;
+assert!(stepped?);
+// The second await is now ready. The first will never be repeated on restore.
+let bytes = runtime.context().global_object()?
+    .snapshot_with_async_frames(&["answer", "out"], &[], &["work"])?;
+```
+
+The final full checkpoint handles remaining jobs, rejection notifications,
+finalization and dynamic imports. An empty FIFO alone does not establish
+that all checkpoint effects have run. When transferring a checkpoint,
+finish the drain on the receiving runtime and retire the donor to avoid
+duplicate effects.
+
 ## Resume an async function in another process
 
 Opt in separately on both hosts. The ordinary microtask snapshot rejects
@@ -283,7 +326,10 @@ receiver must run the outer factory once and the inner factory twice.
 Creating independent counters in the receiver rejects the checkpoint.
 
 Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
-Only a subset of ordinary value operations is accepted. Materialized
+Ordinary calls may appear before and after an await. Completed calls
+are never repeated. A later global lookup uses the receiving template,
+so install every helper that the resumed code needs. A callable already
+held in a live register must itself be portable. Materialized
 arguments objects, generators
 and nonportable data reject capture.
 Select all global data used after the await explicitly. A refused
@@ -786,6 +832,13 @@ let ((long, a), (short, b)) = tokio::join!(
 assert_eq!(a?.completion_string(), "100000");
 assert_eq!(b?.completion_string(), "42");
 ```
+
+When a loop enters optimized code through on-stack replacement (OSR),
+a cooperative backedge poll without inlined frames can reconstruct the
+interpreter register window before calling the host. The
+`WorkBudgetStats::optimized_osr_yields` counter counts these pauses within
+`forced_yields`. The loop remains eligible for OSR on resume. Other active
+callers may still have native frames.
 
 Each live run reserves 16 MiB of `WorkerStackBytes` before compilation.
 This is virtual stack capacity. Resident memory depends on stack use.

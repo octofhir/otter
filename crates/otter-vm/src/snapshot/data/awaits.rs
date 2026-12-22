@@ -7,6 +7,8 @@
 //! # Invariants
 //! The receiver derives the function ID, PC and destination from its verified
 //! code. No frame pointer, context, native metadata or executable is imported.
+//! Calls completed before await never replay. Later calls read their callee
+//! and every argument through the receiver's verified instruction schema.
 //! Register layouts and function source must agree. All allocations finish
 //! under traced handles before publishing a job or a pending reaction pair.
 //!
@@ -168,6 +170,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector) -> Option<Site> {
             | Op::StoreGlobalBinding
             | Op::StoreGlobalChecked
             | Op::LoadProperty
+            | Op::Call
             | Op::Return
             | Op::ReturnUndefined
             | Op::ReturnValue
@@ -214,6 +217,7 @@ pub(super) fn capture(
         || cold.pending_get_iterator.is_some()
         || cold.pending_iterator_next.is_some()
         || cold.osr_origin.is_some()
+        || cold.yield_on_osr_exit
         || cold.tier_retraining.is_some()
         || !frame.arguments_object.is_null()
         || !frame.new_target_value.is_undefined()

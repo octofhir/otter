@@ -27,7 +27,8 @@
 //! exact continuation PC to the native entry boundary. They use the same fully
 //! wired runtime activation, published native frame, and call-scoped VM thread
 //! as baseline entries.
-//! Canonical tier transitions retain one [`Frame`] and register window;
+//! Canonical tier transitions retain one [`Frame`] and register window.
+//! Cooperative OSR exits rotate their slice only after materialization.
 //! The native trampoline owns physical call frames; inline deopt prepares
 //! only descendants that had no physical activation.
 //! Template entry and loop OSR retain one canonical whole-function body per
@@ -199,9 +200,15 @@ impl Interpreter {
         let optimized = stack[top].header.kind == native_abi::NativeFrameKind::Optimizing;
         let exited_code_object_id = u64::from(stack[top].code_object_id);
         let pc = stack[top].pc;
-        let osr_origin = self
+        let (osr_origin, yield_on_exit) = self
             .frame_cold_mut(&mut stack[top])
-            .and_then(|cold| cold.osr_origin.take());
+            .map(|cold| {
+                (
+                    cold.osr_origin.take(),
+                    std::mem::take(&mut cold.yield_on_osr_exit),
+                )
+            })
+            .unwrap_or_default();
         let status = result
             .validate(NativeResultDomain::Compiled)
             .ok_or(VmError::InvalidOperand)?;
@@ -219,6 +226,19 @@ impl Interpreter {
                 let exit = result.side_exit_payload().ok_or(VmError::InvalidOperand)?;
                 if exit.logical_pc() != pc {
                     return Err(VmError::InvalidOperand);
+                }
+                if yield_on_exit {
+                    if !optimized || osr_origin.is_none() || !Self::is_poll_handoff(exit) {
+                        return Err(VmError::InvalidOperand);
+                    }
+                    // The machine epilogue has restored the canonical homes.
+                    // Scheduling must not train failure feedback or disable OSR.
+                    self.work_budget_stats.optimized_osr_yields = self
+                        .work_budget_stats
+                        .optimized_osr_yields
+                        .saturating_add(1);
+                    self.rotate_work_budget_slice()?;
+                    return Ok(None);
                 }
                 if optimized {
                     let count = context

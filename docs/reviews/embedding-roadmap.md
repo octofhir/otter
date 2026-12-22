@@ -21,11 +21,21 @@ execution paths. Measure the same workload before and after each change.
 
 ## Current scope
 
-Rows 1–4, 6–8 and 10–12 have checks for the workloads below. Two
-portability questions remain in rows 5 and 9. Optimized execution resumes
-on its original guarded stack. Portable checkpoints support named async
-frames at await sites. An arbitrary paused native call chain cannot yet be
-detached, serialized and resumed by another worker.
+Rows 1–4, 6–8 and 10–12 have checks for the workloads below. Rows 5
+and 9 support a specific handoff between workers. In a cooperatively
+scheduled loop entered through optimizing OSR, a backedge poll with no
+inline descendants returns to the interpreter before yielding. The VM
+reconstructs the register window and preserves OSR eligibility. The host
+can stop or resume at that point. Outer activations still need the original
+guarded stack until they return.
+
+The `optimized_work_moves_between_workers_at_successive_awaits` regression
+uses three isolates across two threads. The first runs a hot loop, reaches
+an await and releases its stack. The second restores the named async frame,
+runs one job with cooperative pauses and checkpoints the next await.
+The final isolate completes the invocation. Only owned bytes cross the
+worker boundary. Both transfers preserve cumulative charges. An arbitrary
+paused native call chain still cannot move to another worker.
 
 The three-isolate test in `work_slices` runs on one executor thread.
 A short command finishes while a peer waits for I/O and another computes

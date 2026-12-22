@@ -413,6 +413,8 @@ pub struct RuntimeExecutionStats {
     pub jit_optimized_entries: u64,
     /// Optimizing-tier entries materialized at a hot loop header.
     pub jit_optimized_osr_entries: u64,
+    /// Optimized loop yields delivered after restoring the interpreter window.
+    pub jit_optimized_osr_yields: u64,
     /// Optimizing-tier deopts resumed on reconstructed interpreter frames.
     pub jit_optimized_deopts: u64,
     /// Function-entry compile attempts across native tiers.

@@ -12,6 +12,8 @@
 //! - Baseline windows and optimizing canonical homes are rooted at the poll;
 //!   optimizing code publishes its exact safepoint before entering this call.
 //!   Invalidated active generations retain those root and deopt records.
+//! - A gated optimizing OSR poll with no inline descendants can release its
+//!   native body before suspension. The owning frame consumes that yield.
 //!
 //! # See also
 //! - [`crate::native_abi::Frame`] owns the canonical register window.
@@ -41,9 +43,22 @@ impl RuntimeCall<'_> {
         let context = &self.context;
         let vm = unsafe { &mut *self.vm.as_ptr() };
         // SAFETY: the polling frame stays published for this call.
-        let (header, code_object_id) = {
+        let (header, code_object_id, osr_slot) = {
             let frame = unsafe { self.frame.as_ref() };
-            (frame.header, frame.code_object_id)
+            let osr_slot = if frame.header.kind == NativeFrameKind::Optimizing
+                && vm.work_slice_gate.is_some()
+                && vm
+                    .frame_cold(frame)
+                    .is_some_and(|cold| cold.osr_origin.is_some())
+                && vm
+                    .jit_anchored_safepoint(frame, 0)?
+                    .is_some_and(|map| map.inline_frames.is_empty())
+            {
+                frame.cold
+            } else {
+                None
+            };
+            (frame.header, frame.code_object_id, osr_slot)
         };
         let batch = vm.jit_backedge_fuel_window;
         if header.kind == NativeFrameKind::Baseline
@@ -65,6 +80,15 @@ impl RuntimeCall<'_> {
             let mut profiler = vm.cpu_profiler.take().unwrap();
             profiler.maybe_sample_poll(vm, context);
             vm.cpu_profiler = Some(profiler);
+        }
+        if checkpoint == WorkBudgetCheckpoint::Yield {
+            if let Some(slot) = osr_slot {
+                // The poll has already charged this batch. A normal resume
+                // exit reconstructs the exact loop state before host code runs.
+                vm.cold_frames.get_mut(slot).yield_on_osr_exit = true;
+                return Ok(BackedgePollOutcome::ResumeInterpreter);
+            }
+            vm.rotate_work_budget_slice()?;
         }
         if code_object_id != 0
             && !vm

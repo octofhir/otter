@@ -272,6 +272,12 @@ impl<'a> RuntimeExtensionContext<'a> {
         }
     }
 
+    /// Shared ledger for extension-owned allocations in this isolate.
+    #[must_use]
+    pub fn resource_account(&self) -> crate::ResourceAccount {
+        self.realm.interp.resource_account()
+    }
+
     /// Run `body` in a native handle scope of this realm, with its global
     /// object rooted, for installers that build accessors or other surfaces
     /// the plain global installers do not cover.

@@ -749,3 +749,22 @@ so a loop can stop without calling a JavaScript import. Local task switching
 is deferred while Wasmtime owns thread-local trap state, including during
 imported callbacks. A yield-only policy cannot preempt a synchronous Wasm
 loop. The fuel counter excludes Wasm compilation, linear memory and asm.js.
+
+### WebAssembly memory
+
+The Web API store charges accessible linear memory to
+`ResourceClass::ExternalBytes` on the runtime's account. Each standard
+page consumes 65,536 bytes. A shared account caps the combined use across
+isolates, including existing external allocations such as ArrayBuffers.
+An imported memory keeps its original charge. Reading `memory.buffer`
+creates a separate snapshot.
+
+A failed growth returns `-1` inside Wasm and throws a `RangeError` from
+JavaScript. The store owns its memories until teardown, including those of
+an instance whose start function trapped. Dropping a JS wrapper alone
+does not free this capacity. Calling the memory constructor, reading
+`buffer` or calling `grow` from an import while the same store is active
+throws a `WebAssembly.RuntimeError`.
+
+This limit measures accessible bytes. It does not cover virtual address
+reservations, Wasmtime compiler allocations, tables or asm.js.

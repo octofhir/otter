@@ -41,6 +41,7 @@ const REALM_CLASS: &str = "WebAssembly.__Realm";
 #[derive(Clone, HostClass)]
 pub(super) struct WasmRealm {
     state: Arc<Mutex<RealmState>>,
+    resources: otter_runtime::ResourceAccount,
 }
 
 enum RealmState {
@@ -53,8 +54,9 @@ enum RealmState {
 }
 
 impl WasmRealm {
-    fn new() -> Self {
+    fn new(resources: otter_runtime::ResourceAccount) -> Self {
         Self {
+            resources,
             state: Arc::new(Mutex::new(RealmState::Uninitialized)),
         }
     }
@@ -75,7 +77,15 @@ impl WasmRealm {
         }
         let engine = Engine::new(&realm_config())
             .map_err(|error| from_wasmtime(error, RuntimeErrorKind::WasmRuntimeError))?;
-        let store: SharedStore = Arc::new(Mutex::new(Store::new(&engine, StoreState::default())));
+        let state_data = StoreState {
+            bridge: 0,
+            fuel_start: None,
+            js_refs: Vec::new(),
+            memory: super::memory_budget::LinearMemoryBudget::new(&self.resources)?,
+        };
+        let mut store = Store::new(&engine, state_data);
+        store.limiter(|state| &mut state.memory);
+        let store: SharedStore = Arc::new(Mutex::new(store));
         let js_tag = make_tag(&engine, &store, &[ValType::EXTERNREF])?;
         let result = (engine.clone(), store.clone(), js_tag);
         *state = RealmState::Ready {
@@ -111,7 +121,7 @@ pub(super) fn realm_handle(cx: &mut MarshalCx<'_, '_, '_>) -> Result<WasmRealm, 
     if let Ok(realm) = cx.with_host_data::<WasmRealm, WasmRealm>(existing, Clone::clone) {
         return Ok(realm);
     }
-    let realm = WasmRealm::new();
+    let realm = WasmRealm::new(cx.ctx().interp_mut().resource_account());
     let value = realm.clone().into_js(cx)?;
     cx.define(
         global,
@@ -134,12 +144,16 @@ pub(crate) fn restore_run_state(
 ) -> Result<(), OtterError> {
     runtime.declare_restorable_host_data::<WasmRealm>();
     runtime.declare_restorable_host_data::<super::WasmTag>();
+    let resources = runtime.resource_account();
     runtime.with_global_scope(|scope, global| {
         let carrier = scope.get(global, REALM_KEY)?;
         if !scope.is_object(carrier) {
             return Ok(());
         }
-        scope.restore_host_data(carrier, HostInstance::new(REALM_CLASS, WasmRealm::new()))?;
+        scope.restore_host_data(
+            carrier,
+            HostInstance::new(REALM_CLASS, WasmRealm::new(resources)),
+        )?;
         let realm = scope.with_host_data::<WasmRealm, _>(carrier, Clone::clone)?;
         let namespace = scope.get(global, "WebAssembly")?;
         if scope.is_object(namespace) {

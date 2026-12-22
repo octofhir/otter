@@ -624,3 +624,177 @@ fn webassembly_requires_binary_input_on_all_compilation_paths() {
     );
     assert_eq!(eval_string(&mut rt, "rejected"), "3");
 }
+
+#[test]
+fn wasm_memory_is_charged_once_across_imports_growth_and_teardown() {
+    use otter_runtime::{ResourceAccount, ResourceClass, ResourceLimits};
+    const PAGE: u64 = 65536;
+    let class = ResourceClass::ExternalBytes;
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(class, 2 * PAGE + PAGE / 2)
+            .build(),
+    );
+    let current = || account.snapshot().get(class).current();
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    let module = bytes(
+        r#"(module
+        (import "env" "memory" (memory 1 8))
+        (func (export "grow") (result i32) i32.const 1 memory.grow))"#,
+    );
+    eval_string(
+        &mut rt,
+        &format!("globalThis.mod = new WebAssembly.Module(new Uint8Array([{module}])); 0"),
+    );
+    let initial = current();
+    assert!(initial < PAGE / 2);
+    let script = r#"
+        globalThis.mem = new WebAssembly.Memory({initial:1, maximum:8});
+        globalThis.grow = new WebAssembly.Instance(mod, {env: {memory:mem}}).exports.grow;
+        grow()
+    "#;
+    assert_eq!(eval_string(&mut rt, script), "1");
+    assert_eq!(current(), initial + 2 * PAGE);
+    assert_eq!(eval_string(&mut rt, "grow()"), "-1");
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            "try { mem.grow(1) } catch(e) { e instanceof RangeError }"
+        ),
+        "true"
+    );
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            "try { new WebAssembly.Memory({initial:1}) } catch(e) { e instanceof RangeError }"
+        ),
+        "true"
+    );
+    assert_eq!(current(), initial + 2 * PAGE);
+    assert_eq!(account.snapshot().get(class).rejections(), 3);
+    drop(rt);
+    assert_eq!(current(), 0);
+}
+
+#[test]
+fn wasm_memory_rolls_back_partial_instantiation_and_shares_capacity() {
+    use otter_runtime::{ResourceAccount, ResourceClass, ResourceLimits};
+    const PAGE: u64 = 65536;
+    let class = ResourceClass::ExternalBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, 2 * PAGE).build());
+    let current = || account.snapshot().get(class).current();
+    let build = || {
+        Runtime::builder()
+            .with_web_apis()
+            .resource_account(account.clone())
+            .build()
+            .unwrap()
+    };
+    let mut first = build();
+    let mut peer = build();
+    let module = bytes("(module (memory 1) (memory 1))");
+    eval_string(
+        &mut first,
+        &format!("globalThis.pair = new WebAssembly.Module(new Uint8Array([{module}])); 0"),
+    );
+    let baseline = current();
+    assert!(baseline > 0 && baseline < PAGE);
+    assert_eq!(
+        eval_string(
+            &mut first,
+            "try { new WebAssembly.Instance(pair); false } catch(e) { true }"
+        ),
+        "true"
+    );
+    assert_eq!(account.snapshot().get(class).rejections(), 1);
+    assert_eq!(current(), baseline);
+    eval_string(
+        &mut first,
+        "globalThis.firstMem = new WebAssembly.Memory({initial:1}); 0",
+    );
+    assert_eq!(current(), baseline + PAGE);
+    assert_eq!(
+        eval_string(
+            &mut peer,
+            "try { new WebAssembly.Memory({initial:1}); false } catch(e) { e instanceof RangeError }"
+        ),
+        "true"
+    );
+    drop(first);
+    assert_eq!(current(), 0);
+    assert_eq!(
+        eval_string(
+            &mut peer,
+            "globalThis.peerMem = new WebAssembly.Memory({initial:1}); peerMem.grow(1)"
+        ),
+        "1"
+    );
+    assert_eq!(current(), 2 * PAGE);
+    drop(peer);
+    assert_eq!(current(), 0);
+}
+
+#[test]
+fn wasm_memory_invalid_limits_and_reentry_leave_store_usable() {
+    let mut rt = Runtime::builder().with_web_apis().build().unwrap();
+    let module = bytes(
+        r#"(module
+        (import "env" "callback" (func $callback))
+        (func (export "run") call $callback))"#,
+    );
+    let script = format!(
+        r#"
+        const mem = new WebAssembly.Memory({{initial:0, maximum:1}});
+        let refused = 0;
+        function check(fn, kind) {{
+            try {{ fn(); }} catch(e) {{ if (e instanceof kind) refused++; }}
+        }}
+        check(() => new WebAssembly.Memory({{initial:2, maximum:1}}), RangeError);
+        check(() => new WebAssembly.Memory({{initial:65537}}), RangeError);
+        check(() => mem.grow(-1), TypeError);
+        const mod = new WebAssembly.Module(new Uint8Array([{module}]));
+        new WebAssembly.Instance(mod, {{env: {{callback() {{
+            check(() => mem.grow(1), WebAssembly.RuntimeError);
+            check(() => mem.buffer, WebAssembly.RuntimeError);
+            check(() => new WebAssembly.Memory({{initial:1}}), WebAssembly.RuntimeError);
+        }} }} }}).exports.run();
+        refused + ":" + mem.grow(1)
+    "#
+    );
+    assert_eq!(eval_string(&mut rt, &script), "6:0");
+}
+
+#[test]
+fn trapping_start_keeps_store_owned_wasm_memory_charged() {
+    use otter_runtime::ResourceClass;
+    let mut rt = Runtime::builder().with_web_apis().build().unwrap();
+    let account = rt.resource_account();
+    let current = || {
+        account
+            .snapshot()
+            .get(ResourceClass::ExternalBytes)
+            .current()
+    };
+    let module = bytes(
+        "(module (memory 1 2) (func $start i32.const 1 memory.grow drop unreachable) (start $start))",
+    );
+    eval_string(
+        &mut rt,
+        &format!("globalThis.trapMod = new WebAssembly.Module(new Uint8Array([{module}])); 0"),
+    );
+    let baseline = current();
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            "try { new WebAssembly.Instance(trapMod); false } catch(e) { e instanceof WebAssembly.RuntimeError }"
+        ),
+        "true"
+    );
+    assert_eq!(current(), baseline + 2 * 65536);
+    drop(rt);
+    assert_eq!(current(), 0);
+}

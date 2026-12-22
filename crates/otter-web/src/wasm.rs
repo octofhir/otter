@@ -24,6 +24,7 @@
 //!   [`WasmTag`] / [`WasmException`] — `#[js_class]` host classes relocated
 //!   onto the namespace by `wasm.ns.js`.
 //! - [`boundary`] / [`references`] — typed errors and fallible value conversion.
+//! - [`memory_budget`] / [`fuel`] — store memory and execution accounting.
 //! - [`realm`] — the sole first-use Engine/Store/JSTag owner.
 //! - `wasm.ns.js` — the `Instance` class, `CompileError` / `LinkError` /
 //!   `RuntimeError` intrinsic installation, the streaming forms, the `JSTag`
@@ -78,6 +79,7 @@
 pub(crate) mod asm;
 mod boundary;
 mod fuel;
+mod memory_budget;
 mod realm;
 mod references;
 
@@ -108,8 +110,8 @@ use wasmtime::{
 /// while a `Func::call` is in flight (`0` when idle), stored as an integer so
 /// the state stays `Send`. `js_refs` parks JS values handed to wasm as
 /// `externref`s: the `externref` payload is an index into this table.
-#[derive(Default)]
 struct StoreState {
+    memory: memory_budget::LinearMemoryBudget,
     bridge: usize,
     fuel_start: Option<u64>,
     js_refs: Vec<PersistentRootId>,
@@ -606,7 +608,11 @@ fn instantiate_core<'s>(
             )
         })?;
         let outcome = fuel::drive(cx.ctx(), &mut guard, |store| {
-            linker.instantiate(store, &module.module)
+            let count = module.module.resources_required().num_memories;
+            store.data_mut().memory.begin_instance(count);
+            let result = linker.instantiate(&mut *store, &module.module);
+            store.data_mut().memory.end_instance();
+            result
         });
         match outcome {
             Ok(instance) => Ok(instance),
@@ -875,6 +881,25 @@ impl WasmModule {
     }
 }
 
+fn memory_store(
+    store: &SharedStore,
+) -> Result<std::sync::MutexGuard<'_, Store<StoreState>>, JsError> {
+    store.try_lock().map_err(|_| {
+        intrinsic(
+            ErrorKind::WasmRuntimeError,
+            "re-entrant WebAssembly memory access is not supported",
+        )
+    })
+}
+
+fn page_count(value: f64) -> Result<u32, JsError> {
+    let pages = value.trunc();
+    if !(0.0..=f64::from(u32::MAX)).contains(&pages) {
+        return Err(JsError::Type("invalid WebAssembly page count".into()));
+    }
+    Ok(pages as u32)
+}
+
 /// A `Memory` constructor descriptor (`{ initial, maximum? }`).
 #[derive(FromJs)]
 struct MemoryDescriptor {
@@ -905,13 +930,26 @@ impl WasmMemory {
                 .map_err(|err| err.into_native("WebAssembly.Memory"))?;
             let (_engine, store) =
                 realm(&mut cx).map_err(|err| err.into_native("WebAssembly.Memory"))?;
-            let ty = MemoryType::new(
-                descriptor.initial as u32,
-                descriptor.maximum.map(|v| v as u32),
-            );
+            let initial =
+                page_count(descriptor.initial).map_err(|e| e.into_native("WebAssembly.Memory"))?;
+            let maximum = descriptor
+                .maximum
+                .map(page_count)
+                .transpose()
+                .map_err(|e| e.into_native("WebAssembly.Memory"))?;
+            if initial > 65536 || maximum.is_some_and(|max| max < initial || max > 65536) {
+                return Err(
+                    intrinsic(ErrorKind::RangeError, "invalid WebAssembly memory limits")
+                        .into_native("WebAssembly.Memory"),
+                );
+            }
+            let ty = MemoryType::new(initial, maximum);
             let memory = {
-                let mut guard = store.lock().expect("wasm store poisoned");
+                let mut guard =
+                    memory_store(&store).map_err(|e| e.into_native("WebAssembly.Memory"))?;
+                let prior = guard.data().memory.bytes();
                 WtMemory::new(&mut *guard, ty).map_err(|err| {
+                    guard.data_mut().memory.release_to(prior);
                     from_wasmtime(err, ErrorKind::RangeError).into_native("WebAssembly.Memory")
                 })?
             };
@@ -927,17 +965,18 @@ impl WasmMemory {
 
     /// A fresh `ArrayBuffer` snapshot of the current linear memory.
     #[getter(name = "buffer")]
-    fn buffer(&self) -> ArrayBuffer {
-        let guard = self.store.lock().expect("wasm store poisoned");
-        ArrayBuffer(self.memory.data(&*guard).to_vec())
+    fn buffer(&self) -> Result<ArrayBuffer, JsError> {
+        let guard = memory_store(&self.store)?;
+        Ok(ArrayBuffer(self.memory.data(&*guard).to_vec()))
     }
 
     #[method(name = "grow", length = 1)]
     fn grow(&self, delta: f64) -> Result<f64, JsError> {
-        let mut guard = self.store.lock().expect("wasm store poisoned");
+        let delta = page_count(delta)?;
+        let mut guard = memory_store(&self.store)?;
         let previous = self
             .memory
-            .grow(&mut *guard, delta as u64)
+            .grow(&mut *guard, u64::from(delta))
             .map_err(|err| from_wasmtime(err, ErrorKind::RangeError))?;
         Ok(previous as f64)
     }

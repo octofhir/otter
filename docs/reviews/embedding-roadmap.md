@@ -65,7 +65,10 @@ WebAssembly starts and exports now consume the calling isolate's work
 budget. The Web API integration tests cover termination of a long Wasm
 loop by host interruption, rejection across repeated imports, and start
 function exhaustion. Synchronous Wasm still occupies the worker until a
-return or trap. Wasm linear memory and compilation need separate accounting.
+return or trap. WebAssembly linear memory shares the isolate's ExternalBytes limit.
+Tests cover imported memory, failed multi-memory admission, growth from
+both languages, start traps and release across two isolates. Wasmtime
+compilation and table storage still need separate accounting.
 
 ## Empty host footprint
 

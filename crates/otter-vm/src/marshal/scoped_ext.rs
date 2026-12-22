@@ -154,10 +154,8 @@ impl Interpreter {
     /// Drain an iterable to completion (§7.4.13 IteratorToList) and
     /// park every produced element in the current scope.
     ///
-    /// Arrays take the dense fast path with no context; every other
-    /// iterable drives the user-visible `Symbol.iterator` protocol and
-    /// therefore needs the call's execution context. A context-free
-    /// call on a non-array reports a `TypeError` instead of guessing.
+    /// With an execution context, honor custom iterators and getters.
+    /// Without one only plain dense arrays can be consumed synchronously.
     pub(crate) fn scoped_iterate_to_handles<'s>(
         &mut self,
         stack: &mut crate::ActivationStack,
@@ -166,19 +164,31 @@ impl Interpreter {
         iterable: Local<'_>,
     ) -> Result<Vec<Local<'s>>, crate::CommittedValueError> {
         let value = self.handle_arena.get(iterable.index());
-        let elements = if let Some(array) = value.as_array() {
-            crate::array::with_elements(array, &self.gc_heap, <[Value]>::to_vec)
-        } else if let Some(context) = context {
-            self.iterator_to_list_sync(context, stack, &value)?
-        } else {
-            return Err(crate::CommittedValueError::JavaScript(
-                self.err_type(
-                    "cannot iterate a non-array iterable without an execution context"
-                        .to_string()
-                        .into(),
-                ),
-            ));
+        let Some(context) = context else {
+            let Some(array) = value.as_array() else {
+                return Err(crate::CommittedValueError::JavaScript(
+                    self.err_type(
+                        "cannot iterate a non-array iterable without an execution context"
+                            .to_string()
+                            .into(),
+                    ),
+                ));
+            };
+            let arena = &mut self.handle_arena;
+            return crate::array::with_plain_dense_values(array, &self.gc_heap, |entries| {
+                entries.map(|item| arena.park(scope, item)).collect()
+            })
+            .ok_or_else(|| {
+                crate::CommittedValueError::JavaScript(
+                    self.err_type(
+                        "array iteration requires an execution context for observable reads"
+                            .to_string()
+                            .into(),
+                    ),
+                )
+            });
         };
+        let elements = self.iterator_to_list_sync(context, stack, &value)?;
         // Park immediately: nothing allocates between the walk's return
         // and these pushes, so the raw values are still current.
         Ok(elements

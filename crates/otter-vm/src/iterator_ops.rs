@@ -3044,7 +3044,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         iterable: &Value,
     ) -> Result<Vec<Value>, CommittedValueError> {
-        let (mut iterable, proven, self_iterator) = self.with_handle_scope(|interp, scope| {
+        let (iterable, proven, self_iterator) = self.with_handle_scope(|interp, scope| {
             let root = interp.scoped_value(scope, *iterable);
             let proven = interp.intrinsic_iterable(context, stack, *iterable);
             let self_iterator = !proven && interp.proven_self_iterator(interp.escape_scoped(root));
@@ -3067,26 +3067,40 @@ impl Interpreter {
             if let Some(s) = iterable.as_set() {
                 return Ok(crate::collections::set_values(s, &self.gc_heap));
             }
-            if let Some(m) = iterable.as_map() {
-                // Every pending key and value stays traced while the entry
-                // arrays allocate.
-                let mut pending: Vec<Value> = crate::collections::map_entries(m, &self.gc_heap)
-                    .into_iter()
-                    .flat_map(|(key, value)| [key, value])
-                    .collect();
-                let mut out = Vec::with_capacity(pending.len() / 2);
-                for index in 0..pending.len() / 2 {
-                    let (key, value) = (pending[2 * index], pending[2 * index + 1]);
-                    let entry = self
-                        .alloc_runtime_rooted_array_from_values(
-                            [key, value],
-                            &mut [&mut iterable],
-                            &mut [out.as_mut_slice(), &mut pending[2 * index..]],
-                        )
-                        .map_err(CommittedValueError::JavaScript)?;
-                    out.push(Value::array(entry));
-                }
-                return Ok(out);
+            if let Some(map) = iterable.as_map() {
+                // Only the source and finished pairs need roots. No user
+                // code runs during entry construction, so the insertion
+                // cursor remains valid even when the backing table moves.
+                let count = crate::collections::map_len(map, &self.gc_heap);
+                return self.with_handle_scope(|vm, scope| {
+                    let source = vm.scoped_value(scope, iterable);
+                    let mut cursor = 0;
+                    let mut out = Vec::with_capacity(count);
+                    loop {
+                        let map = vm
+                            .escape_scoped(source)
+                            .as_map()
+                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+                        let Some((key, value)) =
+                            crate::collections::map_next(map, &vm.gc_heap, &mut cursor)
+                        else {
+                            break;
+                        };
+                        let entry = vm
+                            .with_handle_scope(|vm, step| {
+                                let key = vm.scoped_value(step, key);
+                                let value = vm.scoped_value(step, value);
+                                vm.scoped_array_from(step, &[key, value])
+                                    .map(|entry| vm.escape_scoped(entry))
+                            })
+                            .map_err(CommittedValueError::JavaScript)?;
+                        out.push(vm.scoped_value(scope, entry));
+                    }
+                    Ok(out
+                        .into_iter()
+                        .map(|entry| vm.escape_scoped(entry))
+                        .collect())
+                });
             }
         }
         let base = self.push_iteration_anchor(iterable) - 1;

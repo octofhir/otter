@@ -133,6 +133,7 @@ pub(crate) struct LocalIndex {
 #[derive(Debug, Default)]
 pub struct HandleArena {
     owner: HandleOwner,
+    depth: usize,
     slots: Vec<RootCell<Value>>,
     pending: Vec<crate::persistent_roots::PersistentRoots>,
 }
@@ -158,6 +159,18 @@ impl HandleArena {
         LocalIndex {
             owner: self.owner,
             slot: idx,
+        }
+    }
+
+    /// Mint a local only in the active range. An outer scope may still
+    /// read its slots, but appending through it would issue a long-lived
+    /// handle into storage that the child is about to truncate.
+    pub(crate) fn park<'s>(&mut self, scope: &'s HandleScope, value: Value) -> Local<'s> {
+        assert_eq!(scope.owner, self.owner, "foreign handle scope");
+        assert_eq!(scope.depth, self.depth, "inactive handle scope");
+        Local {
+            idx: self.push(value),
+            _scope: PhantomData,
         }
     }
 
@@ -266,16 +279,8 @@ pub struct PendingValue(pub(crate) crate::PersistentRootId);
 /// [`Local`] a range it does not own.
 pub(crate) struct HandleScope {
     base: usize,
-}
-
-impl HandleScope {
-    pub(crate) fn new(base: usize) -> Self {
-        Self { base }
-    }
-
-    pub(crate) fn base(&self) -> usize {
-        self.base
-    }
+    owner: HandleOwner,
+    depth: usize,
 }
 
 /// Run a scope over an already rooted owner. A native context always has
@@ -293,10 +298,21 @@ pub(crate) fn with_handle_range<T, R>(
     }
     impl<T> Drop for Range<'_, T> {
         fn drop(&mut self) {
-            (self.arena)(self.owner).truncate(self.token.base());
+            let arena = (self.arena)(self.owner);
+            arena.truncate(self.token.base);
+            arena.depth = self.token.depth - 1;
         }
     }
-    let token = HandleScope::new(arena(owner).len());
+    let storage = arena(owner);
+    storage.depth = storage
+        .depth
+        .checked_add(1)
+        .expect("handle nesting exhausted");
+    let token = HandleScope {
+        base: storage.len(),
+        owner: storage.owner,
+        depth: storage.depth,
+    };
     let range = Range {
         owner,
         arena,
@@ -357,15 +373,7 @@ pub struct Local<'s> {
     _scope: PhantomData<&'s HandleScope>,
 }
 
-impl<'s> Local<'s> {
-    /// Wrap an arena index as a handle pinned to scope `'s`.
-    pub(crate) fn new(idx: LocalIndex) -> Self {
-        Self {
-            idx,
-            _scope: PhantomData,
-        }
-    }
-
+impl Local<'_> {
     /// The arena slot index this handle resolves through.
     pub(crate) fn index(self) -> LocalIndex {
         self.idx
@@ -685,9 +693,8 @@ impl Interpreter {
 
     /// Root an incoming raw `Value` in the current scope and hand back a
     /// [`Local`] handle to it.
-    pub(crate) fn scoped_value<'s>(&mut self, _scope: &'s HandleScope, value: Value) -> Local<'s> {
-        let idx = self.handle_arena.push(value);
-        Local::new(idx)
+    pub(crate) fn scoped_value<'s>(&mut self, scope: &'s HandleScope, value: Value) -> Local<'s> {
+        self.handle_arena.park(scope, value)
     }
 
     /// Replace a value in an existing local slot.
@@ -1898,6 +1905,19 @@ mod tests {
     }
 
     #[test]
+    fn nested_range_cannot_issue_a_local_in_its_parent_even_with_equal_bases() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.with_handle_scope(|vm, parent| {
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                vm.with_handle_scope(|vm, _| vm.scoped_value(parent, Value::undefined()))
+            }));
+            assert!(attempt.is_err());
+            let live = vm.scoped_value(parent, Value::boolean(true));
+            assert_eq!(vm.escape_scoped(live), Value::boolean(true));
+        });
+    }
+
+    #[test]
     fn unrelated_extra_roots_do_not_suppress_handle_arena_provider() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let unrelated = crate::NativeCallInfo::default_call();
@@ -2036,7 +2056,7 @@ mod tests {
             }
             // The outer scope only holds the single opening frame after all
             // inner scopes truncated.
-            assert_eq!(interp.handle_arena_len_for_test(), s.base());
+            assert_eq!(interp.handle_arena_len_for_test(), s.base);
         });
     }
 }

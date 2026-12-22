@@ -562,8 +562,8 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
     // ---- iteration / host data / callables ----------------------------------
 
     /// Drain an iterable (§7.4.13) and park every element in the
-    /// scope. Arrays take a dense fast path; anything else drives the
-    /// `Symbol.iterator` protocol and needs the execution context.
+    /// scope. Observable iteration needs an active execution context.
+    /// A context-free call accepts only plain dense array storage.
     pub fn iterate_to_handles(&mut self, v: Local<'_>) -> Result<Vec<Local<'s>>, JsError> {
         let context = self.context();
         let scope = self.scope;

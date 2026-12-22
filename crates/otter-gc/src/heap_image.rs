@@ -295,25 +295,15 @@ impl HeapImage {
         pages.try_reserve_exact(page_count).ok()?;
         let mut previous_end = 0;
         for _ in 0..page_count {
-            let cage_offset = input.u32()?;
-            let span_pages = input.u32()?;
-            let bytes = input.bytes()?;
-            previous_end = checked_page_end(previous_end, cage_offset, span_pages, bytes.len())?;
-            let offsets = input.bytes()?;
-            if !offsets.len().is_multiple_of(4) {
-                return None;
-            }
-            let mut previous = 0;
-            for (offset, _) in hook_offsets(offsets) {
-                if offset <= previous
-                    || offset < crate::page::PAGE_HEADER_SIZE
-                    || !offset.is_multiple_of(crate::page::CELL_SIZE)
-                    || offset + size_of::<crate::header::GcHeader>() > bytes.len()
-                {
-                    return None;
-                }
-                previous = offset;
-            }
+            let record = read_page(input, previous_end)?;
+            previous_end = record.end;
+            let PageRecord {
+                cage_offset,
+                span_pages,
+                bytes,
+                offsets,
+                ..
+            } = record;
             pages.push(PageImage {
                 hook_offsets: Cow::Borrowed(offsets),
                 cage_offset,
@@ -328,6 +318,48 @@ impl HeapImage {
             live_bytes,
         })
     }
+}
+
+// Structural parsing borrows arbitrary bytes and never interprets an
+// object body. Only the trusted decoder may publish these as heap pages.
+struct PageRecord<'a> {
+    cage_offset: u32,
+    span_pages: u32,
+    bytes: &'a [u8],
+    offsets: &'a [u8],
+    end: u64,
+}
+
+fn read_page<'a>(
+    input: &mut crate::image_codec::ImageReader<'a>,
+    previous_end: u64,
+) -> Option<PageRecord<'a>> {
+    let cage_offset = input.u32()?;
+    let span_pages = input.u32()?;
+    let bytes = input.bytes()?;
+    let end = checked_page_end(previous_end, cage_offset, span_pages, bytes.len())?;
+    let offsets = input.bytes()?;
+    if !offsets.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut previous = 0;
+    for (offset, _) in hook_offsets(offsets) {
+        if offset <= previous
+            || offset < crate::page::PAGE_HEADER_SIZE
+            || !offset.is_multiple_of(crate::page::CELL_SIZE)
+            || offset.checked_add(size_of::<crate::header::GcHeader>())? > bytes.len()
+        {
+            return None;
+        }
+        previous = offset;
+    }
+    Some(PageRecord {
+        cage_offset,
+        span_pages,
+        bytes,
+        offsets,
+        end,
+    })
 }
 
 // Relocation subtracts the first page base from every subsequent base.
@@ -747,6 +779,60 @@ mod tests {
     use super::*;
     use crate::compressed::{CAGE_TEST_LOCK, Gc};
     use crate::test_support::{OpaqueLeaf, OpaquePair};
+
+    #[test]
+    fn page_directory_mutations_never_publish_truncated_or_out_of_range_hooks() {
+        use crate::image_codec::{ImageReader, ImageWriter};
+        use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE};
+        let mut writer = ImageWriter::new();
+        writer.u32(PAGE_SIZE as u32);
+        writer.u32(1);
+        let body_size = PAGE_HEADER_SIZE + 4 * CELL_SIZE;
+        writer.bytes(&vec![0; body_size]);
+        let mut hooks = Vec::new();
+        for offset in [PAGE_HEADER_SIZE, PAGE_HEADER_SIZE + 2 * CELL_SIZE + 1] {
+            hooks.extend_from_slice(&(offset as u32).to_le_bytes());
+        }
+        writer.bytes(&hooks);
+        let mut bytes = writer.into_bytes();
+        let parse = |input: &[u8]| {
+            let mut reader = ImageReader::new(input);
+            let Some(page) = read_page(&mut reader, PAGE_SIZE as u64) else {
+                return false;
+            };
+            if !reader.is_empty() {
+                return false;
+            }
+            assert!(u64::from(page.cage_offset) >= PAGE_SIZE as u64);
+            assert!(page.end <= 1u64 << 32);
+            assert!(page.bytes.len() >= PAGE_HEADER_SIZE);
+            assert_eq!(page.offsets.len() % 4, 0);
+            let mut lower = PAGE_HEADER_SIZE;
+            for (offset, _) in hook_offsets(page.offsets) {
+                assert!(offset >= lower && offset.is_multiple_of(CELL_SIZE));
+                assert!(
+                    page.bytes
+                        .get(offset..)
+                        .is_some_and(|tail| tail.len() >= size_of::<crate::header::GcHeader>())
+                );
+                lower = offset + 1;
+            }
+            true
+        };
+        assert!(parse(&bytes));
+        for end in 0..bytes.len() {
+            assert!(!parse(&bytes[..end]));
+        }
+        // Exhaust all one-byte substitutions in lengths, addresses and hooks.
+        for index in (0..12).chain(12 + body_size..bytes.len()) {
+            let original = bytes[index];
+            for byte in 0..=u8::MAX {
+                bytes[index] = byte;
+                parse(&bytes);
+            }
+            bytes[index] = original;
+        }
+    }
 
     #[test]
     fn decoded_page_ranges_are_sorted_disjoint_and_inside_the_cage() {

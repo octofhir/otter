@@ -197,7 +197,8 @@ impl RuntimeGlobalObject<'_> {
         self.snapshot_with_async_frames(names, callbacks, &[])
     }
 
-    /// Also export ready frames of explicitly named straight-line async functions.
+    /// Export explicitly named straight-line async frames, including waits on
+    /// native Promises whose producers belong to the captured job graph.
     /// The bytes include function source text, arguments and frame data.
     /// Store privately and protect integrity before handing off.
     ///

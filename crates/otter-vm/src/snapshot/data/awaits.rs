@@ -1,4 +1,4 @@
-//! Transfer simple ready async frames without executing their prefix.
+//! Transfer ready and Promise-backed async frames without executing their prefix.
 //!
 //! # Contents
 //! Verify the selected await site, encode JS inputs and reattach the frame.
@@ -7,7 +7,7 @@
 //! The receiver derives the function ID, PC and destination from its verified
 //! code. No frame pointer, context, native metadata or executable is imported.
 //! Register layouts and function source must agree. All allocations finish
-//! under traced handles before publishing the frame to the normal job queue.
+//! under traced handles before publishing a job or a pending reaction pair.
 //!
 //! # See also
 //! [`crate::async_ops`] owns execution and result settlement.
@@ -151,7 +151,7 @@ pub(super) fn capture(
     frame: &ParkedFrameState,
     cold: &ColdFrame,
     dst: u16,
-    fulfilled: bool,
+    fulfilled: Option<bool>,
 ) -> Result<JsPromiseHandle, &'static str> {
     if cold.generator_owner.is_some()
         || cold.pending_to_primitive.is_some()
@@ -180,20 +180,22 @@ pub(super) fn capture(
     encoder.string(target.source().ok_or("async source unavailable")?)?;
     encoder.string(&target.layout)?;
     encoder.output.u32(target.ordinal);
-    encoder.output.u8(u8::from(fulfilled));
+    // A pending frame still needs its registers for possible fulfillment.
+    if let Some(fulfilled) = fulfilled {
+        encoder.output.u8(u8::from(fulfilled));
+    }
     let global = frame.this_value.as_object() == Some(*vm.global_this());
     if !global && !frame.this_value.is_undefined() {
         return Err(UNSUPPORTED);
     }
     encoder.output.u8(u8::from(global));
-    encoder.values += 2;
     encoder.count(regs.len())?;
     for (idx, &value) in regs.iter().enumerate() {
         // Fulfillment replaces the destination before dispatch. Rejection
         // unwinds directly since a portable frame has no exception handlers.
         encoder.value(
             vm,
-            if !fulfilled || idx == dst as usize {
+            if fulfilled == Some(false) || idx == dst as usize {
                 Value::undefined()
             } else {
                 value
@@ -211,13 +213,13 @@ pub(super) struct Resume<'a> {
     ordinal: u32,
     source: &'a str,
     layout: &'a str,
-    fulfilled: bool,
+    fulfilled: Option<bool>,
     global: bool,
     regs: Vec<Field<'a>>,
     args: Vec<Field<'a>>,
 }
 
-pub(super) fn decode<'a>(reader: &mut Reader<'a>) -> Result<Resume<'a>, &'static str> {
+pub(super) fn decode<'a>(reader: &mut Reader<'a>, ready: bool) -> Result<Resume<'a>, &'static str> {
     let source = reader.input.str().ok_or(INVALID)?;
     let layout = reader.input.str().ok_or(INVALID)?;
     let ordinal = reader.input.u32().ok_or(INVALID)?;
@@ -226,7 +228,7 @@ pub(super) fn decode<'a>(reader: &mut Reader<'a>) -> Result<Resume<'a>, &'static
         Some(1) => Ok(true),
         _ => Err(INVALID),
     };
-    let fulfilled = flag()?;
+    let fulfilled = ready.then(&mut flag).transpose()?;
     let global = flag()?;
     let mut fields = || {
         let count = reader.input.record_count(1).ok_or(INVALID)?;
@@ -255,7 +257,7 @@ impl Resume<'_> {
         scope: &mut NativeScope<'s, '_>,
         shells: &[Local<'s>],
         callee: Local<'s>,
-        argument: Local<'s>,
+        input: Local<'s>,
         result: Local<'s>,
     ) -> Result<(), NativeError> {
         let mismatch = || NativeError::TypeError {
@@ -306,7 +308,33 @@ impl Resume<'_> {
             cold.async_state = Some(AsyncFrameState {
                 result_promise: vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
             });
-            let value = vm.escape_scoped(argument);
+            let Some(fulfilled) = self.fulfilled else {
+                let parked = crate::generator::alloc_parked_frame(
+                    vm.gc_heap_mut(),
+                    frame,
+                    Some(Box::new(cold)),
+                )
+                .map_err(|error| NativeError::OutOfMemory {
+                    name: "async checkpoint",
+                    requested_bytes: error.requested_bytes(),
+                    heap_limit_bytes: error.heap_limit_bytes(),
+                })?;
+                // Parking can move the awaited Promise. Read its traced shell again.
+                let parent = vm.escape_scoped(input).as_promise().ok_or_else(mismatch)?;
+                let outcome = parent.perform_async_resume_then(
+                    vm.gc_heap_mut(),
+                    parked,
+                    target.dst,
+                    crate::promise::PromiseCapability::none(),
+                    None,
+                    Some(target.context),
+                    Value::undefined(),
+                    0,
+                );
+                debug_assert!(outcome.immediate_job.is_none());
+                return Ok(());
+            };
+            let value = vm.escape_scoped(input);
             vm.microtasks_mut().enqueue(Microtask {
                 callee: Value::undefined(),
                 this_value: Value::undefined(),
@@ -319,7 +347,7 @@ impl Resume<'_> {
                     frame: Box::new(frame),
                     cold: Some(Box::new(cold)),
                     await_dst: target.dst,
-                    fulfilled: self.fulfilled,
+                    fulfilled,
                 },
             });
             Ok(())
@@ -354,7 +382,7 @@ mod tests {
                 remaining,
                 discovered: 0,
             };
-            decode(&mut reader).is_ok() && reader.input.is_empty()
+            decode(&mut reader, true).is_ok() && reader.input.is_empty()
         };
         assert!(valid(&bytes, MAX_SLOTS));
         assert!(!valid(&bytes, MAX_SLOTS - 1));

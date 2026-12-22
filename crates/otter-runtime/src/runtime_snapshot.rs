@@ -250,6 +250,7 @@ impl RuntimeTemplate {
 
     /// Like [`Self::build_from_checkpoint`], also authorizing entry after
     /// any supported await in each explicitly named async function.
+    /// Pending frames subscribe to their restored producer in registration order.
     /// Only restore checkpoints from a trusted source: entry skips the prefix.
     ///
     /// # Errors

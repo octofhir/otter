@@ -1,4 +1,4 @@
-//! Named microtasks, ready Promise handlers and downstream subscriptions.
+//! Named microtasks, Promise handlers and waiting async frames.
 //!
 //! # Contents
 //! Read the donor FIFO, validate names and bind fresh target callbacks.
@@ -91,7 +91,8 @@ pub(super) fn capture(
             };
             encoder.string(binding(vm, &frames, frame.self_value)?)?;
             encoder.output.u8(2);
-            let promise = awaits::capture(vm, encoder, frame, cold, *await_dst, *fulfilled)?;
+            encoder.values += 2;
+            let promise = awaits::capture(vm, encoder, frame, cold, *await_dst, Some(*fulfilled))?;
             if !encoder.results.insert(promise.raw()) {
                 return Err(UNSUPPORTED);
             }
@@ -132,6 +133,40 @@ pub(super) fn capture(
                 remaining = remaining.checked_sub(fulfilled.len()).ok_or(LIMIT)?;
                 encoder.count(fulfilled.len())?;
                 for (yes, no) in fulfilled.iter().zip(rejected) {
+                    validate_reaction(yes, ReactionKind::Fulfill)?;
+                    validate_reaction(no, ReactionKind::Reject)?;
+                    if let PromiseReactionHandler::AsyncResume {
+                        parked,
+                        await_dst,
+                        fulfilled: true,
+                    } = yes.handler
+                    {
+                        if !matches!(no.handler, PromiseReactionHandler::AsyncResume {
+                            parked: twin, await_dst: dst, fulfilled: false
+                        } if twin == parked && dst == await_dst)
+                            || !yes.capability.promise.is_undefined()
+                            || !no.capability.promise.is_undefined()
+                        {
+                            return Err(UNSUPPORTED);
+                        }
+                        // Tag 2 replaces the first ordinary handler flag.
+                        encoder.output.u8(2);
+                        let child = crate::generator::inspect_parked_frame(
+                            parked,
+                            vm.gc_heap(),
+                            |frame, cold| {
+                                encoder.string(binding(vm, &frames, frame.self_value)?)?;
+                                awaits::capture(vm, encoder, frame, cold, await_dst, None)
+                            },
+                        )
+                        .ok_or(UNSUPPORTED)??;
+                        if !encoder.results.insert(child.raw()) {
+                            return Err(UNSUPPORTED);
+                        }
+                        encoder.value(vm, Value::promise(child))?;
+                        parents.push_back(child);
+                        continue;
+                    }
                     let child = yes.capability.promise.as_promise().ok_or(UNSUPPORTED)?;
                     if no
                         .capability
@@ -142,9 +177,11 @@ pub(super) fn capture(
                     {
                         return Err(UNSUPPORTED);
                     }
-                    for (record, kind) in [(yes, ReactionKind::Fulfill), (no, ReactionKind::Reject)]
-                    {
-                        if let Some(value) = handler(record, kind)? {
+                    for record in [yes, no] {
+                        let PromiseReactionHandler::Call(handler) = record.handler else {
+                            return Err(UNSUPPORTED);
+                        };
+                        if let Some(value) = handler {
                             encoder.output.u8(1);
                             encoder.string(binding(vm, &bindings, value)?)?;
                         } else {
@@ -173,7 +210,7 @@ fn binding<'a>(
         .ok_or(UNSUPPORTED)
 }
 
-fn handler(record: &PromiseReaction, kind: ReactionKind) -> Result<Option<Value>, &'static str> {
+fn validate_reaction(record: &PromiseReaction, kind: ReactionKind) -> Result<(), &'static str> {
     if record.kind != kind
         || record.realm_id != 0
         || !record.async_context.is_undefined()
@@ -182,10 +219,7 @@ fn handler(record: &PromiseReaction, kind: ReactionKind) -> Result<Option<Value>
     {
         return Err(UNSUPPORTED);
     }
-    match record.handler {
-        PromiseReactionHandler::Call(handler) => Ok(handler),
-        _ => Err(UNSUPPORTED),
-    }
+    Ok(())
 }
 
 pub(super) struct Queue<'a> {
@@ -195,9 +229,13 @@ pub(super) struct Queue<'a> {
 
 struct Subscription<'a> {
     parent: usize,
-    fulfilled: Option<&'a str>,
-    rejected: Option<&'a str>,
+    kind: SubscriptionKind<'a>,
     result: usize,
+}
+
+enum SubscriptionKind<'a> {
+    Handlers(Option<&'a str>, Option<&'a str>),
+    Await(&'a str, awaits::Resume<'a>),
 }
 
 struct Job<'a> {
@@ -236,7 +274,7 @@ pub(super) fn decode<'a>(
                     || (tag == 2 && resumes.contains(name)) =>
             {
                 if tag == 2 {
-                    resume = Some(awaits::decode(reader)?);
+                    resume = Some(awaits::decode(reader, true)?);
                 }
                 reader.remaining = reader.remaining.checked_sub(2).ok_or(LIMIT)?;
                 let argument = reader.field(false).ok_or(INVALID)?;
@@ -269,19 +307,31 @@ pub(super) fn decode<'a>(
         remaining = remaining.checked_sub(count).ok_or(LIMIT)?;
         reader.remaining = reader.remaining.checked_sub(count).ok_or(LIMIT)?;
         for _ in 0..count {
-            let mut read_handler = || match reader.input.u8() {
-                Some(0) => Ok(None),
-                Some(1) => {
-                    let name = reader.input.str().ok_or(INVALID)?;
-                    if !reactions.contains(name) {
-                        return Err("unlisted downstream handler");
-                    }
-                    Ok(Some(name))
+            let tag = reader.input.u8().ok_or(INVALID)?;
+            let kind = if tag == 2 {
+                let name = reader.input.str().ok_or(INVALID)?;
+                if !resumes.contains(name) {
+                    return Err("unlisted pending async frame");
                 }
-                _ => Err(INVALID),
+                SubscriptionKind::Await(name, awaits::decode(reader, false)?)
+            } else {
+                let read_handler =
+                    |input: &mut otter_gc::image_codec::ImageReader<'a>, tag| match tag {
+                        0 => Ok(None),
+                        1 => {
+                            let name = input.str().ok_or(INVALID)?;
+                            if !reactions.contains(name) {
+                                return Err("unlisted downstream handler");
+                            }
+                            Ok(Some(name))
+                        }
+                        _ => Err(INVALID),
+                    };
+                let fulfilled = read_handler(&mut reader.input, tag)?;
+                let second = reader.input.u8().ok_or(INVALID)?;
+                let rejected = read_handler(&mut reader.input, second)?;
+                SubscriptionKind::Handlers(fulfilled, rejected)
             };
-            let fulfilled = read_handler()?;
-            let rejected = read_handler()?;
             let Some(Field::Ref(result)) = reader.field(false) else {
                 return Err(INVALID);
             };
@@ -291,8 +341,7 @@ pub(super) fn decode<'a>(
             parents.push_back(result);
             links.push(Subscription {
                 parent,
-                fulfilled,
-                rejected,
+                kind,
                 result,
             });
         }
@@ -335,11 +384,23 @@ pub(super) fn install<'s>(
     shells: &[Local<'s>],
 ) -> Result<(), NativeError> {
     for link in &jobs.links {
-        let yes = link
-            .fulfilled
-            .map(|name| resolve(scope, name))
-            .transpose()?;
-        let no = link.rejected.map(|name| resolve(scope, name)).transpose()?;
+        let (yes, no) = match &link.kind {
+            SubscriptionKind::Await(name, resume) => {
+                let local = resolve(scope, name)?;
+                resume.install(
+                    scope,
+                    shells,
+                    local,
+                    shells[link.parent],
+                    shells[link.result],
+                )?;
+                continue;
+            }
+            SubscriptionKind::Handlers(yes, no) => (
+                yes.map(|name| resolve(scope, name)).transpose()?,
+                no.map(|name| resolve(scope, name)).transpose()?,
+            ),
+        };
         scope.with_turn_parts(|vm, _| {
             let promise = |id: usize| {
                 vm.escape_scoped(shells[id])

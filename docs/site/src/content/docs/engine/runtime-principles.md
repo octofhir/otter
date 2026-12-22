@@ -147,11 +147,22 @@ scans prevent capture. Use
 `run_microtasks` to service a local checkpoint, including pending rejection
 notifications when the FIFO itself is empty.
 
-## Resume a ready async function in another process
+## Resume an async function in another process
 
 Opt in separately on both hosts. The ordinary microtask snapshot rejects
 suspended frames. A ready resume means that the awaited value has settled
 and the VM has already queued the continuation.
+
+A pending await can also travel when its native Promise is produced by
+a captured job or one of its downstream subscriptions. For example, given
+`p = Promise.resolve(40).then(produce)` and `out = work(p)`, list
+`produce` as a Promise handler and `work` as an async frame. The receiver
+attaches the frame to `p` in the original subscription order. Only settlement
+queues the resume. A rejection propagates to `out` and its rejection handlers.
+The frame counts as one subscription against the shared 4,096 limit.
+A selected Promise awaiting a separate host resolver has no portable producer
+and prevents capture. Include the result Promise in the selected globals
+to require that its producer is present.
 
 ```rust
 use otter_runtime::embedding::{Runtime, SourceInput, OtterError};
@@ -191,7 +202,7 @@ compares the source and register layout to its own function and derives the
 resume location from its own verified code. It never compiles snapshot text.
 
 A named straight-line async function may contain multiple awaits. Each
-queued frame records the zero-based ordinal of its own await. The receiver
+portable frame records the zero-based ordinal of its own await. The receiver
 rejects a missing site and derives the destination register locally. Authorizing
 a function permits entry after **any** of its supported awaits. An ordinal
 changed to another valid site cannot be detected by the layout check.

@@ -675,6 +675,17 @@ pub fn alloc_parked_frame(
     Ok(parked)
 }
 
+/// Inspect a live await subscription without consuming either reaction.
+pub(crate) fn inspect_parked_frame<R>(
+    parked: ParkedFrame,
+    heap: &otter_gc::GcHeap,
+    read: impl FnOnce(&ParkedFrameState, &crate::cold_frame::ColdFrame) -> R,
+) -> Option<R> {
+    heap.read_payload(parked, |body| {
+        Some(read(body.frame.as_deref()?, body.cold.as_deref()?))
+    })
+}
+
 /// Take a parked frame along with its detached cold record. Returns
 /// `None` if the twin reaction already consumed it.
 pub fn take_parked_frame(

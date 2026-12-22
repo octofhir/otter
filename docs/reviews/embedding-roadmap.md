@@ -62,7 +62,9 @@ shared limit of 4,096 jobs and subscriptions. Ready frames of named straight-lin
 async functions carry local values and a result Promise into a matching
 receiver template. Tests cover cross-process transfer and successive
 checkpoints at different awaits in the same invocation without replay.
-Whole-realm persistence, unsettled waits, general suspension points and
+Pending awaits on native results of captured jobs preserve subscription
+order and resume on either settlement path. Whole-realm persistence,
+waits on external producers, general suspension points and
 native stack migration remain open.
 
 The executable startup image decoder checks minimum record widths,

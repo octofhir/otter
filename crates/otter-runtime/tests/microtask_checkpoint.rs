@@ -360,3 +360,127 @@ fn chain_limits_count_subscriptions_and_preserve_the_donor() -> Result<(), Otter
     );
     Ok(())
 }
+
+#[test]
+fn await_crosses_process_without_replaying_prefix() -> Result<(), Box<dyn std::error::Error>> {
+    const INPUT: &str = "OTTER_AWAIT_CHECKPOINT_TEST";
+    const BODY: &str =
+        "async function work(x){starts++; const saved=x+1; const y=await x; return saved+y;}";
+    let names = &["starts", "out", "observed"];
+    if let Some(path) = std::env::var_os(INPUT) {
+        let bytes = std::fs::read(path)?;
+        let template = Runtime::builder().build_template(
+            SourceInput::from_javascript(format!("function observe(n){{observed=n}} {BODY}")),
+            "receiver.js",
+        )?;
+        assert!(
+            template
+                .build_from_checkpoint(names, &["work"], &["observe", "work"], &bytes)
+                .is_err()
+        );
+        let wrong = Runtime::builder().build_template(
+            SourceInput::from_javascript(format!(
+                "function observe(n){{observed=n}} {}",
+                BODY.replace("x+1", "x+2")
+            )),
+            "wrong.js",
+        )?;
+        assert!(
+            wrong
+                .build_from_async_checkpoint(names, &[], &["observe"], &["work"], &bytes)
+                .is_err()
+        );
+        let mut rt =
+            template.build_from_async_checkpoint(names, &[], &["observe"], &["work"], &bytes)?;
+        rt.force_gc()?;
+        assert_eq!(
+            rt.context().global_object()?.get("observed")?,
+            Some(G::Number(0.))
+        );
+        rt.run_microtasks()?;
+        rt.run_microtasks()?;
+        assert_eq!(
+            rt.context().global_object()?.get("starts")?,
+            Some(G::Number(1.))
+        );
+        assert_eq!(
+            rt.context().global_object()?.get("observed")?,
+            Some(G::Number(41.))
+        );
+        return Ok(());
+    }
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(SourceInput::from_javascript(format!(
+        "{BODY} function observe(n){{observed=-1}} globalThis.starts=0;globalThis.observed=0;globalThis.out=work(20);out.then(observe)"
+    )), "sender.js")?;
+    rt.force_gc()?;
+    let global = rt.context().global_object()?;
+    assert!(
+        global
+            .snapshot_with_microtasks(names, &["work", "observe"])
+            .is_err()
+    );
+    let bytes = global.snapshot_with_async_frames(names, &["observe"], &["work"])?;
+    drop(rt);
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("async.bin");
+    std::fs::write(&path, bytes)?;
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "await_crosses_process_without_replaying_prefix",
+            "--nocapture",
+        ])
+        .env(INPUT, path)
+        .output()?;
+    assert!(child.status.success(), "{child:?}");
+    Ok(())
+}
+
+#[test]
+fn rejected_await_settles_through_restored_catch() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(){ await failure; observed='unexpected'; }";
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(SourceInput::from_javascript(format!(
+        "{BODY} function caught(s){{observed=s}} globalThis.observed='';globalThis.failure=Promise.reject('reason');globalThis.out=work();out.catch(caught);"
+    )), "sender.js")?;
+    let names = &["observed", "out"];
+    let bytes =
+        rt.context()
+            .global_object()?
+            .snapshot_with_async_frames(names, &["caught"], &["work"])?;
+    drop(rt);
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!("{BODY} function caught(s){{observed=s}}")),
+        "target.js",
+    )?;
+    let mut target =
+        template.build_from_async_checkpoint(names, &[], &["caught"], &["work"], &bytes)?;
+    target.force_gc()?;
+    target.run_microtasks()?;
+    assert_eq!(
+        target.context().global_object()?.get("observed")?,
+        Some(G::String("reason".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn unsupported_frames_remain_resumable_locally() -> Result<(), OtterError> {
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(
+            "globalThis.n=0;async function two(){await 1;n++;await 2;n++} two();",
+        ),
+        "two.js",
+    )?;
+    assert!(
+        rt.context()
+            .global_object()?
+            .snapshot_with_async_frames(&["n"], &[], &["two"])
+            .is_err()
+    );
+    rt.run_microtasks()?;
+    assert_eq!(rt.context().global_object()?.get("n")?, Some(G::Number(2.)));
+    Ok(())
+}

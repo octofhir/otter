@@ -1,0 +1,346 @@
+//! Transfer simple ready async frames without executing their prefix.
+//!
+//! # Contents
+//! Verify the single await site, encode JS inputs and reattach the frame.
+//!
+//! # Invariants
+//! The receiver derives the function ID, PC and destination from its verified
+//! code. No frame pointer, context, native metadata or executable is imported.
+//! Register layouts and function source must agree. All allocations finish
+//! under traced handles before publishing the frame to the normal job queue.
+//!
+//! # See also
+//! [`crate::async_ops`] owns execution and result settlement.
+
+use super::{
+    Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Reader, Value,
+};
+use crate::{
+    ExecutionContext, JsPromiseHandle,
+    cold_frame::ColdFrame,
+    frame_state::{AsyncFrameState, ParkedFrameState},
+    microtask::{Microtask, MicrotaskKind},
+    native_abi::VmFrameHeader,
+};
+use otter_bytecode::{Op, Operand};
+use std::fmt::Write;
+
+const UNSUPPORTED: &str = "unsupported suspended async frame";
+const MAX_SLOTS: usize = 256;
+
+struct Site {
+    context: ExecutionContext,
+    header: VmFrameHeader,
+    dst: u16,
+    layout: String,
+}
+
+impl Site {
+    fn source(&self) -> Option<&str> {
+        self.context.function_source_text(self.header.function_id)
+    }
+}
+
+// Only straight-line JavaScript operations. Internal context slots, iterator
+// state, special receivers and hidden control transfers are not portable.
+fn site(vm: &Interpreter, callee: Value) -> Option<Site> {
+    let id = callee.as_function().or_else(|| {
+        callee
+            .as_closure(vm.gc_heap())
+            .map(|c| c.cached_function_id)
+    })?;
+    let context = vm.function_context(None, id).ok()?;
+    let f = context.function(id)?;
+    if !f.is_async
+        || f.is_generator
+        || f.is_async_generator
+        || f.is_method
+        || f.is_arrow
+        || f.needs_arguments
+        || f.has_rest
+        || !f.handlers.is_empty()
+        || f.contains_direct_eval
+        || f.lazy.is_some()
+        || !f.scopes.is_empty()
+        || f.is_module
+    {
+        return None;
+    }
+    let code = context.exec_function(id)?;
+    let mut header = VmFrameHeader::interpreter(id, f.register_count()?);
+    if header.register_count as usize > MAX_SLOTS || code.instruction_count() > 512 {
+        return None;
+    }
+    let mut layout = format!("{} {}", f.param_count, f.is_strict);
+    let mut dst = None;
+    for pc in 0..code.instruction_count() {
+        let ins = code.instr_at_index(pc as usize)?;
+        match ins.op {
+            Op::Await if dst.is_none() => {
+                header.pc = pc + 1;
+                dst = Some(ins.reg(0));
+            }
+            Op::Nop
+            | Op::LoadUndefined
+            | Op::LoadNull
+            | Op::LoadTrue
+            | Op::LoadFalse
+            | Op::LoadString
+            | Op::LoadInt32
+            | Op::LoadNumber
+            | Op::LoadLocal
+            | Op::StoreLocal
+            | Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::AddImm
+            | Op::SubImm
+            | Op::Increment
+            | Op::ToNumeric
+            | Op::ToNumber
+            | Op::LoadGlobalOrThrow
+            | Op::LoadGlobalOrUndefined
+            | Op::StoreGlobalBinding
+            | Op::StoreGlobalChecked
+            | Op::LoadProperty
+            | Op::Return
+            | Op::ReturnUndefined
+            | Op::ReturnValue
+            | Op::Throw => {}
+            _ => return None,
+        }
+        write!(layout, " {}", ins.op.mnemonic()).ok()?;
+        for index in 0..code.operand_count(ins) {
+            if let Operand::Register(reg) = code.operand(ins, index)? {
+                write!(layout, ".{reg}").ok()?;
+            }
+        }
+    }
+    if header.pc >= code.instruction_count() {
+        return None;
+    }
+    Some(Site {
+        context,
+        header,
+        dst: dst?,
+        layout,
+    })
+}
+
+pub(super) fn capture(
+    vm: &Interpreter,
+    encoder: &mut Encoder,
+    frame: &ParkedFrameState,
+    cold: &ColdFrame,
+    dst: u16,
+    fulfilled: bool,
+) -> Result<JsPromiseHandle, &'static str> {
+    if cold.generator_owner.is_some()
+        || cold.pending_to_primitive.is_some()
+        || cold.pending_bind_function.is_some()
+        || cold.pending_get_iterator.is_some()
+        || cold.pending_iterator_next.is_some()
+        || cold.osr_origin.is_some()
+        || cold.tier_retraining.is_some()
+        || !frame.arguments_object.is_null()
+        || !frame.new_target_value.is_undefined()
+        || !frame.construct_layout.is_null()
+        || !frame.derived_this_context.is_null()
+    {
+        return Err(UNSUPPORTED);
+    }
+    let target =
+        site(vm, frame.self_value).ok_or("async function has no supported single await site")?;
+    let (regs, args) = frame.checkpoint_inputs();
+    if frame.header.function_id != target.header.function_id
+        || frame.header.pc != target.header.pc
+        || dst != target.dst
+        || regs.len() != target.header.register_count as usize
+        || args.len() > MAX_SLOTS
+    {
+        return Err(UNSUPPORTED);
+    }
+    encoder.string(target.source().ok_or("async source unavailable")?)?;
+    encoder.string(&target.layout)?;
+    encoder.output.u8(u8::from(fulfilled));
+    let global = frame.this_value.as_object() == Some(*vm.global_this());
+    if !global && !frame.this_value.is_undefined() {
+        return Err(UNSUPPORTED);
+    }
+    encoder.output.u8(u8::from(global));
+    encoder.values += 2;
+    encoder.count(regs.len())?;
+    for (idx, &value) in regs.iter().enumerate() {
+        // Fulfillment replaces the destination before dispatch. Rejection
+        // unwinds directly since a portable frame has no exception handlers.
+        encoder.value(
+            vm,
+            if !fulfilled || idx == dst as usize {
+                Value::undefined()
+            } else {
+                value
+            },
+        )?;
+    }
+    encoder.count(args.len())?;
+    for &arg in args {
+        encoder.value(vm, arg)?;
+    }
+    Ok(cold.async_state.as_ref().ok_or(UNSUPPORTED)?.result_promise)
+}
+
+pub(super) struct Resume<'a> {
+    source: &'a str,
+    layout: &'a str,
+    fulfilled: bool,
+    global: bool,
+    regs: Vec<Field<'a>>,
+    args: Vec<Field<'a>>,
+}
+
+pub(super) fn decode<'a>(reader: &mut Reader<'a>) -> Result<Resume<'a>, &'static str> {
+    let source = reader.input.str().ok_or(INVALID)?;
+    let layout = reader.input.str().ok_or(INVALID)?;
+    let mut flag = || match reader.input.u8() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(INVALID),
+    };
+    let fulfilled = flag()?;
+    let global = flag()?;
+    let mut fields = || {
+        let count = reader.input.record_count(1).ok_or(INVALID)?;
+        if count > MAX_SLOTS {
+            return Err(LIMIT);
+        }
+        reader.remaining = reader.remaining.checked_sub(count).ok_or(LIMIT)?;
+        (0..count)
+            .map(|_| reader.field(false).ok_or(INVALID))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Resume {
+        source,
+        layout,
+        fulfilled,
+        global,
+        regs: fields()?,
+        args: fields()?,
+    })
+}
+
+impl Resume<'_> {
+    pub(super) fn install<'s>(
+        &self,
+        scope: &mut NativeScope<'s, '_>,
+        shells: &[Local<'s>],
+        callee: Local<'s>,
+        argument: Local<'s>,
+        result: Local<'s>,
+    ) -> Result<(), NativeError> {
+        let mismatch = || NativeError::TypeError {
+            name: "async checkpoint",
+            reason: "incompatible function or register layout".into(),
+        };
+        let target = scope
+            .with_turn_parts(|vm, _| site(vm, vm.escape_scoped(callee)))
+            .ok_or_else(mismatch)?;
+        if target.source() != Some(self.source)
+            || target.layout != self.layout
+            || self.regs.len() != target.header.register_count as usize
+        {
+            return Err(mismatch());
+        }
+        let mut materialize = |fields: &[Field<'_>]| {
+            fields
+                .iter()
+                .map(|f| f.materialize(scope, shells))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let regs = materialize(&self.regs)?;
+        let args = materialize(&self.args)?;
+        scope.with_turn_parts(|vm, _| {
+            let receiver = if self.global {
+                Value::object(*vm.global_this())
+            } else {
+                Value::undefined()
+            };
+            let frame = ParkedFrameState::from_inputs(
+                target.header,
+                regs.into_iter().map(|v| vm.escape_scoped(v)).collect(),
+                args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
+                0,
+                vm.escape_scoped(callee),
+                receiver,
+                Value::undefined(),
+                crate::JsObject::null(),
+                None,
+            );
+            let mut cold = ColdFrame::default();
+            cold.async_state = Some(AsyncFrameState {
+                result_promise: vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
+            });
+            let value = vm.escape_scoped(argument);
+            vm.microtasks_mut().enqueue(Microtask {
+                callee: Value::undefined(),
+                this_value: Value::undefined(),
+                args: smallvec::smallvec![value],
+                context: Some(target.context),
+                realm_id: 0,
+                result_capability: None,
+                async_context: Value::undefined(),
+                kind: MicrotaskKind::AsyncResume {
+                    frame: Box::new(frame),
+                    cold: Some(Box::new(cold)),
+                    await_dst: target.dst,
+                    fulfilled: self.fulfilled,
+                },
+            });
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otter_gc::image_codec::{ImageReader, ImageWriter};
+
+    #[test]
+    fn validate_frame_counts_and_flags_before_materialization() {
+        let mut input = ImageWriter::new();
+        input.str("source");
+        input.str("layout");
+        let flags = input.byte_len();
+        input.u8(1);
+        input.u8(0);
+        let count = input.byte_len();
+        input.len(MAX_SLOTS);
+        for _ in 0..MAX_SLOTS {
+            input.u8(super::super::UNDEFINED);
+        }
+        input.len(0);
+        let mut bytes = input.into_bytes();
+        let valid = |data: &[u8], remaining| {
+            let mut reader = Reader {
+                input: ImageReader::new(data),
+                remaining,
+                discovered: 0,
+            };
+            decode(&mut reader).is_ok() && reader.input.is_empty()
+        };
+        assert!(valid(&bytes, MAX_SLOTS));
+        assert!(!valid(&bytes, MAX_SLOTS - 1));
+        for end in 0..bytes.len() {
+            assert!(!valid(&bytes[..end], MAX_SLOTS));
+        }
+        for index in [flags, flags + 1] {
+            let saved = bytes[index];
+            bytes[index] = 2;
+            assert!(!valid(&bytes, MAX_SLOTS));
+            bytes[index] = saved;
+        }
+        bytes[count..count + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(!valid(&bytes, usize::MAX));
+    }
+}

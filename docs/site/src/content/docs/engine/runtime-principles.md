@@ -147,6 +147,56 @@ scans prevent capture. Use
 `run_microtasks` to service a local checkpoint, including pending rejection
 notifications when the FIFO itself is empty.
 
+## Resume a ready async function in another process
+
+Opt in separately on both hosts. The ordinary microtask snapshot rejects
+suspended frames. A ready resume means that the awaited value has settled
+and the VM has already queued the continuation.
+
+```rust
+use otter_runtime::embedding::{Runtime, SourceInput, OtterError};
+
+fn transfer_await() -> Result<(), OtterError> {
+    const BODY: &str = "async function work(x){starts++; const saved=x+1; const y=await x; return saved+y;}";
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(SourceInput::from_javascript(format!(
+        "{BODY} globalThis.starts=0; globalThis.out=work(20);"
+    )), "sender.js")?;
+
+    let names = &["starts", "out"];
+    let frames = &["work"];
+    let bytes = donor.context().global_object()?
+        .snapshot_with_async_frames(names, &[], frames)?;
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript(BODY), "receiver.js"
+    )?;
+    let mut target = template.build_from_async_checkpoint(
+        names, &[], &[], frames, &bytes
+    )?;
+    drop(donor);
+    target.run_microtasks()?;
+    Ok(())
+}
+```
+
+The prefix increments `starts` once. The receiver restores the local
+`saved` and completes `out` with 41. The two lists before `frames` authorize
+ordinary callbacks and Promise handlers. A rejected await unwinds into
+the restored result Promise. Named downstream subscriptions still apply.
+
+**Treat these bytes as sensitive and trusted.** They include the function's
+source text, arguments and register values. Protect confidentiality, integrity
+and freshness. Restoring a frame skips all checks in the prefix. The receiver
+compares the source and register layout to its own function and derives the
+resume location from its own verified code. It never compiles snapshot text.
+
+This path supports named straight-line async functions with one await, up to
+512 instructions, 256 registers and 256 arguments. Only a subset of ordinary
+value operations is accepted. Materialized arguments objects, captured
+contexts, exception handlers, generators and nonportable data reject
+capture. Select all global data used after the await explicitly. A refused
+capture leaves the original queue intact.
+
 ## Goals
 
 - Minimize allocations on hot paths.

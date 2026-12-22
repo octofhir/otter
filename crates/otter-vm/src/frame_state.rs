@@ -365,6 +365,11 @@ impl ParkedFrameState {
         }
     }
 
+    /// Borrow the detached register window and actuals during immutable capture.
+    pub(crate) fn checkpoint_inputs(&self) -> (&[Value], &[Value]) {
+        (&self.registers.0, &self.arguments)
+    }
+
     /// Resume through the same native-stack packet as an ordinary call.
     pub(crate) fn into_prepared(self) -> crate::PreparedCall {
         crate::PreparedCall {

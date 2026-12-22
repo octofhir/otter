@@ -245,12 +245,28 @@ impl RuntimeTemplate {
         reactions: &[&str],
         bytes: &[u8],
     ) -> Result<Runtime, OtterError> {
+        self.build_from_async_checkpoint(names, callbacks, reactions, &[], bytes)
+    }
+
+    /// Like [`Self::build_from_checkpoint`], also authorizing entry after
+    /// the single await in each explicitly named async function.
+    /// Only restore checkpoints from a trusted source: entry skips the prefix.
+    ///
+    /// # Errors
+    /// Also rejects missing or incompatible target function bodies.
+    pub fn build_from_async_checkpoint(
+        &self,
+        names: &[&str],
+        callbacks: &[&str],
+        reactions: &[&str],
+        resumes: &[&str],
+        bytes: &[u8],
+    ) -> Result<Runtime, OtterError> {
         crate::runtime_context::restore_globals(
             &self.config.resource_account,
             self.config.work_budget,
             names,
-            callbacks,
-            reactions,
+            [callbacks, reactions, resumes],
             bytes,
             || self.build(),
         )

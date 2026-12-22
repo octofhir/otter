@@ -4,15 +4,16 @@
 //! Read the donor FIFO, validate names and bind fresh target callbacks.
 //!
 //! # Invariants
-//! No source or callable identity crosses processes. Both hosts explicitly
+//! Only the target supplies executable code. Both hosts explicitly
 //! select own data properties. The receiver supplies the closure and realm.
 //! Walk subscriptions breadth first from queued producers. Every result has
 //! one producer. No disconnected cycles can be decoded. Custom capabilities,
-//! suspended frames and async context stay local.
+//! complex frames and async context stay local.
 //!
 //! # See also
 //! [`crate::microtask`] owns queue order and execution.
 
+use super::awaits;
 use super::{
     Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Node, PROMISE,
     Reader, Value, check_names, object,
@@ -32,15 +33,10 @@ fn callback(vm: &Interpreter, name: &str) -> Option<Value> {
     vm.is_callable_runtime(&value).then_some(value)
 }
 
-pub(super) fn capture(
+fn bindings_for<'a>(
     vm: &Interpreter,
-    names: &[&str],
-    encoder: &mut Encoder,
-) -> Result<(), &'static str> {
-    let queue = vm.microtasks().checkpoint_jobs().ok_or(UNSUPPORTED)?;
-    if queue.len() > MAX_JOBS {
-        return Err(LIMIT);
-    }
+    names: &[&'a str],
+) -> Result<Vec<(&'a str, Value)>, &'static str> {
     if !names.is_empty() {
         check_names(names)?;
     }
@@ -55,14 +51,56 @@ pub(super) fn capture(
         }
         bindings.push((name, value));
     }
+    Ok(bindings)
+}
+
+pub(super) fn capture(
+    vm: &Interpreter,
+    names: &[&str],
+    resumes: &[&str],
+    encoder: &mut Encoder,
+) -> Result<(), &'static str> {
+    let queue = vm.microtasks().checkpoint_jobs().ok_or(UNSUPPORTED)?;
+    if queue.len() > MAX_JOBS {
+        return Err(LIMIT);
+    }
+    let bindings = bindings_for(vm, names)?;
+    let frames = bindings_for(vm, resumes)?;
     let mut parents = VecDeque::new();
     encoder.output.len(queue.len());
     for task in queue {
-        if !matches!(task.kind, MicrotaskKind::Call)
-            || task.realm_id != 0
+        if task.realm_id != 0
             || !task.this_value.is_undefined()
             || !task.async_context.is_undefined()
         {
+            return Err(UNSUPPORTED);
+        }
+        if let MicrotaskKind::AsyncResume {
+            frame,
+            cold,
+            await_dst,
+            fulfilled,
+        } = &task.kind
+        {
+            let ([argument], None, Some(cold)) = (
+                task.args.as_slice(),
+                &task.result_capability,
+                cold.as_deref(),
+            ) else {
+                return Err(UNSUPPORTED);
+            };
+            encoder.string(binding(vm, &frames, frame.self_value)?)?;
+            encoder.output.u8(2);
+            let promise = awaits::capture(vm, encoder, frame, cold, *await_dst, *fulfilled)?;
+            if !encoder.results.insert(promise.raw()) {
+                return Err(UNSUPPORTED);
+            }
+            parents.push_back(promise);
+            encoder.value(vm, *argument)?;
+            encoder.value(vm, Value::promise(promise))?;
+            continue;
+        }
+        if !matches!(task.kind, MicrotaskKind::Call) {
             return Err(UNSUPPORTED);
         }
         encoder.string(binding(vm, &bindings, task.callee)?)?;
@@ -164,6 +202,7 @@ struct Subscription<'a> {
 
 struct Job<'a> {
     name: &'a str,
+    resume: Option<awaits::Resume<'a>>,
     reaction: Option<(Field<'a>, usize)>,
 }
 
@@ -171,13 +210,15 @@ pub(super) fn decode<'a>(
     reader: &mut Reader<'a>,
     calls: &[&str],
     reactions: &[&str],
+    resumes: &[&str],
 ) -> Result<Queue<'a>, &'static str> {
-    for names in [calls, reactions] {
+    for names in [calls, reactions, resumes] {
         if !names.is_empty() {
             check_names(names)?;
         }
     }
     let calls: HashSet<_> = calls.iter().copied().collect();
+    let resumes: HashSet<_> = resumes.iter().copied().collect();
     let reactions: HashSet<_> = reactions.iter().copied().collect();
     let count = reader.input.record_count(5).ok_or(INVALID)?;
     if count > MAX_JOBS {
@@ -186,9 +227,17 @@ pub(super) fn decode<'a>(
     let mut jobs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = reader.input.str().ok_or(INVALID)?;
-        let reaction = match reader.input.u8().ok_or(INVALID)? {
+        let tag = reader.input.u8().ok_or(INVALID)?;
+        let mut resume = None;
+        let reaction = match tag {
             0 if calls.contains(name) => None,
-            1 if reactions.contains(name) => {
+            1 | 2
+                if (tag == 1 && reactions.contains(name))
+                    || (tag == 2 && resumes.contains(name)) =>
+            {
+                if tag == 2 {
+                    resume = Some(awaits::decode(reader)?);
+                }
                 reader.remaining = reader.remaining.checked_sub(2).ok_or(LIMIT)?;
                 let argument = reader.field(false).ok_or(INVALID)?;
                 let Some(Field::Ref(result)) = reader.field(false) else {
@@ -196,10 +245,14 @@ pub(super) fn decode<'a>(
                 };
                 Some((argument, result))
             }
-            0 | 1 => return Err("callback kind not allowed by receiving host"),
+            0..=2 => return Err("callback kind not allowed by receiving host"),
             _ => return Err(INVALID),
         };
-        jobs.push(Job { name, reaction });
+        jobs.push(Job {
+            name,
+            reaction,
+            resume,
+        });
     }
     let mut parents: VecDeque<_> = jobs
         .iter()
@@ -312,7 +365,11 @@ pub(super) fn install<'s>(
         let local = resolve(scope, job.name)?;
         if let Some((argument, result)) = &job.reaction {
             let argument = argument.materialize(scope, shells)?;
-            scope.queue_checkpoint_reaction(local, argument, shells[*result])?;
+            if let Some(resume) = &job.resume {
+                resume.install(scope, shells, local, argument, shells[*result])?;
+            } else {
+                scope.queue_checkpoint_reaction(local, argument, shells[*result])?;
+            }
         } else {
             scope.queue_microtask(local, &[])?;
         }
@@ -353,14 +410,14 @@ mod tests {
         w.u8(PROMISE);
         let mut bytes = w.into_bytes();
         let allowed = &["start", "recover"];
-        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed).is_ok());
-        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"]).is_err());
+        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[]).is_ok());
+        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"], &[]).is_err());
         for end in 0..bytes.len() {
-            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed).is_err());
+            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed, &[]).is_err());
         }
         for target in [0_u32, 2, u32::MAX] {
             bytes[target_offset..target_offset + 4].copy_from_slice(&target.to_le_bytes());
-            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed).is_err());
+            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[]).is_err());
         }
     }
 
@@ -396,7 +453,7 @@ mod tests {
             }
             let bytes = w.into_bytes();
             assert_eq!(
-                GlobalData::decode(&bytes, &["out"], &[], &["fn"]).is_ok(),
+                GlobalData::decode(&bytes, &["out"], &[], &["fn"], &[]).is_ok(),
                 valid
             );
         }

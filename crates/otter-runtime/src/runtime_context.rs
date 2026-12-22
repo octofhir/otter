@@ -194,13 +194,28 @@ impl RuntimeGlobalObject<'_> {
         names: &[&str],
         callbacks: &[&str],
     ) -> Result<Vec<u8>, OtterError> {
+        self.snapshot_with_async_frames(names, callbacks, &[])
+    }
+
+    /// Also export ready frames of explicitly named single-await functions.
+    /// The bytes include function source text, arguments and frame data.
+    /// Store privately and protect integrity before handing off.
+    ///
+    /// # Errors
+    /// Rejects unsupported frames and all errors of [`Self::snapshot_with_microtasks`].
+    pub fn snapshot_with_async_frames(
+        &self,
+        names: &[&str],
+        callbacks: &[&str],
+        resumes: &[&str],
+    ) -> Result<Vec<u8>, OtterError> {
         self.runtime.context().global_object()?;
         if self.runtime.has_pending_external_snapshot_work() {
             return Err(snapshot_error(
                 "global snapshot requires no pending external work",
             ));
         }
-        otter_vm::snapshot::data::capture(&self.runtime.interp, names, callbacks)
+        otter_vm::snapshot::data::capture(&self.runtime.interp, names, callbacks, resumes)
             .map_err(snapshot_error)
     }
 }
@@ -218,8 +233,7 @@ impl crate::RuntimeBuilder {
             &self.config.resource_account.clone(),
             self.config.work_budget,
             names,
-            &[],
-            &[],
+            [&[], &[], &[]],
             bytes,
             || self.build(),
         )
@@ -230,8 +244,7 @@ pub(crate) fn restore_globals(
     account: &crate::ResourceAccount,
     budget: crate::WorkBudget,
     names: &[&str],
-    callbacks: &[&str],
-    reactions: &[&str],
+    [callbacks, reactions, resumes]: [&[&str]; 3],
     bytes: &[u8],
     build: impl FnOnce() -> Result<Runtime, OtterError>,
 ) -> Result<Runtime, OtterError> {
@@ -241,8 +254,9 @@ pub(crate) fn restore_globals(
             bytes.len() as u64,
         )
         .map_err(|error| OtterError::Resource { error })?;
-    let graph = otter_vm::snapshot::data::GlobalData::decode(bytes, names, callbacks, reactions)
-        .map_err(snapshot_error)?;
+    let graph =
+        otter_vm::snapshot::data::GlobalData::decode(bytes, names, callbacks, reactions, resumes)
+            .map_err(snapshot_error)?;
     if !graph.fits_budget(budget) {
         return Err(snapshot_error("snapshot exceeds cumulative work budget"));
     }

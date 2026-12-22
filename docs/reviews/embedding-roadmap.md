@@ -36,6 +36,12 @@ interpreter-only process that has no such helper. The receiver supplies
 the matching generator function. Delegated yields and async generators
 remain outside this transfer path.
 
+The `mixed_jobs_and_generator_share_state_across_two_handoffs` regression
+transfers a queued callback, a Promise chain, a waiting async function
+and a generator together. It advances one job before the second handoff.
+Both functions share a counter and the handler receives the same iterator
+as the selected global. Both hosts authorize each role independently.
+
 The `optimized_work_moves_between_workers_at_successive_awaits` regression
 uses three isolates across two threads. The first runs a hot loop, reaches
 an await and releases its stack. The second restores the named async frame,

@@ -28,8 +28,8 @@ pub use crate::module_loader::{
     RemoteModuleRequest, RemoteModuleResponse,
 };
 pub use crate::{
-    CallArgument, CapabilityRequest, CapabilitySet, ConfigError, ConsoleLevel, ConsoleSink,
-    ConsoleSinkHandle, Diagnostic, DiagnosticCategory, DiagnosticCode, DiagnosticKind,
+    CallArgument, CapabilityRequest, CapabilitySet, CheckpointBindings, ConfigError, ConsoleLevel,
+    ConsoleSink, ConsoleSinkHandle, Diagnostic, DiagnosticCategory, DiagnosticCode, DiagnosticKind,
     ExecutionAttempt, ExecutionResult, GcPauseCapture, GcPauseKind, GcPauseOutcome, GcPauseRecord,
     GcPauseTrigger, HostAtomInterner, InterruptHandle, IoErrorKind, Otter, OtterBuilder,
     OtterError, Permission, RealmError, ResourceAccount, ResourceClass, ResourceError,

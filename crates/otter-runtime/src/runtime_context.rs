@@ -10,7 +10,7 @@
 //! # See also
 //! [`Runtime::call_global`] and [`crate::RuntimeRealmContext`].
 
-use crate::{OtterError, Runtime, RuntimeGlobalValue, map_native_error};
+use crate::{CheckpointBindings, OtterError, Runtime, RuntimeGlobalValue, map_native_error};
 use otter_vm::{Interpreter, NativeCallInfo, NativeCtx, Value, object};
 
 /// A read-only borrow of the default JavaScript realm.
@@ -212,7 +212,15 @@ impl RuntimeGlobalObject<'_> {
         callbacks: &[&str],
         resumes: &[&str],
     ) -> Result<Vec<u8>, OtterError> {
-        self.capture_selected(names, callbacks, resumes, &[])
+        self.snapshot_with_bindings(
+            names,
+            CheckpointBindings {
+                callbacks,
+                reactions: callbacks,
+                resumes,
+                ..Default::default()
+            },
+        )
     }
 
     /// Capture ordinary generators parked at direct yields. `names` selects
@@ -228,15 +236,25 @@ impl RuntimeGlobalObject<'_> {
         names: &[&str],
         generator_functions: &[&str],
     ) -> Result<Vec<u8>, OtterError> {
-        self.capture_selected(names, &[], &[], generator_functions)
+        self.snapshot_with_bindings(
+            names,
+            CheckpointBindings {
+                generators: generator_functions,
+                ..Default::default()
+            },
+        )
     }
 
-    fn capture_selected(
+    /// Capture one graph of globals, queued jobs and suspended frames.
+    /// Authorize each function role independently. The donor retains its
+    /// queue. Retire it after handoff and protect checkpoint integrity.
+    ///
+    /// # Errors
+    /// Rejects unlisted functions, external work and unsupported data or frames.
+    pub fn snapshot_with_bindings(
         &self,
         names: &[&str],
-        callbacks: &[&str],
-        resumes: &[&str],
-        generator_functions: &[&str],
+        bindings: CheckpointBindings<'_>,
     ) -> Result<Vec<u8>, OtterError> {
         self.runtime.context().global_object()?;
         if self.runtime.has_pending_external_snapshot_work() {
@@ -244,14 +262,8 @@ impl RuntimeGlobalObject<'_> {
                 "global snapshot requires no pending external work",
             ));
         }
-        otter_vm::snapshot::data::capture(
-            &self.runtime.interp,
-            names,
-            callbacks,
-            resumes,
-            generator_functions,
-        )
-        .map_err(snapshot_error)
+        otter_vm::snapshot::data::capture(&self.runtime.interp, names, bindings)
+            .map_err(snapshot_error)
     }
 }
 
@@ -268,7 +280,7 @@ impl crate::RuntimeBuilder {
             &self.config.resource_account.clone(),
             self.config.work_budget,
             names,
-            [&[], &[], &[], &[]],
+            CheckpointBindings::default(),
             bytes,
             || self.build(),
         )
@@ -279,7 +291,7 @@ pub(crate) fn restore_globals(
     account: &crate::ResourceAccount,
     budget: crate::WorkBudget,
     names: &[&str],
-    [callbacks, reactions, resumes, generator_functions]: [&[&str]; 4],
+    bindings: CheckpointBindings<'_>,
     bytes: &[u8],
     build: impl FnOnce() -> Result<Runtime, OtterError>,
 ) -> Result<Runtime, OtterError> {
@@ -289,15 +301,8 @@ pub(crate) fn restore_globals(
             bytes.len() as u64,
         )
         .map_err(|error| OtterError::Resource { error })?;
-    let graph = otter_vm::snapshot::data::GlobalData::decode(
-        bytes,
-        names,
-        callbacks,
-        reactions,
-        resumes,
-        generator_functions,
-    )
-    .map_err(snapshot_error)?;
+    let graph = otter_vm::snapshot::data::GlobalData::decode(bytes, names, bindings)
+        .map_err(snapshot_error)?;
     if !graph.fits_budget(budget) {
         return Err(snapshot_error("snapshot exceeds cumulative work budget"));
     }

@@ -252,6 +252,7 @@ pub use otter_resource::{
 };
 /// Canonical intrinsic Error class selector for scoped native allocation.
 pub use otter_vm::ErrorKind as RuntimeErrorKind;
+pub use otter_vm::snapshot::data::CheckpointBindings;
 pub use otter_vm::{CodeEvictionStats, CpuProfile};
 pub use otter_vm::{ConsoleLevel, ConsoleSink, ConsoleSinkHandle, StdConsoleSink};
 pub use otter_vm::{EmbeddedCommonJs, NativeCtx, NativeError, Value, ValueWindow, marshal};

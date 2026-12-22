@@ -326,12 +326,12 @@ receiver must run the outer factory once and the inner factory twice.
 Creating independent counters in the receiver rejects the checkpoint.
 
 Limits are 512 instructions, 512 handlers, 256 registers and 256 arguments per function.
-Ordinary calls may appear before and after an await. Completed calls
+Ordinary calls and method calls may appear before and after an await. Completed calls
 are never repeated. A later global lookup uses the receiving template,
 so install every helper that the resumed code needs. A callable already
 held in a live register must itself be portable. Materialized
-arguments objects, generators
-and nonportable data reject capture.
+arguments objects and nonportable data reject capture. A suspended generator
+requires an explicit entry in `CheckpointBindings::generators`.
 Select all global data used after the await explicitly. A refused
 capture leaves the original queue intact.
 
@@ -375,10 +375,46 @@ duplicating effects. The snapshot preserves shared references, cycles and
 work already charged. The host supplies any remaining global dependencies.
 
 Only ordinary synchronous generators paused at a direct `yield` qualify.
-Drain pending jobs first. Delegation via `yield*`, async generators,
+Drain pending jobs first when using `snapshot_with_generators`. Delegation via `yield*`, async generators,
 extra iterator properties and arbitrary native stacks are unsupported.
 Run `cargo test -p otter-runtime --test generator_checkpoint` for handoff,
 abrupt resume and rejection examples.
+
+## Move a generator and pending jobs together
+
+Use `CheckpointBindings` to authorize each role on both hosts. Omitted
+lists default to empty. A Promise handler needs its own authorization
+even if it is already listed as a zero-argument callback. An iterator
+held only by a suspended async function can travel through that frame.
+For example, a local `iter` can resume with `iter.next(delta)` after
+`const delta = await 2` without exposing the iterator as a global.
+
+```rust
+use otter_runtime::embedding::{CheckpointBindings, OtterError, Runtime, RuntimeTemplate};
+
+fn handoff(donor: Runtime, template: &RuntimeTemplate) -> Result<Runtime, OtterError> {
+    let roots = &["log", "it"];
+    let bindings = CheckpointBindings {
+        callbacks: &["first"],
+        reactions: &["step", "last"],
+        resumes: &["wait"],
+        generators: &["count"],
+    };
+    let bytes = donor.context().global_object()?
+        .snapshot_with_bindings(roots, bindings)?;
+    drop(donor);
+    let mut worker = template.build_from_checkpoint_with_bindings(roots, bindings, &bytes)?;
+    worker.run_microtasks()?;
+    Ok(worker)
+}
+```
+
+Choose receiver permissions locally. Keep the bytes in trusted storage.
+The receiver restores a single graph, so a handler argument can reference
+the same iterator as a global. A generator and an async function that
+share a captured counter must also share it in the template. Restoring
+into separate closures with independent counters fails. Use
+`run_one_microtask()` to advance the queue once before another handoff.
 
 ## Goals
 

@@ -263,13 +263,15 @@ impl RuntimeTemplate {
         resumes: &[&str],
         bytes: &[u8],
     ) -> Result<Runtime, OtterError> {
-        crate::runtime_context::restore_globals(
-            &self.config.resource_account,
-            self.config.work_budget,
+        self.build_from_checkpoint_with_bindings(
             names,
-            [callbacks, reactions, resumes, &[]],
+            crate::CheckpointBindings {
+                callbacks,
+                reactions,
+                resumes,
+                ..Default::default()
+            },
             bytes,
-            || self.build(),
         )
     }
 
@@ -286,11 +288,34 @@ impl RuntimeTemplate {
         generator_functions: &[&str],
         bytes: &[u8],
     ) -> Result<Runtime, OtterError> {
+        self.build_from_checkpoint_with_bindings(
+            names,
+            crate::CheckpointBindings {
+                generators: generator_functions,
+                ..Default::default()
+            },
+            bytes,
+        )
+    }
+
+    /// Restore a trusted graph using this template's functions. Suspended
+    /// frames skip their prefixes and replace shared captured bindings.
+    /// Run [`Runtime::run_microtasks`] before entering new guest code.
+    ///
+    /// # Errors
+    /// Rejects unauthorized roles, incompatible frames, malformed graphs,
+    /// global collisions and exhausted budgets before returning the isolate.
+    pub fn build_from_checkpoint_with_bindings(
+        &self,
+        names: &[&str],
+        bindings: crate::CheckpointBindings<'_>,
+        bytes: &[u8],
+    ) -> Result<Runtime, OtterError> {
         crate::runtime_context::restore_globals(
             &self.config.resource_account,
             self.config.work_budget,
             names,
-            [&[], &[], &[], generator_functions],
+            bindings,
             bytes,
             || self.build(),
         )

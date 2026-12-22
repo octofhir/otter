@@ -181,6 +181,8 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::StoreGlobalChecked
             | Op::LoadProperty
             | Op::Call
+            | Op::CallMethodValue
+            | Op::CallWithThis
             | Op::Return
             | Op::ReturnUndefined
             | Op::ReturnValue

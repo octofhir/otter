@@ -208,6 +208,20 @@ fn check_names(names: &[&str]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Per-role authorization for a portable checkpoint. Both hosts choose
+/// their lists independently. An empty list denies that role.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheckpointBindings<'a> {
+    /// Zero-argument microtasks.
+    pub callbacks: &'a [&'a str],
+    /// Ready and downstream Promise handlers.
+    pub reactions: &'a [&'a str],
+    /// Async functions allowed to resume after await.
+    pub resumes: &'a [&'a str],
+    /// Synchronous generator functions allowed to resume after yield.
+    pub generators: &'a [&'a str],
+}
+
 /// Capture selected own data properties without invoking JavaScript.
 ///
 /// # Errors
@@ -215,19 +229,17 @@ fn check_names(names: &[&str]) -> Result<(), &'static str> {
 pub fn capture(
     vm: &Interpreter,
     names: &[&str],
-    callbacks: &[&str],
-    resumes: &[&str],
-    generator_functions: &[&str],
+    bindings: CheckpointBindings<'_>,
 ) -> Result<Vec<u8>, &'static str> {
     check_names(names)?;
     let mut encoder = Encoder::default();
-    let functions = functions::bindings_for(vm, generator_functions)?;
+    let functions = functions::bindings_for(vm, bindings.generators)?;
     let spent = vm.work_budget_stats().work_units_executed;
     if spent > MAX_SPENT {
         return Err(LIMIT);
     }
     encoder.output.u64(spent);
-    jobs::capture(vm, callbacks, resumes, &mut encoder)?;
+    jobs::capture(vm, bindings, &mut encoder)?;
     encoder.count(names.len())?;
     for key in names {
         encoder.property(vm, *vm.global_this(), key)?;
@@ -337,10 +349,7 @@ impl<'a> GlobalData<'a> {
     pub fn decode(
         bytes: &'a [u8],
         names: &[&str],
-        callbacks: &[&str],
-        reactions: &[&str],
-        resumes: &[&str],
-        generator_functions: &[&str],
+        bindings: CheckpointBindings<'_>,
     ) -> Result<Self, &'static str> {
         check_names(names)?;
         if bytes.len() > MAX_BYTES {
@@ -356,13 +365,8 @@ impl<'a> GlobalData<'a> {
             return Err(LIMIT);
         }
         let mut environments = Vec::new();
-        let jobs = jobs::decode(
-            &mut reader,
-            callbacks,
-            reactions,
-            resumes,
-            &mut environments,
-        )?;
+        let generator_functions = bindings.generators;
+        let jobs = jobs::decode(&mut reader, bindings, &mut environments)?;
         let roots = reader.node(OBJECT).ok_or(INVALID)?;
         if !roots
             .fields
@@ -566,9 +570,12 @@ mod tests {
         for spent in [0, 1, MAX_SPENT - 1, MAX_SPENT, MAX_SPENT + 1, u64::MAX] {
             bytes[..8].copy_from_slice(&spent.to_le_bytes());
             for end in 0..bytes.len() {
-                assert!(GlobalData::decode(&bytes[..end], &["x"], &[], &[], &[], &[]).is_err());
+                assert!(
+                    GlobalData::decode(&bytes[..end], &["x"], CheckpointBindings::default())
+                        .is_err()
+                );
             }
-            let decoded = GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[]);
+            let decoded = GlobalData::decode(&bytes, &["x"], CheckpointBindings::default());
             if spent <= MAX_SPENT {
                 assert_eq!(decoded.unwrap().spent, spent);
             } else {
@@ -591,7 +598,7 @@ mod tests {
         image.len(0);
         let mut bytes = image.into_bytes();
         assert_eq!(
-            GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[])
+            GlobalData::decode(&bytes, &["x"], CheckpointBindings::default())
                 .unwrap()
                 .nodes
                 .len(),
@@ -600,7 +607,7 @@ mod tests {
         for bit in 0..bytes.len() * 8 {
             let mask = 1 << (bit % 8);
             bytes[bit / 8] ^= mask;
-            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], &[], &[], &[], &[]) {
+            if let Ok(graph) = GlobalData::decode(&bytes, &["x"], CheckpointBindings::default()) {
                 for node in std::iter::once(&graph.roots).chain(&graph.nodes) {
                     for (_, field) in &node.fields {
                         if let Field::Ref(id) = field {
@@ -616,7 +623,10 @@ mod tests {
     #[test]
     fn rejects_invalid_graphs_before_install() {
         let invalid = |image: ImageWriter| {
-            assert!(GlobalData::decode(&image.into_bytes(), &["x"], &[], &[], &[], &[]).is_err());
+            assert!(
+                GlobalData::decode(&image.into_bytes(), &["x"], CheckpointBindings::default())
+                    .is_err()
+            );
         };
         invalid(root(0x80, NULL));
         invalid(root(0, HOLE));

@@ -7,7 +7,9 @@
 //! Only checkpoint bytes travel. A receiver supplies the generator function and
 //! neither restore nor a failed capture executes guest code.
 
-use otter_runtime::embedding::{OtterError, Runtime, SourceInput};
+use otter_runtime::embedding::{
+    CheckpointBindings, OtterError, Runtime, RuntimeGlobalValue as G, SourceInput,
+};
 
 const BODY: &str = "function* work(x){starts++;const a=yield x.n;const b=yield a+x.n;return b+x.n}";
 const NAMES: &[&str] = &["it", "alias", "starts", "data"];
@@ -325,5 +327,156 @@ fn cyclic_argument_reaches_the_same_iterator_across_loop_yields() -> Result<(), 
             .completion_string(),
         "2,true,true"
     );
+    Ok(())
+}
+
+#[test]
+fn mixed_jobs_and_generator_share_state_across_two_handoffs() -> Result<(), OtterError> {
+    const CODE: &str = "
+        function make(n){
+            globalThis.count=function* count(){const delta=yield n;n+=delta;return n};
+            globalThis.wait=async function wait(p){const delta=await p;n+=delta;return n};
+        }
+        function first(){log+='A'}
+        function step(arg){if(arg!==it)throw 1;log+=arg.next(2).value;return 30}
+        function last(n){log+=':'+n}
+    ";
+    let roles = CheckpointBindings {
+        callbacks: &["first"],
+        reactions: &["step", "last"],
+        resumes: &["wait"],
+        generators: &["count"],
+    };
+    let names = &["log", "it"];
+    let mut rt = Runtime::new();
+    rt.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{CODE} make(10); globalThis.log=''; globalThis.it=count();it.next();
+         queueMicrotask(first); wait(Promise.resolve(it).then(step)).then(last)"
+        )),
+        "mixed.js",
+    )?;
+    let global = rt.context().global_object()?;
+    let invalid = [
+        CheckpointBindings {
+            callbacks: &[],
+            ..roles
+        },
+        CheckpointBindings {
+            reactions: &["step"],
+            ..roles
+        },
+        CheckpointBindings {
+            reactions: &["last"],
+            ..roles
+        },
+        CheckpointBindings {
+            resumes: &[],
+            ..roles
+        },
+        CheckpointBindings {
+            generators: &[],
+            ..roles
+        },
+        CheckpointBindings {
+            callbacks: roles.reactions,
+            reactions: roles.callbacks,
+            ..roles
+        },
+    ];
+    for denied in invalid {
+        assert!(
+            global.snapshot_with_bindings(names, denied).is_err(),
+            "{denied:?}"
+        );
+    }
+    let bytes = global.snapshot_with_bindings(names, roles)?;
+    drop(rt);
+    let template = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!("{CODE} make(0)")),
+        "worker.js",
+    )?;
+    for denied in invalid {
+        assert!(
+            template
+                .build_from_checkpoint_with_bindings(names, denied, &bytes)
+                .is_err(),
+            "{denied:?}"
+        );
+    }
+    // Matching function text alone cannot prove a shared lexical environment.
+    let split = Runtime::builder().build_template(
+        SourceInput::from_javascript(format!(
+            "{CODE} make(0); const saved=count; make(0); globalThis.count=saved"
+        )),
+        "split.js",
+    )?;
+    assert!(
+        split
+            .build_from_checkpoint_with_bindings(names, roles, &bytes)
+            .is_err()
+    );
+    let mut worker = template.build_from_checkpoint_with_bindings(names, roles, &bytes)?;
+    worker.force_gc()?;
+    assert!(worker.run_one_microtask()?);
+    let global = worker.context().global_object()?;
+    assert_eq!(global.get("log")?, Some(G::String("A".into())));
+    let remaining = CheckpointBindings {
+        callbacks: &[],
+        ..roles
+    };
+    let bytes = global.snapshot_with_bindings(names, remaining)?;
+    drop(worker);
+    let mut worker = template.build_from_checkpoint_with_bindings(names, remaining, &bytes)?;
+    worker.force_gc()?;
+    worker.run_microtasks()?;
+    assert_eq!(
+        worker.context().global_object()?.get("log")?,
+        Some(G::String("A12:42".into()))
+    );
+    assert!(!worker.has_pending_work());
+    Ok(())
+}
+
+#[test]
+fn only_async_frame_holds_generator_while_awaiting() -> Result<(), OtterError> {
+    const CODE: &str = "
+        function* counter(n){starts++;const delta=yield n;return n+delta}
+        async function drive(){
+            const iter=counter(40);
+            iter.next();
+            const delta=await 2;
+            answer=iter.next(delta).value;
+        }";
+    let names = &["starts", "answer"];
+    let bindings = CheckpointBindings {
+        resumes: &["drive"],
+        generators: &["counter"],
+        ..Default::default()
+    };
+    let mut donor = Runtime::new();
+    donor.run_script_deferred(
+        SourceInput::from_javascript(format!(
+            "{CODE} globalThis.starts=0;globalThis.answer=0;drive()"
+        )),
+        "drive.js",
+    )?;
+    donor.force_gc()?;
+    let global = donor.context().global_object()?;
+    assert!(
+        global
+            .snapshot_with_async_frames(names, &[], bindings.resumes)
+            .is_err()
+    );
+    let bytes = global.snapshot_with_bindings(names, bindings)?;
+    drop(donor);
+    let template =
+        Runtime::builder().build_template(SourceInput::from_javascript(CODE), "worker.js")?;
+    let mut worker = template.build_from_checkpoint_with_bindings(names, bindings, &bytes)?;
+    worker.force_gc()?;
+    worker.run_microtasks()?;
+    let global = worker.context().global_object()?;
+    assert_eq!(global.get("starts")?, Some(G::Number(1.)));
+    assert_eq!(global.get("answer")?, Some(G::Number(42.)));
     Ok(())
 }

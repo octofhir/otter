@@ -16,8 +16,8 @@
 use super::frames;
 use super::functions::{binding, bindings_for, resolve};
 use super::{
-    Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Node, PROMISE,
-    Reader, Value, check_names,
+    CheckpointBindings, Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError,
+    NativeScope, Node, PROMISE, Reader, Value, check_names,
 };
 use crate::microtask::MicrotaskKind;
 use crate::promise::{PromiseCapability, PromiseReaction, PromiseReactionHandler, ReactionKind};
@@ -28,16 +28,23 @@ const UNSUPPORTED: &str = "expected a named default-realm call or ready native P
 
 pub(super) fn capture(
     vm: &Interpreter,
-    names: &[&str],
-    resumes: &[&str],
+    roles: CheckpointBindings<'_>,
     encoder: &mut Encoder,
 ) -> Result<(), &'static str> {
     let queue = vm.microtasks().checkpoint_jobs().ok_or(UNSUPPORTED)?;
     if queue.len() > MAX_JOBS {
         return Err(LIMIT);
     }
-    let bindings = bindings_for(vm, names)?;
-    let frames = bindings_for(vm, resumes)?;
+    let calls = bindings_for(vm, roles.callbacks)?;
+    // The simple capture API authorizes one list for both roles.
+    let distinct;
+    let reactions = if roles.callbacks == roles.reactions {
+        &calls
+    } else {
+        distinct = bindings_for(vm, roles.reactions)?;
+        &distinct
+    };
+    let frames = bindings_for(vm, roles.resumes)?;
     let mut parents = VecDeque::new();
     encoder.output.len(queue.len());
     for task in queue {
@@ -76,10 +83,13 @@ pub(super) fn capture(
         if !matches!(task.kind, MicrotaskKind::Call) {
             return Err(UNSUPPORTED);
         }
-        encoder.string(binding(vm, &bindings, task.callee)?)?;
         match (task.args.as_slice(), &task.result_capability) {
-            ([], None) => encoder.output.u8(0),
+            ([], None) => {
+                encoder.string(binding(vm, &calls, task.callee)?)?;
+                encoder.output.u8(0);
+            }
             ([argument], Some(cap)) if cap.is_bare() && cap.reject.is_undefined() => {
+                encoder.string(binding(vm, reactions, task.callee)?)?;
                 let promise = cap.promise.as_promise().ok_or(UNSUPPORTED)?;
                 if !encoder.results.insert(promise.raw()) {
                     return Err(UNSUPPORTED);
@@ -155,7 +165,7 @@ pub(super) fn capture(
                         };
                         if let Some(value) = handler {
                             encoder.output.u8(1);
-                            encoder.string(binding(vm, &bindings, value)?)?;
+                            encoder.string(binding(vm, reactions, value)?)?;
                         } else {
                             encoder.output.u8(0);
                         }
@@ -206,9 +216,12 @@ struct Job<'a> {
 
 pub(super) fn decode<'a>(
     reader: &mut Reader<'a>,
-    calls: &[&str],
-    reactions: &[&str],
-    resumes: &[&str],
+    CheckpointBindings {
+        callbacks: calls,
+        reactions,
+        resumes,
+        ..
+    }: CheckpointBindings<'_>,
     environments: &mut Vec<frames::bindings::Environment<'a>>,
 ) -> Result<Queue<'a>, &'static str> {
     for names in [calls, reactions, resumes] {
@@ -430,15 +443,29 @@ mod tests {
         w.u8(PROMISE);
         w.u8(PROMISE);
         let mut bytes = w.into_bytes();
-        let allowed = &["start", "recover"];
-        assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[], &[]).is_ok());
-        assert!(GlobalData::decode(&bytes, &["out"], &["recover"], &["start"], &[], &[]).is_err());
+        let allowed = CheckpointBindings {
+            reactions: &["start", "recover"],
+            ..Default::default()
+        };
+        assert!(GlobalData::decode(&bytes, &["out"], allowed).is_ok());
+        assert!(
+            GlobalData::decode(
+                &bytes,
+                &["out"],
+                CheckpointBindings {
+                    callbacks: &["recover"],
+                    reactions: &["start"],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
         for end in 0..bytes.len() {
-            assert!(GlobalData::decode(&bytes[..end], &["out"], &[], allowed, &[], &[]).is_err());
+            assert!(GlobalData::decode(&bytes[..end], &["out"], allowed).is_err());
         }
         for target in [0_u32, 2, u32::MAX] {
             bytes[target_offset..target_offset + 4].copy_from_slice(&target.to_le_bytes());
-            assert!(GlobalData::decode(&bytes, &["out"], &[], allowed, &[], &[]).is_err());
+            assert!(GlobalData::decode(&bytes, &["out"], allowed).is_err());
         }
     }
 
@@ -481,8 +508,15 @@ mod tests {
         w.u8(PROMISE);
         let mut bytes = w.into_bytes();
         let check = |data: &[u8]| {
-            let Ok(graph) = GlobalData::decode(data, &["out"], &[], &["start"], &["work"], &[])
-            else {
+            let Ok(graph) = GlobalData::decode(
+                data,
+                &["out"],
+                CheckpointBindings {
+                    reactions: &["start"],
+                    resumes: &["work"],
+                    ..Default::default()
+                },
+            ) else {
                 return false;
             };
             assert_eq!(graph.nodes.len(), 2);
@@ -537,7 +571,15 @@ mod tests {
             }
             let bytes = w.into_bytes();
             assert_eq!(
-                GlobalData::decode(&bytes, &["out"], &[], &["fn"], &[], &[]).is_ok(),
+                GlobalData::decode(
+                    &bytes,
+                    &["out"],
+                    CheckpointBindings {
+                        reactions: &["fn"],
+                        ..Default::default()
+                    }
+                )
+                .is_ok(),
                 valid
             );
         }

@@ -87,9 +87,7 @@ use boundary::{catchable_value, from_wasmtime, intrinsic, throw_value};
 use otter_runtime::ValueWindow;
 pub(crate) use realm::restore_run_state;
 use realm::{WasmRealm, realm, realm_handle};
-use references::{
-    extern_ref_from_js, extern_ref_to_js, js_to_val, js_to_val_in, val_to_js, val_to_js_in,
-};
+use references::{extern_ref_to_js, js_to_val, js_to_val_in, val_to_js, val_to_js_in};
 use std::sync::{Arc, Mutex};
 
 use otter_macros::{FromJs, HostClass, js_class, js_namespace};
@@ -111,7 +109,7 @@ use wasmtime::{
 /// the state stays `Send`. `js_refs` parks JS values handed to wasm as
 /// `externref`s: the `externref` payload is an index into this table.
 struct StoreState {
-    memory: memory_budget::LinearMemoryBudget,
+    budget: memory_budget::StoreBudget,
     bridge: usize,
     fuel_start: Option<u64>,
     js_refs: Vec<PersistentRootId>,
@@ -608,10 +606,11 @@ fn instantiate_core<'s>(
             )
         })?;
         let outcome = fuel::drive(cx.ctx(), &mut guard, |store| {
-            let count = module.module.resources_required().num_memories;
-            store.data_mut().memory.begin_instance(count);
+            let required = module.module.resources_required();
+            let count = u64::from(required.num_memories) + u64::from(required.num_tables);
+            store.data_mut().budget.begin_instance(count);
             let result = linker.instantiate(&mut *store, &module.module);
-            store.data_mut().memory.end_instance();
+            store.data_mut().budget.end_instance();
             result
         });
         match outcome {
@@ -670,18 +669,39 @@ fn import_extern(
     Ok(None)
 }
 
-/// Compile `bytes` into a `Module` object.
-fn compile_module<'s>(
-    cx: &mut MarshalCx<'_, '_, 's>,
-    handle: JsValue<'s>,
-) -> Result<JsValue<'s>, JsError> {
-    let bytes = cx
-        .buffer_source_bytes(handle)
-        .ok_or_else(|| JsError::type_error("expected a BufferSource of wasm bytes"))?;
-    let (engine, _store) = realm(cx)?;
-    let module = WtModule::from_binary(&engine, &bytes)
-        .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))?;
-    WasmModule { module }.into_js(cx)
+/// Borrow the selected view during synchronous compilation. No VM calls
+/// or allocations may run inside the borrow. A quota error is a structural
+/// host failure even on the promise-returning namespace paths.
+fn with_binary<T>(
+    cx: &mut MarshalCx<'_, '_, '_>,
+    handle: JsValue<'_>,
+    consume: impl FnOnce(&Engine, &[u8]) -> Result<T, JsError>,
+) -> Result<Option<T>, JsError> {
+    let owner = realm_handle(cx)?;
+    let resources = cx.ctx().interp_mut().resource_account();
+    cx.with_buffer_source_bytes(handle, |bytes| {
+        let _input = resources
+            .reserve_exact(
+                otter_runtime::ResourceClass::CompilationBytes,
+                bytes.len() as u64,
+            )
+            .map_err(|error| JsError::Native(NativeError::Resource { error }))?;
+        let (engine, _, _) = owner.resolve()?;
+        consume(&engine, bytes)
+    })
+    .transpose()
+}
+
+fn compile_binary(
+    cx: &mut MarshalCx<'_, '_, '_>,
+    handle: JsValue<'_>,
+) -> Result<WasmModule, JsError> {
+    with_binary(cx, handle, |engine, bytes| {
+        WtModule::from_binary(engine, bytes)
+            .map(|module| WasmModule { module })
+            .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))
+    })?
+    .ok_or_else(|| JsError::type_error("expected a BufferSource of wasm bytes"))
 }
 
 /// Complete a namespace async method: fulfil with `result` or reject with the
@@ -720,20 +740,17 @@ impl WebAssembly {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
             let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let Some(bytes) = cx.buffer_source_bytes(handle) else {
-                let v = cx.boolean(false);
-                return Ok(cx.escape(v));
-            };
-            let (engine, _) =
-                realm(&mut cx).map_err(|error| error.into_native("WebAssembly.validate"))?;
-            let ok = match WtModule::validate(&engine, &bytes) {
-                Ok(()) => true,
-                Err(error) if error.is::<wasmtime::OutOfMemory>() => {
-                    return Err(from_wasmtime(error, ErrorKind::WasmCompileError)
-                        .into_native("WebAssembly.validate"));
+            let ok = with_binary(&mut cx, handle, |engine, bytes| {
+                match WtModule::validate(engine, bytes) {
+                    Ok(()) => Ok(true),
+                    Err(error) if error.is::<wasmtime::OutOfMemory>() => {
+                        Err(from_wasmtime(error, ErrorKind::WasmCompileError))
+                    }
+                    Err(_) => Ok(false),
                 }
-                Err(_) => false,
-            };
+            })
+            .map_err(|error| error.into_native("WebAssembly.validate"))?
+            .unwrap_or(false);
             let v = cx.boolean(ok);
             Ok(cx.escape(v))
         })
@@ -745,7 +762,7 @@ impl WebAssembly {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
             let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let result = compile_module(&mut cx, handle);
+            let result = compile_binary(&mut cx, handle).and_then(|module| module.into_js(&mut cx));
             settle_promise(&mut cx, result, "WebAssembly.compile")
         })
     }
@@ -836,13 +853,7 @@ fn instantiate_entry<'s>(
     if let Ok(module) = cx.with_host_data::<WasmModule, WasmModule>(source, Clone::clone) {
         return instantiate_core(cx, &module, imports);
     }
-    let bytes = cx
-        .buffer_source_bytes(source)
-        .ok_or_else(|| JsError::type_error("expected a BufferSource or a WebAssembly.Module"))?;
-    let (engine, _store) = realm(cx)?;
-    let module = WtModule::from_binary(&engine, &bytes)
-        .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))?;
-    let module = WasmModule { module };
+    let module = compile_binary(cx, source)?;
     let instance = instantiate_core(cx, &module, imports)?;
     let module_js = module.into_js(cx)?;
     let result = cx.object()?;
@@ -864,16 +875,8 @@ impl WasmModule {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
             let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let bytes = cx.buffer_source_bytes(handle).ok_or_else(|| {
-                JsError::Type("expected a BufferSource of wasm bytes".into())
-                    .into_native("WebAssembly.Module")
-            })?;
-            let (engine, _store) =
-                realm(&mut cx).map_err(|error| error.into_native("WebAssembly.Module"))?;
-            let module = WtModule::from_binary(&engine, &bytes).map_err(|error| {
-                from_wasmtime(error, ErrorKind::WasmCompileError).into_native("WebAssembly.Module")
-            })?;
-            let value = WasmModule { module }
+            let value = compile_binary(&mut cx, handle)
+                .map_err(|err| err.into_native("WebAssembly.Module"))?
                 .into_js(&mut cx)
                 .map_err(|err| err.into_native("WebAssembly.Module"))?;
             Ok(cx.escape(value))
@@ -881,21 +884,21 @@ impl WasmModule {
     }
 }
 
-fn memory_store(
+fn storage_guard(
     store: &SharedStore,
 ) -> Result<std::sync::MutexGuard<'_, Store<StoreState>>, JsError> {
     store.try_lock().map_err(|_| {
         intrinsic(
             ErrorKind::WasmRuntimeError,
-            "re-entrant WebAssembly memory access is not supported",
+            "re-entrant WebAssembly storage access is not supported",
         )
     })
 }
 
-fn page_count(value: f64) -> Result<u32, JsError> {
+fn storage_count(value: f64) -> Result<u32, JsError> {
     let pages = value.trunc();
     if !(0.0..=f64::from(u32::MAX)).contains(&pages) {
-        return Err(JsError::Type("invalid WebAssembly page count".into()));
+        return Err(JsError::Type("invalid WebAssembly storage count".into()));
     }
     Ok(pages as u32)
 }
@@ -930,11 +933,11 @@ impl WasmMemory {
                 .map_err(|err| err.into_native("WebAssembly.Memory"))?;
             let (_engine, store) =
                 realm(&mut cx).map_err(|err| err.into_native("WebAssembly.Memory"))?;
-            let initial =
-                page_count(descriptor.initial).map_err(|e| e.into_native("WebAssembly.Memory"))?;
+            let initial = storage_count(descriptor.initial)
+                .map_err(|e| e.into_native("WebAssembly.Memory"))?;
             let maximum = descriptor
                 .maximum
-                .map(page_count)
+                .map(storage_count)
                 .transpose()
                 .map_err(|e| e.into_native("WebAssembly.Memory"))?;
             if initial > 65536 || maximum.is_some_and(|max| max < initial || max > 65536) {
@@ -946,10 +949,10 @@ impl WasmMemory {
             let ty = MemoryType::new(initial, maximum);
             let memory = {
                 let mut guard =
-                    memory_store(&store).map_err(|e| e.into_native("WebAssembly.Memory"))?;
-                let prior = guard.data().memory.bytes();
+                    storage_guard(&store).map_err(|e| e.into_native("WebAssembly.Memory"))?;
+                let prior = guard.data().budget.bytes();
                 WtMemory::new(&mut *guard, ty).map_err(|err| {
-                    guard.data_mut().memory.release_to(prior);
+                    guard.data_mut().budget.release_to(prior);
                     from_wasmtime(err, ErrorKind::RangeError).into_native("WebAssembly.Memory")
                 })?
             };
@@ -966,14 +969,14 @@ impl WasmMemory {
     /// A fresh `ArrayBuffer` snapshot of the current linear memory.
     #[getter(name = "buffer")]
     fn buffer(&self) -> Result<ArrayBuffer, JsError> {
-        let guard = memory_store(&self.store)?;
+        let guard = storage_guard(&self.store)?;
         Ok(ArrayBuffer(self.memory.data(&*guard).to_vec()))
     }
 
     #[method(name = "grow", length = 1)]
     fn grow(&self, delta: f64) -> Result<f64, JsError> {
-        let delta = page_count(delta)?;
-        let mut guard = memory_store(&self.store)?;
+        let delta = storage_count(delta)?;
+        let mut guard = storage_guard(&self.store)?;
         let previous = self
             .memory
             .grow(&mut *guard, u64::from(delta))
@@ -1129,20 +1132,22 @@ impl WasmTable {
             };
             let (_engine, store) =
                 realm(&mut cx).map_err(|err| err.into_native("WebAssembly.Table"))?;
+            let initial = storage_count(descriptor.initial)
+                .map_err(|e| e.into_native("WebAssembly.Table"))?;
+            let maximum = descriptor
+                .maximum
+                .map(storage_count)
+                .transpose()
+                .map_err(|e| e.into_native("WebAssembly.Table"))?;
+            if maximum.is_some_and(|max| max < initial) {
+                return Err(JsError::Range("invalid WebAssembly table limits".into())
+                    .into_native("WebAssembly.Table"));
+            }
             let init = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
-            let init_ref = table_init_ref(&mut cx, &store, ref_ty.clone(), init)
-                .map_err(|err| err.into_native("WebAssembly.Table"))?;
-            let ty = TableType::new(
-                ref_ty.clone(),
-                descriptor.initial as u32,
-                descriptor.maximum.map(|v| v as u32),
-            );
-            let table = {
-                let mut guard = store.lock().expect("wasm store poisoned");
-                WtTable::new(&mut *guard, ty, init_ref).map_err(|err| {
-                    from_wasmtime(err, ErrorKind::RangeError).into_native("WebAssembly.Table")
-                })?
-            };
+            let ty = TableType::new(ref_ty.clone(), initial, maximum);
+            let table = table_write(&mut cx, &store, ref_ty, init, |store, value| {
+                WtTable::new(store, ty, value)
+            })?;
             let out = WasmTable {
                 store: store.clone(),
                 table,
@@ -1154,9 +1159,28 @@ impl WasmTable {
     }
 
     #[getter(name = "length")]
-    fn length(&self) -> f64 {
-        let guard = self.store.lock().expect("wasm store poisoned");
-        self.table.size(&*guard) as f64
+    fn length(&self) -> Result<f64, JsError> {
+        let guard = storage_guard(&self.store)?;
+        Ok(self.table.size(&*guard) as f64)
+    }
+
+    #[method(name = "grow", length = 1, raw)]
+    fn grow(&self, ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+        ctx.scope(|scope| {
+            let mut cx = MarshalCx::new(scope);
+            let delta = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let init = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let delta = cx
+                .to_number_spec(delta)
+                .and_then(storage_count)
+                .map_err(|err| err.into_native("WebAssembly.Table.grow"))?;
+            let ty = self.element_type()?;
+            let old = table_write(&mut cx, &self.store, &ty, init, |store, value| {
+                self.table.grow(store, u64::from(delta), value)
+            })?;
+            let result = cx.number(old as f64);
+            Ok(cx.escape(result))
+        })
     }
 
     #[method(name = "get", length = 1, raw)]
@@ -1170,7 +1194,8 @@ impl WasmTable {
                 cx.to_number_spec(index)
                     .map_err(|err| err.into_native("WebAssembly.Table"))? as u64;
             let cell = {
-                let mut guard = store.lock().expect("wasm store poisoned");
+                let mut guard =
+                    storage_guard(&store).map_err(|e| e.into_native("WebAssembly.Table.get"))?;
                 table.get(&mut *guard, index)
             };
             let out = match cell {
@@ -1197,37 +1222,53 @@ impl WasmTable {
                 cx.to_number_spec(index_handle)
                     .map_err(|err| err.into_native("WebAssembly.Table"))? as u64;
             let value_handle = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
-            let ref_ty = {
-                let mut guard = store.lock().expect("wasm store poisoned");
-                table.ty(&mut *guard).element().clone()
-            };
-            let new_ref = table_init_ref(&mut cx, &store, ref_ty, value_handle)
-                .map_err(|err| err.into_native("WebAssembly.Table"))?;
-            let mut guard = store.lock().expect("wasm store poisoned");
-            table.set(&mut *guard, index, new_ref).map_err(|err| {
-                from_wasmtime(err, ErrorKind::RangeError).into_native("WebAssembly.Table")
+            let ty = self.element_type()?;
+            table_write(&mut cx, &store, &ty, value_handle, |store, value| {
+                table.set(store, index, value)
             })?;
             Ok(Value::undefined())
         })
     }
 }
 
-/// Coerce a JS value into a table's element [`Ref`].
-fn table_init_ref(
+impl WasmTable {
+    fn element_type(&self) -> Result<RefType, NativeError> {
+        let guard = storage_guard(&self.store).map_err(|e| e.into_native("WebAssembly.Table"))?;
+        Ok(self.table.ty(&*guard).element().clone())
+    }
+}
+
+/// Conversion and mutation are synchronous. An unpublished externref must
+/// not keep its JavaScript value alive when a table operation fails.
+fn table_write<T>(
     cx: &mut MarshalCx<'_, '_, '_>,
     store: &SharedStore,
-    ref_ty: RefType,
+    ty: &RefType,
     value: JsValue<'_>,
-) -> Result<Ref, JsError> {
-    if ref_ty.heap_type().matches(&HeapType::Extern) {
-        Ok(Ref::Extern(extern_ref_from_js(cx, store, value)?))
+    write: impl FnOnce(&mut Store<StoreState>, Ref) -> wasmtime::Result<T>,
+) -> Result<T, NativeError> {
+    let mut guard = storage_guard(store).map_err(|e| e.into_native("WebAssembly.Table"))?;
+    let roots = guard.data().js_refs.len();
+    let init = if ty.heap_type().matches(&HeapType::Extern) {
+        references::extern_ref_from_js_in(cx, &mut *guard, value).map(Ref::Extern)
     } else if cx.is_nullish(value) {
         Ok(Ref::Func(None))
     } else {
         Err(JsError::Type(
-            "setting a funcref table element from JS is not supported".to_string(),
+            "setting a funcref table element from JS is not supported".into(),
         ))
-    }
+    };
+    let prior = guard.data().budget.bytes();
+    let result = init.and_then(|init| {
+        write(&mut guard, init).map_err(|err| from_wasmtime(err, ErrorKind::RangeError))
+    });
+    result.map_err(|err| {
+        guard.data_mut().budget.release_to(prior);
+        for &root in &guard.data().js_refs[roots..] {
+            let _ = cx.ctx().persistent_root_remove(root);
+        }
+        err.into_native("WebAssembly.Table")
+    })
 }
 
 /// Read the `parameters` sequence of a `Tag`/`Exception` descriptor into wasm

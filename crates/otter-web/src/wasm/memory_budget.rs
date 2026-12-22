@@ -1,4 +1,4 @@
-//! Charge Wasmtime memory to the owning realm's resource account.
+//! Charge Wasmtime linear memory and table slots to the owning realm's resource account.
 //!
 //! # Contents
 //! A store-wide lease and synchronous allocation and growth callbacks.
@@ -6,7 +6,7 @@
 //! # Invariants
 //! Only newly accessible bytes count. Imports and wrapper clones alias the
 //! original allocation. A failed allocation batch before the last defined
-//! memory rolls back together. Once the instance exists, a trapping start
+//! memory or table rolls back together. Once the instance exists, a trapping start
 //! can leave live memories in the store, so its charge survives the trap.
 //!
 //! # See also
@@ -15,14 +15,14 @@
 use super::{JsError, NativeError};
 use otter_runtime::{ResourceAccount, ResourceClass, ResourceLease};
 
-pub(super) struct LinearMemoryBudget {
+pub(super) struct StoreBudget {
     lease: ResourceLease,
     before_growth: u64,
     before_instance: u64,
-    pending_definitions: u32,
+    pending_definitions: u64,
 }
 
-impl LinearMemoryBudget {
+impl StoreBudget {
     pub(super) fn new(account: &ResourceAccount) -> Result<Self, JsError> {
         let lease = account
             .reserve_exact(ResourceClass::ExternalBytes, 0)
@@ -50,7 +50,7 @@ impl LinearMemoryBudget {
             .expect("shrinking a live memory lease");
     }
 
-    pub(super) fn begin_instance(&mut self, definitions: u32) {
+    pub(super) fn begin_instance(&mut self, definitions: u64) {
         self.before_instance = self.bytes();
         self.pending_definitions = definitions;
     }
@@ -61,21 +61,20 @@ impl LinearMemoryBudget {
             self.pending_definitions = 0;
         }
     }
-}
 
-impl wasmtime::ResourceLimiter for LinearMemoryBudget {
-    fn memory_growing(
+    fn grow(
         &mut self,
         current: usize,
         desired: usize,
         maximum: Option<usize>,
+        width: usize,
     ) -> wasmtime::Result<bool> {
-        self.before_growth = self.bytes();
         if maximum.is_some_and(|max| desired > max) {
             return Ok(false);
         }
         let Some(total) = desired
             .checked_sub(current)
+            .and_then(|delta| delta.checked_mul(width))
             .and_then(|delta| self.bytes().checked_add(delta as u64))
         else {
             return Ok(false);
@@ -86,14 +85,33 @@ impl wasmtime::ResourceLimiter for LinearMemoryBudget {
         self.pending_definitions = self.pending_definitions.saturating_sub(1);
         Ok(true)
     }
+}
+
+impl wasmtime::ResourceLimiter for StoreBudget {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.before_growth = self.bytes();
+        self.grow(current, desired, maximum, 1)
+    }
 
     fn memory_grow_failed(&mut self, _: wasmtime::Error) -> wasmtime::Result<()> {
         self.release_to(self.before_growth);
         Ok(())
     }
 
-    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(true)
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // Wasmtime reports slots, without their reference type. Use one
+        // pointer per slot for both function and GC references.
+        self.grow(current, desired, maximum, size_of::<usize>())
     }
 }
 
@@ -105,7 +123,7 @@ mod tests {
     #[test]
     fn growth_failure_releases_only_the_last_delta() {
         let account = ResourceAccount::new(otter_runtime::ResourceLimits::default());
-        let mut budget = LinearMemoryBudget::new(&account).unwrap();
+        let mut budget = StoreBudget::new(&account).unwrap();
         assert!(budget.memory_growing(0, 65536, None).unwrap());
         assert!(budget.memory_growing(65536, 196608, None).unwrap());
         budget

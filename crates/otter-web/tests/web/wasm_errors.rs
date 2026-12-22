@@ -798,3 +798,171 @@ fn trapping_start_keeps_store_owned_wasm_memory_charged() {
     drop(rt);
     assert_eq!(current(), 0);
 }
+
+#[test]
+fn table_slots_share_external_capacity_with_memory_and_imports() {
+    use otter_runtime::{ResourceAccount, ResourceClass, ResourceLimits};
+    let slot = size_of::<usize>() as u64;
+    let class = ResourceClass::ExternalBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, 131072).build());
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    let current = || account.snapshot().get(class).current();
+    let module = bytes(
+        r#"(module
+        (import "env" "t" (table 1 10 externref))
+        (func (export "grow") (result i32) ref.null extern i32.const 1 table.grow))"#,
+    );
+    eval_string(
+        &mut rt,
+        &format!("globalThis.m = new WebAssembly.Module(new Uint8Array([{module}])); 0"),
+    );
+    let spare = account
+        .reserve_exact(class, 131072 - current() - 65536 - 3 * slot)
+        .unwrap();
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            r#"
+        const mem = new WebAssembly.Memory({initial:1});
+        const t = new WebAssembly.Table({element:"externref",initial:1,maximum:10});
+        const api = new WebAssembly.Instance(m, {env:{t}}).exports;
+        [t.grow(1, null),t.get(1) === null,api.grow(),t.length].join(",")
+    "#
+        ),
+        "1,true,2,3"
+    );
+    assert_eq!(current(), 131072);
+    assert_eq!(eval_string(&mut rt, "api.grow()"), "-1");
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            "try { t.grow(1, null) } catch(e) { e instanceof RangeError }"
+        ),
+        "true"
+    );
+    assert_eq!(eval_string(&mut rt, "t.length"), "3");
+    assert_eq!(account.snapshot().get(class).rejections(), 2);
+    drop(spare);
+    assert_eq!(eval_string(&mut rt, "t.grow(1)"), "3");
+    drop(rt);
+    assert_eq!(current(), 0);
+}
+
+#[test]
+fn wasm_table_denial_rolls_back_module_memory() {
+    use otter_runtime::{ResourceAccount, ResourceClass, ResourceLimits};
+    let class = ResourceClass::ExternalBytes;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, 70000).build());
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    let module = bytes("(module (memory 1) (table 4096 funcref))");
+    eval_string(
+        &mut rt,
+        &format!("globalThis.m = new WebAssembly.Module(new Uint8Array([{module}])); 0"),
+    );
+    let base = account.snapshot().get(class).current();
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            "try { new WebAssembly.Instance(m); false } catch(e) { true }"
+        ),
+        "true"
+    );
+    assert_eq!(account.snapshot().get(class).current(), base);
+    assert_eq!(account.snapshot().get(class).rejections(), 1);
+}
+
+#[test]
+fn table_growth_preserves_reference_identity_and_respects_maximum() {
+    let mut rt = Runtime::builder().with_web_apis().build().unwrap();
+    assert_eq!(
+        eval_string(
+            &mut rt,
+            r#"
+        const t = new WebAssembly.Table({initial:0, maximum:2, element:"externref"});
+        const obj = {};
+        const previous = t.grow(2, obj);
+        let refused = false;
+        try { t.grow(1, obj); } catch (e) { refused = e instanceof RangeError; }
+        previous === 0 && t.get(0) === obj && t.get(1) === obj && refused && t.length === 2
+    "#
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn wasm_compilation_charges_only_the_view_and_releases_on_every_exit() {
+    use otter_runtime::{ResourceAccount, ResourceClass, ResourceError, ResourceLimits};
+    let class = ResourceClass::CompilationBytes;
+    const LIMIT: u64 = 16 << 20;
+    let account = ResourceAccount::new(ResourceLimits::builder().limit(class, LIMIT).build());
+    let mut rt = Runtime::builder()
+        .with_web_apis()
+        .resource_account(account.clone())
+        .build()
+        .unwrap();
+    eval_string(
+        &mut rt,
+        r#"
+        const whole = new Uint8Array([99,0,97,115,109,1,0,0,0,99]);
+        const view = new Uint8Array(whole.buffer,1,8);
+        const cached = new WebAssembly.Module(view);
+        function checkBytes() { return WebAssembly.validate(view); }
+        function constructBytes() { return new WebAssembly.Module(view) instanceof WebAssembly.Module; }
+        function compileBytes() { WebAssembly.compile(view); return true; }
+        function instantiateBytes() { WebAssembly.instantiate(view); return true; }
+        function instantiateCompiled() { new WebAssembly.Instance(cached); return true; }
+        function malformed() {
+            try { new WebAssembly.Module(view.subarray(0, 7)); } catch(e) { return e instanceof WebAssembly.CompileError; }
+        }
+        // Materialize lazy JS bodies before narrowing the shared input limit.
+        checkBytes(); constructBytes(); compileBytes(); instantiateBytes();
+        instantiateCompiled(); malformed();
+        0
+    "#,
+    );
+    let mut held = account.reserve_exact(class, LIMIT - 8).unwrap();
+    for name in [
+        "checkBytes",
+        "constructBytes",
+        "compileBytes",
+        "instantiateBytes",
+    ] {
+        let function = rt.global_function(name).unwrap();
+        assert_eq!(rt.call(function, &[]).unwrap().completion_string(), "true");
+        held.resize(LIMIT - 7).unwrap();
+        let err = rt.call(function, &[]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OtterError::Resource {
+                    error: ResourceError::Exhausted {
+                        class: ResourceClass::CompilationBytes,
+                        requested: 8,
+                        ..
+                    }
+                }
+            ),
+            "{name}: {err:?}"
+        );
+        assert_eq!(account.snapshot().get(class).current(), LIMIT - 7);
+        held.resize(LIMIT - 8).unwrap();
+        assert_eq!(rt.call(function, &[]).unwrap().completion_string(), "true");
+        rt.release_function(function);
+    }
+    let malformed = rt.global_function("malformed").unwrap();
+    assert_eq!(rt.call(malformed, &[]).unwrap().completion_string(), "true");
+    held.resize(LIMIT).unwrap();
+    let cached = rt.global_function("instantiateCompiled").unwrap();
+    assert_eq!(rt.call(cached, &[]).unwrap().completion_string(), "true");
+    drop(held);
+    assert_eq!(account.snapshot().get(class).current(), 0);
+}

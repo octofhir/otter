@@ -67,8 +67,9 @@ loop by host interruption, rejection across repeated imports, and start
 function exhaustion. Synchronous Wasm still occupies the worker until a
 return or trap. WebAssembly linear memory shares the isolate's ExternalBytes limit.
 Tests cover imported memory, failed multi-memory admission, growth from
-both languages, start traps and release across two isolates. Wasmtime
-compilation and table storage still need separate accounting.
+both languages, start traps and release across two isolates. Table storage uses the same account with one pointer width per slot.
+Wasm validation and compilation borrow the input range under CompilationBytes.
+Internal Wasmtime compiler storage and retained machine code remain unmetered.
 
 ## Empty host footprint
 

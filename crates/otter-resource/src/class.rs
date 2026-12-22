@@ -54,7 +54,7 @@ pub enum ResourceClass {
     HostOperations,
     /// Heap image bytes being restored concurrently on this account.
     SnapshotRestoreBytes,
-    /// UTF-8 input bytes being compiled concurrently.
+    /// Concurrent compiler input bytes, including UTF-8 source and Wasm binaries.
     CompilationBytes,
 }
 

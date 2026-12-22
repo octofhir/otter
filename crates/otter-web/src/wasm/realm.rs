@@ -81,10 +81,10 @@ impl WasmRealm {
             bridge: 0,
             fuel_start: None,
             js_refs: Vec::new(),
-            memory: super::memory_budget::LinearMemoryBudget::new(&self.resources)?,
+            budget: super::memory_budget::StoreBudget::new(&self.resources)?,
         };
         let mut store = Store::new(&engine, state_data);
-        store.limiter(|state| &mut state.memory);
+        store.limiter(|state| &mut state.budget);
         let store: SharedStore = Arc::new(Mutex::new(store));
         let js_tag = make_tag(&engine, &store, &[ValType::EXTERNREF])?;
         let result = (engine.clone(), store.clone(), js_tag);

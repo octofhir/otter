@@ -3981,11 +3981,6 @@ pub(crate) fn with_buffer_source_bytes<R>(
         .map(|buffer| buffer.with_bytes(heap, f))
 }
 
-/// Owned-copy convenience over [`with_buffer_source_bytes`].
-pub(crate) fn copy_buffer_source_bytes(value: Value, heap: &otter_gc::GcHeap) -> Option<Vec<u8>> {
-    with_buffer_source_bytes(value, heap, <[u8]>::to_vec)
-}
-
 /// Trace only the current native operation's local values. The enclosing
 /// RuntimeTurn already owns lazy Interpreter and activation-stack providers.
 pub(crate) fn visit_native_value_roots(

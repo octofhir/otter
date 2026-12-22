@@ -114,9 +114,9 @@ restore returns `ResourceError::Exhausted` until one reservation ends.
 The limit measures input volume. It does not bound elapsed time, include
 temporary side tables or consume the guest's execution budget.
 
-Use `ResourceClass::CompilationBytes` to cap the UTF-8 bytes of source
-being parsed or compiled at once across runtimes sharing an account. For
-example, two parallel 3 MiB inputs fit a 6 MiB limit. Another nonempty
+Use `ResourceClass::CompilationBytes` to cap the combined bytes of UTF-8
+source and Wasm binaries being parsed, validated or compiled at once
+across runtimes sharing an account. For example, two parallel 3 MiB inputs fit a 6 MiB limit. Another nonempty
 input fails with `OtterError::Resource` until a compiler returns. A failed
 parse also releases its reservation. Execution uses its own work budget.
 
@@ -766,5 +766,21 @@ does not free this capacity. Calling the memory constructor, reading
 `buffer` or calling `grow` from an import while the same store is active
 throws a `WebAssembly.RuntimeError`.
 
-This limit measures accessible bytes. It does not cover virtual address
-reservations, Wasmtime compiler allocations, tables or asm.js.
+WebAssembly tables use the same account. Each slot costs one pointer
+width for both function and external references, independent of allocator
+capacity. Imported tables share the original charge. Growth returns the
+previous length on success. A capacity denial throws a `RangeError` from
+`Table.prototype.grow` and returns `-1` from Wasm `table.grow`. Table
+access from an import while the same store is active raises a runtime
+error. Wasmtime may allocate additional GC storage for external references.
+
+### WebAssembly compilation
+
+The constructor, `compile`, `validate` and byte-based `instantiate` borrow
+the selected buffer range synchronously. The account holds its
+`CompilationBytes` charge only during validation or compilation. An
+insufficient limit surfaces as a host resource error. Instantiating an
+existing module requires no input reservation.
+
+These limits exclude virtual address reservations, internal compiler
+scratch space, retained Wasmtime machine code and asm.js.

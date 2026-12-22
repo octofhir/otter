@@ -545,8 +545,18 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
     /// holds neither; a detached buffer reads as empty.
     #[must_use]
     pub fn buffer_source_bytes(&self, v: Local<'_>) -> Option<Vec<u8>> {
+        self.with_buffer_source_bytes(v, <[u8]>::to_vec)
+    }
+
+    /// Borrow only the live view range for a synchronous operation that
+    /// cannot re-enter JavaScript or allocate on the VM heap.
+    pub fn with_buffer_source_bytes<R>(
+        &self,
+        v: Local<'_>,
+        use_bytes: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
         let raw = self.ctx.cx.interp.escape_scoped(v);
-        crate::runtime_cx::copy_buffer_source_bytes(raw, self.ctx.heap())
+        crate::runtime_cx::with_buffer_source_bytes(raw, self.ctx.heap(), use_bytes)
     }
 
     // ---- iteration / host data / callables ----------------------------------

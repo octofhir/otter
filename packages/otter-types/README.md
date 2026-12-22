@@ -12,7 +12,8 @@ This package depends on `@types/node` for Web API and Node.js type definitions.
 
 ## Usage
 
-Types are automatically available when you install this package. For best results, use this `tsconfig.json`:
+Add `"otter-types"` to `compilerOptions.types` to load the declarations in
+your project. Keep any existing entries. A minimal `tsconfig.json` follows.
 
 ```json
 {
@@ -32,6 +33,8 @@ Types are automatically available when you install this package. For best result
 - **globals.d.ts** - CommonJS support (`require`, `module`, `exports`, `__dirname`, `__filename`)
 - **sql.d.ts** - SQL and KV store APIs
 - **serve.d.ts** - HTTP server APIs (`Otter.serve()`)
+- **ffi.d.ts** - Native library and callback bindings for `otter:ffi`
+- **xml.d.ts** - XML parsing and result types for `Otter.XML`
 
 Web APIs (fetch, URL, TextEncoder, etc.) and Node.js APIs (fs, path, etc.) come from `@types/node`.
 

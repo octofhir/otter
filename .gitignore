@@ -33,6 +33,9 @@ Thumbs.db
 tests/test262-results/
 
 # Local/generated benchmark artifacts (harness + scripts are tracked)
+/otter-jit-artifacts/
+/otter-jit-events.json
+__pycache__/
 benchmarks/results/
 benchmarks/.suite-cache/
 benchmarks/.profile-tmp/

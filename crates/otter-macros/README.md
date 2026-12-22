@@ -1,15 +1,24 @@
 # otter-macros
 
-Zero-cost JavaScript / module surface macros for Otter. Each macro maps to one
-role in the JS / module surface and expands to ordinary Rust: static spec data
-(`NamespaceSpec` / `ClassSpec` / `ConstructorSpec` / `MethodSpec`) plus a
-`BuiltinIntrinsic`-shaped installer that bootstrap walks at startup. There is no
-new runtime path and no dynamic registration.
+## Expose Rust code to JavaScript
 
-The full per-macro reference lives in the crate rustdoc (`cargo doc -p
-otter-macros --open`) — this file is the narrative entry point.
+For a new extension, start with the [working template](../../examples/extension-template/src/lib.rs).
+The template depends on `otter-runtime` and `otter-macros`. Its tests exercise
+the generated bindings from JavaScript.
 
-## Macro family
+| To expose | Use | Example in the template |
+| --- | --- | --- |
+| A Rust type with methods | `#[derive(HostClass)]` and `#[js_class]` | `Counter` |
+| A global namespace | `#[js_namespace]` | `Acme` |
+| A hosted module | `#[js_module]` | `acme:util` |
+| A set of globals | `romp!` | `ACME_EXTENSION` |
+
+Register the globals with `Runtime::builder().extension(&ACME_EXTENSION)`
+and the module with `.hosted_module(UTIL_HOSTED_MODULE)` before calling
+`.build()`. The macros generate the conversion and registration code.
+Use `cargo doc -p otter-macros --open` for the full attribute reference.
+
+## Engine macros
 
 | Role                                     | Macro              | Mnemonic                         |
 |------------------------------------------|--------------------|----------------------------------|
@@ -18,58 +27,33 @@ otter-macros --open`) — this file is the narrative entry point.
 | Grouped method-spec table                | `raft!`            | a raft of methods floating together |
 | Single binding (annotates one Rust fn)   | `#[dive]`          | one focused act                  |
 | Host-owned object surface                | `burrow!`          | a private stash the embedder owns |
-| Hosted module loader (`otter:fs`, …)     | `lodge!`           | the module home                  |
+| Hosted module loader (`otter:kv`, …)     | `lodge!`           | the module home                  |
 | `SafeTraceable` derive (GC body fields)  | `#[derive(Pelt)]`  | the coat that keeps roots alive  |
-| `Finalize` derive (drop-time cleanup)    | `#[derive(Groom)]` | the cleanup ritual               |
+| `SafeFinalize` derive (drop-time cleanup)    | `#[derive(Groom)]` | the cleanup ritual               |
 
 Exported JavaScript names and arity are always explicit in the macro metadata —
 the macro never infers them from Rust identifiers.
 
-## Building values in method bodies
+## Build objects inside native methods
 
-The macros describe *surface shape*; the method **body** you write is a plain
-native function:
-
-```rust
-fn my_method(ctx: &mut NativeCtx<'_>, args: &[Value]) -> Result<Value, NativeError>
-```
-
-Inside that body, the Otter young generation is a **moving** collector: any
-allocation can relocate any young object, so a `Value` / `JsObject` / `JsString`
-held in a Rust local **goes stale the moment a later allocation triggers a
-collection**. Do not hand-thread `value_roots` and re-read locals — build values
-through a **handle scope** instead. Every handle minted in the scope lives in a
-collector-traced arena and stays current across every allocation:
+A hand-written VM native reads arguments through a `ValueWindow`. Each
+allocation can move a young object. Hold a `Local` for each value you need
+after another allocation. Finish the scope with the value to return.
 
 ```rust
-use otter_vm::{NativeCtx, NativeError, Value};
+use otter_vm::{NativeCtx, NativeError, Value, ValueWindow};
 
-#[dive(name = "describe", length = 1)]
-pub fn describe(ctx: &mut NativeCtx<'_>, args: &[Value]) -> Result<Value, NativeError> {
-    let port = args.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    ctx.scope(|ctx, s| {
-        let obj = ctx.scoped_object(s)?;                       // %Object.prototype%
-        let href = ctx.scoped_string(s, "http://localhost/")?;
-        ctx.scoped_set(s, obj, "href", href)?;                // allocate freely…
-        let port_value = ctx.scoped_number(s, port);
-        ctx.scoped_set(s, obj, "port", port_value)?;          // …handles stay current
-        Ok(ctx.escape(obj))                                   // hand off to the VM
+fn describe(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+    ctx.scope(|mut scope| {
+        let obj = scope.object()?;
+        let href = scope.string("http://localhost/")?;
+        scope.set(obj, "href", href)?;
+        let port = scope.number(80.0);
+        scope.set(obj, "port", port)?;
+        Ok(scope.finish(obj))
     })
 }
 ```
 
-The rules, the full method reference, and the GC-stress test recipe are in the
-contributor guide: **[Handle Scopes: Building JS
-Values](../../docs/site/src/content/docs/extensions/handle-scopes.md)**. If you
-find yourself typing `value_roots`, `slice_roots`, or re-reading a local
-"because GC might have moved it", stop and use `ctx.scope`.
-
-## Generated glue
-
-The installer glue the macros emit builds the namespace / class object through
-the `bootstrap::*_with_value_roots` allocators (and, for namespaces,
-`NamespaceBuilder`). Every install allocation threads the object being assembled
-as a rooted `Value` by reference, so the collector keeps those handles current
-and each raw-handle use re-resolves the object's live location — macro users
-inherit sound value construction for free. The glue runs at bootstrap, before
-user code; your method bodies run afterward and must use `ctx.scope` as above.
+Read the [handle scope guide](../../docs/site/src/content/docs/extensions/handle-scopes.md)
+for nested scopes, temporary roots and stress testing.

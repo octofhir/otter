@@ -22,6 +22,7 @@
 //! - Scoped named global reads with lexical, TDZ and observable `Get` semantics.
 //! - `inspection` — nonallocating scalar reads through current scoped values.
 //! - `scoped_completion` — rooted async/throw handoff and fresh error extents.
+//! - `scoped_iterator` — one bounded handle range per synchronous item.
 //! - Exact Array metadata includes lifetime-branded canonical prototypes.
 //! - Fixed null-prototype RegExp records use the isolate's retained layout slots.
 //!
@@ -61,6 +62,7 @@
 
 mod inspection;
 mod scoped_completion;
+mod scoped_iterator;
 
 use crate::ValueWindow;
 use crate::gc_trace::RootCell;
@@ -2205,6 +2207,24 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     pub fn map_collection(&mut self) -> Result<Local<'scope>, NativeError> {
         let result = self.ctx.cx.interp.scoped_collection_map(self.token);
         result.map_err(|error| self.vm_error(error, "NativeScope::map_collection"))
+    }
+
+    /// Read an entry directly from the Map's internal storage. A missing
+    /// key yields `None`, whereas a stored JS `undefined` yields a handle.
+    pub fn map_get(
+        &mut self,
+        map: Local<'_>,
+        key: Local<'_>,
+    ) -> Result<Option<Local<'scope>>, NativeError> {
+        let map = self
+            .raw(map)
+            .as_map()
+            .ok_or_else(|| NativeError::TypeError {
+                name: "NativeScope::map_get",
+                reason: "value is not a Map".into(),
+            })?;
+        let value = collections::map_get(map, self.ctx.heap(), &self.raw(key));
+        Ok(value.map(|value| self.value(value)))
     }
 
     /// Insert rooted key/value handles into a rooted `Map`.

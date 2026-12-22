@@ -36,8 +36,6 @@
 //! - <https://tc39.es/ecma262/#sec-weakset-constructor>
 //! - <https://tc39.es/ecma262/#sec-add-entries-from-iterable>
 
-mod iterator_close;
-
 use crate::ValueWindow;
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;
@@ -311,76 +309,25 @@ fn map_group_by_native(
             reason: "callback must be a function".to_string(),
         });
     }
-    let exec_ctx = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| NativeError::TypeError {
-            name: "Map.groupBy",
-            reason: "missing execution context".to_string(),
-        })?;
     ctx.scope(|mut scope| {
         let items_handle = scope.value(items);
         let callback_handle = scope.value(callback);
-        let items_snapshot = scope.with_turn_parts(|interp, stack| {
-            let items = interp.escape_scoped(items_handle);
-            interp
-                .iterator_to_list_sync(&exec_ctx, stack, &items)
-                .map_err(|error| error.into_native(interp, "Map.groupBy"))
+        let result_handle = scope.map_collection()?;
+        scope.try_for_each(items_handle, "Map.groupBy", |step, item_handle, idx| {
+            let this_value = step.value(Value::undefined());
+            let index = step.number(idx as f64);
+            let key = step.call(callback_handle, this_value, &[item_handle, index])?;
+            let group = match step.map_get(result_handle, key)? {
+                Some(group) => group,
+                None => {
+                    let array = step.array(0)?;
+                    step.map_set(result_handle, key, array)?;
+                    array
+                }
+            };
+            let len = step.array_length(group)?;
+            step.set_index(group, len, item_handle)
         })?;
-        let item_handles: SmallVec<[crate::Local<'_>; 8]> = items_snapshot
-            .into_iter()
-            .map(|item| scope.value(item))
-            .collect();
-        let result = scope
-            .context()
-            .alloc_map()
-            .map_err(|_| NativeError::TypeError {
-                name: "Map.groupBy",
-                reason: "out of memory".to_string(),
-            })?;
-        let result_handle = scope.value(Value::map(result));
-
-        for (idx, item_handle) in item_handles.iter().copied().enumerate() {
-            scope.scope(|mut step| {
-                let this_value = step.value(Value::undefined());
-                let index = step.number(idx as f64);
-                let key = step.call(callback_handle, this_value, &[item_handle, index])?;
-                let map =
-                    step.raw(result_handle)
-                        .as_map()
-                        .ok_or_else(|| NativeError::TypeError {
-                            name: "Map.groupBy",
-                            reason: "result map was relocated incorrectly".to_string(),
-                        })?;
-                let key_value = step.raw(key);
-                let group =
-                    match crate::collections::map_get(map, step.context().heap(), &key_value)
-                        .and_then(|value| value.as_array())
-                    {
-                        Some(array) => step.value(Value::array(array)),
-                        None => {
-                            let array = step.array(0)?;
-                            let mut map = step.raw(result_handle).as_map().ok_or_else(|| {
-                                NativeError::TypeError {
-                                    name: "Map.groupBy",
-                                    reason: "result map was relocated incorrectly".to_string(),
-                                }
-                            })?;
-                            let key_value = step.raw(key);
-                            let array_value = step.raw(array);
-                            step.context()
-                                .map_set(&mut map, key_value, array_value)
-                                .map_err(|_| NativeError::TypeError {
-                                    name: "Map.groupBy",
-                                    reason: "out of memory".to_string(),
-                                })?;
-                            array
-                        }
-                    };
-                let len = step.array_length(group)?;
-                step.set_index(group, len, item_handle)
-            })?;
-        }
         Ok(scope.finish(result_handle))
     })
 }
@@ -510,15 +457,10 @@ fn apply_collection_new_target_prototype(
 /// `Get`, walk the iterable via §7.4 protocol, call the adder on
 /// each entry. On abrupt completion the iterator is closed.
 ///
-/// Two paths: when no step can run user code — the built-in adder over a
-/// built-in iterable whose protocol is proven (or that runtime-internal
-/// code passed) — the entries are materialised
-/// through [`crate::Interpreter::iterator_to_list_sync`] before any adder
-/// call. Everything else goes through `GetIterator` / `IteratorStep`
-/// lazily so spec tests like `iterator-close-after-set-failure.js` observe
-/// the iterator-close ladder.
+/// The built-in adder can read a proven dense array directly. All
+/// observable iteration uses one scoped step per item.
 ///
-/// # See also
+////// # See also
 /// - <https://tc39.es/ecma262/#sec-add-entries-from-iterable>
 fn add_entries_from_iterable<'s>(
     scope: &mut NativeScope<'s, '_>,
@@ -569,166 +511,91 @@ fn add_entries_from_iterable<'s>(
     }
     let adder_h = scope.value(adder);
 
+    let add = |step: &mut NativeScope<'_, '_>, entry: Local<'_>| {
+        let call_args = build_adder_args(step, &context, entry, kind)?;
+        let target = step.raw(target_h);
+        let adder = step.raw(adder_h);
+        step.with_turn_parts(|vm, stack| {
+            vm.run_callable_sync_rooted(stack, Some(&context), &adder, target, call_args)
+                .map(|_| ())
+                .map_err(|error| {
+                    CommittedValueError::completed_call(error).into_native(vm, ctor_name)
+                })
+        })
+    };
     let builtin_adder = scope
         .raw(adder_h)
         .as_native_function()
         .is_some_and(|adder| adder.is_static_fn(scope.context().heap(), kind.builtin_adder()));
     let iterable = scope.raw(iterable_h);
-    let intrinsic = builtin_adder
-        && scope
-            .with_turn_parts(|interp, stack| interp.intrinsic_iterable(&context, stack, iterable));
-    if intrinsic {
-        return add_entries_eager(scope, &context, target_h, iterable_h, kind, adder_h);
-    }
-    add_entries_lazy(scope, &context, target_h, iterable_h, kind, adder_h)
-}
-
-fn add_entries_eager<'s>(
-    scope: &mut NativeScope<'s, '_>,
-    context: &crate::ExecutionContext,
-    target_h: Local<'s>,
-    iterable_h: Local<'s>,
-    kind: CollectionKind,
-    adder_h: Local<'s>,
-) -> Result<(), NativeError> {
-    let ctor_name = kind.name();
-    // Materialise the entry list, then park every entry immediately:
-    // each adder call below allocates, and an un-parked entry (e.g. a
-    // string key) held only in the native `Vec` would strand.
-    let iterable = scope.raw(iterable_h);
-    let entries = scope.with_turn_parts(|interp, stack| {
-        interp
-            .iterator_to_list_sync(context, stack, &iterable)
-            .map_err(|e| e.into_native(interp, ctor_name))
-    })?;
-    let entry_handles: Vec<Local<'s>> = entries
-        .into_iter()
-        .map(|entry| scope.value(entry))
-        .collect();
-    for entry_h in entry_handles {
-        let call_args = build_adder_args(scope, context, entry_h, kind, None)?;
-        let target = scope.raw(target_h);
-        let adder = scope.raw(adder_h);
-        scope.with_turn_parts(|interp, stack| {
-            interp
-                .run_callable_sync_rooted(stack, Some(context), &adder, target, call_args)
-                .map_err(|e| crate::native_function::vm_to_native_error(interp, e, ctor_name))
-        })?;
-    }
-    Ok(())
-}
-
-fn add_entries_lazy<'s>(
-    scope: &mut NativeScope<'s, '_>,
-    context: &crate::ExecutionContext,
-    target_h: Local<'s>,
-    iterable_h: Local<'s>,
-    kind: CollectionKind,
-    adder_h: Local<'s>,
-) -> Result<(), NativeError> {
-    let ctor_name = kind.name();
-    let iterable = scope.raw(iterable_h);
-    let (iterator, next_method) = scope.with_turn_parts(|interp, stack| {
-        interp
-            .get_iterator_sync(stack, context, &iterable)
-            .map_err(|e| e.into_native(interp, ctor_name))
-    })?;
-    // The iterator and its `next` method live across every step and
-    // adder call — both allocate — so both are parked.
-    let iterator_h = scope.value(iterator);
-    let next_method_h = scope.value(next_method);
-
-    loop {
-        let stepped = {
-            let iterator = scope.raw(iterator_h);
-            let next_method = scope.raw(next_method_h);
-            scope.with_turn_parts(|interp, stack| {
-                interp.iterator_step_sync(stack, context, &iterator, &next_method)
-            })
-        };
-        let next = match stepped {
-            Ok(Some(value)) => value,
-            Ok(None) => return Ok(()),
-            Err(err) => {
-                return Err(err.into_native(scope.context().interp_mut(), ctor_name));
-            }
-        };
-        let next_h = scope.value(next);
-
-        let call_args = build_adder_args(scope, context, next_h, kind, Some(iterator_h))?;
-
-        let call_result = {
-            let target = scope.raw(target_h);
-            let adder = scope.raw(adder_h);
-            scope.with_turn_parts(|interp, stack| {
-                interp.run_callable_sync_rooted(stack, Some(context), &adder, target, call_args)
-            })
-        };
-        if let Err(err) = call_result {
-            let completion = crate::CommittedValueError::completed_call(err);
-            let crate::CommittedValueError::JavaScript(err) = completion else {
-                return Err(completion.into_native(scope.context().interp_mut(), ctor_name));
-            };
-            iterator_close::preserving_completion(scope, Some(context), iterator_h, ctor_name)?;
-            return Err(crate::native_function::vm_to_native_error(
-                scope.context().interp_mut(),
-                err,
-                ctor_name,
-            ));
+    if builtin_adder
+        && iterable.as_array().is_some()
+        && scope.with_turn_parts(|vm, stack| vm.intrinsic_iterable(&context, stack, iterable))
+        && let Some(count) = dense_seed_len(scope.raw(iterable_h), scope.context().heap(), kind)
+    {
+        // No user code can mutate this dense range. Reload its base after
+        // each insertion and release the step's key and value immediately.
+        for index in 0..count {
+            let array = scope
+                .raw(iterable_h)
+                .as_array()
+                .ok_or(NativeError::InvalidOperand)?;
+            let entry = crate::array::get(array, scope.context().heap(), index);
+            scope.scope(|mut step| {
+                let entry = step.value(entry);
+                add(&mut step, entry)
+            })?;
         }
+        return Ok(());
     }
+    scope.try_for_each(iterable_h, ctor_name, |step, entry, _| add(step, entry))
 }
 
-/// Convert one iterator value into the `[k, v]` (Map/WeakMap) or
-/// `[v]` (Set/WeakSet) argument list for the adder. When
-/// `iterator_for_close` is provided, the iterator is closed before
-/// returning an abrupt completion.
-fn build_adder_args<'s>(
-    scope: &mut NativeScope<'s, '_>,
+/// Pair getters can mutate the source or require IteratorClose. Direct
+/// reads are valid only for own dense data at both indexes.
+fn dense_seed_len(iterable: Value, heap: &otter_gc::GcHeap, kind: CollectionKind) -> Option<usize> {
+    let array = iterable.as_array()?;
+    crate::array::with_plain_dense_values(array, heap, |entries| {
+        if kind.is_pair() {
+            for entry in entries {
+                let pair = entry.as_array()?;
+                let present = crate::array::with_plain_dense_range(
+                    pair,
+                    heap,
+                    |_| 0..2,
+                    |values| values.count() == 2,
+                )?;
+                if !present {
+                    return None;
+                }
+            }
+        }
+        Some(crate::array::len(array, heap))
+    })?
+}
+
+fn build_adder_args(
+    scope: &mut NativeScope<'_, '_>,
     context: &crate::ExecutionContext,
-    next_h: Local<'s>,
+    next_h: Local<'_>,
     kind: CollectionKind,
-    iterator_for_close: Option<Local<'s>>,
 ) -> Result<SmallVec<[Value; 8]>, NativeError> {
     if !kind.is_pair() {
         return Ok(smallvec::smallvec![scope.raw(next_h)]);
     }
-    let ctor_name = kind.name();
+    let name = kind.name();
     if !value_is_object_like(&scope.raw(next_h)) {
-        if let Some(iterator_h) = iterator_for_close {
-            iterator_close::preserving_completion(scope, Some(context), iterator_h, ctor_name)?;
-        }
         return Err(NativeError::TypeError {
-            name: ctor_name,
-            reason: "iterator value is not an object".to_string(),
+            name,
+            reason: "iterator value is not an object".into(),
         });
     }
-    let key = match read_indexed_property(scope, context, next_h, "0") {
-        Ok(v) => v,
-        Err(err) => {
-            if let Some(iterator_h) = iterator_for_close
-                && matches!(&err, CommittedValueError::JavaScript(_))
-            {
-                iterator_close::preserving_completion(scope, Some(context), iterator_h, ctor_name)?;
-            }
-            return Err(err.into_native(scope.context().interp_mut(), ctor_name));
-        }
-    };
-    // Park the key: reading index `1` allocates and would otherwise
-    // strand the key value held only in this local.
-    let key_h = scope.value(key);
-    let value = match read_indexed_property(scope, context, next_h, "1") {
-        Ok(v) => v,
-        Err(err) => {
-            if let Some(iterator_h) = iterator_for_close
-                && matches!(&err, CommittedValueError::JavaScript(_))
-            {
-                iterator_close::preserving_completion(scope, Some(context), iterator_h, ctor_name)?;
-            }
-            return Err(err.into_native(scope.context().interp_mut(), ctor_name));
-        }
-    };
-    Ok(smallvec::smallvec![scope.raw(key_h), value])
+    let key = read_indexed_property(scope, context, next_h, "0")
+        .map_err(|err| err.into_native(scope.context().interp_mut(), name))?;
+    let key = scope.value(key);
+    let value = read_indexed_property(scope, context, next_h, "1")
+        .map_err(|err| err.into_native(scope.context().interp_mut(), name))?;
+    Ok(smallvec::smallvec![scope.raw(key), value])
 }
 
 fn read_indexed_property<'s>(

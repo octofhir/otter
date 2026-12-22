@@ -2,28 +2,13 @@
 title: "Handle Scopes: Building JS Values"
 ---
 
-This is the standard way to build JS values from Rust in otter. If you are
-adding a builtin, a Web API, or an `otter:*` module surface — start here.
+Use `NativeCtx::scope` when building values in a builtin, Web API or
+native module. Any allocation may move a young object. A raw `Value`,
+`JsObject` or `JsString` still holds its old offset after that move.
 
-## Why this API exists (read this once)
-
-Otter's young generation is a **moving** collector (Cheney semispace): any
-allocation may relocate any young object. `Value`, `JsObject`, and `JsString`
-are plain `Copy` cage offsets — so a value held in a Rust local **goes stale
-the moment a later allocation triggers a collection**. The failure is silent
-and lands far from the cause: the stale offset survives one scavenge via its
-forwarding pointer, the semispace flips, and the *next* scavenge "launders"
-the dangling offset into whatever live object now occupies that memory. You
-get missing properties, wrong objects, or an out-of-bounds panic three calls
-later.
-
-The historical contract — thread `value_roots: &[&Value]` into every
-allocating call and re-read every local afterwards — proved impossible to
-follow by hand (a single reflection path accumulated three such bugs). The
-handle scope replaces it: handles live in a **collector-traced arena**, the
-collector rewrites the slots in place on every collection, and a handle read
-is therefore never stale. The `'s` lifetime pins every handle to its scope,
-so the compiler rejects code that lets one escape.
+A `Local` points into an arena that the collector updates in place.
+It borrows the scope that created it. Rust rejects attempts to use the
+handle after the scope ends.
 
 ## The API in one example
 
@@ -33,15 +18,15 @@ use otter_vm::{NativeCtx, NativeError, Value};
 fn build_config(ctx: &mut NativeCtx<'_>, port: u16) -> Result<Value, NativeError> {
     ctx.scope(|mut scope| {
         let obj = scope.object()?;                       // %Object.prototype%
-        let href = scope.string( "http://localhost/")?;
-        scope.set( obj, "href", href)?;
-        let port_value = scope.number( f64::from(port));
-        scope.set( obj, "port", port_value)?;
+        let href = scope.string("http://localhost/")?;
+        scope.set(obj, "href", href)?;
+        let port_value = scope.number(f64::from(port));
+        scope.set(obj, "port", port_value)?;
 
-        let items = scope.array( 2)?;
-        let first = scope.string( "a")?;
-        scope.set_index( items, 0, first)?;
-        scope.set( obj, "items", items)?;
+        let items = scope.array(2)?;
+        let first = scope.string("a")?;
+        scope.set_index(items, 0, first)?;
+        scope.set(obj, "items", items)?;
 
         Ok(scope.finish(obj))                                    // hand off to the VM
     })
@@ -109,6 +94,35 @@ A token from another operation, or one already released, resolves to
 `None`. Leaving the operation drops its remaining roots, including on
 error or panic. For callbacks retained beyond the native call, use a
 persistent root and release it when the host resource closes.
+
+## Consume an iterable one item at a time
+
+Use `try_for_each` in a native call with an active JS execution context.
+This example records the last index of each distinct value. The map
+survives the entire loop. Each item and its index occupy a child scope
+that closes before the next iterator step.
+
+```rust
+use otter_vm::{NativeCtx, NativeError, Value};
+
+fn last_indices(ctx: &mut NativeCtx<'_>, input: Value) -> Result<Value, NativeError> {
+    ctx.scope(|mut scope| {
+        let input = scope.value(input);
+        let out = scope.map_collection()?;
+        scope.try_for_each(input, "lastIndices", |step, item, index| {
+            let position = step.number(index as f64);
+            step.map_set(out, item, position)
+        })?;
+        Ok(scope.finish(out))
+    })
+}
+```
+
+The callback can call JS or allocate. A catchable callback error closes
+the iterator while preserving the original throw. If `next()` itself
+fails, that error propagates directly. For lookups, `map_get(map, key)`
+returns `None` for a missing key and `Some(local)` for a stored value,
+including JavaScript `undefined`.
 
 ## Method reference
 
@@ -209,11 +223,11 @@ Every native that builds multiple values must hold up under GC stress:
 
 ```bash
 cargo build --release -p otter-cli
-for s in 1 2 4 8 16; do
-  OTTER_GC_STRESS=$s target/release/otter -e '<exercise your surface>'
+for s in {1..16}; do
+  OTTER_GC_STRESS=$s target/release/otter -p '<exercise your surface>'
 done
 # outputs must be identical for every stride, and identical to stride-0
-OTTER_GC_VERIFY=1 OTTER_GC_STRESS=8 target/release/otter -e '...'   # no "corrupt slot" lines
+OTTER_GC_VERIFY=1 OTTER_GC_STRESS=8 target/release/otter -p '...'   # no "corrupt slot" lines
 ```
 
 `OTTER_GC_STRESS=N` forces a scavenge every N allocations, so any unrooted
@@ -225,8 +239,8 @@ handle fails deterministically instead of once a week in production.
 a compile error:
 
 ```rust
-let leaked = ctx.scope(|ctx, s| scope.string( "x").unwrap());
-// error[E0597]: borrowed value does not live long enough
+let leaked = ctx.scope(|mut scope| scope.string("x").unwrap());
+// The returned handle would outlive its scope.
 ```
 
 ## Codebase invariant

@@ -603,3 +603,24 @@ fn interrupt_reaches_a_running_wasm_loop_without_another_import() {
     rt.interrupt_handle().reset();
     assert_eq!(eval_string(&mut rt, "api.completed()"), "0");
 }
+
+#[test]
+fn webassembly_requires_binary_input_on_all_compilation_paths() {
+    let mut rt = Runtime::builder().with_web_apis().build().unwrap();
+    eval_string(
+        &mut rt,
+        r#"
+        const text = new Uint8Array([40,109,111,100,117,108,101,41]); // (module)
+        globalThis.rejected = 0;
+        function record(error) {
+            if (error instanceof WebAssembly.CompileError) rejected++;
+        }
+        try { new WebAssembly.Module(text); } catch (e) { record(e); }
+        WebAssembly.compile(text).catch(record);
+        WebAssembly.instantiate(text).catch(record);
+        if (WebAssembly.validate(text)) rejected = -10;
+        0
+    "#,
+    );
+    assert_eq!(eval_string(&mut rt, "rejected"), "3");
+}

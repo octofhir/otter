@@ -18,7 +18,7 @@ url = "2"
 hmac = { version = "0.12", default-features = false }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-wasmtime = { version = "46", default-features = false, features = ["cranelift", "runtime", "gc", "gc-drc", "wat", "std"] }
+wasmtime = { version = "46", default-features = false, features = ["cranelift", "runtime", "gc", "gc-drc", "std"] }
 # Keep asm.js emission and WAT fixtures on Wasmtime's wasm-tools release.
 wasm-encoder = "0.251"
 oxc_allocator = { workspace = true }

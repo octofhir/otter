@@ -66,3 +66,25 @@ budget. The Web API integration tests cover termination of a long Wasm
 loop by host interruption, rejection across repeated imports, and start
 function exhaustion. Synchronous Wasm still occupies the worker until a
 return or trap. Wasm linear memory and compilation need separate accounting.
+
+## Empty host footprint
+
+Run `python3 benchmarks/embedding_footprint.py --cold` on macOS or Linux
+for independent release targets. The harness reports Cargo wall time,
+unique normal and build dependency packages excluding the root, executable
+bytes and the median process peak RSS over five fresh launches. The examples
+build one runtime and drop it without running a script. Peak RSS includes
+bootstrap and teardown. The Web example does not initialize a Wasm engine.
+
+On macOS arm64, `--profile dev` with cached dependencies produced these
+measurements. Build times with shared caches are unsuitable for comparisons.
+
+| Host | Dependencies | Binary bytes | Median peak RSS bytes |
+| --- | ---: | ---: | ---: |
+| Runtime | 257 | 144764624 | 20561920 |
+| Web with Wasmtime text parsing | 325 | 208256152 | 36749312 |
+| Web with binary-only compilation | 323 | 202869976 | 36749312 |
+
+The Web API accepts binary modules. WAT parsing remains a test dependency
+for fixture generation. These development measurements do not establish a
+release size or throughput improvement.

@@ -391,7 +391,7 @@ fn instantiate(
             .with_host_memory(Arc::new(creator));
     }
     let engine = Engine::new(&config).ok()?;
-    let module = Module::new(&engine, &translation.wasm).ok()?;
+    let module = Module::from_binary(&engine, &translation.wasm).ok()?;
     let mut store = Store::new(&engine, AsmState::default());
     let reentry = Arc::new(AtomicUsize::new(0));
     let mut imports: Vec<Extern> = Vec::with_capacity(translation.imports.len());

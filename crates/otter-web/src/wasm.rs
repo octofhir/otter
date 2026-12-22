@@ -673,7 +673,7 @@ fn compile_module<'s>(
         .buffer_source_bytes(handle)
         .ok_or_else(|| JsError::type_error("expected a BufferSource of wasm bytes"))?;
     let (engine, _store) = realm(cx)?;
-    let module = WtModule::new(&engine, &bytes)
+    let module = WtModule::from_binary(&engine, &bytes)
         .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))?;
     WasmModule { module }.into_js(cx)
 }
@@ -834,7 +834,7 @@ fn instantiate_entry<'s>(
         .buffer_source_bytes(source)
         .ok_or_else(|| JsError::type_error("expected a BufferSource or a WebAssembly.Module"))?;
     let (engine, _store) = realm(cx)?;
-    let module = WtModule::new(&engine, &bytes)
+    let module = WtModule::from_binary(&engine, &bytes)
         .map_err(|err| from_wasmtime(err, ErrorKind::WasmCompileError))?;
     let module = WasmModule { module };
     let instance = instantiate_core(cx, &module, imports)?;
@@ -864,7 +864,7 @@ impl WasmModule {
             })?;
             let (engine, _store) =
                 realm(&mut cx).map_err(|error| error.into_native("WebAssembly.Module"))?;
-            let module = WtModule::new(&engine, &bytes).map_err(|error| {
+            let module = WtModule::from_binary(&engine, &bytes).map_err(|error| {
                 from_wasmtime(error, ErrorKind::WasmCompileError).into_native("WebAssembly.Module")
             })?;
             let value = WasmModule { module }

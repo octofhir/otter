@@ -217,7 +217,7 @@ fn an_explicit_exit_cannot_publish_a_partially_initialized_template() {
 }
 
 #[test]
-fn captured_pages_share_one_reservation_until_last_drop() {
+fn captured_pages_and_shape_edges_have_independent_shared_lifetimes() {
     let account = ResourceAccount::new(ResourceLimits::builder().build());
     let retained = || {
         account
@@ -237,6 +237,24 @@ fn captured_pages_share_one_reservation_until_last_drop() {
     drop(template);
     assert_eq!(retained(), bytes);
     drop(clone);
+    assert_eq!(retained(), 0);
+
+    let template = Runtime::builder()
+        .resource_account(account.clone())
+        .build_template(init(), "seed.js")
+        .unwrap();
+    let image_bytes = template.heap_image_bytes();
+    let first = template.build().unwrap();
+    let second = template.build().unwrap();
+    let before_drop = retained();
+    drop(template);
+    let released_pages = before_drop - retained();
+    assert!(released_pages > 0 && released_pages < image_bytes);
+    let edge_bytes = image_bytes - released_pages;
+    assert_eq!(edge_bytes % 16, 0);
+    drop(first);
+    assert!(retained() >= edge_bytes);
+    drop(second);
     assert_eq!(retained(), 0);
 
     let capped = ResourceAccount::new(

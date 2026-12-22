@@ -15,6 +15,7 @@
 //! - Transition identity uses stable parent and atom ids, descriptors.
 //! - Shapes encode immutable geometry and descriptors; numeric stores never
 //!   create variants, rewrite prefixes or change transition identity.
+//! - Captured child ids resolve only through this heap’s weak id map.
 //! - Dictionary shapes never resolve through ordinary shape ids.
 //!
 //! # See also
@@ -52,7 +53,8 @@ struct TransitionKey {
 pub(crate) struct WeakShapeTables {
     handles_by_id: FxHashMap<ShapeId, ShapeHandle>,
     transitions: FxHashMap<TransitionKey, ShapeHandle>,
-    /// The same transitions by parent: every interned child of each shape.
+    /// Captured edges have no handles. New transitions append locally.
+    captured: Option<std::sync::Arc<crate::snapshot::ShapeChildren>>,
     children: FxHashMap<ShapeId, smallvec::SmallVec<[ShapeHandle; 2]>>,
     /// Rooted state variants are weak and keyed by stable source identity.
     state_variants: FxHashMap<(ShapeId, ShapeState), ShapeHandle>,
@@ -135,13 +137,17 @@ impl ShapeInterner {
         }
         let mut current = shape;
         while !heap.read_payload(current, ShapeBody::is_root) {
-            Self::register_child(heap, &mut tables, current);
+            Self::register_child::<false>(heap, &mut tables, current);
             tables.pin(heap, current);
             current = heap.read_payload(current, ShapeBody::parent);
         }
     }
 
-    fn register_child(heap: &GcHeap, tables: &mut WeakShapeTables, child: ShapeHandle) {
+    fn register_child<const RESTORING: bool>(
+        heap: &GcHeap,
+        tables: &mut WeakShapeTables,
+        child: ShapeHandle,
+    ) {
         let (id, parent, atom, flags, is_accessor, provisional) =
             heap.read_payload(child, |body| {
                 (
@@ -168,7 +174,9 @@ impl ShapeInterner {
             }
             Entry::Vacant(entry) => {
                 entry.insert(child);
-                tables.children.entry(parent).or_default().push(child);
+                if !RESTORING {
+                    tables.children.entry(parent).or_default().push(child);
+                }
                 if provisional {
                     tables
                         .provisional_children
@@ -391,15 +399,27 @@ impl ShapeInterner {
     }
 
     /// Every interned child of `parent`: the shapes one own-property append
-    /// to an object of that shape has produced. Never allocates.
+    /// to an object of that shape has produced, in registration order.
     pub(crate) fn children_of(
         heap: &impl crate::heap_read::HeapRead,
         parent: ShapeHandle,
     ) -> smallvec::SmallVec<[ShapeHandle; 2]> {
         let parent = heap.read_payload(parent, ShapeBody::id);
-        heap.with_shape_tables(|tables| tables.children.get(&parent).cloned())
-            .flatten()
-            .unwrap_or_default()
+        heap.with_shape_tables(|tables| {
+            let mut result = smallvec::SmallVec::new();
+            if let Some(captured) = &tables.captured {
+                result.extend(
+                    captured
+                        .children(parent)
+                        .filter_map(|id| tables.handles_by_id.get(&id).copied()),
+                );
+            }
+            if let Some(local) = tables.children.get(&parent) {
+                result.extend_from_slice(local);
+            }
+            result
+        })
+        .unwrap_or_default()
     }
 
     /// The interned default-data child of `parent` appending `atom`, if one
@@ -550,7 +570,7 @@ impl ShapeInterner {
             &mut visit,
         )?;
         let mut tables = Self::of(heap).tables.borrow_mut();
-        Self::register_child(heap, &mut tables, child);
+        Self::register_child::<false>(heap, &mut tables, child);
         tables.pin(heap, child);
         Ok((child, false))
     }
@@ -610,13 +630,20 @@ impl ShapeInterner {
 
     /// Reconstruct the one authority from admitted, relocated live pages without GC allocation.
     /// Derived source-to-state associations start empty; structural child identity does not.
-    pub(crate) fn rebuild_restored(heap: &mut GcHeap, shapes: Vec<ShapeHandle>, children: usize) {
-        let mut tables = WeakShapeTables::default();
+    pub(crate) fn rebuild_restored(
+        heap: &mut GcHeap,
+        shapes: Vec<ShapeHandle>,
+        captured: &std::sync::Arc<crate::snapshot::ShapeChildren>,
+    ) {
+        let children = captured.edges.len();
+        let mut tables = WeakShapeTables {
+            captured: Some(std::sync::Arc::clone(captured)),
+            ..Default::default()
+        };
         // Capture excludes dictionary partners and counts actual transitions.
         debug_assert!(children <= shapes.len());
         tables.handles_by_id.reserve(shapes.len());
         tables.transitions.reserve(children);
-        tables.children.reserve(children);
         let mut keys = Vec::with_capacity(children);
         for shape in shapes {
             debug_assert!(!shape_body::is_dictionary_of(shape));
@@ -631,7 +658,7 @@ impl ShapeInterner {
             if root {
                 tables.handles_by_id.insert(id, shape);
             } else {
-                Self::register_child(heap, &mut tables, shape);
+                Self::register_child::<true>(heap, &mut tables, shape);
                 keys.push((atom, key));
             }
         }

@@ -23,6 +23,11 @@ execution paths. Measure the same workload before and after each change.
 
 The first three rows are in progress. Restore uses private GC counters and
 shared dispatch metadata. The account limits concurrent restore input bytes.
+The shared shape index reduced peak RSS by 0.7–0.8 MiB for 40 live
+isolates on an M1. In a 25-round single-thread comparison with direct calls,
+median restore time rose from 72.62 to 73.25 µs for an empty table and
+from 87.33 to 88.54 µs for 1,024 rows. Track this cost alongside memory
+when evaluating further sharing.
 Page relocation still updates private objects. Yielding currently parks the
 isolate thread, so a parked call cannot yet release that worker to a scheduler.
 

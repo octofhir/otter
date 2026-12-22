@@ -21,7 +21,7 @@
 //!   and per-type records for the payloads that cannot ride a page image
 //!   at all (compiled regexps, indexed array descriptors).
 //!
-//! The heap-owned shape interner's side tables are deliberately not captured:
+//! Captured parent/child ids are shared. Weak handles stay heap-local and
 //! a restore rebuilds canonical ids, transitions, provisional descendants and
 //! key roots from the relocated shape bodies. Current-turn pins start empty.
 //! [`IsolateSnapshot::encode`] / [`IsolateSnapshot::decode`] carry the
@@ -65,6 +65,7 @@
 //! - `otter-gc/src/external_refs.rs` — process-local static addresses.
 
 mod bodies;
+pub(crate) use bodies::ShapeChildren;
 
 use otter_gc::raw::RawGc;
 use std::sync::Arc;
@@ -99,7 +100,7 @@ pub struct SharedIsolateSnapshot {
 }
 
 impl SharedIsolateSnapshot {
-    /// Bytes retained by shared heap page buffers, hook offsets and VM repair offsets.
+    /// Bytes retained by page buffers, hook and repair offsets and shared shape edges.
     #[must_use]
     pub fn heap_image_bytes(&self) -> u64 {
         self.data.heap_image_bytes()
@@ -121,7 +122,7 @@ impl SharedIsolateSnapshot {
 
 impl SnapshotData {
     pub(crate) fn heap_image_bytes(&self) -> u64 {
-        self.image.byte_len() as u64 + self.bodies.bytes()
+        self.image.byte_len() as u64 + self.bodies.bytes() + self.children.bytes()
     }
 }
 
@@ -129,6 +130,7 @@ pub(crate) struct SnapshotData {
     /// The old generation, verbatim.
     pub(crate) image: otter_gc::HeapImage,
     pub(crate) bodies: bodies::BodyIndex,
+    pub(crate) children: Arc<ShapeChildren>,
     /// Frozen admitted code and ranges. Restores own fresh execution state;
     /// captured closures retain their function IDs within that directory.
     pub(crate) code_space: crate::code_space::snapshot::CodeSpaceSnapshot,
@@ -285,9 +287,10 @@ impl crate::Interpreter {
             return Err(otter_gc::ImageError::ForeignPayloadNotCapturable { type_name });
         }
         let bytes = self.gc_heap().old_space_image_bytes() + counts.bytes();
-        let page_lease = self
-            .resource_account()
-            .reserve_exact(otter_resource::ResourceClass::ExternalBytes, bytes)?;
+        let account = self.resource_account();
+        let page_lease =
+            account.reserve_exact(otter_resource::ResourceClass::ExternalBytes, bytes)?;
+        let mut children = ShapeChildren::allocate(counts.transitions, &account)?;
         let image = self.capture_heap_image()?;
         let mut bodies = counts.allocate();
         let code_space = self.snapshot_code_space()?;
@@ -318,7 +321,7 @@ impl crate::Interpreter {
         let mut array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)> =
             Vec::new();
         self.gc_heap().for_each_live_body(|_space, body| {
-            bodies.record(body);
+            bodies.record(body, self.gc_heap(), &mut children);
             if let Some(cell) = body.downcast::<crate::regexp::RegExpPatternBody>() {
                 regexp_payloads.push((body.raw(), cell.pattern.as_ref().clone()));
             } else if let Some(sidecar) = body.downcast::<crate::array::ArrayExoticSlots>() {
@@ -338,6 +341,8 @@ impl crate::Interpreter {
                 type_name: "ArrayExoticSlots",
             });
         }
+        // Stable sorting preserves captured page order among siblings.
+        children.edges.sort_by_key(|(parent, _)| parent.raw());
         let next_shape_id = crate::object::snapshot_next_shape_id();
         let realm_context_base = self
             .realm_context
@@ -359,6 +364,7 @@ impl crate::Interpreter {
                 _page_lease: Some(page_lease),
                 image,
                 bodies,
+                children: Arc::new(children),
                 code_space,
                 fixed_roots,
                 iterator_prototype_roots,
@@ -429,7 +435,11 @@ impl IsolateSnapshot {
                 out.u32(raw.0);
             }
         };
-        out.len(self.data.bodies.transitions);
+        out.len(self.data.children.edges.len());
+        for (parent, child) in &self.data.children.edges {
+            out.u64(parent.raw());
+            out.u64(child.raw());
+        }
         for offsets in &self.data.bodies.offsets {
             raw_list(out, offsets);
         }
@@ -519,10 +529,15 @@ impl IsolateSnapshot {
                 .map(|_| input.u32().map(RawGc))
                 .collect::<Option<Vec<_>>>()
         };
-        let mut bodies = bodies::BodyIndex {
-            transitions: input.len()?,
-            ..Default::default()
-        };
+        let count = input.len()?;
+        let mut children = ShapeChildren::allocate(count, account).ok()?;
+        for _ in 0..count {
+            children.edges.push((
+                crate::object::ShapeId::from_raw(input.u64()?),
+                crate::object::ShapeId::from_raw(input.u64()?),
+            ));
+        }
+        let mut bodies = bodies::BodyIndex::default();
         for offsets in &mut bodies.offsets {
             *offsets = raw_list(input)?;
         }
@@ -597,6 +612,7 @@ impl IsolateSnapshot {
                 _page_lease: None,
                 image,
                 bodies,
+                children: Arc::new(children),
                 code_space,
                 fixed_roots,
                 iterator_prototype_roots,

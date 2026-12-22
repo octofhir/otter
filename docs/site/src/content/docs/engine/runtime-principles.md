@@ -94,10 +94,18 @@ need adjustment only when the executable has moved. Capture counts shape
 transitions once to size the private indexes on restore. Dictionary shapes
 remain in the heap graph and have no entry in the ordinary shape index.
 
+The image also includes a shared index of parent and child shape IDs.
+Each edge adds 16 bytes to `heap_image_bytes()`. Its separate external
+reservation lasts until the final template or restored isolate releases
+the index. Dropping the template can therefore release the page buffers
+while live isolates continue to use the index. Each isolate resolves IDs
+through its own weak table, skips collected children and appends new
+children locally. The index contains no heap pointers.
+
 Use `ResourceClass::SnapshotRestoreBytes` to limit the total size of heap
 images undergoing VM reconstruction on the same account. Each restore
 reserves the image size before rebuilding names, code directories or pages.
-The reservation includes the page hooks and VM repair offsets counted by
+The reservation includes the page hooks, VM repair offsets and shape edges counted by
 `template.heap_image_bytes()`. It ends when the VM is ready or reconstruction
 fails. A live isolate continues to count against the isolate limit.
 

@@ -739,7 +739,7 @@ fn slot_lookup(flags: PropertyFlags, kind: &SlotKind, value: Value) -> PropertyL
 
 /// VM-local hidden-class identity for interpreter inline-cache guards.
 ///
-/// Shape ids are internal metadata only. They are not serialized and have no
+/// Snapshot child indexes preserve these internal ids. They have no
 /// JavaScript-observable meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]

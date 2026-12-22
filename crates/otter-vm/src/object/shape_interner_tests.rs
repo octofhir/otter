@@ -148,6 +148,57 @@ fn shape_interner_heap_roots_and_weak_sweep_cover_full_and_split_collection() {
 }
 
 #[test]
+fn restored_child_ids_are_weak_and_local_appends_follow_surviving_siblings() {
+    use crate::object::shape_interner::ShapeInterner;
+    let mut donor = crate::Interpreter::new().unwrap();
+    donor.gc_heap.set_tenure_all(true);
+    let root = donor.null_prototype_root();
+    let captured_id = shape_body::id_of(child(
+        &mut donor.shape_runtime,
+        &mut donor.gc_heap,
+        root,
+        "snapshotChild",
+    ));
+    let image = donor.capture_isolate_snapshot().unwrap();
+    drop(donor);
+    let restore = || {
+        crate::Interpreter::from_isolate_snapshot(
+            &image,
+            &otter_resource::ResourceAccount::default(),
+        )
+        .unwrap()
+    };
+    let mut a = restore();
+    let b = restore();
+    drop(image);
+    let ids = |vm: &crate::Interpreter| {
+        ShapeInterner::children_of(vm.gc_heap(), vm.null_prototype_root())
+            .into_iter()
+            .map(shape_body::id_of)
+            .collect::<Vec<_>>()
+    };
+    let initial = ids(&b);
+    assert!(initial.contains(&captured_id));
+    assert_eq!(ids(&a), initial);
+    // Only the snapshot donor pinned the child. A full collection in one
+    // restore must hide its stale edge without modifying the other restore.
+    a.force_gc().unwrap();
+    let mut expected = ids(&a);
+    assert!(!expected.contains(&captured_id));
+    let root = a.null_prototype_root();
+    let new_id = shape_body::id_of(child(
+        &mut a.shape_runtime,
+        &mut a.gc_heap,
+        root,
+        "snapshotChild",
+    ));
+    assert_ne!(new_id, captured_id);
+    expected.push(new_id);
+    assert_eq!(ids(&a), expected);
+    assert_eq!(ids(&b), initial);
+}
+
+#[test]
 fn shape_interner_restored_children_and_canonical_keys_reuse_image_identity() {
     let mut donor = crate::Interpreter::new().expect("donor");
     donor.gc_heap.set_tenure_all(true);

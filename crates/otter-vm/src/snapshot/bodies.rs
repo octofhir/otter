@@ -18,7 +18,7 @@ use crate::array::ArrayBody;
 use crate::collections::{WeakMapBody, WeakSetBody};
 use crate::constructor_layout::{ConstructorFamilies, ConstructorLayoutBody};
 use crate::native_function::NativeFunctionBody;
-use crate::object::{ShapeBody, shape_interner::ShapeInterner};
+use crate::object::{ShapeBody, ShapeId, shape_interner::ShapeInterner};
 use crate::weak_refs::{FinalizationRegistryBody, WeakRefBody};
 use otter_gc::{Gc, GcHeap, ImageError, Relocation, Traceable, raw::RawGc};
 
@@ -45,24 +45,69 @@ fn index_of(body: otter_gc::LivePayload<'_>) -> Option<usize> {
     TAGS.iter().position(|&tag| tag == body.type_tag())
 }
 
+/// Immutable edges in parent order. Only scalar identities cross isolates.
+/// The buffer can outlive its image, so it retains its own lease.
+pub(crate) struct ShapeChildren {
+    pub(crate) edges: Vec<(ShapeId, ShapeId)>,
+    _lease: otter_resource::ResourceLease,
+}
+
+impl ShapeChildren {
+    pub(super) fn allocate(
+        count: usize,
+        account: &otter_resource::ResourceAccount,
+    ) -> Result<Self, otter_resource::ResourceError> {
+        let lease = account.reserve_exact(
+            otter_resource::ResourceClass::ExternalBytes,
+            (count * size_of::<(ShapeId, ShapeId)>()) as u64,
+        )?;
+        Ok(Self {
+            edges: Vec::with_capacity(count),
+            _lease: lease,
+        })
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        size_of_val(self.edges.as_slice()) as u64
+    }
+
+    pub(crate) fn children(&self, parent: ShapeId) -> impl Iterator<Item = ShapeId> + '_ {
+        let start = self
+            .edges
+            .partition_point(|(id, _)| id.raw() < parent.raw());
+        self.edges[start..]
+            .iter()
+            .take_while(move |(id, _)| *id == parent)
+            .map(|&(_, child)| child)
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Counts([usize; TAGS.len()]);
+pub(super) struct Counts {
+    counts: [usize; TAGS.len()],
+    pub(super) transitions: usize,
+}
 
 impl Counts {
     pub(super) fn count(&mut self, body: otter_gc::LivePayload<'_>) {
         if let Some(i) = index_of(body) {
-            self.0[i] += 1;
+            self.counts[i] += 1;
+            if body
+                .downcast::<ShapeBody>()
+                .is_some_and(|shape| !shape.is_root())
+            {
+                self.transitions += 1;
+            }
         }
     }
 
     pub(super) fn bytes(&self) -> u64 {
-        (self.0.iter().sum::<usize>() * size_of::<RawGc>()) as u64
+        (self.counts.iter().sum::<usize>() * size_of::<RawGc>()) as u64
     }
 
     pub(super) fn allocate(self) -> BodyIndex {
         BodyIndex {
-            offsets: self.0.map(Vec::with_capacity),
-            transitions: 0,
+            offsets: self.counts.map(Vec::with_capacity),
         }
     }
 }
@@ -71,18 +116,22 @@ impl Counts {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct BodyIndex {
     pub(super) offsets: [Vec<RawGc>; TAGS.len()],
-    pub(super) transitions: usize,
 }
 
 impl BodyIndex {
-    pub(super) fn record(&mut self, body: otter_gc::LivePayload<'_>) {
+    pub(super) fn record(
+        &mut self,
+        body: otter_gc::LivePayload<'_>,
+        heap: &GcHeap,
+        children: &mut ShapeChildren,
+    ) {
         if let Some(i) = index_of(body) {
             self.offsets[i].push(body.raw());
-            if body
-                .downcast::<ShapeBody>()
-                .is_some_and(|shape| !shape.is_root())
+            if let Some(shape) = body.downcast::<ShapeBody>()
+                && !shape.is_root()
             {
-                self.transitions += 1;
+                let parent = heap.read_payload(shape.parent(), ShapeBody::id);
+                children.edges.push((parent, shape.id()));
             }
         }
     }
@@ -106,6 +155,7 @@ impl BodyIndex {
         heap: &mut GcHeap,
         relocation: &Relocation,
         slide: isize,
+        children: &std::sync::Arc<ShapeChildren>,
     ) -> Result<ConstructorFamilies, ImageError> {
         fn handle<T: Traceable>(
             heap: &GcHeap,
@@ -147,7 +197,7 @@ impl BodyIndex {
         for &raw in self.offsets::<ShapeBody>() {
             shapes.push(handle(heap, relocation, raw)?);
         }
-        ShapeInterner::rebuild_restored(heap, shapes, self.transitions);
+        ShapeInterner::rebuild_restored(heap, shapes, children);
         let mut layouts = Vec::with_capacity(self.offsets::<ConstructorLayoutBody>().len());
         for &raw in self.offsets::<ConstructorLayoutBody>() {
             layouts.push(handle(heap, relocation, raw)?);
@@ -198,7 +248,7 @@ mod tests {
                 assert_eq!(*offsets, expected);
             }
             assert!(dictionaries > 0 && transitions > 0);
-            assert_eq!(index.transitions, transitions);
+            assert_eq!(image.data.children.edges.len(), transitions);
         }
         assert_ne!(
             snapshot.data.bodies.offsets::<ShapeBody>(),

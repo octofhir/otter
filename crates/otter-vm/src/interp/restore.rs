@@ -409,6 +409,7 @@ impl Interpreter {
             &mut interp.gc_heap,
             &relocation,
             snapshot.image_slide,
+            &snapshot.children,
         )?;
         std::sync::Arc::get_mut(&mut interp.compile_shared)
             .expect("no compiler thread shares a restoring isolate")
@@ -489,6 +490,7 @@ mod tests {
         assert!(input.is_empty());
         assert_eq!(decoded.atom_names(), snapshot.atom_names());
         assert_eq!(decoded.data.bodies, snapshot.data.bodies);
+        assert_eq!(decoded.data.children.edges, snapshot.data.children.edges);
         let (_, decoded_pattern) = decoded
             .data
             .regexp_payloads

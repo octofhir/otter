@@ -199,7 +199,7 @@ impl RuntimeBuilder {
 }
 
 impl RuntimeTemplate {
-    /// Heap pages, hook offsets and VM repair offsets, charged once to the donor's external budget.
+    /// Heap pages, hook and repair offsets and shared shape edges, charged once to the donor.
     /// Excludes code and VM side tables. Each restore owns its own live heap.
     #[must_use]
     pub fn heap_image_bytes(&self) -> u64 {

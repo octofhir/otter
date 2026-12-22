@@ -393,74 +393,63 @@ impl Interpreter {
         // So do the namespace objects the installers built in dictionary
         // storage.
         interp.make_namespaces_fast(|interp| interp.global_this);
-        let extra_roots = otter_gc::ExtraRoots::new(&*interp);
-        let extra_roots_guard = interp.gc_heap.register_extra_roots(extra_roots);
-        let mut iterator_roots = [Value::undefined(); 7];
-        let mut iterator_scope = otter_gc::RootScope::new(&mut interp.gc_heap);
-        // SAFETY: the fixed array stays in this stack frame until every
-        // post-bootstrap allocation completes and the final handles are
-        // published into the interpreter's stable root cells below.
-        unsafe {
-            for value in &mut iterator_roots {
-                iterator_scope.add_value(value);
+        interp.with_handle_scope(|interp, scope| {
+            let mut iterator_roots = None;
+            // §22.1.5 / §23.1.5 / §24.1.5 / §24.2.5 — build the per-kind
+            // iterator prototypes once `%Iterator.prototype%` is wired
+            // into the global. The bootstrap helper owns the install
+            // logic; this site only caches the resulting handles so
+            // `intrinsic_prototype_object_for` (iterator family) can
+            // route without a global lookup per access.
+            if let Ok(iter_proto_value) = interp.constructor_prototype_value("Iterator")
+                && let Some(iter_proto) = iter_proto_value.as_object()
+            {
+                let protos =
+                    crate::intrinsics::iterator::build_builtin_iterator_prototypes_post_bootstrap(
+                        &mut interp.gc_heap,
+                        iter_proto,
+                        &interp.well_known_symbols,
+                    )?;
+                let built = [
+                    Value::object(protos.array),
+                    Value::object(protos.map),
+                    Value::object(protos.set),
+                    Value::object(protos.string),
+                    Value::object(protos.regexp_string),
+                    Value::object(protos.helper),
+                    Value::object(protos.wrap_for_valid_iterator),
+                ];
+                iterator_roots = Some(built.map(|value| interp.scoped_value(scope, value)));
             }
-        }
-        // §22.1.5 / §23.1.5 / §24.1.5 / §24.2.5 — build the per-kind
-        // iterator prototypes once `%Iterator.prototype%` is wired
-        // into the global. The bootstrap helper owns the install
-        // logic; this site only caches the resulting handles so
-        // `intrinsic_prototype_object_for` (iterator family) can
-        // route without a global lookup per access.
-        if let Ok(iter_proto_value) = interp.constructor_prototype_value("Iterator")
-            && let Some(iter_proto) = iter_proto_value.as_object()
-        {
-            let protos =
-                crate::intrinsics::iterator::build_builtin_iterator_prototypes_post_bootstrap(
-                    &mut interp.gc_heap,
-                    iter_proto,
-                    &interp.well_known_symbols,
-                )?;
-            let built = [
-                Value::object(protos.array),
-                Value::object(protos.map),
-                Value::object(protos.set),
-                Value::object(protos.string),
-                Value::object(protos.regexp_string),
-                Value::object(protos.helper),
-                Value::object(protos.wrap_for_valid_iterator),
-            ];
-            for (slot, value) in iterator_roots.iter_mut().zip(built) {
-                *slot = value;
-            }
-        }
-        interp.install_function_kind_prototypes_post_bootstrap()?;
-        drop(iterator_scope);
-        let completed: [Option<JsObject>; 7] = iterator_roots.map(|value| value.as_object());
-        for (slot, value) in [
-            &interp.array_iterator_prototype,
-            &interp.map_iterator_prototype,
-            &interp.set_iterator_prototype,
-            &interp.string_iterator_prototype,
-            &interp.regexp_string_iterator_prototype,
-            &interp.iterator_helper_prototype,
-            &interp.wrap_for_valid_iterator_prototype,
-        ]
-        .into_iter()
-        .zip(completed)
-        {
-            slot.set(value);
-        }
-        // Never-swapped default-realm copies — bare (override-less) iterators
-        // resolve against these while an extra realm is active.
-        for (slot, value) in interp
-            .default_realm_iterator_prototypes
-            .iter()
+            interp.install_function_kind_prototypes_post_bootstrap()?;
+            let completed = iterator_roots.map_or([None; 7], |locals| {
+                locals.map(|local| interp.escape_scoped(local).as_object())
+            });
+            for (slot, value) in [
+                &interp.array_iterator_prototype,
+                &interp.map_iterator_prototype,
+                &interp.set_iterator_prototype,
+                &interp.string_iterator_prototype,
+                &interp.regexp_string_iterator_prototype,
+                &interp.iterator_helper_prototype,
+                &interp.wrap_for_valid_iterator_prototype,
+            ]
+            .into_iter()
             .zip(completed)
-        {
-            slot.set(value);
-        }
-        drop(extra_roots_guard);
-        Ok(())
+            {
+                slot.set(value);
+            }
+            // Never-swapped default-realm copies — bare (override-less) iterators
+            // resolve against these while an extra realm is active.
+            for (slot, value) in interp
+                .default_realm_iterator_prototypes
+                .iter()
+                .zip(completed)
+            {
+                slot.set(value);
+            }
+            Ok(())
+        })
     }
 
     fn swap_active_realm_state(&mut self, state: &mut RealmState) {
@@ -575,11 +564,9 @@ impl Interpreter {
         // Building the new realm's error registry can collect before the
         // provisional RealmState is published below. Keep every already-live
         // interpreter/realm root visible during that bootstrap window.
-        let existing_roots = otter_gc::ExtraRoots::new(&*self);
-        let existing_roots_guard = self.gc_heap.register_extra_roots(existing_roots);
-        let error_classes = ErrorClassRegistry::new(&mut self.gc_heap)
+        let error_classes = self
+            .with_runtime_roots(|vm| ErrorClassRegistry::new(&mut vm.gc_heap))
             .map_err(|error| self.bootstrap_surface_error(error, "Error"))?;
-        drop(existing_roots_guard);
         let state_index = self.extra_realms.len();
         self.extra_realms.push(RealmState {
             id,
@@ -630,8 +617,10 @@ impl Interpreter {
         // bootstrap helpers receive only `&mut GcHeap`. Register the owning
         // interpreter for the complete initialization so every collection
         // reaches both existing realms and the realm under construction.
-        let runtime_roots = otter_gc::ExtraRoots::new(&*self);
-        let _runtime_roots_guard = self.gc_heap.register_extra_roots(runtime_roots);
+        self.with_runtime_roots(|vm| vm.bootstrap_realm(state_index))
+    }
+
+    fn bootstrap_realm(&mut self, state_index: usize) -> Result<(), VmError> {
         let global_this = bootstrap::build_global_this(&mut self.gc_heap, &self.well_known_symbols)
             .map_err(|err| self.bootstrap_surface_error(err, "globalThis"))?;
         self.extra_realms[state_index].global_this = global_this;

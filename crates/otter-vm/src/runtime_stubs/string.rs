@@ -62,13 +62,13 @@ fn latin1_packet(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match crate::JsString::from_latin1(&packed.to_le_bytes()[..count as usize], &mut vm.gc_heap) {
-        Ok(string) => NativeResultPair::success(Value::string(string)),
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+    vm.with_call_roots(&roots, |vm| {
+        match crate::JsString::from_latin1(&packed.to_le_bytes()[..count as usize], &mut vm.gc_heap)
+        {
+            Ok(string) => NativeResultPair::success(Value::string(string)),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }
 
 /// Append a packed own-element span, preserving every UTF-16 code unit.
@@ -124,55 +124,58 @@ fn array_span(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    if units.len() >= 16 && units.iter().all(|&unit| unit <= 0xff) {
-        let mut bytes = [0; STRING_CHAR_SPAN_MAX as usize];
-        for (byte, &unit) in bytes.iter_mut().zip(units.iter()) {
-            *byte = unit as u8;
-        }
-        return match crate::string::gc_body::append_latin1_span(
-            &mut vm.gc_heap,
-            prefix,
-            &bytes[..units.len()],
-            &mut |_| {},
-        ) {
-            Ok(string) => NativeResultPair::success(Value::string_gc(string)),
-            Err(crate::string::StringConcatError::StringTooLong { .. }) => NativeResultPair::miss(),
-            Err(crate::string::StringConcatError::OutOfMemory(_)) => {
-                NativeResultPair::out_of_memory()
+    vm.with_call_roots(&roots, |vm| {
+        if units.len() >= 16 && units.iter().all(|&unit| unit <= 0xff) {
+            let mut bytes = [0; STRING_CHAR_SPAN_MAX as usize];
+            for (byte, &unit) in bytes.iter_mut().zip(units.iter()) {
+                *byte = unit as u8;
             }
-        };
-    }
-    vm.with_handle_scope(|vm, scope| {
-        let left = vm.scoped_value(scope, roots.value(0));
-        let Ok(suffix) = crate::JsString::from_utf16_units(units, &mut vm.gc_heap) else {
-            return NativeResultPair::out_of_memory();
-        };
-        let right = vm.scoped_value(scope, Value::string(suffix));
-        // These reads take place after suffix allocation and before concat's
-        // own rooted allocation path. Neither raw value crosses another call.
-        let lhs = vm
-            .escape_scoped(left)
-            .as_string(&vm.gc_heap)
-            .expect("scoped String");
-        let rhs = vm
-            .escape_scoped(right)
-            .as_string(&vm.gc_heap)
-            .expect("scoped String");
-        match crate::JsString::concat_at(
-            lhs,
-            rhs,
-            &mut vm.gc_heap,
-            otter_gc::SitePlacement::Young(0),
-        ) {
-            Ok(string) => NativeResultPair::success(Value::string(string)),
-            Err(crate::string::StringConcatError::StringTooLong { .. }) => NativeResultPair::miss(),
-            Err(crate::string::StringConcatError::OutOfMemory(_)) => {
-                NativeResultPair::out_of_memory()
-            }
+            return match crate::string::gc_body::append_latin1_span(
+                &mut vm.gc_heap,
+                prefix,
+                &bytes[..units.len()],
+                &mut |_| {},
+            ) {
+                Ok(string) => NativeResultPair::success(Value::string_gc(string)),
+                Err(crate::string::StringConcatError::StringTooLong { .. }) => {
+                    NativeResultPair::miss()
+                }
+                Err(crate::string::StringConcatError::OutOfMemory(_)) => {
+                    NativeResultPair::out_of_memory()
+                }
+            };
         }
+        vm.with_handle_scope(|vm, scope| {
+            let left = vm.scoped_value(scope, roots.value(0));
+            let Ok(suffix) = crate::JsString::from_utf16_units(units, &mut vm.gc_heap) else {
+                return NativeResultPair::out_of_memory();
+            };
+            let right = vm.scoped_value(scope, Value::string(suffix));
+            // These reads take place after suffix allocation and before concat's
+            // own rooted allocation path. Neither raw value crosses another call.
+            let lhs = vm
+                .escape_scoped(left)
+                .as_string(&vm.gc_heap)
+                .expect("scoped String");
+            let rhs = vm
+                .escape_scoped(right)
+                .as_string(&vm.gc_heap)
+                .expect("scoped String");
+            match crate::JsString::concat_at(
+                lhs,
+                rhs,
+                &mut vm.gc_heap,
+                otter_gc::SitePlacement::Young(0),
+            ) {
+                Ok(string) => NativeResultPair::success(Value::string(string)),
+                Err(crate::string::StringConcatError::StringTooLong { .. }) => {
+                    NativeResultPair::miss()
+                }
+                Err(crate::string::StringConcatError::OutOfMemory(_)) => {
+                    NativeResultPair::out_of_memory()
+                }
+            }
+        })
     })
 }
 
@@ -217,24 +220,23 @@ fn code_at(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    if string.flatten_in_place(&mut vm.gc_heap).is_err() {
-        return NativeResultPair::out_of_memory();
-    }
-    let string = roots
-        .value(0)
-        .as_string(&vm.gc_heap)
-        .expect("rooted string");
-    let result = if code_point {
-        string.code_point_at(index, &vm.gc_heap)
-    } else {
-        string.char_code_at(index, &vm.gc_heap).map(u32::from)
-    };
-    NativeResultPair::success(Value::number_i32(
-        result.expect("validated string index") as i32
-    ))
+    vm.with_call_roots(&roots, |vm| {
+        if string.flatten_in_place(&mut vm.gc_heap).is_err() {
+            return NativeResultPair::out_of_memory();
+        }
+        let string = roots
+            .value(0)
+            .as_string(&vm.gc_heap)
+            .expect("rooted string");
+        let result = if code_point {
+            string.code_point_at(index, &vm.gc_heap)
+        } else {
+            string.char_code_at(index, &vm.gc_heap).map(u32::from)
+        };
+        NativeResultPair::success(Value::number_i32(
+            result.expect("validated string index") as i32
+        ))
+    })
 }
 
 /// Concatenate explicit admitted primitives using current typed safepoint roots.
@@ -287,14 +289,13 @@ fn number_to_string(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match vm.generated_number_string(roots.value(0)) {
-        Ok(string) => NativeResultPair::success(Value::string(string)),
-        Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
-        Err(_) => NativeResultPair::miss(),
-    }
+    vm.with_call_roots(&roots, |vm| {
+        match vm.generated_number_string(roots.value(0)) {
+            Ok(string) => NativeResultPair::success(Value::string(string)),
+            Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
+            Err(_) => NativeResultPair::miss(),
+        }
+    })
 }
 
 /// `receiver.slice(start, end)` of a primitive string, each bound an Int32
@@ -397,13 +398,12 @@ fn substring(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match string.slice(from, to - from, &mut vm.gc_heap) {
-        Ok(slice) => NativeResultPair::success(Value::string(slice)),
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+    vm.with_call_roots(&roots, |vm| {
+        match string.slice(from, to - from, &mut vm.gc_heap) {
+            Ok(slice) => NativeResultPair::success(Value::string(slice)),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }
 
 /// Placement of one concatenation at the site `value` names.
@@ -454,11 +454,10 @@ fn concat(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    let result =
-        if let Some(fast) = vm.try_concat_string_int32(roots.value(0), roots.value(1), placement) {
+    vm.with_call_roots(&roots, |vm| {
+        let result = if let Some(fast) =
+            vm.try_concat_string_int32(roots.value(0), roots.value(1), placement)
+        {
             match fast {
                 Ok(value) => NativeResultPair::success(value),
                 Err(_) => NativeResultPair::out_of_memory(),
@@ -510,18 +509,19 @@ fn concat(
                 }
             })
         };
-    if private.is_none()
-        && result.validate(NativeResultDomain::Probe) == Some(NativeResultStatus::Success)
-        && let Some(data) = crate::isolate_names::IsolateNames::get(&vm.gc_heap)
-    {
-        data.concat_cache.insert(
-            &vm.gc_heap,
-            roots.value(0),
-            roots.value(1),
-            result.payload_value(),
-        );
-    }
-    result
+        if private.is_none()
+            && result.validate(NativeResultDomain::Probe) == Some(NativeResultStatus::Success)
+            && let Some(data) = crate::isolate_names::IsolateNames::get(&vm.gc_heap)
+        {
+            data.concat_cache.insert(
+                &vm.gc_heap,
+                roots.value(0),
+                roots.value(1),
+                result.payload_value(),
+            );
+        }
+        result
+    })
 }
 
 /// Return exact primitive ordering without managed allocation or user coercion.

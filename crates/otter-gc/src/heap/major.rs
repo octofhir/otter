@@ -561,9 +561,9 @@ impl GcHeap {
         // completed the ephemeron fixpoint before reaching this boundary.
         self.global_handles
             .process_weak(&mut |raw| raw_is_marked(raw).then_some(raw));
-        for source in super::roots::unique_sources(&self.extra_roots) {
-            source.process_weak(&mut |raw| raw_is_marked(raw).then_some(raw));
-        }
+        self.extra_roots.for_each_unique(|source| {
+            source.process_weak(&mut |raw| raw_is_marked(raw).then_some(raw))
+        });
         self.prune_ephemeron_registry_to_marked();
         self.prune_weak_finalization_registry_to_marked();
         self.weak_cleanup_due |= self.weak_finalization.has_finalization_registries();

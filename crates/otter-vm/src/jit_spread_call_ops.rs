@@ -502,85 +502,81 @@ impl Interpreter {
             crate::object::inline_capacity_for(argc + 2 + usize::from(iterator.is_some())),
             state,
         )?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let mut key_buffer = itoa::Buffer::new();
-        let hidden = crate::object::PropertyFlags::new(true, false, true);
-        for index in 0..argc {
-            let name = key_buffer.format(index);
-            shape = if let Some(child) = self.shape_runtime.child_if_cached(
-                &self.gc_heap,
-                shape,
-                name,
-                crate::object::PropertyFlags::data_default(),
-                false,
-            ) {
-                child
-            } else {
-                self.shape_runtime
-                    .child_with_roots(
-                        &mut self.gc_heap,
-                        shape,
-                        name,
-                        crate::object::PropertyFlags::data_default(),
-                        false,
-                        &mut external_visit,
-                    )
-                    .map_err(VmError::from)?
-            };
-        }
-        let tail: [(&str, crate::object::PropertyFlags, bool); 2] = [
-            ("length", hidden, false),
-            if mapped {
-                ("callee", hidden, false)
-            } else {
-                (
-                    "callee",
-                    crate::object::PropertyFlags::new(false, false, false),
-                    true,
-                )
-            },
-        ];
-        for (name, flags, is_accessor) in tail {
-            shape = if let Some(child) =
-                self.shape_runtime
-                    .child_if_cached(&self.gc_heap, shape, name, flags, is_accessor)
-            {
-                child
-            } else {
-                self.shape_runtime
-                    .child_with_roots(
-                        &mut self.gc_heap,
-                        shape,
-                        name,
-                        flags,
-                        is_accessor,
-                        &mut external_visit,
-                    )
-                    .map_err(VmError::from)?
-            };
-        }
-        if let Some(symbol) = iterator {
-            shape = self
-                .shape_runtime
-                .symbol_child_with_roots(
-                    &mut self.gc_heap,
+        self.with_allocation_roots(stack, |vm| {
+            let mut key_buffer = itoa::Buffer::new();
+            let hidden = crate::object::PropertyFlags::new(true, false, true);
+            for index in 0..argc {
+                let name = key_buffer.format(index);
+                shape = if let Some(child) = vm.shape_runtime.child_if_cached(
+                    &vm.gc_heap,
                     shape,
-                    symbol,
-                    hidden,
+                    name,
+                    crate::object::PropertyFlags::data_default(),
                     false,
-                    &mut external_visit,
-                )
-                .map_err(VmError::from)?;
-        }
-        if argc <= CACHED_ARGC_MAX {
-            self.arguments_shape_cache.insert(key, shape);
-        }
-        Ok(shape)
+                ) {
+                    child
+                } else {
+                    vm.shape_runtime
+                        .child_with_roots(
+                            &mut vm.gc_heap,
+                            shape,
+                            name,
+                            crate::object::PropertyFlags::data_default(),
+                            false,
+                            &mut |_| {},
+                        )
+                        .map_err(VmError::from)?
+                };
+            }
+            let tail: [(&str, crate::object::PropertyFlags, bool); 2] = [
+                ("length", hidden, false),
+                if mapped {
+                    ("callee", hidden, false)
+                } else {
+                    (
+                        "callee",
+                        crate::object::PropertyFlags::new(false, false, false),
+                        true,
+                    )
+                },
+            ];
+            for (name, flags, is_accessor) in tail {
+                shape = if let Some(child) =
+                    vm.shape_runtime
+                        .child_if_cached(&vm.gc_heap, shape, name, flags, is_accessor)
+                {
+                    child
+                } else {
+                    vm.shape_runtime
+                        .child_with_roots(
+                            &mut vm.gc_heap,
+                            shape,
+                            name,
+                            flags,
+                            is_accessor,
+                            &mut |_| {},
+                        )
+                        .map_err(VmError::from)?
+                };
+            }
+            if let Some(symbol) = iterator {
+                shape = vm
+                    .shape_runtime
+                    .symbol_child_with_roots(
+                        &mut vm.gc_heap,
+                        shape,
+                        symbol,
+                        hidden,
+                        false,
+                        &mut |_| {},
+                    )
+                    .map_err(VmError::from)?;
+            }
+            if argc <= CACHED_ARGC_MAX {
+                vm.arguments_shape_cache.insert(key, shape);
+            }
+            Ok(shape)
+        })
     }
 
     /// §10.4.4 Arguments exotic object construction for an interpreter frame.
@@ -798,22 +794,18 @@ impl Interpreter {
                 }),
                 _ => None,
             };
-            let (_allocation_roots_guard, roots) = interp.collect_allocation_roots(stack);
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                for &slot in &roots {
-                    visitor(slot);
-                }
-            };
-            let obj = crate::arguments_object::allocate(
-                &mut interp.gc_heap,
-                shape,
-                &elements,
-                callee,
-                iterator_root,
-                mapped,
-                &mut external_visit,
-            )?;
-            Ok(Value::object(obj))
+            interp.with_allocation_roots(stack, |vm| {
+                let obj = crate::arguments_object::allocate(
+                    &mut vm.gc_heap,
+                    shape,
+                    &elements,
+                    callee,
+                    iterator_root,
+                    mapped,
+                    &mut |_| {},
+                )?;
+                Ok(Value::object(obj))
+            })
         };
         let result = collect(self);
         self.pop_iteration_anchors_to(anchor_base);
@@ -827,21 +819,17 @@ impl Interpreter {
             return Ok(cell);
         }
         let thrower = self.restricted_throw_type_error()?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let cell = self.gc_heap.alloc_with_roots(
-            crate::object::AccessorCellBody {
-                getter: thrower,
-                setter: thrower,
-            },
-            &mut external_visit,
-        )?;
-        self.realm_intrinsics.set_restricted_callee(cell);
-        Ok(Value::from_object_gc(cell.raw()))
+        self.with_allocation_roots(stack, |vm| {
+            let cell = vm.gc_heap.alloc_with_roots(
+                crate::object::AccessorCellBody {
+                    getter: thrower,
+                    setter: thrower,
+                },
+                &mut |_| {},
+            )?;
+            vm.realm_intrinsics.set_restricted_callee(cell);
+            Ok(Value::from_object_gc(cell.raw()))
+        })
     }
 
     /// Allocate the slotless receiver whose footprint the arguments shape owns.

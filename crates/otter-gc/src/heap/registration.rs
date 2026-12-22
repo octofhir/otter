@@ -245,9 +245,8 @@ impl GcHeap {
         }
         // Owner tables forget unreached cells last: the processor's
         // ephemeron fixpoint may still mark objects.
-        for source in super::roots::unique_sources(&self.extra_roots) {
-            source.sweep_weak(self);
-        }
+        self.extra_roots
+            .for_each_unique(|source| source.sweep_weak(self));
     }
 
     /// Inspect the cleanup flag without consuming the next checkpoint.

@@ -77,23 +77,28 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
         contexts: &contexts,
         live: Cell::new(first),
     };
-    let roots = heap.register_extra_roots(otter_gc::ExtraRoots::new(&source));
-    for _ in 0..2 {
-        heap.collect_minor_with_roots(&mut |_| {})
-            .expect("scavenge");
-    }
-    let (moved_address, moved) = contexts.single(7).unwrap();
-    assert_eq!(address, moved_address);
-    assert_ne!(first.to_bits(), moved.to_bits());
-    assert_eq!(source.live.get(), moved);
-    assert!(moved.as_context().is_some());
-    assert!(!active.is_set());
-    source.live.set(Value::undefined());
-    heap.collect_full(&mut |_| {}).expect("full collection");
-    assert!(active.is_set());
-    assert!(!retired.is_set());
-    assert!(contexts.single(7).is_none());
-    drop(roots);
+    otter_gc::GcHeap::with_extra_roots(
+        &mut heap,
+        |heap| heap,
+        &source,
+        |heap| {
+            for _ in 0..2 {
+                heap.collect_minor_with_roots(&mut |_| {})
+                    .expect("scavenge");
+            }
+            let (moved_address, moved) = contexts.single(7).unwrap();
+            assert_eq!(address, moved_address);
+            assert_ne!(first.to_bits(), moved.to_bits());
+            assert_eq!(source.live.get(), moved);
+            assert!(moved.as_context().is_some());
+            assert!(!active.is_set());
+            source.live.set(Value::undefined());
+            heap.collect_full(&mut |_| {}).expect("full collection");
+            assert!(active.is_set());
+            assert!(!retired.is_set());
+            assert!(contexts.single(7).is_none());
+        },
+    );
     let other = context(&mut heap);
     contexts.observe(7, other);
     assert!(contexts.single(7).is_none(), "death is permanent widening");

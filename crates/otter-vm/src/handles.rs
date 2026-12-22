@@ -417,38 +417,6 @@ impl Interpreter {
         self.with_runtime_roots(|vm| with_handle_range(vm, |vm| &mut vm.handle_arena, f))
     }
 
-    /// Register this interpreter's full runtime root set (which includes the
-    /// handle arena) as an extra-roots provider for a scope's lifetime, but only
-    /// when no provider is already installed.
-    ///
-    /// A scoped write can box a wide number inside `object::ordinary_set_data_property` (and the
-    /// symbol/define variants); that box allocation traces only the receiver it
-    /// is handed. On the dispatch path the loop already installs a provider over
-    /// [`crate::runtime_state::RuntimeState::trace_roots`], so a collection
-    /// driven by the box sees the arena and sibling handles stay live. For an
-    /// out-of-band host allocation with no enclosing runtime turn, that same
-    /// collection would otherwise walk only the receiver and strand every
-    /// sibling parked in the arena. Installing the provider for the scope closes
-    /// that hole for *every* scoped op uniformly, without threading a root
-    /// snapshot through each write.
-    ///
-    /// Gated on [`otter_gc::GcHeap::has_extra_root_source`] so the dispatch hot
-    /// path pays nothing: it already has this interpreter's provider, so this
-    /// is a no-op there. A narrower native-call source does not suppress the
-    /// registration. Returns an RAII registration, or `None` when the exact
-    /// provider was already present.
-    pub(crate) fn scope_runtime_roots_guard(&mut self) -> Option<otter_gc::ExtraRootsGuard> {
-        let extra = otter_gc::ExtraRoots::new(self as &Interpreter);
-        if self.gc_heap.has_extra_root_source(extra) {
-            return None;
-        }
-        // `ExtraRoots::new` records a raw pointer to `self`; the registration
-        // lives only until the paired pop below, and the interpreter outlives
-        // it, so the closure's `&mut self` reborrow is sound (mirrors
-        // `Interpreter::run_callable_sync`).
-        Some(self.gc_heap.register_extra_roots(extra))
-    }
-
     /// Resolve and strongly retain the complete layout for ordered string keys.
     pub(crate) fn object_layout(&mut self, keys: &[&str]) -> Result<ObjectLayout, VmError> {
         let tag = self.host_atom("[[HostObjectLayout]]");
@@ -481,26 +449,27 @@ impl Interpreter {
         if let Some(layout) = self.object_layout_cache.regexp(kind) {
             return Ok(layout);
         }
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let keys = kind.keys();
-        let mut shape = self.object_root(
-            None,
-            crate::object::inline_capacity_for(keys.len()),
-            crate::object::ShapeState::ORDINARY,
-        )?;
-        for key in keys {
-            shape = self.layout_shape_child(shape, key)?;
-        }
-        // A match record's fields hold whatever each match produced, as a
-        // fixed result layout's fields do: they track nothing.
-        crate::object::field_type::generalize(shape);
-        let layout = ObjectLayout {
-            owner: self.handle_arena.owner,
-            shape: self.shape_runtime.id_for_handle(&self.gc_heap, shape),
-            len: keys.len() as u32,
-        };
-        self.object_layout_cache.insert_regexp(kind, layout);
-        Ok(layout)
+        self.with_runtime_roots(|vm| {
+            let keys = kind.keys();
+            let mut shape = vm.object_root(
+                None,
+                crate::object::inline_capacity_for(keys.len()),
+                crate::object::ShapeState::ORDINARY,
+            )?;
+            for key in keys {
+                shape = vm.layout_shape_child(shape, key)?;
+            }
+            // A match record's fields hold whatever each match produced, as a
+            // fixed result layout's fields do: they track nothing.
+            crate::object::field_type::generalize(shape);
+            let layout = ObjectLayout {
+                owner: vm.handle_arena.owner,
+                shape: vm.shape_runtime.id_for_handle(&vm.gc_heap, shape),
+                len: keys.len() as u32,
+            };
+            vm.object_layout_cache.insert_regexp(kind, layout);
+            Ok(layout)
+        })
     }
 
     fn record_layout_for_atoms(
@@ -509,28 +478,29 @@ impl Interpreter {
         tag: &crate::HostAtom,
         keys: &[&crate::HostAtom],
     ) -> Result<ObjectLayout, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let root = self.object_root(
-            prototype,
-            crate::object::inline_capacity_for(keys.len()),
-            crate::object::ShapeState::ORDINARY,
-        )?;
-        let root_id = self.shape_runtime.id_for_handle(&self.gc_heap, root);
-        let signature = crate::object_layout_cache::Signature::new(root_id, tag, keys);
-        if let Some(layout) = self.object_layout_cache.get(&signature) {
-            return Ok(layout);
-        }
-        let mut shape = root;
-        for key in keys {
-            shape = self.layout_shape_child(shape, key.as_str())?;
-        }
-        let layout = ObjectLayout {
-            owner: self.handle_arena.owner,
-            shape: self.shape_runtime.id_for_handle(&self.gc_heap, shape),
-            len: keys.len() as u32,
-        };
-        self.object_layout_cache.insert(signature, layout);
-        Ok(layout)
+        self.with_runtime_roots(|vm| {
+            let root = vm.object_root(
+                prototype,
+                crate::object::inline_capacity_for(keys.len()),
+                crate::object::ShapeState::ORDINARY,
+            )?;
+            let root_id = vm.shape_runtime.id_for_handle(&vm.gc_heap, root);
+            let signature = crate::object_layout_cache::Signature::new(root_id, tag, keys);
+            if let Some(layout) = vm.object_layout_cache.get(&signature) {
+                return Ok(layout);
+            }
+            let mut shape = root;
+            for key in keys {
+                shape = vm.layout_shape_child(shape, key.as_str())?;
+            }
+            let layout = ObjectLayout {
+                owner: vm.handle_arena.owner,
+                shape: vm.shape_runtime.id_for_handle(&vm.gc_heap, shape),
+                len: keys.len() as u32,
+            };
+            vm.object_layout_cache.insert(signature, layout);
+            Ok(layout)
+        })
     }
 
     /// Return the array's current ordinary property bag, allocating it once.
@@ -539,33 +509,34 @@ impl Interpreter {
         scope: &'s HandleScope,
         array: Local<'_>,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let arr = self
-            .handle_arena
-            .get(array.index())
-            .as_array()
-            .ok_or(VmError::TypeMismatch)?;
-        if let Some(bag) = crate::array::expando_object(arr, &self.gc_heap) {
-            return Ok(self.scoped_value(scope, Value::object(bag)));
-        }
-        let layout = match self.object_layout_cache.array_expando() {
-            Some(layout) => layout,
-            // The null-prototype root with room for a few named keys: the
-            // bag exists to receive them.
-            None => {
-                let root = self.null_prototype_root();
-                let layout = ObjectLayout {
-                    owner: self.handle_arena.owner,
-                    shape: self.shape_runtime.id_for_handle(&self.gc_heap, root),
-                    len: 0,
-                };
-                self.object_layout_cache.insert_array_expando(layout);
-                layout
+        self.with_runtime_roots(|vm| {
+            let arr = vm
+                .handle_arena
+                .get(array.index())
+                .as_array()
+                .ok_or(VmError::TypeMismatch)?;
+            if let Some(bag) = crate::array::expando_object(arr, &vm.gc_heap) {
+                return Ok(vm.scoped_value(scope, Value::object(bag)));
             }
-        };
-        let bag = self.scoped_object_of_layout(scope, layout)?;
-        self.attach_array_expando(scope, array, bag)?;
-        Ok(bag)
+            let layout = match vm.object_layout_cache.array_expando() {
+                Some(layout) => layout,
+                // The null-prototype root with room for a few named keys: the
+                // bag exists to receive them.
+                None => {
+                    let root = vm.null_prototype_root();
+                    let layout = ObjectLayout {
+                        owner: vm.handle_arena.owner,
+                        shape: vm.shape_runtime.id_for_handle(&vm.gc_heap, root),
+                        len: 0,
+                    };
+                    vm.object_layout_cache.insert_array_expando(layout);
+                    layout
+                }
+            };
+            let bag = vm.scoped_object_of_layout(scope, layout)?;
+            vm.attach_array_expando(scope, array, bag)?;
+            Ok(bag)
+        })
     }
 
     /// Publish one rooted null-prototype ordinary bag and its generational edge.
@@ -794,9 +765,10 @@ impl Interpreter {
             .get(source.index())
             .as_string(&self.gc_heap)
             .ok_or(VmError::TypeMismatch)?;
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let string = source.slice(start, length, &mut self.gc_heap)?;
-        Ok(self.scoped_value(scope, Value::string(string)))
+        self.with_runtime_roots(|vm| {
+            let string = source.slice(start, length, &mut vm.gc_heap)?;
+            Ok(vm.scoped_value(scope, Value::string(string)))
+        })
     }
 
     /// Build the `JsString` values the key spellings `keys` stand for (see
@@ -909,13 +881,14 @@ impl Interpreter {
         len: usize,
     ) -> Result<Local<'s>, VmError> {
         let len = u32::try_from(len).map_err(|_| self.err_range("Invalid array length".into()))?;
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let array =
-            crate::array::alloc_array_with_roots(&mut self.gc_heap, len, &mut external_visit)
-                .map_err(VmError::from)?;
-        let array = self.register_array_prototype_override(array)?;
-        Ok(self.scoped_value(scope, Value::array(array)))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let array =
+                crate::array::alloc_array_with_roots(&mut vm.gc_heap, len, &mut external_visit)
+                    .map_err(VmError::from)?;
+            let array = vm.register_array_prototype_override(array)?;
+            Ok(vm.scoped_value(scope, Value::array(array)))
+        })
     }
 
     /// Allocate an array holding `elements` at their indices — length, dense
@@ -926,21 +899,22 @@ impl Interpreter {
         scope: &'s HandleScope,
         elements: &[Local<'_>],
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut values: smallvec::SmallVec<[Value; 16]> = elements
-            .iter()
-            .map(|element| self.handle_arena.get(element.index()))
-            .collect();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let array = crate::array::from_values_with_roots(
-            &mut self.gc_heap,
-            &mut values,
-            otter_gc::SitePlacement::Young(0),
-            &mut external_visit,
-        )
-        .map_err(VmError::from)?;
-        let array = self.register_array_prototype_override(array)?;
-        Ok(self.scoped_value(scope, Value::array(array)))
+        self.with_runtime_roots(|vm| {
+            let mut values: smallvec::SmallVec<[Value; 16]> = elements
+                .iter()
+                .map(|element| vm.handle_arena.get(element.index()))
+                .collect();
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let array = crate::array::from_values_with_roots(
+                &mut vm.gc_heap,
+                &mut values,
+                otter_gc::SitePlacement::Young(0),
+                &mut external_visit,
+            )
+            .map_err(VmError::from)?;
+            let array = vm.register_array_prototype_override(array)?;
+            Ok(vm.scoped_value(scope, Value::array(array)))
+        })
     }
 
     /// Allocate a Set collection and park it in the current scope.
@@ -948,10 +922,12 @@ impl Interpreter {
         &mut self,
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let set = crate::collections::alloc_set_with_roots(&mut self.gc_heap, &mut external_visit)?;
-        Ok(self.scoped_value(scope, Value::set(set)))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let set =
+                crate::collections::alloc_set_with_roots(&mut vm.gc_heap, &mut external_visit)?;
+            Ok(vm.scoped_value(scope, Value::set(set)))
+        })
     }
 
     /// Allocate a Map collection and park it in the current scope.
@@ -959,10 +935,12 @@ impl Interpreter {
         &mut self,
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let map = crate::collections::alloc_map_with_roots(&mut self.gc_heap, &mut external_visit)?;
-        Ok(self.scoped_value(scope, Value::map(map)))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let map =
+                crate::collections::alloc_map_with_roots(&mut vm.gc_heap, &mut external_visit)?;
+            Ok(vm.scoped_value(scope, Value::map(map)))
+        })
     }
 
     /// Allocate a Proxy over scoped target and handler handles, keeping both
@@ -978,18 +956,19 @@ impl Interpreter {
         if !target.is_object_type() || !handler.is_object_type() {
             return Err(VmError::TypeMismatch);
         }
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let proxy = crate::proxy::alloc_proxy_with_roots(
-            &mut self.gc_heap,
-            target,
-            handler,
-            &mut external_visit,
-        )?;
-        Ok(self.scoped_value(
-            scope,
-            Value::proxy(crate::proxy::JsProxy::from_handle(proxy)),
-        ))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let proxy = crate::proxy::alloc_proxy_with_roots(
+                &mut vm.gc_heap,
+                target,
+                handler,
+                &mut external_visit,
+            )?;
+            Ok(vm.scoped_value(
+                scope,
+                Value::proxy(crate::proxy::JsProxy::from_handle(proxy)),
+            ))
+        })
     }
 
     /// Park an `f64` number in the current scope. Numbers are NaN-boxed
@@ -1049,17 +1028,18 @@ impl Interpreter {
         length: u8,
         call: crate::native_function::NativeFastFn,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let function = crate::native_function::NativeFunction::new_static_with_roots(
-            &mut self.gc_heap,
-            name,
-            length,
-            call,
-            &mut external_visit,
-        )?;
-        let value = self.stamp_native_creation_realm(Value::native_function(function));
-        Ok(self.scoped_value(scope, value))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let function = crate::native_function::NativeFunction::new_static_with_roots(
+                &mut vm.gc_heap,
+                name,
+                length,
+                call,
+                &mut external_visit,
+            )?;
+            let value = vm.stamp_native_creation_realm(Value::native_function(function));
+            Ok(vm.scoped_value(scope, value))
+        })
     }
 
     /// Read property `key` from the object handle `obj`, resolving `obj`
@@ -1538,10 +1518,11 @@ impl Interpreter {
             .as_array()
             .ok_or(VmError::TypeMismatch)?;
         let stored = self.handle_arena.get(value.index());
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        crate::array::set_with_roots(array, &mut self.gc_heap, index, stored, &mut external_visit)
-            .map_err(VmError::from)
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            crate::array::set_with_roots(array, &mut vm.gc_heap, index, stored, &mut external_visit)
+                .map_err(VmError::from)
+        })
     }
 
     /// Read array element `index` and park the result in the current scope.
@@ -1593,10 +1574,11 @@ impl Interpreter {
     /// processing, so it exercises rooting alone. Tests only; a production
     /// full collection is [`crate::Interpreter::force_gc`].
     fn collect_full_tracing_runtime_roots(&mut self) {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        self.gc_heap
-            .collect_full(&mut |_visitor| {})
-            .expect("full GC");
+        self.with_runtime_roots(|vm| {
+            vm.gc_heap
+                .collect_full(&mut |_visitor| {})
+                .expect("full GC");
+        })
     }
 
     /// Force a minor collection while the direct runtime-root provider is
@@ -1605,10 +1587,11 @@ impl Interpreter {
     /// `pub(crate)` so the native-context test module can drive a scavenge from
     /// inside a `NativeCtx::scope` closure with handles live.
     pub(crate) fn collect_minor_tracing_runtime_roots(&mut self) {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        self.gc_heap
-            .collect_minor_with_roots(&mut |_visitor| {})
-            .expect("minor GC");
+        self.with_runtime_roots(|vm| {
+            vm.gc_heap
+                .collect_minor_with_roots(&mut |_visitor| {})
+                .expect("minor GC");
+        })
     }
 
     /// Force a minor collection that roots *only* `receiver`, exactly as
@@ -1936,41 +1919,36 @@ mod tests {
     fn unrelated_extra_roots_do_not_suppress_handle_arena_provider() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let unrelated = crate::NativeCallInfo::default_call();
-        let unrelated_roots = otter_gc::ExtraRoots::new(&unrelated);
-        let unrelated_guard = interp.gc_heap.register_extra_roots(unrelated_roots);
-        assert!(interp.gc_heap.has_extra_roots());
-        assert!(
-            !interp
-                .gc_heap
-                .has_extra_root_source(otter_gc::ExtraRoots::new(&interp)),
-            "the fixture must begin with only the narrow call-local provider",
-        );
-
-        let content = interp.with_handle_scope(|interp, scope| {
+        interp.with_call_roots(&unrelated, |interp| {
+            assert!(interp.gc_heap.has_extra_roots());
             assert!(
-                interp
-                    .gc_heap
-                    .has_extra_root_source(otter_gc::ExtraRoots::new(interp as &Interpreter)),
-                "a handle scope must publish this interpreter's complete runtime roots",
+                !interp.gc_heap.has_extra_root_source(&*interp),
+                "the fixture must begin with only the narrow call-local provider",
             );
-            let array = interp.scoped_array(scope, 1).unwrap();
-            let value = interp.scoped_string(scope, "rooted element").unwrap();
-            interp.scoped_set_index(scope, array, 0, value).unwrap();
 
-            let _churn = interp.scoped_object(scope).unwrap();
-            interp.collect_minor_tracing_runtime_roots();
+            let content = interp.with_handle_scope(|interp, scope| {
+                assert!(
+                    interp.gc_heap.has_extra_root_source(interp as &Interpreter),
+                    "a handle scope must publish this interpreter's complete runtime roots",
+                );
+                let array = interp.scoped_array(scope, 1).unwrap();
+                let value = interp.scoped_string(scope, "rooted element").unwrap();
+                interp.scoped_set_index(scope, array, 0, value).unwrap();
 
-            let value = interp.scoped_get_index(scope, array, 0).unwrap();
-            interp
-                .escape_scoped(value)
-                .as_string(interp.gc_heap())
-                .expect("array element remains a string")
-                .to_lossy_string(interp.gc_heap())
+                let _churn = interp.scoped_object(scope).unwrap();
+                interp.collect_minor_tracing_runtime_roots();
+
+                let value = interp.scoped_get_index(scope, array, 0).unwrap();
+                interp
+                    .escape_scoped(value)
+                    .as_string(interp.gc_heap())
+                    .expect("array element remains a string")
+                    .to_lossy_string(interp.gc_heap())
+            });
+
+            assert_eq!(content, "rooted element");
+            assert!(interp.gc_heap.has_extra_root_source(&unrelated));
         });
-
-        assert_eq!(content, "rooted element");
-        assert!(interp.gc_heap.has_extra_root_source(unrelated_roots));
-        drop(unrelated_guard);
         assert!(!interp.gc_heap.has_extra_roots());
     }
 

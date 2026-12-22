@@ -1384,8 +1384,15 @@ fn call(
     method: otter_bytecode::method_id::ObjectMethod,
     args: ValueWindow<'_>,
 ) -> Result<Value, VmError> {
+    interp.with_runtime_roots(|interp| call_rooted(interp, method, args))
+}
+
+fn call_rooted(
+    interp: &mut crate::Interpreter,
+    method: otter_bytecode::method_id::ObjectMethod,
+    args: ValueWindow<'_>,
+) -> Result<Value, VmError> {
     use otter_bytecode::method_id::ObjectMethod as M;
-    let _runtime_roots = interp.scope_runtime_roots_guard();
     let gc_heap: &mut otter_gc::GcHeap = interp.gc_heap_for_cx_mut();
     match method {
         // §20.1.2.2 Object.create(O, Properties)

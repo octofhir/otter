@@ -1425,76 +1425,78 @@ fn call_method_string_prototype_non_callable_shadows_builtin() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut proto = interp
-        .constructor_prototype_value("String")
-        .expect("String.prototype")
-        .as_object()
-        .expect("String.prototype object");
-    assert!(
-        object::ordinary_set_data_property(
-            &mut proto,
-            interp.gc_heap_mut(),
-            "slice",
-            Value::number_i32(1)
-        )
-        .expect("fixture assignment allocation")
-    );
-    let mut recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: `recv` precedes the scope and remains stationary through module
-    // linking and frame publication.
-    unsafe { roots.add_value(&mut recv) };
-
-    let context = interp
-        .link_module(
-            module.clone(),
-            crate::source_registry::SourceRegistry::default(),
-        )
-        .expect("valid bytecode fixture");
-    let mut stack: crate::test_support::FrameChainFixture =
-        crate::test_support::FrameChainFixture::new();
-    let mut frame = interp
-        .test_frame_for_function(&module.functions[0])
-        .unwrap();
-    frame.registers[0] = recv;
-    stack.push(frame);
-
-    let err = {
-        let staged = interp.do_call_method_value(
-            &mut stack,
-            &context,
-            &[
-                Operand::Register(1),
-                Operand::Register(0),
-                Operand::ConstIndex(0),
-                Operand::ConstIndex(0),
-            ],
+    interp.with_runtime_roots(|interp| {
+        let mut proto = interp
+            .constructor_prototype_value("String")
+            .expect("String.prototype")
+            .as_object()
+            .expect("String.prototype object");
+        assert!(
+            object::ordinary_set_data_property(
+                &mut proto,
+                interp.gc_heap_mut(),
+                "slice",
+                Value::number_i32(1)
+            )
+            .expect("fixture assignment allocation")
         );
-        complete_staged(&mut interp, &mut stack, &context, staged)
-    }
-    .expect_err("non-callable String.prototype.slice should shadow builtin");
+        let mut recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: `recv` precedes the scope and remains stationary through module
+        // linking and frame publication.
+        unsafe { roots.add_value(&mut recv) };
 
-    assert!(matches!(
-        err,
-        crate::CommittedValueError::JavaScript(VmError::NotCallable)
-    ));
+        let context = interp
+            .link_module(
+                module.clone(),
+                crate::source_registry::SourceRegistry::default(),
+            )
+            .expect("valid bytecode fixture");
+        let mut stack: crate::test_support::FrameChainFixture =
+            crate::test_support::FrameChainFixture::new();
+        let mut frame = interp
+            .test_frame_for_function(&module.functions[0])
+            .unwrap();
+        frame.registers[0] = recv;
+        stack.push(frame);
+
+        let err = {
+            let staged = interp.do_call_method_value(
+                &mut stack,
+                &context,
+                &[
+                    Operand::Register(1),
+                    Operand::Register(0),
+                    Operand::ConstIndex(0),
+                    Operand::ConstIndex(0),
+                ],
+            );
+            complete_staged(interp, &mut stack, &context, staged)
+        }
+        .expect_err("non-callable String.prototype.slice should shadow builtin");
+
+        assert!(matches!(
+            err,
+            crate::CommittedValueError::JavaScript(VmError::NotCallable)
+        ));
+    })
 }
 
 #[test]
 fn call_method_string_char_code_at_builtin_fast_path() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
+    interp.with_runtime_roots(|interp| {
+        let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
 
-    let stack = call_char_code_at(&mut interp, recv).unwrap_or_else(|error| {
-        panic!(
-            "charCodeAt should resolve: {error:?}, detail={:?}",
-            interp.error_detail()
-        )
-    });
+        let stack = call_char_code_at(interp, recv).unwrap_or_else(|error| {
+            panic!(
+                "charCodeAt should resolve: {error:?}, detail={:?}",
+                interp.error_detail()
+            )
+        });
 
-    assert_eq!(stack[0].registers[2], Value::number_i32(98));
+        assert_eq!(stack[0].registers[2], Value::number_i32(98));
+    })
 }
 
 #[test]
@@ -1504,62 +1506,64 @@ fn call_method_string_char_code_at_callable_shadow_falls_back() {
     }
 
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut proto = interp
-        .constructor_prototype_value("String")
-        .expect("String.prototype")
-        .as_object()
-        .expect("String.prototype object");
-    let mut proto_root = Value::object(proto);
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: `proto_root` precedes the scope and remains stationary.
-    unsafe { roots.add_value(&mut proto_root) };
-    let replacement = native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement)
-        .expect("replacement");
-    proto = proto_root.as_object().expect("String.prototype root");
-    assert!(
-        object::ordinary_set_data_property(
-            &mut proto,
-            interp.gc_heap_mut(),
-            "charCodeAt",
-            replacement
-        )
-        .expect("fixture assignment allocation")
-    );
-    let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
+    interp.with_runtime_roots(|interp| {
+        let mut proto = interp
+            .constructor_prototype_value("String")
+            .expect("String.prototype")
+            .as_object()
+            .expect("String.prototype object");
+        let mut proto_root = Value::object(proto);
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: `proto_root` precedes the scope and remains stationary.
+        unsafe { roots.add_value(&mut proto_root) };
+        let replacement = native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement)
+            .expect("replacement");
+        proto = proto_root.as_object().expect("String.prototype root");
+        assert!(
+            object::ordinary_set_data_property(
+                &mut proto,
+                interp.gc_heap_mut(),
+                "charCodeAt",
+                replacement
+            )
+            .expect("fixture assignment allocation")
+        );
+        let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
 
-    let stack = call_char_code_at(&mut interp, recv).expect("charCodeAt shadow should resolve");
+        let stack = call_char_code_at(interp, recv).expect("charCodeAt shadow should resolve");
 
-    assert_eq!(stack[0].registers[2], Value::number_i32(777));
+        assert_eq!(stack[0].registers[2], Value::number_i32(777));
+    })
 }
 
 #[test]
 fn call_method_string_char_code_at_non_callable_shadows_builtin() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut proto = interp
-        .constructor_prototype_value("String")
-        .expect("String.prototype")
-        .as_object()
-        .expect("String.prototype object");
-    assert!(
-        object::ordinary_set_data_property(
-            &mut proto,
-            interp.gc_heap_mut(),
-            "charCodeAt",
-            Value::number_i32(1)
-        )
-        .expect("fixture assignment allocation")
-    );
-    let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
+    interp.with_runtime_roots(|interp| {
+        let mut proto = interp
+            .constructor_prototype_value("String")
+            .expect("String.prototype")
+            .as_object()
+            .expect("String.prototype object");
+        assert!(
+            object::ordinary_set_data_property(
+                &mut proto,
+                interp.gc_heap_mut(),
+                "charCodeAt",
+                Value::number_i32(1)
+            )
+            .expect("fixture assignment allocation")
+        );
+        let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
 
-    let err = call_char_code_at(&mut interp, recv)
-        .expect_err("non-callable String.prototype.charCodeAt should shadow builtin");
+        let err = call_char_code_at(interp, recv)
+            .expect_err("non-callable String.prototype.charCodeAt should shadow builtin");
 
-    assert!(matches!(
-        err,
-        crate::CommittedValueError::JavaScript(VmError::NotCallable)
-    ));
+        assert!(matches!(
+            err,
+            crate::CommittedValueError::JavaScript(VmError::NotCallable)
+        ));
+    })
 }
 
 fn call_char_code_at(
@@ -1710,33 +1714,34 @@ fn call_method_number_to_string_callable_shadow_falls_back() {
     }
 
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut proto = interp
-        .constructor_prototype_value("Number")
-        .expect("Number.prototype")
-        .as_object()
-        .expect("Number.prototype object");
-    let mut proto_root = Value::object(proto);
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: `proto_root` precedes the scope and remains stationary.
-    unsafe { roots.add_value(&mut proto_root) };
-    let replacement = native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement)
-        .expect("replacement");
-    proto = proto_root.as_object().expect("Number.prototype root");
-    assert!(
-        object::ordinary_set_data_property(
-            &mut proto,
-            interp.gc_heap_mut(),
-            "toString",
-            replacement
-        )
-        .expect("fixture assignment allocation")
-    );
+    interp.with_runtime_roots(|interp| {
+        let mut proto = interp
+            .constructor_prototype_value("Number")
+            .expect("Number.prototype")
+            .as_object()
+            .expect("Number.prototype object");
+        let mut proto_root = Value::object(proto);
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: `proto_root` precedes the scope and remains stationary.
+        unsafe { roots.add_value(&mut proto_root) };
+        let replacement = native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement)
+            .expect("replacement");
+        proto = proto_root.as_object().expect("Number.prototype root");
+        assert!(
+            object::ordinary_set_data_property(
+                &mut proto,
+                interp.gc_heap_mut(),
+                "toString",
+                replacement
+            )
+            .expect("fixture assignment allocation")
+        );
 
-    let stack = call_number_to_string(&mut interp, Value::number_i32(42), None)
-        .expect("Number.prototype.toString shadow should resolve");
+        let stack = call_number_to_string(interp, Value::number_i32(42), None)
+            .expect("Number.prototype.toString shadow should resolve");
 
-    assert_eq!(stack[0].registers[2], Value::number_i32(777));
+        assert_eq!(stack[0].registers[2], Value::number_i32(777));
+    })
 }
 
 #[test]
@@ -3885,85 +3890,87 @@ fn call_method_string_wrapper_replace_own_non_callable_shadows_builtin() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let proto = interp
-        .constructor_prototype_value("String")
-        .expect("String.prototype")
-        .as_object()
-        .expect("String.prototype object");
-    let mut obj =
-        object::alloc_object_old_for_fixture(interp.gc_heap_mut()).expect("string wrapper");
-    assert!(
-        object::set_prototype(&mut obj, interp.gc_heap_mut(), Some(proto))
-            .expect("fixture prototype transition")
-    );
-    let obj_anchor = interp.push_iteration_anchor(Value::object(obj)) - 1;
-    let data = JsString::from_str("abc", interp.gc_heap_mut()).expect("string data");
-    obj = interp
-        .iteration_anchor(obj_anchor)
-        .as_object()
-        .expect("rooted string wrapper");
-    object::set_string_data(&mut obj, interp.gc_heap_mut(), data)
-        .expect("string-wrapper fixture allocation");
-    assert!(
-        object::ordinary_set_data_property(
-            &mut obj,
-            interp.gc_heap_mut(),
-            "replace",
-            Value::number_i32(1)
-        )
-        .expect("fixture assignment allocation")
-    );
-    let mut search = Value::undefined();
-    let mut repl = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: both slots precede the scope and remain stationary through
-    // subsequent allocation, module linking, and frame publication.
-    unsafe {
-        roots.add_value(&mut search);
-        roots.add_value(&mut repl);
-    }
-    search = Value::string(JsString::from_str("a", interp.gc_heap_mut()).expect("search"));
-    repl = native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement).expect("repl");
-
-    let context = interp
-        .link_module(
-            module.clone(),
-            crate::source_registry::SourceRegistry::default(),
-        )
-        .expect("valid bytecode fixture");
-    let mut stack: crate::test_support::FrameChainFixture =
-        crate::test_support::FrameChainFixture::new();
-    let mut frame = interp
-        .test_frame_for_function(&module.functions[0])
-        .unwrap();
-    frame.registers[0] = interp.iteration_anchor(obj_anchor);
-    frame.registers[1] = search;
-    frame.registers[2] = repl;
-    stack.push(frame);
-
-    let err = {
-        let staged = interp.do_call_method_value(
-            &mut stack,
-            &context,
-            &[
-                Operand::Register(3),
-                Operand::Register(0),
-                Operand::ConstIndex(0),
-                Operand::ConstIndex(2),
-                Operand::Register(1),
-                Operand::Register(2),
-            ],
+    interp.with_runtime_roots(|interp| {
+        let proto = interp
+            .constructor_prototype_value("String")
+            .expect("String.prototype")
+            .as_object()
+            .expect("String.prototype object");
+        let mut obj =
+            object::alloc_object_old_for_fixture(interp.gc_heap_mut()).expect("string wrapper");
+        assert!(
+            object::set_prototype(&mut obj, interp.gc_heap_mut(), Some(proto))
+                .expect("fixture prototype transition")
         );
-        complete_staged(&mut interp, &mut stack, &context, staged)
-    }
-    .expect_err("non-callable own String wrapper replace should shadow builtin");
+        let obj_anchor = interp.push_iteration_anchor(Value::object(obj)) - 1;
+        let data = JsString::from_str("abc", interp.gc_heap_mut()).expect("string data");
+        obj = interp
+            .iteration_anchor(obj_anchor)
+            .as_object()
+            .expect("rooted string wrapper");
+        object::set_string_data(&mut obj, interp.gc_heap_mut(), data)
+            .expect("string-wrapper fixture allocation");
+        assert!(
+            object::ordinary_set_data_property(
+                &mut obj,
+                interp.gc_heap_mut(),
+                "replace",
+                Value::number_i32(1)
+            )
+            .expect("fixture assignment allocation")
+        );
+        let mut search = Value::undefined();
+        let mut repl = Value::undefined();
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: both slots precede the scope and remain stationary through
+        // subsequent allocation, module linking, and frame publication.
+        unsafe {
+            roots.add_value(&mut search);
+            roots.add_value(&mut repl);
+        }
+        search = Value::string(JsString::from_str("a", interp.gc_heap_mut()).expect("search"));
+        repl =
+            native_value_static(interp.gc_heap_mut(), "replacement", 1, replacement).expect("repl");
 
-    assert!(matches!(
-        err,
-        crate::CommittedValueError::JavaScript(VmError::NotCallable)
-    ));
-    interp.pop_iteration_anchors_to(obj_anchor);
+        let context = interp
+            .link_module(
+                module.clone(),
+                crate::source_registry::SourceRegistry::default(),
+            )
+            .expect("valid bytecode fixture");
+        let mut stack: crate::test_support::FrameChainFixture =
+            crate::test_support::FrameChainFixture::new();
+        let mut frame = interp
+            .test_frame_for_function(&module.functions[0])
+            .unwrap();
+        frame.registers[0] = interp.iteration_anchor(obj_anchor);
+        frame.registers[1] = search;
+        frame.registers[2] = repl;
+        stack.push(frame);
+
+        let err = {
+            let staged = interp.do_call_method_value(
+                &mut stack,
+                &context,
+                &[
+                    Operand::Register(3),
+                    Operand::Register(0),
+                    Operand::ConstIndex(0),
+                    Operand::ConstIndex(2),
+                    Operand::Register(1),
+                    Operand::Register(2),
+                ],
+            );
+            complete_staged(interp, &mut stack, &context, staged)
+        }
+        .expect_err("non-callable own String wrapper replace should shadow builtin");
+
+        assert!(matches!(
+            err,
+            crate::CommittedValueError::JavaScript(VmError::NotCallable)
+        ));
+        interp.pop_iteration_anchors_to(obj_anchor);
+    })
 }
 
 #[test]

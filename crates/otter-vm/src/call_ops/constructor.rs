@@ -387,19 +387,18 @@ impl Interpreter {
         self.jit_runtime_stats.runtime_constructs =
             self.jit_runtime_stats.runtime_constructs.saturating_add(1);
         let roots = SyncJsCallRoots::construct(callee, new_target, SmallVec::new());
-        let _roots_guard = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        let new_target = roots.new_target.get();
-        let proto = self
-            .construct_prototype_for_callee(stack, context, &new_target)?
-            .unwrap_or(
-                self.constructor_prototype_value("Object")
-                    .map_err(CommittedValueError::Fatal)?,
-            );
-        roots.scratch_0.set(proto);
-        self.allocate_bytecode_constructor_receiver(context, function_id, &roots)
-            .map_err(CommittedValueError::JavaScript)
+        self.with_call_roots(&roots, |vm| {
+            let new_target = roots.new_target.get();
+            let proto = vm
+                .construct_prototype_for_callee(stack, context, &new_target)?
+                .unwrap_or(
+                    vm.constructor_prototype_value("Object")
+                        .map_err(CommittedValueError::Fatal)?,
+                );
+            roots.scratch_0.set(proto);
+            vm.allocate_bytecode_constructor_receiver(context, function_id, &roots)
+                .map_err(CommittedValueError::JavaScript)
+        })
     }
 
     /// Prepare the source-proven base-to-derived class shape chain without
@@ -491,35 +490,34 @@ impl Interpreter {
         roots
             .scratch_0
             .set(Value::object(class.prototype(&self.gc_heap)));
-        let _roots_guard = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        let layout = self.constructor_layout_for_receiver(
-            base_function_id,
-            roots.new_target.get(),
-            roots.scratch_0.get(),
-            |_, _| store_count,
-        )?;
-        if layout.is_null() {
-            return Ok(());
-        }
-        let root = self.gc_heap.read_payload(
-            layout,
-            crate::constructor_layout::ConstructorLayoutBody::root,
-        );
-        if crate::object::shape_body::state_of(root).is_provisional() {
-            return Ok(());
-        }
-        self.prepare_constructor_field_transitions(
-            context,
-            base_function_id,
-            roots.new_target.get(),
-            roots.scratch_0.get(),
-            root,
-            layout,
-            &roots,
-        )?;
-        Ok(())
+        self.with_call_roots(&roots, |vm| {
+            let layout = vm.constructor_layout_for_receiver(
+                base_function_id,
+                roots.new_target.get(),
+                roots.scratch_0.get(),
+                |_, _| store_count,
+            )?;
+            if layout.is_null() {
+                return Ok(());
+            }
+            let root = vm.gc_heap.read_payload(
+                layout,
+                crate::constructor_layout::ConstructorLayoutBody::root,
+            );
+            if crate::object::shape_body::state_of(root).is_provisional() {
+                return Ok(());
+            }
+            vm.prepare_constructor_field_transitions(
+                context,
+                base_function_id,
+                roots.new_target.get(),
+                roots.scratch_0.get(),
+                root,
+                layout,
+                &roots,
+            )?;
+            Ok(())
+        })
     }
 
     fn prepare_constructor_field_transitions(

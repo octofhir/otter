@@ -75,47 +75,40 @@ impl Interpreter {
             return Ok(None);
         };
         let parent = append.parent;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut operand_roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: these actual caller-owned slots remain stationary throughout
-        // shape preparation and capture, including refused allocating attempts.
-        unsafe {
-            operand_roots.add_object(obj);
-            operand_roots.add_value(value);
-            for &slot in &roots {
-                operand_roots.add_raw_slot(slot);
+        self.with_allocation_roots(stack, |vm| {
+            let mut operand_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: these actual caller-owned slots remain stationary throughout
+            // shape preparation and capture, including refused allocating attempts.
+            unsafe {
+                operand_roots.add_object(obj);
+                operand_roots.add_value(value);
             }
-        }
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let next_shape = match key.symbol_handle() {
-            Some(symbol) => {
-                let symbol = crate::symbol::JsSymbol::from_handle(&self.gc_heap, symbol);
-                self.shape_runtime.symbol_child_with_roots(
-                    &mut self.gc_heap,
+            let next_shape = match key.symbol_handle() {
+                Some(symbol) => {
+                    let symbol = crate::symbol::JsSymbol::from_handle(&vm.gc_heap, symbol);
+                    vm.shape_runtime.symbol_child_with_roots(
+                        &mut vm.gc_heap,
+                        parent,
+                        symbol,
+                        object::PropertyFlags::data_default(),
+                        false,
+                        &mut |_| {},
+                    )
+                }
+                None => vm.shape_runtime.child_with_roots(
+                    &mut vm.gc_heap,
                     parent,
-                    symbol,
+                    key,
                     object::PropertyFlags::data_default(),
                     false,
-                    &mut external_visit,
-                )
+                    &mut |_| {},
+                ),
             }
-            None => self.shape_runtime.child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                object::PropertyFlags::data_default(),
-                false,
-                &mut external_visit,
-            ),
-        }
-        .map_err(VmError::from)?;
-        append
-            .install(obj, &mut self.gc_heap, value, next_shape)
-            .map_err(VmError::from)
+            .map_err(VmError::from)?;
+            append
+                .install(obj, &mut vm.gc_heap, value, next_shape)
+                .map_err(VmError::from)
+        })
     }
 
     /// §7.1.19 `ToPropertyKey(value)` — primitives round through

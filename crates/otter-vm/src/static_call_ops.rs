@@ -149,21 +149,19 @@ impl Interpreter {
         };
         let method =
             method_id::ArrayBufferMethod::from_u32(method_idx).ok_or(VmError::InvalidOperand)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for arg in &args {
-                arg.trace_value_slots(visitor);
-            }
-        };
-        let result = binary::dispatch::array_buffer_call_with_roots(
-            method,
-            ValueWindow::from(&args),
-            self,
-            &mut external_visit,
-        )?;
+        let result = self.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for arg in &args {
+                    arg.trace_value_slots(visitor);
+                }
+            };
+            binary::dispatch::array_buffer_call_with_roots(
+                method,
+                ValueWindow::from(&args),
+                vm,
+                &mut external_visit,
+            )
+        })?;
         finish_static_call(&mut stack[top_idx], dst, result)
     }
 
@@ -179,21 +177,19 @@ impl Interpreter {
         };
         let method = method_id::SharedArrayBufferMethod::from_u32(method_idx)
             .ok_or(VmError::InvalidOperand)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for arg in &args {
-                arg.trace_value_slots(visitor);
-            }
-        };
-        let result = binary::dispatch::shared_array_buffer_call_with_roots(
-            method,
-            ValueWindow::from(&args),
-            self,
-            &mut external_visit,
-        )?;
+        let result = self.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for arg in &args {
+                    arg.trace_value_slots(visitor);
+                }
+            };
+            binary::dispatch::shared_array_buffer_call_with_roots(
+                method,
+                ValueWindow::from(&args),
+                vm,
+                &mut external_visit,
+            )
+        })?;
         finish_static_call(&mut stack[top_idx], dst, result)
     }
 

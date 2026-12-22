@@ -100,25 +100,24 @@ fn allocate(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    let result = if opcode == Op::MakeFunction {
-        vm.make_function_value(&owner, constant)
-    } else {
-        vm.make_closure_value(
-            &owner,
-            constant,
-            roots.value(0),
-            roots.value(1),
-            roots.value(2),
-        )
-    };
-    match result {
-        Ok(value) => NativeResultPair::success(value),
-        Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
-        Err(_) => NativeResultPair::miss(),
-    }
+    vm.with_call_roots(&roots, |vm| {
+        let result = if opcode == Op::MakeFunction {
+            vm.make_function_value(&owner, constant)
+        } else {
+            vm.make_closure_value(
+                &owner,
+                constant,
+                roots.value(0),
+                roots.value(1),
+                roots.value(2),
+            )
+        };
+        match result {
+            Ok(value) => NativeResultPair::success(value),
+            Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
+            Err(_) => NativeResultPair::miss(),
+        }
+    })
 }
 
 #[cfg(test)]

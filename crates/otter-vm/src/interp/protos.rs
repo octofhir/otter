@@ -900,30 +900,31 @@ impl Interpreter {
     /// specs stay static, while the actual object allocation and
     /// global mutation happen during one mutator turn.
     pub fn install_global_class(&mut self, spec: &'static ClassSpec) -> Result<(), JsSurfaceError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let global_root = Value::object(self.global_this);
-        let value = ClassBuilder::from_spec_with_raw_and_value_roots(
-            &mut self.gc_heap,
-            spec,
-            Vec::new(),
-            vec![global_root],
-        )
-        .build()?;
-        let descriptor = crate::object::PropertyDescriptor::data(
-            value,
-            spec.constructor.attrs.writable,
-            spec.constructor.attrs.enumerable,
-            spec.constructor.attrs.configurable,
-        );
-        if crate::object::define_own_property(
-            self.global_this,
-            &mut self.gc_heap,
-            spec.constructor.name,
-            descriptor,
-        )? {
-            Ok(())
-        } else {
-            Err(JsSurfaceError::DefinePropertyFailed(spec.constructor.name))
-        }
+        self.with_runtime_roots(|vm| {
+            let global_root = Value::object(vm.global_this);
+            let value = ClassBuilder::from_spec_with_raw_and_value_roots(
+                &mut vm.gc_heap,
+                spec,
+                Vec::new(),
+                vec![global_root],
+            )
+            .build()?;
+            let descriptor = crate::object::PropertyDescriptor::data(
+                value,
+                spec.constructor.attrs.writable,
+                spec.constructor.attrs.enumerable,
+                spec.constructor.attrs.configurable,
+            );
+            if crate::object::define_own_property(
+                vm.global_this,
+                &mut vm.gc_heap,
+                spec.constructor.name,
+                descriptor,
+            )? {
+                Ok(())
+            } else {
+                Err(JsSurfaceError::DefinePropertyFailed(spec.constructor.name))
+            }
+        })
     }
 }

@@ -1076,43 +1076,21 @@ pub(crate) fn regexp_string_iterator_next_runtime(
         let rooted_matcher = interp.iteration_anchor(anchor_base + MATCHER);
         let call_info = crate::NativeCallInfo::call(rooted_matcher);
         let roots = crate::runtime_cx::NativeCallRoots::new(&call_info, &[]);
-        let _call_roots = interp
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
-        let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, Some(context));
-        let ctx = &mut ctx;
+        interp.with_call_roots(&roots, |interp| {
+            let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
+            let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, Some(context));
+            let ctx = &mut ctx;
 
-        (|| -> Result<Option<Value>, crate::CommittedValueError> {
-            let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
-            let input = ctx.interp_mut().iteration_anchor(anchor_base + INPUT);
-            let input = input
-                .as_string(ctx.heap())
-                .ok_or(crate::CommittedValueError::Fatal(
-                    crate::VmError::InvalidOperand,
-                ))?;
-            let result = regexp_exec_runtime(ctx, &matcher, input, name).map_err(|e| {
-                ctx.with_turn_parts(|interp, stack| {
-                    crate::error_ops::native_error_to_committed_with_stack(
-                        interp,
-                        stack,
-                        Some(context),
-                        e,
-                    )
-                })
-            })?;
-            ctx.interp_mut()
-                .set_iteration_anchor(anchor_base + RESULT, result);
-            if ctx
-                .interp_mut()
-                .iteration_anchor(anchor_base + RESULT)
-                .is_null()
-            {
-                return Ok(None);
-            }
-            if global {
-                let result = ctx.interp_mut().iteration_anchor(anchor_base + RESULT);
-                let matched = get_property_runtime(ctx, &result, "0", name).map_err(|e| {
+            (|| -> Result<Option<Value>, crate::CommittedValueError> {
+                let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
+                let input = ctx.interp_mut().iteration_anchor(anchor_base + INPUT);
+                let input =
+                    input
+                        .as_string(ctx.heap())
+                        .ok_or(crate::CommittedValueError::Fatal(
+                            crate::VmError::InvalidOperand,
+                        ))?;
+                let result = regexp_exec_runtime(ctx, &matcher, input, name).map_err(|e| {
                     ctx.with_turn_parts(|interp, stack| {
                         crate::error_ops::native_error_to_committed_with_stack(
                             interp,
@@ -1123,23 +1101,85 @@ pub(crate) fn regexp_string_iterator_next_runtime(
                     })
                 })?;
                 ctx.interp_mut()
-                    .set_iteration_anchor(anchor_base + INTERMEDIATE, matched);
-                let matched = ctx
+                    .set_iteration_anchor(anchor_base + RESULT, result);
+                if ctx
                     .interp_mut()
-                    .iteration_anchor(anchor_base + INTERMEDIATE);
-                let matched_str = coerce_to_jsstring_runtime(ctx, &matched, name).map_err(|e| {
-                    ctx.with_turn_parts(|interp, stack| {
-                        crate::error_ops::native_error_to_committed_with_stack(
-                            interp,
-                            stack,
-                            Some(context),
-                            e,
+                    .iteration_anchor(anchor_base + RESULT)
+                    .is_null()
+                {
+                    return Ok(None);
+                }
+                if global {
+                    let result = ctx.interp_mut().iteration_anchor(anchor_base + RESULT);
+                    let matched = get_property_runtime(ctx, &result, "0", name).map_err(|e| {
+                        ctx.with_turn_parts(|interp, stack| {
+                            crate::error_ops::native_error_to_committed_with_stack(
+                                interp,
+                                stack,
+                                Some(context),
+                                e,
+                            )
+                        })
+                    })?;
+                    ctx.interp_mut()
+                        .set_iteration_anchor(anchor_base + INTERMEDIATE, matched);
+                    let matched = ctx
+                        .interp_mut()
+                        .iteration_anchor(anchor_base + INTERMEDIATE);
+                    let matched_str =
+                        coerce_to_jsstring_runtime(ctx, &matched, name).map_err(|e| {
+                            ctx.with_turn_parts(|interp, stack| {
+                                crate::error_ops::native_error_to_committed_with_stack(
+                                    interp,
+                                    stack,
+                                    Some(context),
+                                    e,
+                                )
+                            })
+                        })?;
+                    if matched_str.is_empty() {
+                        let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
+                        let last_index = get_property_runtime(ctx, &matcher, "lastIndex", name)
+                            .map_err(|e| {
+                                ctx.with_turn_parts(|interp, stack| {
+                                    crate::error_ops::native_error_to_committed_with_stack(
+                                        interp,
+                                        stack,
+                                        Some(context),
+                                        e,
+                                    )
+                                })
+                            })?;
+                        ctx.interp_mut()
+                            .set_iteration_anchor(anchor_base + INTERMEDIATE, last_index);
+                        let last_index = ctx
+                            .interp_mut()
+                            .iteration_anchor(anchor_base + INTERMEDIATE);
+                        let this_index = to_length_runtime(ctx, &last_index, name).map_err(|e| {
+                            ctx.with_turn_parts(|interp, stack| {
+                                crate::error_ops::native_error_to_committed_with_stack(
+                                    interp,
+                                    stack,
+                                    Some(context),
+                                    e,
+                                )
+                            })
+                        })? as usize;
+                        let input = ctx.interp_mut().iteration_anchor(anchor_base + INPUT);
+                        let input = input.as_string(ctx.heap()).ok_or(
+                            crate::CommittedValueError::Fatal(crate::VmError::InvalidOperand),
+                        )?;
+                        let next_index = input.with_utf16(ctx.heap(), |units| {
+                            advance_string_index(units, this_index, full_unicode)
+                        });
+                        let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
+                        set_property_runtime(
+                            ctx,
+                            &matcher,
+                            "lastIndex",
+                            Value::number_f64(next_index as f64),
+                            name,
                         )
-                    })
-                })?;
-                if matched_str.is_empty() {
-                    let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
-                    let last_index = get_property_runtime(ctx, &matcher, "lastIndex", name)
                         .map_err(|e| {
                             ctx.with_turn_parts(|interp, stack| {
                                 crate::error_ops::native_error_to_committed_with_stack(
@@ -1150,55 +1190,13 @@ pub(crate) fn regexp_string_iterator_next_runtime(
                                 )
                             })
                         })?;
-                    ctx.interp_mut()
-                        .set_iteration_anchor(anchor_base + INTERMEDIATE, last_index);
-                    let last_index = ctx
-                        .interp_mut()
-                        .iteration_anchor(anchor_base + INTERMEDIATE);
-                    let this_index = to_length_runtime(ctx, &last_index, name).map_err(|e| {
-                        ctx.with_turn_parts(|interp, stack| {
-                            crate::error_ops::native_error_to_committed_with_stack(
-                                interp,
-                                stack,
-                                Some(context),
-                                e,
-                            )
-                        })
-                    })? as usize;
-                    let input = ctx.interp_mut().iteration_anchor(anchor_base + INPUT);
-                    let input =
-                        input
-                            .as_string(ctx.heap())
-                            .ok_or(crate::CommittedValueError::Fatal(
-                                crate::VmError::InvalidOperand,
-                            ))?;
-                    let next_index = input.with_utf16(ctx.heap(), |units| {
-                        advance_string_index(units, this_index, full_unicode)
-                    });
-                    let matcher = ctx.interp_mut().iteration_anchor(anchor_base + MATCHER);
-                    set_property_runtime(
-                        ctx,
-                        &matcher,
-                        "lastIndex",
-                        Value::number_f64(next_index as f64),
-                        name,
-                    )
-                    .map_err(|e| {
-                        ctx.with_turn_parts(|interp, stack| {
-                            crate::error_ops::native_error_to_committed_with_stack(
-                                interp,
-                                stack,
-                                Some(context),
-                                e,
-                            )
-                        })
-                    })?;
+                    }
                 }
-            }
-            Ok(Some(
-                ctx.interp_mut().iteration_anchor(anchor_base + RESULT),
-            ))
-        })()
+                Ok(Some(
+                    ctx.interp_mut().iteration_anchor(anchor_base + RESULT),
+                ))
+            })()
+        })
     };
     interp.pop_iteration_anchors_to(anchor_base);
     outcome
@@ -2521,73 +2519,75 @@ mod tests {
     #[test]
     fn test_returns_boolean() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let _runtime_roots = interp.scope_runtime_roots_guard();
-        let mut re = make("ab+c", "", &mut interp);
-        let mut text = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_value(&mut re);
-            roots.add_value(&mut text);
-        }
-        text = Value::string(JsString::from_str("abbbc", interp.gc_heap_mut()).unwrap());
-        assert_eq!(
-            call("test", &re, ValueWindow::from(&[text]), &mut interp),
-            Value::boolean(true)
-        );
-        let no = Value::string(JsString::from_str("xy", interp.gc_heap_mut()).unwrap());
-        assert_eq!(
-            call("test", &re, ValueWindow::from(&[no]), &mut interp),
-            Value::boolean(false)
-        );
+        interp.with_runtime_roots(|interp| {
+            let mut re = make("ab+c", "", interp);
+            let mut text = Value::undefined();
+            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+            // SAFETY: both slots precede the scope and remain stationary.
+            unsafe {
+                roots.add_value(&mut re);
+                roots.add_value(&mut text);
+            }
+            text = Value::string(JsString::from_str("abbbc", interp.gc_heap_mut()).unwrap());
+            assert_eq!(
+                call("test", &re, ValueWindow::from(&[text]), interp),
+                Value::boolean(true)
+            );
+            let no = Value::string(JsString::from_str("xy", interp.gc_heap_mut()).unwrap());
+            assert_eq!(
+                call("test", &re, ValueWindow::from(&[no]), interp),
+                Value::boolean(false)
+            );
+        })
     }
 
     #[test]
     fn exec_returns_array_or_null() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let _runtime_roots = interp.scope_runtime_roots_guard();
-        let mut re = make("(a)(b)", "", &mut interp);
-        let mut text = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_value(&mut re);
-            roots.add_value(&mut text);
-        }
-        text = Value::string(JsString::from_str("ab", interp.gc_heap_mut()).unwrap());
-        let r = call("exec", &re, ValueWindow::from(&[text]), &mut interp);
-        let Some(arr) = r.as_array() else {
-            panic!("expected array");
-        };
-        assert_eq!(crate::array::len(arr, interp.gc_heap()), 3);
-        assert_eq!(
-            crate::array::get(arr, interp.gc_heap(), 0).display_string(interp.gc_heap()),
-            "ab"
-        );
-        assert_eq!(
-            crate::array::get(arr, interp.gc_heap(), 1).display_string(interp.gc_heap()),
-            "a"
-        );
-        assert_eq!(
-            crate::array::get(arr, interp.gc_heap(), 2).display_string(interp.gc_heap()),
-            "b"
-        );
-        let miss = call(
-            "exec",
-            &re,
-            ValueWindow::from(&[Value::string(
-                JsString::from_str("zz", interp.gc_heap_mut()).unwrap(),
-            )]),
-            &mut interp,
-        );
-        assert!(miss.is_null());
+        interp.with_runtime_roots(|interp| {
+            let mut re = make("(a)(b)", "", interp);
+            let mut text = Value::undefined();
+            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+            // SAFETY: both slots precede the scope and remain stationary.
+            unsafe {
+                roots.add_value(&mut re);
+                roots.add_value(&mut text);
+            }
+            text = Value::string(JsString::from_str("ab", interp.gc_heap_mut()).unwrap());
+            let r = call("exec", &re, ValueWindow::from(&[text]), interp);
+            let Some(arr) = r.as_array() else {
+                panic!("expected array");
+            };
+            assert_eq!(crate::array::len(arr, interp.gc_heap()), 3);
+            assert_eq!(
+                crate::array::get(arr, interp.gc_heap(), 0).display_string(interp.gc_heap()),
+                "ab"
+            );
+            assert_eq!(
+                crate::array::get(arr, interp.gc_heap(), 1).display_string(interp.gc_heap()),
+                "a"
+            );
+            assert_eq!(
+                crate::array::get(arr, interp.gc_heap(), 2).display_string(interp.gc_heap()),
+                "b"
+            );
+            let miss = call(
+                "exec",
+                &re,
+                ValueWindow::from(&[Value::string(
+                    JsString::from_str("zz", interp.gc_heap_mut()).unwrap(),
+                )]),
+                interp,
+            );
+            assert!(miss.is_null());
+        })
     }
 
     #[test]
     fn exec_result_arrays_use_native_rooted_allocation() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let _runtime_roots = interp.scope_runtime_roots_guard();
-        let mut re = make("(?<first>a)(b)", "d", &mut interp);
+        interp.with_runtime_roots(|interp| {
+        let mut re = make("(?<first>a)(b)", "d", interp);
         let mut text = Value::undefined();
         let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
         // SAFETY: both slots precede the scope and remain stationary.
@@ -2601,7 +2601,7 @@ mod tests {
             "exec",
             &re,
             ValueWindow::from(std::slice::from_ref(&text)),
-            &mut interp,
+            interp,
         );
         let after = interp.gc_heap_mut().gc_stats().alloc_bytes_total;
 
@@ -2628,53 +2628,55 @@ mod tests {
             )
             .is_some_and(|v| v.is_object())
         );
+        })
     }
 
     #[test]
     fn exec_global_walks_through_text() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let _runtime_roots = interp.scope_runtime_roots_guard();
-        let mut re = make("a", "g", &mut interp);
-        let mut text = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary across
-        // the complete global-exec sequence.
-        unsafe {
-            roots.add_value(&mut re);
-            roots.add_value(&mut text);
-        }
-        text = Value::string(JsString::from_str("abab", interp.gc_heap_mut()).unwrap());
-        // First call → match at 0, lastIndex moves to 1.
-        let r1 = call(
-            "exec",
-            &re,
-            ValueWindow::from(std::slice::from_ref(&text)),
-            &mut interp,
-        );
-        let (Some(arr), Some(rx)) = (r1.as_array(), re.as_regexp()) else {
-            panic!();
-        };
-        assert_eq!(
-            crate::array::get(arr, interp.gc_heap(), 0).display_string(interp.gc_heap()),
-            "a"
-        );
-        assert_eq!(rx.last_index(interp.gc_heap()), 1);
-        // Second call → match at 2, lastIndex → 3.
-        call(
-            "exec",
-            &re,
-            ValueWindow::from(std::slice::from_ref(&text)),
-            &mut interp,
-        );
-        if let Some(rx) = re.as_regexp() {
-            assert_eq!(rx.last_index(interp.gc_heap()), 3);
-        }
-        // Third call → no match, lastIndex → 0.
-        let r3 = call("exec", &re, ValueWindow::from(&[text]), &mut interp);
-        assert!(r3.is_null());
-        if let Some(rx) = re.as_regexp() {
-            assert_eq!(rx.last_index(interp.gc_heap()), 0);
-        }
+        interp.with_runtime_roots(|interp| {
+            let mut re = make("a", "g", interp);
+            let mut text = Value::undefined();
+            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+            // SAFETY: both slots precede the scope and remain stationary across
+            // the complete global-exec sequence.
+            unsafe {
+                roots.add_value(&mut re);
+                roots.add_value(&mut text);
+            }
+            text = Value::string(JsString::from_str("abab", interp.gc_heap_mut()).unwrap());
+            // First call → match at 0, lastIndex moves to 1.
+            let r1 = call(
+                "exec",
+                &re,
+                ValueWindow::from(std::slice::from_ref(&text)),
+                interp,
+            );
+            let (Some(arr), Some(rx)) = (r1.as_array(), re.as_regexp()) else {
+                panic!();
+            };
+            assert_eq!(
+                crate::array::get(arr, interp.gc_heap(), 0).display_string(interp.gc_heap()),
+                "a"
+            );
+            assert_eq!(rx.last_index(interp.gc_heap()), 1);
+            // Second call → match at 2, lastIndex → 3.
+            call(
+                "exec",
+                &re,
+                ValueWindow::from(std::slice::from_ref(&text)),
+                interp,
+            );
+            if let Some(rx) = re.as_regexp() {
+                assert_eq!(rx.last_index(interp.gc_heap()), 3);
+            }
+            // Third call → no match, lastIndex → 0.
+            let r3 = call("exec", &re, ValueWindow::from(&[text]), interp);
+            assert!(r3.is_null());
+            if let Some(rx) = re.as_regexp() {
+                assert_eq!(rx.last_index(interp.gc_heap()), 0);
+            }
+        })
     }
 
     #[test]

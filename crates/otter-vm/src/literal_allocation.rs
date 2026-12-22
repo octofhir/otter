@@ -166,49 +166,50 @@ impl Interpreter {
         if let Some(slab) = self.array_boilerplates().get(&key) {
             return Ok(*slab);
         }
-        let _roots = self.scope_runtime_roots_guard();
-        let mut values: Vec<Value> = Vec::with_capacity(elements.len());
-        for element in elements {
-            let value = match element {
-                BoilerplateElement::Number { bits } => {
-                    Value::number(crate::number::NumberValue::from_f64(f64::from_bits(*bits)))
-                }
-                BoilerplateElement::String { utf16 } => {
-                    let made = &values;
-                    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                        for value in made {
-                            value.trace_value_slots(visitor);
-                        }
-                    };
-                    let string = crate::string::gc_body::alloc_old_string_body_with_roots(
-                        &mut self.gc_heap,
-                        utf16,
-                        &mut visit,
-                    )?;
-                    Value::string_gc(string)
-                }
-                BoilerplateElement::Boolean { value } => Value::boolean(*value),
-                BoilerplateElement::Null => Value::null(),
-                BoilerplateElement::Undefined => Value::undefined(),
-                BoilerplateElement::Hole => Value::hole(),
-            };
-            values.push(value);
-        }
-        let kind = crate::array::boilerplate_kind(&values);
-        let made = &values;
-        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for value in made {
-                value.trace_value_slots(visitor);
+        self.with_runtime_roots(|vm| {
+            let mut values: Vec<Value> = Vec::with_capacity(elements.len());
+            for element in elements {
+                let value = match element {
+                    BoilerplateElement::Number { bits } => {
+                        Value::number(crate::number::NumberValue::from_f64(f64::from_bits(*bits)))
+                    }
+                    BoilerplateElement::String { utf16 } => {
+                        let made = &values;
+                        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                            for value in made {
+                                value.trace_value_slots(visitor);
+                            }
+                        };
+                        let string = crate::string::gc_body::alloc_old_string_body_with_roots(
+                            &mut vm.gc_heap,
+                            utf16,
+                            &mut visit,
+                        )?;
+                        Value::string_gc(string)
+                    }
+                    BoilerplateElement::Boolean { value } => Value::boolean(*value),
+                    BoilerplateElement::Null => Value::null(),
+                    BoilerplateElement::Undefined => Value::undefined(),
+                    BoilerplateElement::Hole => Value::hole(),
+                };
+                values.push(value);
             }
-        };
-        let slab = crate::array::elements::alloc_shared_slab(
-            &mut self.gc_heap,
-            &values,
-            kind,
-            &mut visit,
-        )?;
-        self.array_boilerplates_mut().insert(key, slab);
-        Ok(slab)
+            let kind = crate::array::boilerplate_kind(&values);
+            let made = &values;
+            let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                for value in made {
+                    value.trace_value_slots(visitor);
+                }
+            };
+            let slab = crate::array::elements::alloc_shared_slab(
+                &mut vm.gc_heap,
+                &values,
+                kind,
+                &mut visit,
+            )?;
+            vm.array_boilerplates_mut().insert(key, slab);
+            Ok(slab)
+        })
     }
 
     /// A fresh array of the boilerplate constant `idx`, using its slab or a private copy.
@@ -221,16 +222,17 @@ impl Interpreter {
     ) -> Result<Value, VmError> {
         let slab = self.array_boilerplate_slab(context, function_id, idx)?;
         let allocate = move |vm: &mut Self| {
-            let _roots = vm.scope_runtime_roots_guard();
-            let prototype = vm.current_array_prototype_override();
-            let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-            };
-            let array =
-                crate::array::from_shared_slab(&mut vm.gc_heap, slab, placement, &mut visit)?;
-            Ok(Value::array(vm.register_array_prototype_override(array)?))
+            vm.with_runtime_roots(|vm| {
+                let prototype = vm.current_array_prototype_override();
+                let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                    if let Some(prototype) = &prototype {
+                        prototype.trace_value_slots(visitor);
+                    }
+                };
+                let array =
+                    crate::array::from_shared_slab(&mut vm.gc_heap, slab, placement, &mut visit)?;
+                Ok(Value::array(vm.register_array_prototype_override(array)?))
+            })
         };
         match self.foreign_function_realm(function_id) {
             Some(realm) => self.with_host_realm_id(realm, allocate),
@@ -261,14 +263,13 @@ impl Interpreter {
         let object =
             match crate::object::try_alloc_object_with_shape_no_collect(&mut self.gc_heap, root) {
                 Some(object) => object,
-                None => {
-                    let _roots = self.scope_runtime_roots_guard();
+                None => self.with_runtime_roots(|vm| {
                     crate::object::alloc_object_with_shape_roots(
-                        &mut self.gc_heap,
+                        &mut vm.gc_heap,
                         root,
                         &mut |_: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {},
-                    )?
-                }
+                    )
+                })?,
             };
         Ok(Value::object(object))
     }

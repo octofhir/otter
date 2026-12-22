@@ -45,14 +45,15 @@ impl Interpreter {
         scope: &'s HandleScope,
         bytes: Vec<u8>,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
-            bytes,
-            &mut self.gc_heap,
-            &mut external_visit,
-        )?;
-        Ok(self.scoped_value(scope, Value::array_buffer(buffer)))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
+                bytes,
+                &mut vm.gc_heap,
+                &mut external_visit,
+            )?;
+            Ok(vm.scoped_value(scope, Value::array_buffer(buffer)))
+        })
     }
 
     /// Allocate a typed array of `kind` viewing a fresh `ArrayBuffer`
@@ -77,17 +78,18 @@ impl Interpreter {
             ));
         }
         let length = bytes.len() / width;
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
-            bytes,
-            &mut self.gc_heap,
-            &mut external_visit,
-        )?;
-        // The buffer body lives in old space, so the view allocation cannot
-        // move `buffer`.
-        let view = JsTypedArray::new(&mut self.gc_heap, buffer, kind, 0, length)?;
-        Ok(self.scoped_value(scope, Value::typed_array(view)))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
+                bytes,
+                &mut vm.gc_heap,
+                &mut external_visit,
+            )?;
+            // The buffer body lives in old space, so the view allocation cannot
+            // move `buffer`.
+            let view = JsTypedArray::new(&mut vm.gc_heap, buffer, kind, 0, length)?;
+            Ok(vm.scoped_value(scope, Value::typed_array(view)))
+        })
     }
 
     /// Allocate a pre-fulfilled promise whose value is the handle
@@ -120,32 +122,33 @@ impl Interpreter {
         fulfilled: bool,
         context: Option<&ExecutionContext>,
     ) -> Result<Local<'s>, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        // The payload local is stored into the promise body by the same
-        // allocation that can move it; tracing it rewrites this frame's
-        // copy in place, so the stored value is current.
-        let payload_root = payload;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            payload_root.trace_value_slots(visitor);
-        };
-        let promise = if fulfilled {
-            JsPromiseHandle::fulfilled_with_roots(
-                &mut self.gc_heap,
-                payload_root,
-                &mut external_visit,
-            )?
-        } else {
-            JsPromiseHandle::rejected_with_roots(
-                &mut self.gc_heap,
-                payload_root,
-                &mut external_visit,
-            )?
-        };
-        let local = self.scoped_value(scope, Value::promise(promise));
-        if !fulfilled {
-            self.note_born_rejection(promise, context);
-        }
-        Ok(local)
+        self.with_runtime_roots(|vm| {
+            // The payload local is stored into the promise body by the same
+            // allocation that can move it; tracing it rewrites this frame's
+            // copy in place, so the stored value is current.
+            let payload_root = payload;
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                payload_root.trace_value_slots(visitor);
+            };
+            let promise = if fulfilled {
+                JsPromiseHandle::fulfilled_with_roots(
+                    &mut vm.gc_heap,
+                    payload_root,
+                    &mut external_visit,
+                )?
+            } else {
+                JsPromiseHandle::rejected_with_roots(
+                    &mut vm.gc_heap,
+                    payload_root,
+                    &mut external_visit,
+                )?
+            };
+            let local = vm.scoped_value(scope, Value::promise(promise));
+            if !fulfilled {
+                vm.note_born_rejection(promise, context);
+            }
+            Ok(local)
+        })
     }
 
     /// Drain an iterable to completion (§7.4.13 IteratorToList) and

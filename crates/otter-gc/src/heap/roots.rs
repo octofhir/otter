@@ -13,7 +13,7 @@
 
 use super::{GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
-use crate::extra_roots::{ExtraRoots, ExtraRootsGuard, RootSet};
+use crate::extra_roots::{ExtraRoots, RootSet};
 use crate::frame_roots::FrameRoots;
 use crate::handle::{GlobalHandleTable, HandleStack};
 use crate::marking::MarkingState;
@@ -23,15 +23,15 @@ use crate::marking::MarkingState;
 struct OwnerRoots<'a, O> {
     owner: &'a mut O,
     heap: fn(&mut O) -> &mut GcHeap,
-    frames: usize,
-    extra: usize,
+    frames: crate::frame_roots::Checkpoint,
+    extra: u64,
 }
 
 impl<O> Drop for OwnerRoots<'_, O> {
     fn drop(&mut self) {
         let heap = (self.heap)(self.owner);
-        heap.extra_roots.truncate(self.extra);
-        heap.frame_root_providers.pop_to(self.frames);
+        heap.extra_roots.restore(self.extra);
+        heap.frame_root_providers.pop_to(&self.frames);
     }
 }
 
@@ -51,18 +51,18 @@ impl GcHeap {
     ) -> R {
         let source = ExtraRoots::new(owner);
         let gc = heap(owner);
-        if gc.has_extra_root_source(source) {
+        if gc.extra_roots.contains(source) {
             return body(owner);
         }
-        let frames = gc.frame_root_providers.len();
-        let extra = gc.extra_roots.len();
+        let frames = gc.frame_root_providers.checkpoint();
+        let extra = gc.extra_roots.checkpoint();
         let guard = OwnerRoots {
             owner,
             heap,
             frames,
             extra,
         };
-        heap(guard.owner).extra_roots.push(source);
+        let _source = heap(guard.owner).extra_roots.register(source);
         body(guard.owner)
     }
 
@@ -83,8 +83,8 @@ impl GcHeap {
         body: impl FnOnce(&mut O, &mut S) -> R,
     ) -> R {
         let gc = heap(owner);
-        let frames = gc.frame_root_providers.len();
-        let extra = gc.extra_roots.len();
+        let frames = gc.frame_root_providers.checkpoint();
+        let extra = gc.extra_roots.checkpoint();
         let guard = OwnerRoots {
             owner,
             heap,
@@ -94,29 +94,12 @@ impl GcHeap {
         let source = ExtraRoots::new(guard.owner);
         let gc = heap(guard.owner);
         gc.frame_root_providers.push(stack);
-        gc.extra_roots.push(source);
+        let _source = gc.extra_roots.register(source);
         body(guard.owner, stack)
     }
 
-    /// Open one root-scope marker and return its provider index.
-    pub(crate) fn push_root_scope(&mut self) -> usize {
-        self.frame_root_providers.push_scope() - 1
-    }
-
-    /// Root `slot` for the open root scope at provider index `owner`.
-    pub(crate) fn push_root_scope_slot(
-        &mut self,
-        owner: usize,
-        slot: *mut (),
-        tracer: crate::root_scope::ErasedSlotTracer,
-    ) {
-        self.frame_root_providers
-            .push_scope_slot(owner, slot, tracer);
-    }
-
-    /// Truncate active frame-root providers back to `depth`.
-    pub(crate) fn pop_frame_roots_to(&mut self, depth: usize) {
-        self.frame_root_providers.pop_to(depth);
+    pub(crate) fn open_root_scope(&self) -> crate::RootScope {
+        self.frame_root_providers.open_scope()
     }
 
     /// Visit every active interpreter frame-stack root provider.
@@ -186,15 +169,27 @@ impl GcHeap {
         self.isolate_data.as_mut()?.get_mut()
     }
 
-    /// Register an owner-managed root source until the returned guard drops.
-    ///
-    /// This is the standard API for VM/runtime root owners. It keeps cleanup
-    /// panic-safe while allowing normal mutable heap access inside the scope.
+    /// Trace a borrowed source for exactly one synchronous operation.
+    /// Source and owner are separate so allocating code can use the owner
+    /// while the collector visits the call's rooted operands. The caller
+    /// cannot retain or forget the registration guard.
     #[inline]
-    pub fn register_extra_roots(&mut self, roots: ExtraRoots) -> ExtraRootsGuard {
-        let depth = self.extra_roots.len();
-        self.extra_roots.push(roots);
-        ExtraRootsGuard::new(self, depth)
+    pub fn with_extra_roots<O, S: crate::ExtraRootSource, R>(
+        owner: &mut O,
+        heap: fn(&mut O) -> &mut GcHeap,
+        source: &S,
+        body: impl FnOnce(&mut O) -> R,
+    ) -> R {
+        let _registration = heap(owner).extra_roots.register(ExtraRoots::new(source));
+        body(owner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_test_source(
+        &mut self,
+        roots: ExtraRoots,
+    ) -> crate::extra_roots::ExtraRootsGuard {
+        self.extra_roots.register(roots)
     }
 
     /// Whether any extra-roots provider is registered. The interpreter installs
@@ -214,18 +209,8 @@ impl GcHeap {
     /// concrete dispatch thunk, so equal data addresses of different source
     /// types do not alias.
     #[must_use]
-    pub fn has_extra_root_source(&self, roots: ExtraRoots) -> bool {
-        self.extra_roots
-            .iter()
-            .any(|registered| registered.same_source(&roots))
-    }
-
-    /// Truncate the extra-roots stack back down to `depth`.
-    #[doc(hidden)]
-    #[inline]
-    pub(crate) fn pop_extra_roots_to(&mut self, depth: usize) {
-        debug_assert!(depth <= self.extra_roots.len());
-        self.extra_roots.truncate(depth);
+    pub fn has_extra_root_source<S: crate::ExtraRootSource>(&self, source: &S) -> bool {
+        self.extra_roots.contains(ExtraRoots::new(source))
     }
 
     /// Reference to the active old-generation marking state.
@@ -242,9 +227,8 @@ impl GcHeap {
         if let Some(data) = &self.isolate_data {
             data.prepare_collection();
         }
-        for source in unique_sources(&self.extra_roots) {
-            source.prepare_collection(self);
-        }
+        self.extra_roots
+            .for_each_unique(|source| source.prepare_collection(self));
     }
 
     pub(super) fn shade_roots(&mut self, external_visit: &mut RootSlotVisitor<'_>) {
@@ -265,18 +249,8 @@ impl GcHeap {
         // SAFETY: external and frame slots follow the same stopped contract.
         let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
         external_visit(&mut shade);
-        for source in unique_sources(&self.extra_roots) {
-            source.visit(RootSet::All, &mut shade);
-        }
+        self.extra_roots
+            .for_each_unique(|source| source.visit(RootSet::All, &mut shade));
         self.frame_root_providers.trace(&mut shade);
     }
-}
-
-/// Each collection phase visits the first registration of each source.
-/// Short registration stacks are scanned in place, without a temporary
-/// registry copy or a second allocation for previously visited sources.
-pub(super) fn unique_sources(entries: &[ExtraRoots]) -> impl Iterator<Item = &ExtraRoots> {
-    entries.iter().enumerate().filter_map(|(i, source)| {
-        (!entries[..i].iter().any(|prior| prior.same_source(source))).then_some(source)
-    })
 }

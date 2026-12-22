@@ -49,15 +49,14 @@ fn ensure(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match vm
-        .gc_heap
-        .ensure_machine_allocation_with_roots(bytes as usize, &mut |_| {})
-    {
-        Ok(true) => NativeResultPair::success(Value::undefined()),
-        Ok(false) => NativeResultPair::miss(),
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+    vm.with_call_roots(&roots, |vm| {
+        match vm
+            .gc_heap
+            .ensure_machine_allocation_with_roots(bytes as usize, &mut |_| {})
+        {
+            Ok(true) => NativeResultPair::success(Value::undefined()),
+            Ok(false) => NativeResultPair::miss(),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }

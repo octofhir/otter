@@ -697,90 +697,93 @@ impl Interpreter {
     /// Shared with `Object.preventExtensions`, which has no reentry state and
     /// would otherwise carry a second, silently diverging list of families.
     pub(crate) fn prevent_extensions_non_proxy(&mut self, value: &Value) -> Result<bool, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        if let Some(mut obj) = value.as_object() {
-            object::prevent_extensions(&mut obj, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        // §10.4.5.4 TypedArray [[PreventExtensions]] returns `false` when
-        // `IsTypedArrayFixedLength(O)` is false, so the internal method —
-        // and therefore `Object.preventExtensions`/`freeze`/`seal` —
-        // throws. A view is *not* fixed-length when it length-tracks its
-        // buffer, or when it has an explicit length over a non-shared
-        // resizable buffer (which can shrink the view out of bounds). A
-        // view over a fixed-length buffer, or a fixed-length view over a
-        // growable SharedArrayBuffer (which only grows, never shrinks),
-        // is fixed-length and succeeds; its extensibility lives on the
-        // lazy expando bag (elements are exempt from [[Extensible]]).
-        if let Some(t) = value.as_typed_array(&self.gc_heap) {
-            let buffer = t.buffer(&self.gc_heap);
-            let fixed_length = !t.is_length_tracking(&self.gc_heap)
-                && (!buffer.is_resizable(&self.gc_heap) || buffer.is_shared());
-            if !fixed_length {
-                return Ok(false);
+        self.with_runtime_roots(|vm| {
+            if let Some(mut obj) = value.as_object() {
+                object::prevent_extensions(&mut obj, &mut vm.gc_heap)?;
+                return Ok(true);
             }
-            let bag =
-                crate::property_dispatch::typed_array_ensure_expando_pub(&mut self.gc_heap, &t)?;
-            object::prevent_extensions(&mut { bag }, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        if let Some(arr) = value.as_array() {
-            array::prevent_extensions(arr, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        if let Some(native) = value.as_native_function() {
-            native.prevent_extensions(&mut self.gc_heap)?;
-            return Ok(true);
-        }
-        if let Some(bound) = value.as_bound_function() {
-            let bag = crate::function_metadata::bound_own_properties(&bound, &self.gc_heap);
-            object::prevent_extensions(&mut { bag }, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        // A class constructor's own (static) properties live on its statics
-        // object, so that is where [[Extensible]] has to live too — otherwise
-        // `preventExtensions` on a class is silently a no-op and static fields
-        // keep being installed.
-        if let Some(class) = value.as_class_constructor() {
-            let statics = class.statics(&self.gc_heap);
-            object::prevent_extensions(&mut { statics }, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        let owner = value.as_closure(&self.gc_heap);
-        let fid = value
-            .as_function()
-            .or_else(|| owner.map(|c| c.cached_function_id));
-        if let Some(function_id) = fid {
-            self.ordinary_function_prevent_extensions(owner, function_id);
-            return Ok(true);
-        }
-        if let Some(regexp) = value.as_regexp() {
-            regexp.prevent_extensions(&mut self.gc_heap)?;
-            return Ok(true);
-        }
-        if value.is_map()
-            || value.is_set()
-            || value.is_weak_map()
-            || value.is_weak_set()
-            || value.is_generator()
-        {
-            // Materialise the expando and mark it non-extensible so the
-            // collection reports [[IsExtensible]] = false and rejects
-            // further own-property additions.
-            let bag = self.collection_ensure_expando(value)?;
-            object::prevent_extensions(&mut { bag }, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        if let Some(promise) = value.as_promise() {
-            // Same shape as the collections above: a promise's own properties
-            // live on a lazy bag, and [[IsExtensible]] reads that bag, so the
-            // flag has nowhere to live until the bag exists.
-            let bag =
-                crate::property_dispatch::promise_ensure_expando_pub(&mut self.gc_heap, &promise)?;
-            object::prevent_extensions(&mut { bag }, &mut self.gc_heap)?;
-            return Ok(true);
-        }
-        Ok(true)
+            // §10.4.5.4 TypedArray [[PreventExtensions]] returns `false` when
+            // `IsTypedArrayFixedLength(O)` is false, so the internal method —
+            // and therefore `Object.preventExtensions`/`freeze`/`seal` —
+            // throws. A view is *not* fixed-length when it length-tracks its
+            // buffer, or when it has an explicit length over a non-shared
+            // resizable buffer (which can shrink the view out of bounds). A
+            // view over a fixed-length buffer, or a fixed-length view over a
+            // growable SharedArrayBuffer (which only grows, never shrinks),
+            // is fixed-length and succeeds; its extensibility lives on the
+            // lazy expando bag (elements are exempt from [[Extensible]]).
+            if let Some(t) = value.as_typed_array(&vm.gc_heap) {
+                let buffer = t.buffer(&vm.gc_heap);
+                let fixed_length = !t.is_length_tracking(&vm.gc_heap)
+                    && (!buffer.is_resizable(&vm.gc_heap) || buffer.is_shared());
+                if !fixed_length {
+                    return Ok(false);
+                }
+                let bag =
+                    crate::property_dispatch::typed_array_ensure_expando_pub(&mut vm.gc_heap, &t)?;
+                object::prevent_extensions(&mut { bag }, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            if let Some(arr) = value.as_array() {
+                array::prevent_extensions(arr, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            if let Some(native) = value.as_native_function() {
+                native.prevent_extensions(&mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            if let Some(bound) = value.as_bound_function() {
+                let bag = crate::function_metadata::bound_own_properties(&bound, &vm.gc_heap);
+                object::prevent_extensions(&mut { bag }, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            // A class constructor's own (static) properties live on its statics
+            // object, so that is where [[Extensible]] has to live too — otherwise
+            // `preventExtensions` on a class is silently a no-op and static fields
+            // keep being installed.
+            if let Some(class) = value.as_class_constructor() {
+                let statics = class.statics(&vm.gc_heap);
+                object::prevent_extensions(&mut { statics }, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            let owner = value.as_closure(&vm.gc_heap);
+            let fid = value
+                .as_function()
+                .or_else(|| owner.map(|c| c.cached_function_id));
+            if let Some(function_id) = fid {
+                vm.ordinary_function_prevent_extensions(owner, function_id);
+                return Ok(true);
+            }
+            if let Some(regexp) = value.as_regexp() {
+                regexp.prevent_extensions(&mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            if value.is_map()
+                || value.is_set()
+                || value.is_weak_map()
+                || value.is_weak_set()
+                || value.is_generator()
+            {
+                // Materialise the expando and mark it non-extensible so the
+                // collection reports [[IsExtensible]] = false and rejects
+                // further own-property additions.
+                let bag = vm.collection_ensure_expando(value)?;
+                object::prevent_extensions(&mut { bag }, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            if let Some(promise) = value.as_promise() {
+                // Same shape as the collections above: a promise's own properties
+                // live on a lazy bag, and [[IsExtensible]] reads that bag, so the
+                // flag has nowhere to live until the bag exists.
+                let bag = crate::property_dispatch::promise_ensure_expando_pub(
+                    &mut vm.gc_heap,
+                    &promise,
+                )?;
+                object::prevent_extensions(&mut { bag }, &mut vm.gc_heap)?;
+                return Ok(true);
+            }
+            Ok(true)
+        })
     }
 
     pub(crate) fn instanceof_target_prototype(

@@ -331,11 +331,12 @@ impl PromiseBuilder {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, &[], value_roots, slice_roots);
-        };
-        JsPromiseHandle::pending_with_roots(interp.gc_heap_mut(), &mut external_visit)
+        interp.with_runtime_roots(|interp| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visit_pending_roots(visitor, value_roots, slice_roots);
+            };
+            JsPromiseHandle::pending_with_roots(interp.gc_heap_mut(), &mut external_visit)
+        })
     }
 
     pub(crate) fn pending_stack_rooted(
@@ -345,11 +346,12 @@ impl PromiseBuilder {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let (_allocation_roots_guard, roots) = interp.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, &roots, value_roots, slice_roots);
-        };
-        JsPromiseHandle::pending_with_roots(interp.gc_heap_mut(), &mut external_visit)
+        interp.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visit_pending_roots(visitor, value_roots, slice_roots);
+            };
+            JsPromiseHandle::pending_with_roots(vm.gc_heap_mut(), &mut external_visit)
+        })
     }
 
     pub(crate) fn fulfilled_stack_rooted(
@@ -360,11 +362,12 @@ impl PromiseBuilder {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let (_allocation_roots_guard, roots) = interp.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, &roots, value_roots, slice_roots);
-        };
-        JsPromiseHandle::fulfilled_with_roots(interp.gc_heap_mut(), value, &mut external_visit)
+        interp.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visit_pending_roots(visitor, value_roots, slice_roots);
+            };
+            JsPromiseHandle::fulfilled_with_roots(vm.gc_heap_mut(), value, &mut external_visit)
+        })
     }
 
     pub(crate) fn rejected_stack_rooted(
@@ -375,17 +378,18 @@ impl PromiseBuilder {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let (_allocation_roots_guard, roots) = interp.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, &roots, value_roots, slice_roots);
-        };
-        let promise = JsPromiseHandle::rejected_with_roots(
-            interp.gc_heap_mut(),
-            reason,
-            &mut external_visit,
-        )?;
-        interp.note_born_rejection(promise, self.context.as_ref());
-        Ok(promise)
+        interp.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visit_pending_roots(visitor, value_roots, slice_roots);
+            };
+            let promise = JsPromiseHandle::rejected_with_roots(
+                vm.gc_heap_mut(),
+                reason,
+                &mut external_visit,
+            )?;
+            vm.note_born_rejection(promise, self.context.as_ref());
+            Ok(promise)
+        })
     }
 
     pub(crate) fn rejected_runtime_rooted(
@@ -395,17 +399,18 @@ impl PromiseBuilder {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, &[], value_roots, slice_roots);
-        };
-        let promise = JsPromiseHandle::rejected_with_roots(
-            interp.gc_heap_mut(),
-            reason,
-            &mut external_visit,
-        )?;
-        interp.note_born_rejection(promise, self.context.as_ref());
-        Ok(promise)
+        interp.with_runtime_roots(|interp| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visit_pending_roots(visitor, value_roots, slice_roots);
+            };
+            let promise = JsPromiseHandle::rejected_with_roots(
+                interp.gc_heap_mut(),
+                reason,
+                &mut external_visit,
+            )?;
+            interp.note_born_rejection(promise, self.context.as_ref());
+            Ok(promise)
+        })
     }
 
     pub(crate) fn pending_native_rooted(
@@ -708,13 +713,9 @@ pub fn pending_runtime_rooted(
 // slots from a caller's unregistered stack, followed by its pending values.
 fn visit_pending_roots(
     visitor: &mut dyn FnMut(*mut RawGc),
-    frame_roots: &[*mut RawGc],
     value_roots: &mut [&mut Value],
     slice_roots: &mut [&mut [Value]],
 ) {
-    for &slot in frame_roots {
-        visitor(slot);
-    }
     for value in value_roots.iter_mut() {
         value.trace_value_slot_mut(visitor);
     }
@@ -742,19 +743,20 @@ where
         ) -> Result<Value, NativeError>
         + 'static,
 {
-    let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &[], value_roots, slice_roots);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        name,
-        length,
-        captures,
-        &mut external_visit,
-        call,
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|interp| {
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, slice_roots);
+        };
+        let value = local_native_value_with_length(
+            interp.gc_heap_mut(),
+            name,
+            length,
+            captures,
+            &mut external_visit,
+            call,
+        )?;
+        Ok(interp.stamp_native_creation_realm(value))
+    })
 }
 
 fn promise_native_stack<F>(
@@ -775,19 +777,20 @@ where
         ) -> Result<Value, NativeError>
         + 'static,
 {
-    let (_allocation_roots_guard, roots) = interp.collect_allocation_roots(stack);
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &roots, value_roots, slice_roots);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        name,
-        length,
-        captures,
-        &mut external_visit,
-        call,
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_allocation_roots(stack, |vm| {
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, slice_roots);
+        };
+        let value = local_native_value_with_length(
+            vm.gc_heap_mut(),
+            name,
+            length,
+            captures,
+            &mut external_visit,
+            call,
+        )?;
+        Ok(vm.stamp_native_creation_realm(value))
+    })
 }
 
 fn promise_native_ctx<F>(
@@ -1177,46 +1180,47 @@ fn make_then_finally(
     let exec_for_call = exec.cloned();
     let mut constructor_root = constructor;
     let mut on_finally_root = on_finally;
-    let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-    let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &[], value_roots, &mut []);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        "",
-        1,
-        captures,
-        &mut external_visit,
-        move |ctx, args, captures| {
-            ctx.scope(|mut scope| {
-                let c = scope.value(captures[0]);
-                let on_finally = scope.value(captures[1]);
-                let value = scope.argument(args, 0);
-                let undefined = scope.undefined();
-                let result = scope.call(on_finally, undefined, &[])?;
-                let c_raw = scope.raw(c);
-                let resolve_fn = scope.with_turn_parts(|interp, stack| {
-                    get_promise_resolve(interp, stack, exec_for_call.as_ref(), &c_raw)
-                })?;
-                let resolve_fn = scope.value(resolve_fn);
-                let resolved = scope.call(resolve_fn, c, &[result])?;
-                let value_raw = scope.raw(value);
-                let value_thunk = make_value_thunk(scope.context(), value_raw)?;
-                let value_thunk = scope.value(value_thunk);
-                let resolved_raw = scope.raw(resolved);
-                let value_thunk_raw = scope.raw(value_thunk);
-                let result = invoke_then(
-                    scope.context(),
-                    resolved_raw,
-                    ValueWindow::from(&[value_thunk_raw]),
-                )?;
-                let result = scope.value(result);
-                Ok(scope.finish(result))
-            })
-        },
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|interp| {
+        let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, &mut []);
+        };
+        let value = local_native_value_with_length(
+            interp.gc_heap_mut(),
+            "",
+            1,
+            captures,
+            &mut external_visit,
+            move |ctx, args, captures| {
+                ctx.scope(|mut scope| {
+                    let c = scope.value(captures[0]);
+                    let on_finally = scope.value(captures[1]);
+                    let value = scope.argument(args, 0);
+                    let undefined = scope.undefined();
+                    let result = scope.call(on_finally, undefined, &[])?;
+                    let c_raw = scope.raw(c);
+                    let resolve_fn = scope.with_turn_parts(|interp, stack| {
+                        get_promise_resolve(interp, stack, exec_for_call.as_ref(), &c_raw)
+                    })?;
+                    let resolve_fn = scope.value(resolve_fn);
+                    let resolved = scope.call(resolve_fn, c, &[result])?;
+                    let value_raw = scope.raw(value);
+                    let value_thunk = make_value_thunk(scope.context(), value_raw)?;
+                    let value_thunk = scope.value(value_thunk);
+                    let resolved_raw = scope.raw(resolved);
+                    let value_thunk_raw = scope.raw(value_thunk);
+                    let result = invoke_then(
+                        scope.context(),
+                        resolved_raw,
+                        ValueWindow::from(&[value_thunk_raw]),
+                    )?;
+                    let result = scope.value(result);
+                    Ok(scope.finish(result))
+                })
+            },
+        )?;
+        Ok(interp.stamp_native_creation_realm(value))
+    })
 }
 
 fn make_catch_finally(
@@ -1229,97 +1233,100 @@ fn make_catch_finally(
     let exec_for_call = exec.cloned();
     let mut constructor_root = constructor;
     let mut on_finally_root = on_finally;
-    let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-    let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &[], value_roots, &mut []);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        "",
-        1,
-        captures,
-        &mut external_visit,
-        move |ctx, args, captures| {
-            ctx.scope(|mut scope| {
-                let c = scope.value(captures[0]);
-                let on_finally = scope.value(captures[1]);
-                let reason = scope.argument(args, 0);
-                let undefined = scope.undefined();
-                let result = scope.call(on_finally, undefined, &[])?;
-                let c_raw = scope.raw(c);
-                let resolve_fn = scope.with_turn_parts(|interp, stack| {
-                    get_promise_resolve(interp, stack, exec_for_call.as_ref(), &c_raw)
-                })?;
-                let resolve_fn = scope.value(resolve_fn);
-                let resolved = scope.call(resolve_fn, c, &[result])?;
-                let reason_raw = scope.raw(reason);
-                let thrower = make_thrower(scope.context(), reason_raw)?;
-                let thrower = scope.value(thrower);
-                let resolved_raw = scope.raw(resolved);
-                let thrower_raw = scope.raw(thrower);
-                let result = invoke_then(
-                    scope.context(),
-                    resolved_raw,
-                    ValueWindow::from(&[thrower_raw]),
-                )?;
-                let result = scope.value(result);
-                Ok(scope.finish(result))
-            })
-        },
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|interp| {
+        let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, &mut []);
+        };
+        let value = local_native_value_with_length(
+            interp.gc_heap_mut(),
+            "",
+            1,
+            captures,
+            &mut external_visit,
+            move |ctx, args, captures| {
+                ctx.scope(|mut scope| {
+                    let c = scope.value(captures[0]);
+                    let on_finally = scope.value(captures[1]);
+                    let reason = scope.argument(args, 0);
+                    let undefined = scope.undefined();
+                    let result = scope.call(on_finally, undefined, &[])?;
+                    let c_raw = scope.raw(c);
+                    let resolve_fn = scope.with_turn_parts(|interp, stack| {
+                        get_promise_resolve(interp, stack, exec_for_call.as_ref(), &c_raw)
+                    })?;
+                    let resolve_fn = scope.value(resolve_fn);
+                    let resolved = scope.call(resolve_fn, c, &[result])?;
+                    let reason_raw = scope.raw(reason);
+                    let thrower = make_thrower(scope.context(), reason_raw)?;
+                    let thrower = scope.value(thrower);
+                    let resolved_raw = scope.raw(resolved);
+                    let thrower_raw = scope.raw(thrower);
+                    let result = invoke_then(
+                        scope.context(),
+                        resolved_raw,
+                        ValueWindow::from(&[thrower_raw]),
+                    )?;
+                    let result = scope.value(result);
+                    Ok(scope.finish(result))
+                })
+            },
+        )?;
+        Ok(interp.stamp_native_creation_realm(value))
+    })
 }
 
 fn make_value_thunk(ctx: &mut NativeCtx<'_>, value: Value) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![value];
     let mut value_root = value;
     let (interp, _) = ctx.interp_mut_and_context();
-    let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-    let value_roots: &mut [&mut Value] = &mut [&mut value_root];
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &[], value_roots, &mut []);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        "",
-        0,
-        captures,
-        &mut external_visit,
-        move |_ctx, _args, captures| Ok(captures[0]),
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|interp| {
+        let value_roots: &mut [&mut Value] = &mut [&mut value_root];
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, &mut []);
+        };
+        let value = local_native_value_with_length(
+            interp.gc_heap_mut(),
+            "",
+            0,
+            captures,
+            &mut external_visit,
+            move |_ctx, _args, captures| Ok(captures[0]),
+        )?;
+        Ok(interp.stamp_native_creation_realm(value))
+    })
 }
 
 fn make_thrower(ctx: &mut NativeCtx<'_>, reason: Value) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![reason];
     let mut reason_root = reason;
     let (interp, _) = ctx.interp_mut_and_context();
-    let _runtime_roots_guard = interp.scope_runtime_roots_guard();
-    let value_roots: &mut [&mut Value] = &mut [&mut reason_root];
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visit_pending_roots(visitor, &[], value_roots, &mut []);
-    };
-    let value = local_native_value_with_length(
-        interp.gc_heap_mut(),
-        "",
-        0,
-        captures,
-        &mut external_visit,
-        move |ctx, _args, captures| {
-            let reason = captures[0];
-            // Stash the original Value so the microtask drain can
-            // settle the chained promise with identity preserved.
-            // NativeError::Thrown alone would render the reason as
-            // a string and lose object/Symbol identity.
-            ctx.interp_mut().set_pending_uncaught_throw(reason);
-            Err(NativeError::Thrown {
-                name: "Promise.prototype.finally",
-                message: String::new(),
-            })
-        },
-    )?;
-    Ok(interp.stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|interp| {
+        let value_roots: &mut [&mut Value] = &mut [&mut reason_root];
+        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            visit_pending_roots(visitor, value_roots, &mut []);
+        };
+        let value = local_native_value_with_length(
+            interp.gc_heap_mut(),
+            "",
+            0,
+            captures,
+            &mut external_visit,
+            move |ctx, _args, captures| {
+                let reason = captures[0];
+                // Stash the original Value so the microtask drain can
+                // settle the chained promise with identity preserved.
+                // NativeError::Thrown alone would render the reason as
+                // a string and lose object/Symbol identity.
+                ctx.interp_mut().set_pending_uncaught_throw(reason);
+                Err(NativeError::Thrown {
+                    name: "Promise.prototype.finally",
+                    message: String::new(),
+                })
+            },
+        )?;
+        Ok(interp.stamp_native_creation_realm(value))
+    })
 }
 
 // -- statics --------------------------------------------------------

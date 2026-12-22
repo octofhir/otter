@@ -17,108 +17,114 @@ fn live_bytes(interp: &mut Interpreter, tag: u8) -> usize {
 #[test]
 fn bound_function_roots_target_this_and_args_when_rooted() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut global = *interp.global_this();
-    let mut target = Value::undefined();
-    let mut bound_this = Value::undefined();
-    let mut arg = Value::undefined();
-    let mut bound = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: all slots precede the scope and remain stationary through the
-    // complete allocation and forced-collection sequence.
-    unsafe {
-        roots.add_object(&mut global);
-        roots.add_value(&mut target);
-        roots.add_value(&mut bound_this);
-        roots.add_value(&mut arg);
-        roots.add_value(&mut bound);
-    }
-    target =
-        Value::object(crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("target"));
-    bound_this =
-        Value::object(crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("this"));
-    arg = Value::object(crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("arg"));
-    bound = Value::bound_function(
-        crate::test_support::alloc_bound_function(
-            &mut interp,
-            target,
-            bound_this,
-            ValueWindow::from(&[arg]),
-        )
-        .expect("bound function"),
-    );
+    interp.with_runtime_roots(|interp| {
+        let mut global = *interp.global_this();
+        let mut target = Value::undefined();
+        let mut bound_this = Value::undefined();
+        let mut arg = Value::undefined();
+        let mut bound = Value::undefined();
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: all slots precede the scope and remain stationary through the
+        // complete allocation and forced-collection sequence.
+        unsafe {
+            roots.add_object(&mut global);
+            roots.add_value(&mut target);
+            roots.add_value(&mut bound_this);
+            roots.add_value(&mut arg);
+            roots.add_value(&mut bound);
+        }
+        target = Value::object(
+            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("target"),
+        );
+        bound_this = Value::object(
+            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("this"),
+        );
+        arg = Value::object(
+            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("arg"),
+        );
+        bound = Value::bound_function(
+            crate::test_support::alloc_bound_function(
+                interp,
+                target,
+                bound_this,
+                ValueWindow::from(&[arg]),
+            )
+            .expect("bound function"),
+        );
 
-    assert!(
-        crate::object::define_own_property_in_place(
-            &mut global,
-            interp.gc_heap_mut(),
-            "__gc_bound_function",
-            crate::object::PropertyDescriptor::data(bound, true, true, true)
-        )
-        .expect("fixture property allocation")
-    );
+        assert!(
+            crate::object::define_own_property_in_place(
+                &mut global,
+                interp.gc_heap_mut(),
+                "__gc_bound_function",
+                crate::object::PropertyDescriptor::data(bound, true, true, true)
+            )
+            .expect("fixture property allocation")
+        );
 
-    interp.force_gc().expect("force GC");
+        interp.force_gc().expect("force GC");
 
-    let rooted = crate::object::get(global, interp.gc_heap(), "__gc_bound_function")
-        .expect("bound function survives");
-    let Some(bound) = rooted.as_bound_function() else {
-        panic!("expected bound function root");
-    };
-    let (target, bound_this, args) = bound.parts(interp.gc_heap());
-    assert!(target.is_object());
-    assert!(bound_this.is_object());
-    assert!(args.first().is_some_and(|v| v.is_object()));
+        let rooted = crate::object::get(global, interp.gc_heap(), "__gc_bound_function")
+            .expect("bound function survives");
+        let Some(bound) = rooted.as_bound_function() else {
+            panic!("expected bound function root");
+        };
+        let (target, bound_this, args) = bound.parts(interp.gc_heap());
+        assert!(target.is_object());
+        assert!(bound_this.is_object());
+        assert!(args.first().is_some_and(|v| v.is_object()));
+    })
 }
 
 #[test]
 fn native_function_captures_root_gc_values_when_rooted() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let _runtime_roots = interp.scope_runtime_roots_guard();
-    let mut global = *interp.global_this();
-    let mut captured = Value::undefined();
-    let mut native = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-    // SAFETY: all slots precede the scope and remain stationary through the
-    // complete allocation and forced-collection sequence.
-    unsafe {
-        roots.add_object(&mut global);
-        roots.add_value(&mut captured);
-        roots.add_value(&mut native);
-    }
-    captured = Value::object(
-        crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("capture"),
-    );
-    native = native_value_with_captures(
-        interp.gc_heap_mut(),
-        "capture-root",
-        smallvec![captured],
-        |_, _, _| Ok(Value::undefined()),
-    )
-    .expect("native");
-    assert!(
-        crate::object::define_own_property_in_place(
-            &mut global,
+    interp.with_runtime_roots(|interp| {
+        let mut global = *interp.global_this();
+        let mut captured = Value::undefined();
+        let mut native = Value::undefined();
+        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+        // SAFETY: all slots precede the scope and remain stationary through the
+        // complete allocation and forced-collection sequence.
+        unsafe {
+            roots.add_object(&mut global);
+            roots.add_value(&mut captured);
+            roots.add_value(&mut native);
+        }
+        captured = Value::object(
+            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("capture"),
+        );
+        native = native_value_with_captures(
             interp.gc_heap_mut(),
-            "__gc_native_function",
-            crate::object::PropertyDescriptor::data(native, true, true, true)
+            "capture-root",
+            smallvec![captured],
+            |_, _, _| Ok(Value::undefined()),
         )
-        .expect("fixture property allocation")
-    );
+        .expect("native");
+        assert!(
+            crate::object::define_own_property_in_place(
+                &mut global,
+                interp.gc_heap_mut(),
+                "__gc_native_function",
+                crate::object::PropertyDescriptor::data(native, true, true, true)
+            )
+            .expect("fixture property allocation")
+        );
 
-    interp.force_gc().expect("force GC");
+        interp.force_gc().expect("force GC");
 
-    let rooted = crate::object::get(global, interp.gc_heap(), "__gc_native_function")
-        .expect("native function survives");
-    let Some(native) = rooted.as_native_function() else {
-        panic!("expected native value after force_gc");
-    };
-    assert_eq!(native.name_string(interp.gc_heap()), "capture-root");
-    let captures = native_function_captures(native, interp.gc_heap());
-    assert!(
-        captures.first().is_some_and(|v| v.is_object()),
-        "rooted native function must trace explicit captures"
-    );
+        let rooted = crate::object::get(global, interp.gc_heap(), "__gc_native_function")
+            .expect("native function survives");
+        let Some(native) = rooted.as_native_function() else {
+            panic!("expected native value after force_gc");
+        };
+        assert_eq!(native.name_string(interp.gc_heap()), "capture-root");
+        let captures = native_function_captures(native, interp.gc_heap());
+        assert!(
+            captures.first().is_some_and(|v| v.is_object()),
+            "rooted native function must trace explicit captures"
+        );
+    })
 }
 
 #[test]

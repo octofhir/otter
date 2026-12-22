@@ -24,23 +24,24 @@ impl Interpreter {
         parent: object::ShapeHandle,
         key: &str,
     ) -> Result<object::ShapeHandle, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut parent = parent;
-        let mut pending = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the parent slot precedes this registration and survives
-        // collecting allocation through the complete child lookup.
-        unsafe { pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>()) };
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
-        self.shape_runtime
-            .child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                object::PropertyFlags::data_default(),
-                false,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
+        self.with_runtime_roots(|vm| {
+            let mut parent = parent;
+            let mut pending = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: the parent slot precedes this registration and survives
+            // collecting allocation through the complete child lookup.
+            unsafe { pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>()) };
+            let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+            vm.shape_runtime
+                .child_with_roots(
+                    &mut vm.gc_heap,
+                    parent,
+                    key,
+                    object::PropertyFlags::data_default(),
+                    false,
+                    &mut external_visit,
+                )
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn shape_child_rooting_object_value(
@@ -63,27 +64,28 @@ impl Interpreter {
         ) {
             return Ok(child);
         }
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut parent = parent;
-        let mut pending = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: caller receiver/value slots and this parent slot remain
-        // stationary across lookup, allocation and return to their owner.
-        unsafe {
-            pending.add_object(obj);
-            pending.add_value(value);
-            pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>());
-        }
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
-        self.shape_runtime
-            .child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                object::PropertyFlags::data_default(),
-                false,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
+        self.with_runtime_roots(|vm| {
+            let mut parent = parent;
+            let mut pending = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: caller receiver/value slots and this parent slot remain
+            // stationary across lookup, allocation and return to their owner.
+            unsafe {
+                pending.add_object(obj);
+                pending.add_value(value);
+                pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>());
+            }
+            let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+            vm.shape_runtime
+                .child_with_roots(
+                    &mut vm.gc_heap,
+                    parent,
+                    key,
+                    object::PropertyFlags::data_default(),
+                    false,
+                    &mut external_visit,
+                )
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn shape_child_rooting_object_descriptor(
@@ -100,26 +102,27 @@ impl Interpreter {
         {
             return Ok(child);
         }
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut parent = parent;
-        let mut pending = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: these slots survive every collecting transition allocation;
-        // the caller anchors the descriptor's values in the handle arena.
-        unsafe {
-            pending.add_object(obj);
-            pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>());
-        }
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
-        self.shape_runtime
-            .child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                flags,
-                is_accessor,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
+        self.with_runtime_roots(|vm| {
+            let mut parent = parent;
+            let mut pending = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: these slots survive every collecting transition allocation;
+            // the caller anchors the descriptor's values in the handle arena.
+            unsafe {
+                pending.add_object(obj);
+                pending.add_raw_slot(std::ptr::addr_of_mut!(parent).cast::<RawGc>());
+            }
+            let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+            vm.shape_runtime
+                .child_with_roots(
+                    &mut vm.gc_heap,
+                    parent,
+                    key,
+                    flags,
+                    is_accessor,
+                    &mut external_visit,
+                )
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn should_add_property(&mut self, obj: object::JsObject, key: &str) -> bool {
@@ -152,36 +155,37 @@ impl Interpreter {
         key: &str,
         mut value: Value,
     ) -> Result<bool, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let shape = object::shape(obj, &self.gc_heap);
-        // Past the fast-property cap, stop extending the transition
-        // chain and let `object::ordinary_set_data_property` normalize
-        // the object to its immutable dictionary shape. Otherwise a growing chain makes every lookup O(n) and bulk addition
-        // O(n²).
-        let old_count = object::shape_property_count(shape, &self.gc_heap) as usize;
-        let should_add_shape =
-            self.should_add_property(obj, key) && (old_count as u32) < object::MAX_FAST_PROPERTIES;
-        let next_shape = if should_add_shape {
-            Some(self.shape_child_rooting_object_value(shape, key, &mut obj, &mut value)?)
-        } else {
-            None
-        };
+        self.with_runtime_roots(|vm| {
+            let shape = object::shape(obj, &vm.gc_heap);
+            // Past the fast-property cap, stop extending the transition
+            // chain and let `object::ordinary_set_data_property` normalize
+            // the object to its immutable dictionary shape. Otherwise a growing chain makes every lookup O(n) and bulk addition
+            // O(n²).
+            let old_count = object::shape_property_count(shape, &vm.gc_heap) as usize;
+            let should_add_shape = vm.should_add_property(obj, key)
+                && (old_count as u32) < object::MAX_FAST_PROPERTIES;
+            let next_shape = if should_add_shape {
+                Some(vm.shape_child_rooting_object_value(shape, key, &mut obj, &mut value)?)
+            } else {
+                None
+            };
 
-        let ok = if let Some(next_shape) = next_shape {
-            object::ordinary_set_data_property_with_shape(
-                &mut obj,
-                &mut self.gc_heap,
-                key,
-                value,
-                next_shape,
-            )?
-        } else {
-            object::ordinary_set_data_property(&mut obj, &mut self.gc_heap, key, value)?
-        };
-        if ok {
-            self.observe_element_prototype_store(obj, key);
-        }
-        Ok(ok)
+            let ok = if let Some(next_shape) = next_shape {
+                object::ordinary_set_data_property_with_shape(
+                    &mut obj,
+                    &mut vm.gc_heap,
+                    key,
+                    value,
+                    next_shape,
+                )?
+            } else {
+                object::ordinary_set_data_property(&mut obj, &mut vm.gc_heap, key, value)?
+            };
+            if ok {
+                vm.observe_element_prototype_store(obj, key);
+            }
+            Ok(ok)
+        })
     }
 
     /// Construction-time data store that advances the object's GC-managed
@@ -192,37 +196,38 @@ impl Interpreter {
         key: &str,
         mut value: Value,
     ) -> Result<(), VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let shape = object::shape(*obj, &self.gc_heap);
-        let old_count = object::shape_property_count(shape, &self.gc_heap) as usize;
-        let should_add_shape =
-            self.should_add_property(*obj, key) && (old_count as u32) < object::MAX_FAST_PROPERTIES;
-        let next_shape = if should_add_shape {
-            Some(self.shape_child_rooting_object_value(shape, key, obj, &mut value)?)
-        } else {
-            None
-        };
+        self.with_runtime_roots(|vm| {
+            let shape = object::shape(*obj, &vm.gc_heap);
+            let old_count = object::shape_property_count(shape, &vm.gc_heap) as usize;
+            let should_add_shape = vm.should_add_property(*obj, key)
+                && (old_count as u32) < object::MAX_FAST_PROPERTIES;
+            let next_shape = if should_add_shape {
+                Some(vm.shape_child_rooting_object_value(shape, key, obj, &mut value)?)
+            } else {
+                None
+            };
 
-        let descriptor = object::PartialPropertyDescriptor::from_full(
-            &object::PropertyDescriptor::data(value, true, true, true),
-        );
-        let accepted = if let Some(next_shape) = next_shape {
-            object::define_own_property_partial_with_shape(
-                obj,
-                &mut self.gc_heap,
-                key,
-                descriptor,
-                None,
-                next_shape,
-            )?
-        } else {
-            object::define_own_property_partial(obj, &mut self.gc_heap, key, descriptor)?
-        };
-        if !accepted {
-            return Err(VmError::TypeMismatch);
-        }
-        self.observe_element_prototype_store(*obj, key);
-        Ok(())
+            let descriptor = object::PartialPropertyDescriptor::from_full(
+                &object::PropertyDescriptor::data(value, true, true, true),
+            );
+            let accepted = if let Some(next_shape) = next_shape {
+                object::define_own_property_partial_with_shape(
+                    obj,
+                    &mut vm.gc_heap,
+                    key,
+                    descriptor,
+                    None,
+                    next_shape,
+                )?
+            } else {
+                object::define_own_property_partial(obj, &mut vm.gc_heap, key, descriptor)?
+            };
+            if !accepted {
+                return Err(VmError::TypeMismatch);
+            }
+            vm.observe_element_prototype_store(*obj, key);
+            Ok(())
+        })
     }
 
     /// Field-presence-aware defineProperty path that advances the object's
@@ -382,27 +387,28 @@ impl Interpreter {
         extra_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
     ) -> Result<object::ShapeHandle, VmError> {
         use crate::rooting::RootScopeExt;
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the receiver slot is caller-owned and stationary throughout
-        // state preparation and replay, and outlives this registration.
-        unsafe {
-            roots.add_object(obj);
-        }
-        let current = object::shape(*obj, &self.gc_heap);
-        let root = object::shape_body::lineage_root_of(&self.gc_heap, current);
-        let object_slot = (obj as *mut object::JsObject).cast::<RawGc>();
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(object_slot);
-            extra_visit(visitor);
-        };
-        let root = self.shape_runtime.state_with_roots(
-            &mut self.gc_heap,
-            root,
-            state.with_dictionary(false),
-            &mut visit,
-        )?;
-        self.replay_slots_from(root, obj, ordered, extra_visit)
+        self.with_runtime_roots(|vm| {
+            let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: the receiver slot is caller-owned and stationary throughout
+            // state preparation and replay, and outlives this registration.
+            unsafe {
+                roots.add_object(obj);
+            }
+            let current = object::shape(*obj, &vm.gc_heap);
+            let root = object::shape_body::lineage_root_of(&vm.gc_heap, current);
+            let object_slot = (obj as *mut object::JsObject).cast::<RawGc>();
+            let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                visitor(object_slot);
+                extra_visit(visitor);
+            };
+            let root = vm.shape_runtime.state_with_roots(
+                &mut vm.gc_heap,
+                root,
+                state.with_dictionary(false),
+                &mut visit,
+            )?;
+            vm.replay_slots_from(root, obj, ordered, extra_visit)
+        })
     }
 
     /// Replay `ordered` slots onto `shape` (a lineage root), rooting `obj`.
@@ -413,37 +419,38 @@ impl Interpreter {
         ordered: &[(object::SlotName, object::PropertyFlags, bool)],
         extra_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
     ) -> Result<object::ShapeHandle, VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
-        let mut current = scope.local(shape);
-        for (key, flags, is_accessor) in ordered {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                let p = obj as *mut object::JsObject as *mut RawGc;
-                visitor(p);
-                extra_visit(visitor);
-            };
-            let next = match key {
-                object::SlotName::Str(key) => self.shape_runtime.child_with_roots(
-                    &mut self.gc_heap,
-                    current.get(),
-                    &**key,
-                    *flags,
-                    *is_accessor,
-                    &mut external_visit,
-                ),
-                object::SlotName::Symbol(key) => self.shape_runtime.symbol_child_with_roots(
-                    &mut self.gc_heap,
-                    current.get(),
-                    *key,
-                    *flags,
-                    *is_accessor,
-                    &mut external_visit,
-                ),
+        self.with_runtime_roots(|vm| {
+            let scope = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
+            let mut current = scope.local(shape);
+            for (key, flags, is_accessor) in ordered {
+                let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                    let p = obj as *mut object::JsObject as *mut RawGc;
+                    visitor(p);
+                    extra_visit(visitor);
+                };
+                let next = match key {
+                    object::SlotName::Str(key) => vm.shape_runtime.child_with_roots(
+                        &mut vm.gc_heap,
+                        current.get(),
+                        &**key,
+                        *flags,
+                        *is_accessor,
+                        &mut external_visit,
+                    ),
+                    object::SlotName::Symbol(key) => vm.shape_runtime.symbol_child_with_roots(
+                        &mut vm.gc_heap,
+                        current.get(),
+                        *key,
+                        *flags,
+                        *is_accessor,
+                        &mut external_visit,
+                    ),
+                }
+                .map_err(VmError::from)?;
+                current = scope.local(next);
             }
-            .map_err(VmError::from)?;
-            current = scope.local(next);
-        }
-        Ok(current.get())
+            Ok(current.get())
+        })
     }
 
     /// `Object.freeze` core: for a shaped object, transition to the

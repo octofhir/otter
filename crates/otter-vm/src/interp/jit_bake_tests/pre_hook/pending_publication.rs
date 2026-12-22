@@ -141,10 +141,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
         "this publication test does not exercise temporary layout-root slots"
     );
     assert!(!vm.gc_heap.has_frame_root_providers());
-    assert!(
-        !vm.gc_heap
-            .has_extra_root_source(otter_gc::ExtraRoots::new(&vm))
-    );
+    assert!(!vm.gc_heap.has_extra_root_source(&vm));
     let (acquired, reader) = mpsc::channel();
     let hook = Arc::new(PublishingHook {
         right: vm.gc_heap.read_right(),
@@ -214,10 +211,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
         "completed worker still awaits ACK"
     );
     assert!(!vm.gc_heap.has_frame_root_providers());
-    assert!(
-        !vm.gc_heap
-            .has_extra_root_source(otter_gc::ExtraRoots::new(&vm))
-    );
+    assert!(!vm.gc_heap.has_extra_root_source(&vm));
     let weak = Arc::downgrade(&root);
     drop(root);
     drop(hook);

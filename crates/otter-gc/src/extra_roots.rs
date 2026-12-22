@@ -14,7 +14,7 @@
 //! - The source passed to [`ExtraRoots::new`] must outlive its heap registration.
 //!   Callers enforce this by pushing/popping the registration around the VM
 //!   turn or explicit GC scope.
-//! - The heap keeps registrations on a LIFO stack and traces **every** live
+//! - The heap keeps registrations in publication order and traces **every** live
 //!   entry, so a nested registration never hides an outer scope's roots from
 //!   a collection triggered inside the inner scope.
 //! - The VM crate implements only the safe trait; the raw pointer dereference is
@@ -78,7 +78,7 @@ pub trait ExtraRootSource {
 
 /// Type-erased root source registration held by [`crate::heap::GcHeap`].
 #[derive(Clone, Copy)]
-pub struct ExtraRoots {
+pub(crate) struct ExtraRoots {
     data: *const (),
     thunk: unsafe fn(*const (), RootSet, &mut dyn FnMut(*mut RawGc)),
     prepare: unsafe fn(*const (), &GcHeap),
@@ -171,32 +171,96 @@ impl ExtraRoots {
     }
 }
 
-/// RAII registration for an owner-managed runtime root source.
-///
-/// The guard intentionally stores a raw heap pointer so the mutator can keep
-/// using `&mut GcHeap` while the registration is active. Dropping it truncates
-/// the registration stack to its entry depth, which also cleans up any leaked
-/// nested registrations during unwinding.
-#[must_use = "dropping the guard immediately unregisters the root source"]
-pub struct ExtraRootsGuard {
-    heap: *mut GcHeap,
-    depth: usize,
+/// A registration owns its serial, never a pointer into the heap or a
+/// vector position that another operation can reuse.
+#[derive(Default)]
+struct Sources {
+    serial: u64,
+    entries: Vec<(u64, ExtraRoots)>,
 }
 
-impl ExtraRootsGuard {
-    #[inline]
-    pub(crate) fn new(heap: &mut GcHeap, depth: usize) -> Self {
-        Self { heap, depth }
+#[derive(Default, Clone)]
+pub(crate) struct SourceRegistry(std::rc::Rc<std::cell::RefCell<Sources>>);
+
+impl SourceRegistry {
+    pub(crate) fn register(&self, roots: ExtraRoots) -> ExtraRootsGuard {
+        let mut sources = self.0.borrow_mut();
+        let id = sources
+            .serial
+            .checked_add(1)
+            .expect("root registration identity exhausted");
+        sources.serial = id;
+        sources.entries.push((id, roots));
+        ExtraRootsGuard {
+            registry: self.clone(),
+            id,
+        }
     }
+
+    pub(crate) fn checkpoint(&self) -> u64 {
+        self.0.borrow().serial
+    }
+
+    pub(crate) fn restore(&self, checkpoint: u64) {
+        let mut sources = self.0.borrow_mut();
+        while sources
+            .entries
+            .last()
+            .is_some_and(|&(id, _)| id > checkpoint)
+        {
+            sources.entries.pop();
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().entries.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, roots: ExtraRoots) -> bool {
+        self.0
+            .borrow()
+            .entries
+            .iter()
+            .any(|(_, entry)| entry.same_source(&roots))
+    }
+
+    /// Visit each distinct source once, retaining publication order and
+    /// avoiding any registry copy or auxiliary allocation during a pause.
+    pub(crate) fn for_each_unique(&self, mut visit: impl FnMut(ExtraRoots)) {
+        let sources = self.0.borrow();
+        for (i, &(_, entry)) in sources.entries.iter().enumerate() {
+            if !sources.entries[..i]
+                .iter()
+                .any(|(_, prior)| prior.same_source(&entry))
+            {
+                visit(entry);
+            }
+        }
+    }
+}
+
+/// Release exactly one owner registration on return or unwind. The
+/// registry storage survives moving or dropping the heap.
+#[must_use = "dropping the guard immediately unregisters the root source"]
+pub(crate) struct ExtraRootsGuard {
+    registry: SourceRegistry,
+    id: u64,
 }
 
 impl Drop for ExtraRootsGuard {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: `GcHeap::register_extra_roots` creates the guard from a live
-        // heap and the guard cannot outlive the owning VM turn. The source
-        // lifetime remains the caller's existing `ExtraRoots` contract.
-        unsafe { (*self.heap).pop_extra_roots_to(self.depth) };
+        let mut sources = self.registry.0.borrow_mut();
+        if sources.entries.last().is_some_and(|&(id, _)| id == self.id) {
+            sources.entries.pop();
+        } else if let Ok(index) = sources
+            .entries
+            .binary_search_by_key(&self.id, |&(id, _)| id)
+        {
+            sources.entries.remove(index);
+        }
     }
 }
 
@@ -245,8 +309,8 @@ mod tests {
             dead: Cell::new(heap.alloc(OpaqueLeaf { payload: 22 }).expect("dead").raw()),
         };
         let composite = Composite(ExtraRoots::new(&observations));
-        let _registration = heap.register_extra_roots(ExtraRoots::new(&composite));
-        let _duplicate = heap.register_extra_roots(ExtraRoots::new(&composite));
+        let _registration = heap.register_test_source(ExtraRoots::new(&composite));
+        let _duplicate = heap.register_test_source(ExtraRoots::new(&composite));
         for _ in 0..2 {
             heap.collect_minor_with_roots(&mut |visitor| visitor(&mut live))
                 .expect("scavenge");
@@ -308,8 +372,8 @@ mod tests {
             }
         }
         let composite = Composite(ExtraRoots::new(&source));
-        let _first = heap.register_extra_roots(ExtraRoots::new(&composite));
-        let _duplicate = heap.register_extra_roots(ExtraRoots::new(&composite));
+        let _first = heap.register_test_source(ExtraRoots::new(&composite));
+        let _duplicate = heap.register_test_source(ExtraRoots::new(&composite));
         let mut external = |_visitor: &mut dyn FnMut(*mut RawGc)| {
             assert!(
                 source.pending.get().is_none(),
@@ -350,7 +414,7 @@ mod tests {
         let mut heap = GcHeap::new().expect("heap");
         let source = EmptySource;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _guard = heap.register_extra_roots(ExtraRoots::new(&source));
+            let _guard = heap.register_test_source(ExtraRoots::new(&source));
             assert!(heap.has_extra_roots());
             panic!("exercise unwind cleanup");
         }));
@@ -374,12 +438,17 @@ mod tests {
         let registered_roots = ExtraRoots::new(&registered);
         let unrelated_roots = ExtraRoots::new(&unrelated);
 
-        assert!(!heap.has_extra_root_source(registered_roots));
-        assert!(!heap.has_extra_root_source(unrelated_roots));
-        let guard = heap.register_extra_roots(registered_roots);
-        assert!(heap.has_extra_root_source(registered_roots));
-        assert!(!heap.has_extra_root_source(unrelated_roots));
+        assert!(!heap.has_extra_root_source(&registered));
+        assert!(!heap.has_extra_root_source(&unrelated));
+        let guard = heap.register_test_source(registered_roots);
+        assert!(heap.has_extra_root_source(&registered));
+        assert!(!heap.has_extra_root_source(&unrelated));
+        let other = heap.register_test_source(unrelated_roots);
+        let moved = Box::new(heap);
         drop(guard);
-        assert!(!heap.has_extra_root_source(registered_roots));
+        assert!(!moved.has_extra_root_source(&registered));
+        assert!(moved.has_extra_root_source(&unrelated));
+        drop(moved);
+        drop(other);
     }
 }

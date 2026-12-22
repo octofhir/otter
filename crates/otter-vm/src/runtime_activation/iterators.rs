@@ -71,10 +71,11 @@ impl RuntimeCall<'_> {
         // SAFETY: RuntimeCall owns exclusive mutator access for this operation.
         let vm = unsafe { &mut *self.vm.as_ptr() };
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Alloc);
-        let _roots = vm.scope_runtime_roots_guard();
-        let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-        array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut no_extra_roots)?;
-        Ok(())
+        vm.with_runtime_roots(|vm| {
+            let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+            array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut no_extra_roots)?;
+            Ok(())
+        })
     }
 
     /// Open a fast Array record (see [`crate::iterator_record`]) while the
@@ -93,8 +94,7 @@ impl RuntimeCall<'_> {
         let vm = unsafe { &mut *self.vm.as_ptr() };
         let proven = {
             // Proving the chain caches its prototype roles once.
-            let _roots = vm.scope_runtime_roots_guard();
-            vm.fast_array_iterable(source_value, false)
+            vm.with_runtime_roots(|vm| vm.fast_array_iterable(source_value, false))
         };
         if !proven {
             return Ok(IteratorRuntimeOutcome::Bail);
@@ -113,10 +113,7 @@ impl RuntimeCall<'_> {
         Ok(match RecordCursor::of(self.read(record + 1)?) {
             RecordCursor::Exhausted => IteratorRuntimeOutcome::Completed,
             RecordCursor::Fast(_) => {
-                let proven = {
-                    let _roots = vm.scope_runtime_roots_guard();
-                    vm.array_iterator_close_proven()
-                };
+                let proven = { vm.with_runtime_roots(|vm| vm.array_iterator_close_proven()) };
                 if proven {
                     IteratorRuntimeOutcome::Completed
                 } else {

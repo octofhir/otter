@@ -251,9 +251,10 @@ fn literal_source_eviction_removes_mixed_generation_cells_before_reuse() {
     let victim_keys = [victim.constant_cache_key(0), victim.constant_cache_key(1)];
     assert!(!young(&vm, victim_keys[0]));
     {
-        let _roots = vm.scope_runtime_roots_guard();
-        vm.load_bigint_constant_value(&pinned, 1).unwrap();
-        vm.load_string_constant_value(&victim, 1).unwrap();
+        vm.with_runtime_roots(|vm| {
+            vm.load_bigint_constant_value(&pinned, 1).unwrap();
+            vm.load_string_constant_value(&victim, 1).unwrap();
+        })
     }
     assert!(young(&vm, victim_keys[1]));
     let before = addresses(&vm);

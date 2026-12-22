@@ -29,13 +29,11 @@
 //! # Invariants
 //! - Every registered slot pointer must outlive the scope (the scope is
 //!   popped in `Drop`, tracing happens synchronously during GC pauses).
-//! - Scopes nest LIFO by construction (Rust drop order); `Drop` truncates
-//!   the provider stack back to the scope's entry depth, so a leaked or
-//!   out-of-order drop can only over-pop its own descendants.
-//! - Slots live in the heap's registry-owned slot stack, tagged with the
-//!   scope's marker depth. Opening a scope and adding slots allocate nothing
-//!   once that stack has grown; an outer scope never adds slots while an
-//!   inner scope is open.
+//! - A scope owns a unique id in shared registry storage. Its destructor
+//!   cannot dereference a moved or dropped heap. An early drop removes only
+//!   that scope's slots. A dispatch checkpoint also discards leaked children.
+//! - Only the most recently opened scope can append slots. Ordinary LIFO
+//!   release truncates the slot vector in constant time.
 //!
 //! # See also
 //! - [`crate::frame_roots`] — the provider registry and slot stack this
@@ -61,18 +59,99 @@ pub unsafe fn trace_raw_handle_slot(slot: *mut (), visitor: &mut dyn FnMut(*mut 
     visitor(slot.cast::<RawGc>());
 }
 
-/// RAII rooting scope. See the module docs for usage.
+struct Slot {
+    address: *mut (),
+    tracer: ErasedSlotTracer,
+}
+
+#[derive(Default)]
+struct Slots {
+    serial: u64,
+    // (identity, first slot). Each live scope owns one contiguous range.
+    ranges: Vec<(u64, usize)>,
+    entries: Vec<Slot>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ScopeRegistry(std::rc::Rc<std::cell::RefCell<Slots>>);
+
+impl ScopeRegistry {
+    pub(crate) fn checkpoint(&self) -> u64 {
+        self.0.borrow().serial
+    }
+
+    pub(crate) fn restore(&self, serial: u64) {
+        let mut slots = self.0.borrow_mut();
+        if slots.ranges.last().is_none_or(|&(id, _)| id <= serial) {
+            return;
+        }
+        let first = slots.ranges.partition_point(|&(id, _)| id <= serial);
+        let base = slots.ranges[first].1;
+        slots.entries.truncate(base);
+        slots.ranges.truncate(first);
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().ranges.len()
+    }
+
+    pub(crate) fn open(&self) -> RootScope {
+        let mut slots = self.0.borrow_mut();
+        let id = slots
+            .serial
+            .checked_add(1)
+            .expect("root scope identity exhausted");
+        slots.serial = id;
+        let base = slots.entries.len();
+        slots.ranges.push((id, base));
+        RootScope {
+            registry: self.clone(),
+            id,
+        }
+    }
+
+    pub(crate) fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+        for slot in &self.0.borrow().entries {
+            // SAFETY: registration requires a stationary, writable slot of
+            // the tracer's type until removal. This walk runs during a pause.
+            unsafe { (slot.tracer)(slot.address, visitor) };
+        }
+    }
+
+    fn close(&self, id: u64) {
+        let mut slots = self.0.borrow_mut();
+        if let Some(&(last, base)) = slots.ranges.last()
+            && last == id
+        {
+            slots.ranges.pop();
+            slots.entries.truncate(base);
+            return;
+        }
+        // A dispatch checkpoint may already have withdrawn this scope.
+        let Ok(index) = slots.ranges.binary_search_by_key(&id, |&(owner, _)| owner) else {
+            return;
+        };
+        let (_, start) = slots.ranges.remove(index);
+        let end = slots.ranges[index].1;
+        slots.entries.drain(start..end);
+        for (_, base) in &mut slots.ranges[index..] {
+            *base -= end - start;
+        }
+    }
+}
+
+/// An operation's temporary slots. Prefer typed [crate::HandleScope] for
+/// standalone GC handles. Erased slots require the explicit safety contract.
+#[must_use]
 pub struct RootScope {
-    heap: *mut GcHeap,
-    depth: usize,
+    registry: ScopeRegistry,
+    id: u64,
 }
 
 impl RootScope {
-    /// Open a scope on `heap`. The guard registers itself as a
-    /// frame-root marker and unregisters on drop.
+    /// Open one range in the heap's registry.
     pub fn new(heap: &mut GcHeap) -> Self {
-        let depth = heap.push_root_scope();
-        Self { heap, depth }
+        heap.open_root_scope()
     }
 
     /// Root a slot that is a bare GC handle (`Gc<T>`, `RawGc`, or any
@@ -91,17 +170,51 @@ impl RootScope {
     /// `slot` must outlive this scope and `tracer` must interpret it at
     /// its concrete type.
     pub unsafe fn add_erased(&mut self, slot: *mut (), tracer: ErasedSlotTracer) {
-        // SAFETY: the heap owns the slot stack and outlives every scope
-        // opened on it; no collection runs while the slot is pushed.
-        unsafe { (*self.heap).push_root_scope_slot(self.depth, slot, tracer) };
+        let mut slots = self.registry.0.borrow_mut();
+        assert_eq!(
+            slots.ranges.last().map(|&(owner, _)| owner),
+            Some(self.id),
+            "slot registration requires the current root scope"
+        );
+        slots.entries.push(Slot {
+            address: slot,
+            tracer,
+        });
     }
 }
 
 impl Drop for RootScope {
     fn drop(&mut self) {
-        // SAFETY: the heap owns the provider registry and outlives every
-        // scope opened on it; scopes drop LIFO, and truncation to the
-        // entry depth also cleans up any leaked descendant scopes.
-        unsafe { (*self.heap).pop_frame_roots_to(self.depth) };
+        self.registry.close(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_survive_heap_moves_and_keep_independent_registration_ranges() {
+        let mut heap = GcHeap::new().unwrap();
+        let mut a = RawGc::NULL;
+        let mut b = RawGc::NULL;
+        let mut outer = RootScope::new(&mut heap);
+        let mut inner;
+        // SAFETY: both words remain live and stationary until removal.
+        unsafe {
+            outer.add_raw_slot(&mut a);
+            inner = RootScope::new(&mut heap);
+            inner.add_raw_slot(&mut b);
+        }
+        let moved = Box::new(heap);
+        drop(outer);
+        let mut count = 0;
+        moved.trace_frame_root_providers(&mut |slot| {
+            assert_eq!(slot, std::ptr::addr_of_mut!(b));
+            count += 1;
+        });
+        assert_eq!(count, 1);
+        drop(moved);
+        drop(inner);
     }
 }

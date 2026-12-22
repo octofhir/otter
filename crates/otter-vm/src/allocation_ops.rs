@@ -20,7 +20,7 @@
 //!   handle scope before either raw handle is used after a possible scavenge.
 //! - Rooted allocation boundaries retain a direct runtime provider until the
 //!   allocation finishes. Runtime roots are discovered only after compiler
-//!   readers have left; eager fallback vectors contain only stable activation slots.
+//!   readers have left; detached stacks are scanned directly during collection.
 //! - Virtual-object dependencies and scalar fields stay in one handle scope
 //!   and are re-read after every allocation, so moving collection cannot stale
 //!   an earlier identity or a later recipe input.
@@ -40,25 +40,32 @@ use crate::{
 use otter_gc::raw::RawGc;
 
 impl Interpreter {
-    pub(crate) fn collect_allocation_roots(
+    /// Publish a detached stack lazily. An active runtime turn already
+    /// traces its own stack and interpreter, so normal dispatch needs no
+    /// extra registration. No frame slot address escapes collection.
+    #[inline]
+    pub(crate) fn with_allocation_roots<R>(
         &mut self,
         stack: &ActivationStack,
-    ) -> (Option<otter_gc::ExtraRootsGuard>, Vec<*mut RawGc>) {
-        // The private turn marker proves both this exact stack and its
-        // Interpreter provider remain registered through this allocation.
+        body: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         if stack.is_runtime_rooted_by(self) {
-            return (None, Vec::new());
+            return body(self);
         }
-        // Another registered stack is not a proof for this caller. Retain a
-        // lazy runtime provider and capture only this stack's stable slots.
-        // Compiler roots are discovered after the pause excludes readers.
-        let runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut roots = Vec::new();
-        for frame in stack.iter() {
-            frame.trace_frame_slots(&mut |slot| roots.push(slot));
+        struct Detached<'a>(&'a ActivationStack);
+        impl otter_gc::ExtraRootSource for Detached<'_> {
+            fn visit_extra_roots(
+                &self,
+                _: otter_gc::RootSet,
+                visitor: &mut otter_gc::raw::SlotVisitor<'_>,
+            ) {
+                for frame in self.0.iter() {
+                    frame.trace_frame_slots(visitor);
+                }
+                otter_gc::FrameRoots::trace(self.0, visitor);
+            }
         }
-        otter_gc::FrameRoots::trace(stack, &mut |slot| roots.push(slot));
-        (runtime_roots_guard, roots)
+        self.with_runtime_roots(|vm| vm.with_call_roots(&Detached(stack), body))
     }
 
     pub(crate) fn alloc_runtime_rooted_object_with_roots(
@@ -78,24 +85,25 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<crate::object::JsObject, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let shape_root = root;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let shape_root = root;
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        crate::object::alloc_object_with_shape_roots(
-            &mut self.gc_heap,
-            shape_root,
-            &mut external_visit,
-        )
-        .map_err(VmError::from)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            crate::object::alloc_object_with_shape_roots(
+                &mut vm.gc_heap,
+                shape_root,
+                &mut external_visit,
+            )
+            .map_err(VmError::from)
+        })
     }
 
     /// Allocate a host-created object while exposing runtime roots and
@@ -108,23 +116,24 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<crate::object::JsObject, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let shape_root = self.null_prototype_root();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let shape_root = vm.null_prototype_root();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        crate::object::alloc_object_with_shape_roots(
-            &mut self.gc_heap,
-            shape_root,
-            &mut external_visit,
-        )
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            crate::object::alloc_object_with_shape_roots(
+                &mut vm.gc_heap,
+                shape_root,
+                &mut external_visit,
+            )
+        })
     }
 
     /// Allocate a deferred module namespace exotic object (TC39 import
@@ -235,27 +244,28 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<crate::object::JsObject, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let root = crate::object::heap_instance_root(
-            crate::object::ObjectPrototype::Object(proto),
-            &mut self.gc_heap,
-            crate::object::DEFAULT_INLINE_CAPACITY,
-            crate::object::ShapeState::ORDINARY,
-            &mut external_visit,
-        )?;
-        self.shape_runtime.register_shape(&self.gc_heap, root);
-        crate::object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut external_visit)
-            .map_err(VmError::from)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let root = crate::object::heap_instance_root(
+                crate::object::ObjectPrototype::Object(proto),
+                &mut vm.gc_heap,
+                crate::object::DEFAULT_INLINE_CAPACITY,
+                crate::object::ShapeState::ORDINARY,
+                &mut external_visit,
+            )?;
+            vm.shape_runtime.register_shape(&vm.gc_heap, root);
+            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn alloc_runtime_rooted_array_from_values<I>(
@@ -289,30 +299,31 @@ impl Interpreter {
         I: IntoIterator<Item = Value>,
     {
         let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let prototype = self.current_array_prototype_override();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let prototype = vm.current_array_prototype_override();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let array = crate::array::from_values_with_roots(
-            &mut self.gc_heap,
-            &mut elements,
-            placement,
-            &mut external_visit,
-        )
-        .map_err(VmError::from)?;
-        let array = self.register_array_prototype_override(array)?;
-        Ok(array)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let array = crate::array::from_values_with_roots(
+                &mut vm.gc_heap,
+                &mut elements,
+                placement,
+                &mut external_visit,
+            )
+            .map_err(VmError::from)?;
+            let array = vm.register_array_prototype_override(array)?;
+            Ok(array)
+        })
     }
 
     /// Allocate a host-created array while exposing runtime roots and
@@ -331,29 +342,30 @@ impl Interpreter {
         I: IntoIterator<Item = Value>,
     {
         let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let prototype = self.current_array_prototype_override();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let prototype = vm.current_array_prototype_override();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let array = crate::array::from_values_with_roots(
-            &mut self.gc_heap,
-            &mut elements,
-            otter_gc::SitePlacement::Young(0),
-            &mut external_visit,
-        )?;
-        let array = self.register_array_prototype_override(array)?;
-        Ok(array)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let array = crate::array::from_values_with_roots(
+                &mut vm.gc_heap,
+                &mut elements,
+                otter_gc::SitePlacement::Young(0),
+                &mut external_visit,
+            )?;
+            let array = vm.register_array_prototype_override(array)?;
+            Ok(array)
+        })
     }
 
     /// Allocate a host-created static native function while exposing
@@ -366,25 +378,26 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let value = Value::native_function(NativeFunction::new_static_with_roots(
-            &mut self.gc_heap,
-            name,
-            length,
-            call,
-            &mut external_visit,
-        )?);
-        Ok(self.stamp_native_creation_realm(value))
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let value = Value::native_function(NativeFunction::new_static_with_roots(
+                &mut vm.gc_heap,
+                name,
+                length,
+                call,
+                &mut external_visit,
+            )?);
+            Ok(vm.stamp_native_creation_realm(value))
+        })
     }
 
     /// Allocate a host-created native function while exposing runtime
@@ -397,25 +410,26 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let value = Value::native_function(NativeFunction::from_call_with_roots(
-            &mut self.gc_heap,
-            name,
-            length,
-            call,
-            &mut external_visit,
-        )?);
-        Ok(self.stamp_native_creation_realm(value))
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let value = Value::native_function(NativeFunction::from_call_with_roots(
+                &mut vm.gc_heap,
+                name,
+                length,
+                call,
+                &mut external_visit,
+            )?);
+            Ok(vm.stamp_native_creation_realm(value))
+        })
     }
 
     /// Allocate a host-created native function whose body receives the traced
@@ -427,17 +441,18 @@ impl Interpreter {
         call: NativeCall,
         captures: smallvec::SmallVec<[Value; 4]>,
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
-        let value = Value::native_function(NativeFunction::from_call_capturing_with_roots(
-            &mut self.gc_heap,
-            name,
-            length,
-            call,
-            captures,
-            &mut external_visit,
-        )?);
-        Ok(self.stamp_native_creation_realm(value))
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+            let value = Value::native_function(NativeFunction::from_call_capturing_with_roots(
+                &mut vm.gc_heap,
+                name,
+                length,
+                call,
+                captures,
+                &mut external_visit,
+            )?);
+            Ok(vm.stamp_native_creation_realm(value))
+        })
     }
 
     /// Allocate a host-created native constructor while exposing runtime roots
@@ -450,25 +465,26 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let value = Value::native_function(NativeFunction::from_constructor_call_with_roots(
-            &mut self.gc_heap,
-            name,
-            length,
-            call,
-            &mut external_visit,
-        )?);
-        Ok(self.stamp_native_creation_realm(value))
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let value = Value::native_function(NativeFunction::from_constructor_call_with_roots(
+                &mut vm.gc_heap,
+                name,
+                length,
+                call,
+                &mut external_visit,
+            )?);
+            Ok(vm.stamp_native_creation_realm(value))
+        })
     }
 
     pub(crate) fn alloc_runtime_rooted_iterator_state(
@@ -477,33 +493,34 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<IteratorHandle, VmError> {
-        let _runtime_roots_guard = self.scope_runtime_roots_guard();
-        let prototype = self.iterator_prototype_override_for_state(&state);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_runtime_roots(|vm| {
+            let prototype = vm.iterator_prototype_override_for_state(&state);
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        // Old-space: iterator handles are copied into Rust locals across
-        // GC-bearing calls (IteratorStep drains, native `next` bodies), so
-        // the cell must never move under a young-space scavenge.
-        let handle = self
-            .gc_heap
-            .alloc_old_with_roots(
-                crate::iterator_state::IteratorBody::new(state),
-                &mut external_visit,
-            )
-            .map_err(VmError::from)?;
-        self.register_iterator_prototype_override(handle, prototype);
-        Ok(handle)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            // Old-space: iterator handles are copied into Rust locals across
+            // GC-bearing calls (IteratorStep drains, native `next` bodies), so
+            // the cell must never move under a young-space scavenge.
+            let handle = vm
+                .gc_heap
+                .alloc_old_with_roots(
+                    crate::iterator_state::IteratorBody::new(state),
+                    &mut external_visit,
+                )
+                .map_err(VmError::from)?;
+            vm.register_iterator_prototype_override(handle, prototype);
+            Ok(handle)
+        })
     }
 
     pub(crate) fn make_runtime_rooted_iter_result(
@@ -592,22 +609,20 @@ impl Interpreter {
         stack: &ActivationStack,
         pending: &mut [Value],
     ) -> Result<crate::object::JsObject, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let shape_root = self.null_prototype_root();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for value in pending.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-        };
-        crate::object::alloc_object_with_shape_roots(
-            &mut self.gc_heap,
-            shape_root,
-            &mut external_visit,
-        )
-        .map_err(VmError::from)
+        self.with_allocation_roots(stack, |vm| {
+            let shape_root = vm.null_prototype_root();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in pending.iter_mut() {
+                    value.trace_value_slot_mut(visitor);
+                }
+            };
+            crate::object::alloc_object_with_shape_roots(
+                &mut vm.gc_heap,
+                shape_root,
+                &mut external_visit,
+            )
+            .map_err(VmError::from)
+        })
     }
 
     /// Allocate an ordinary object whose `[[Prototype]]` is the value
@@ -619,25 +634,23 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         prototype: Value,
     ) -> Result<crate::object::JsObject, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-        };
-        let root = crate::object::heap_instance_root(
-            crate::object::object_prototype_of_value(Some(prototype)),
-            &mut self.gc_heap,
-            crate::object::DEFAULT_INLINE_CAPACITY,
-            crate::object::ShapeState::ORDINARY,
-            &mut external_visit,
-        )?;
-        self.shape_runtime.register_shape(&self.gc_heap, root);
-        crate::object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut external_visit)
-            .map_err(VmError::from)
+        self.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
+                    value.trace_value_slot_mut(visitor);
+                }
+            };
+            let root = crate::object::heap_instance_root(
+                crate::object::object_prototype_of_value(Some(prototype)),
+                &mut vm.gc_heap,
+                crate::object::DEFAULT_INLINE_CAPACITY,
+                crate::object::ShapeState::ORDINARY,
+                &mut external_visit,
+            )?;
+            vm.shape_runtime.register_shape(&vm.gc_heap, root);
+            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn alloc_stack_rooted_object_with_value_roots(
@@ -659,27 +672,25 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<crate::object::JsObject, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let shape_root = self.null_prototype_root();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_allocation_roots(stack, |vm| {
+            let shape_root = vm.null_prototype_root();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        crate::object::alloc_object_with_shape_roots(
-            &mut self.gc_heap,
-            shape_root,
-            &mut external_visit,
-        )
-        .map_err(VmError::from)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            crate::object::alloc_object_with_shape_roots(
+                &mut vm.gc_heap,
+                shape_root,
+                &mut external_visit,
+            )
+            .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn alloc_stack_rooted_object_with_proto(
@@ -689,30 +700,28 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<crate::object::JsObject, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_allocation_roots(stack, |vm| {
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let root = crate::object::heap_instance_root(
-            crate::object::ObjectPrototype::Object(proto),
-            &mut self.gc_heap,
-            crate::object::DEFAULT_INLINE_CAPACITY,
-            crate::object::ShapeState::ORDINARY,
-            &mut external_visit,
-        )?;
-        self.shape_runtime.register_shape(&self.gc_heap, root);
-        crate::object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut external_visit)
-            .map_err(VmError::from)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let root = crate::object::heap_instance_root(
+                crate::object::ObjectPrototype::Object(proto),
+                &mut vm.gc_heap,
+                crate::object::DEFAULT_INLINE_CAPACITY,
+                crate::object::ShapeState::ORDINARY,
+                &mut external_visit,
+            )?;
+            vm.shape_runtime.register_shape(&vm.gc_heap, root);
+            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
+                .map_err(VmError::from)
+        })
     }
 
     pub(crate) fn alloc_stack_rooted_array_from_values<I>(
@@ -744,33 +753,31 @@ impl Interpreter {
         I: IntoIterator<Item = Value>,
     {
         let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let prototype = self.current_array_prototype_override();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_allocation_roots(stack, |vm| {
+            let prototype = vm.current_array_prototype_override();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        let array = crate::array::from_values_with_roots(
-            &mut self.gc_heap,
-            &mut elements,
-            otter_gc::SitePlacement::Young(0),
-            &mut external_visit,
-        )
-        .map_err(VmError::from)?;
-        let array = self.register_array_prototype_override(array)?;
-        Ok(array)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            let array = crate::array::from_values_with_roots(
+                &mut vm.gc_heap,
+                &mut elements,
+                otter_gc::SitePlacement::Young(0),
+                &mut external_visit,
+            )
+            .map_err(VmError::from)?;
+            let array = vm.register_array_prototype_override(array)?;
+            Ok(array)
+        })
     }
 
     /// [`crate::array::slice_plain_dense`] of `source` under the stack's
@@ -782,29 +789,27 @@ impl Interpreter {
         mut source: crate::array::JsArray,
         range: impl FnOnce(usize) -> std::ops::Range<usize>,
     ) -> Option<Result<crate::array::JsArray, VmError>> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let prototype = self.current_array_prototype_override();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-        };
-        let array = match crate::array::slice_plain_dense(
-            &mut self.gc_heap,
-            &mut source,
-            range,
-            &mut external_visit,
-        )? {
-            Ok(array) => array,
-            Err(error) => return Some(Err(VmError::from(error))),
-        };
-        Some(
-            self.register_array_prototype_override(array)
-                .map_err(VmError::from),
-        )
+        self.with_allocation_roots(stack, |vm| {
+            let prototype = vm.current_array_prototype_override();
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+            };
+            let array = match crate::array::slice_plain_dense(
+                &mut vm.gc_heap,
+                &mut source,
+                range,
+                &mut external_visit,
+            )? {
+                Ok(array) => array,
+                Err(error) => return Some(Err(VmError::from(error))),
+            };
+            Some(
+                vm.register_array_prototype_override(array)
+                    .map_err(VmError::from),
+            )
+        })
     }
 
     pub(crate) fn alloc_stack_rooted_iterator_state(
@@ -814,36 +819,34 @@ impl Interpreter {
         value_roots: &mut [&mut Value],
         slice_roots: &mut [&mut [Value]],
     ) -> Result<IteratorHandle, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let prototype = self.iterator_prototype_override_for_state(&state);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-            if let Some(prototype) = &prototype {
-                prototype.trace_value_slots(visitor);
-            }
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-            for slice in slice_roots.iter_mut() {
-                for value in slice.iter_mut() {
+        self.with_allocation_roots(stack, |vm| {
+            let prototype = vm.iterator_prototype_override_for_state(&state);
+            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+                if let Some(prototype) = &prototype {
+                    prototype.trace_value_slots(visitor);
+                }
+                for value in value_roots.iter_mut() {
                     value.trace_value_slot_mut(visitor);
                 }
-            }
-        };
-        // Old-space for the same reason as
-        // `alloc_runtime_rooted_iterator_state`: the handle outlives this
-        // call inside Rust locals that a moving scavenge cannot rewrite.
-        let handle = self
-            .gc_heap
-            .alloc_old_with_roots(
-                crate::iterator_state::IteratorBody::new(state),
-                &mut external_visit,
-            )
-            .map_err(VmError::from)?;
-        self.register_iterator_prototype_override(handle, prototype);
-        Ok(handle)
+                for slice in slice_roots.iter_mut() {
+                    for value in slice.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                }
+            };
+            // Old-space for the same reason as
+            // `alloc_runtime_rooted_iterator_state`: the handle outlives this
+            // call inside Rust locals that a moving scavenge cannot rewrite.
+            let handle = vm
+                .gc_heap
+                .alloc_old_with_roots(
+                    crate::iterator_state::IteratorBody::new(state),
+                    &mut external_visit,
+                )
+                .map_err(VmError::from)?;
+            vm.register_iterator_prototype_override(handle, prototype);
+            Ok(handle)
+        })
     }
 
     pub(crate) fn run_new_object_reg(
@@ -1253,13 +1256,9 @@ impl Interpreter {
         let array = read_register(frame, arr_reg)?
             .as_array()
             .ok_or(VmError::TypeMismatch)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        crate::array::push_with_roots(array, &mut self.gc_heap, value, 0, &mut external_visit)?;
+        self.with_allocation_roots(stack, |vm| {
+            crate::array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut |_| {})
+        })?;
         let frame = &mut stack[top_idx];
         frame.advance_pc()?;
         Ok(())
@@ -1274,17 +1273,9 @@ impl Interpreter {
     ) -> Result<(), VmError> {
         let frame = &stack[top_idx];
         let target = *read_register(frame, target_reg)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let weak_ref = crate::weak_refs::alloc_weak_ref_with_roots(
-            &mut self.gc_heap,
-            &target,
-            &mut external_visit,
-        )?;
+        let weak_ref = self.with_allocation_roots(stack, |vm| {
+            crate::weak_refs::alloc_weak_ref_with_roots(&mut vm.gc_heap, &target, &mut |_| {})
+        })?;
         let frame = &mut stack[top_idx];
         write_register(frame, dst, Value::weak_ref(weak_ref))?;
         frame.advance_pc()?;
@@ -1301,22 +1292,18 @@ impl Interpreter {
     ) -> Result<(), VmError> {
         let frame = &stack[top_idx];
         let callback = *read_register(frame, callback_reg)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let realm_id = self.reaction_realm(Some(callback), self.active_realm_id)?;
-        let async_context = self.async_context();
-        let registry = crate::weak_refs::alloc_finalization_registry_with_context_and_roots(
-            &mut self.gc_heap,
-            callback,
-            Some(context.clone()),
-            realm_id,
-            async_context,
-            &mut external_visit,
-        )?;
+        let registry = self.with_allocation_roots(stack, |vm| {
+            let realm_id = vm.reaction_realm(Some(callback), vm.active_realm_id)?;
+            let async_context = vm.async_context();
+            crate::weak_refs::alloc_finalization_registry_with_context_and_roots(
+                &mut vm.gc_heap,
+                callback,
+                Some(context.clone()),
+                realm_id,
+                async_context,
+                &mut |_| {},
+            )
+        })?;
         let frame = &mut stack[top_idx];
         write_register(frame, dst, Value::finalization_registry(registry))?;
         frame.advance_pc()?;

@@ -64,12 +64,11 @@ fn append_inner(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(ctx, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match crate::array::append_plain_dense(dst, src, &mut interp.gc_heap, &mut |_| {}) {
-        Ok(true) => NativeResultPair::success(length),
-        Ok(false) => NativeResultPair::miss(),
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+    interp.with_call_roots(&roots, |interp| {
+        match crate::array::append_plain_dense(dst, src, &mut interp.gc_heap, &mut |_| {}) {
+            Ok(true) => NativeResultPair::success(length),
+            Ok(false) => NativeResultPair::miss(),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }

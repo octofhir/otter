@@ -1991,37 +1991,41 @@ fn create_context_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _call_roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    let owns_this = crate::context_ops::with_scope(
-        execution_context,
-        function_id,
-        match u16::try_from(scope_index) {
-            Ok(index) => index,
-            Err(_) => return NativeResultPair::miss(),
-        },
-        crate::context_ops::derived_this_slot,
-    );
-    let Ok(Ok(owns_this)) = owns_this else {
-        return NativeResultPair::miss();
-    };
-    match interp.create_context_value(execution_context, function_id, scope_index, roots.value(0)) {
-        Ok(value) => {
-            if owns_this.is_some() {
-                // SAFETY: the typed call root provider keeps this current frame
-                // published. Allocation finished; this store cannot GC/reenter.
-                if let Some(frame) = unsafe { ctx.current_frame().as_mut() }
-                    && let Some(handle) = value.as_context()
-                {
-                    frame.publish_derived_this_context(function_id, handle);
+    interp.with_call_roots(&roots, |interp| {
+        let owns_this = crate::context_ops::with_scope(
+            execution_context,
+            function_id,
+            match u16::try_from(scope_index) {
+                Ok(index) => index,
+                Err(_) => return NativeResultPair::miss(),
+            },
+            crate::context_ops::derived_this_slot,
+        );
+        let Ok(Ok(owns_this)) = owns_this else {
+            return NativeResultPair::miss();
+        };
+        match interp.create_context_value(
+            execution_context,
+            function_id,
+            scope_index,
+            roots.value(0),
+        ) {
+            Ok(value) => {
+                if owns_this.is_some() {
+                    // SAFETY: the typed call root provider keeps this current frame
+                    // published. Allocation finished; this store cannot GC/reenter.
+                    if let Some(frame) = unsafe { ctx.current_frame().as_mut() }
+                        && let Some(handle) = value.as_context()
+                    {
+                        frame.publish_derived_this_context(function_id, handle);
+                    }
                 }
+                NativeResultPair::success(value)
             }
-            NativeResultPair::success(value)
+            Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
+            Err(_) => NativeResultPair::miss(),
         }
-        Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
-        Err(_) => NativeResultPair::miss(),
-    }
+    })
 }
 
 fn copy_context_alloc_inner(
@@ -2055,16 +2059,15 @@ fn copy_context_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _call_roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    // SAFETY: the rooted argument slot stays registered with the heap for the
-    // whole copy and holds the source context.
-    match unsafe { interp.copy_context_from_slot(roots.value_slot(0)) } {
-        Ok(context) => NativeResultPair::success(context),
-        Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
-        Err(_) => NativeResultPair::miss(),
-    }
+    interp.with_call_roots(&roots, |interp| {
+        // SAFETY: the rooted argument slot stays registered with the heap for the
+        // whole copy and holds the source context.
+        match unsafe { interp.copy_context_from_slot(roots.value_slot(0)) } {
+            Ok(context) => NativeResultPair::success(context),
+            Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
+            Err(_) => NativeResultPair::miss(),
+        }
+    })
 }
 
 /// Debug guard proving a `LeafNoAlloc` entry neither allocated nor triggered
@@ -3248,10 +3251,7 @@ fn collection_map_set_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let key = roots.value(1);
         if let Some(string) = key.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3266,7 +3266,7 @@ fn collection_map_set_alloc_inner(
             Ok(()) => NativeResultPair::success(roots.value(0)),
             Err(_) => NativeResultPair::out_of_memory(),
         }
-    })()
+    })
 }
 
 fn collection_set_add_alloc_inner(
@@ -3297,10 +3297,7 @@ fn collection_set_add_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let value = roots.value(1);
         if let Some(string) = value.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3314,7 +3311,7 @@ fn collection_set_add_alloc_inner(
             Ok(()) => NativeResultPair::success(roots.value(0)),
             Err(_) => NativeResultPair::out_of_memory(),
         }
-    })()
+    })
 }
 
 fn collection_map_get_alloc_inner(
@@ -3345,10 +3342,7 @@ fn collection_map_get_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let key = roots.value(1);
         if let Some(string) = key.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3361,7 +3355,7 @@ fn collection_map_get_alloc_inner(
         NativeResultPair::success(
             collections::map_get(map, &interp.gc_heap, &key).unwrap_or_else(Value::undefined),
         )
-    })()
+    })
 }
 
 fn collection_map_has_alloc_inner(
@@ -3392,10 +3386,7 @@ fn collection_map_has_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let key = roots.value(1);
         if let Some(string) = key.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3410,7 +3401,7 @@ fn collection_map_has_alloc_inner(
             &interp.gc_heap,
             &key,
         )))
-    })()
+    })
 }
 
 fn collection_set_has_alloc_inner(
@@ -3441,10 +3432,7 @@ fn collection_set_has_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let value = roots.value(1);
         if let Some(string) = value.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3459,7 +3447,7 @@ fn collection_set_has_alloc_inner(
             &interp.gc_heap,
             &value,
         )))
-    })()
+    })
 }
 
 fn collection_map_delete_alloc_inner(
@@ -3490,10 +3478,7 @@ fn collection_map_delete_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let key = roots.value(1);
         if let Some(string) = key.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3508,7 +3493,7 @@ fn collection_map_delete_alloc_inner(
             &mut interp.gc_heap,
             &key,
         )))
-    })()
+    })
 }
 
 fn collection_set_delete_alloc_inner(
@@ -3539,10 +3524,7 @@ fn collection_set_delete_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    (|| {
+    interp.with_call_roots(&roots, |interp| {
         let value = roots.value(1);
         if let Some(string) = value.as_string(&interp.gc_heap) {
             let _ = string.flatten_in_place(&mut interp.gc_heap);
@@ -3557,7 +3539,7 @@ fn collection_set_delete_alloc_inner(
             &mut interp.gc_heap,
             &value,
         )))
-    })()
+    })
 }
 
 fn array_construct_alloc_inner(
@@ -3603,14 +3585,13 @@ fn array_construct_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _call_roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match interp.array_construct_length_runtime_rooted(function_id, length) {
-        Ok(array) => NativeResultPair::success(array),
-        Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
-        Err(_) => NativeResultPair::miss(),
-    }
+    interp.with_call_roots(&roots, |interp| {
+        match interp.array_construct_length_runtime_rooted(function_id, length) {
+            Ok(array) => NativeResultPair::success(array),
+            Err(crate::VmError::OutOfMemory { .. }) => NativeResultPair::out_of_memory(),
+            Err(_) => NativeResultPair::miss(),
+        }
+    })
 }
 
 fn rest_array_alloc_inner(
@@ -3651,26 +3632,25 @@ fn rest_array_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _call_roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    // SAFETY: the packet's current frame stays published for this synchronous call.
-    let frame = crate::ActiveFrameRef::from_frame(unsafe { &*frame });
-    let Ok(mut values) = (formals..frame.incoming_argument_count().max(formals))
-        .map(|index| frame.incoming_argument(index))
-        .collect::<Result<smallvec::SmallVec<[Value; 8]>, _>>()
-    else {
-        return NativeResultPair::miss();
-    };
-    match crate::array::from_values_with_roots(
-        &mut interp.gc_heap,
-        &mut values,
-        otter_gc::SitePlacement::Young(0),
-        &mut |_| {},
-    ) {
-        Ok(array) => NativeResultPair::success(Value::array(array)),
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+    interp.with_call_roots(&roots, |interp| {
+        // SAFETY: the packet's current frame stays published for this synchronous call.
+        let frame = crate::ActiveFrameRef::from_frame(unsafe { &*frame });
+        let Ok(mut values) = (formals..frame.incoming_argument_count().max(formals))
+            .map(|index| frame.incoming_argument(index))
+            .collect::<Result<smallvec::SmallVec<[Value; 8]>, _>>()
+        else {
+            return NativeResultPair::miss();
+        };
+        match crate::array::from_values_with_roots(
+            &mut interp.gc_heap,
+            &mut values,
+            otter_gc::SitePlacement::Young(0),
+            &mut |_| {},
+        ) {
+            Ok(array) => NativeResultPair::success(Value::array(array)),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }
 
 /// `true` when a dense-array receiver still satisfies the `push` / `pop` fast
@@ -3946,29 +3926,28 @@ fn array_unshift_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    let Some(arr) = roots.value(0).as_array() else {
-        return NativeResultPair::miss();
-    };
-    let len = crate::array::len(arr, &interp.gc_heap);
-    if !crate::array::is_fully_dense(arr, &interp.gc_heap)
-        || !dense_range_is_fast(arr, &interp.gc_heap, len, len + 1)
-    {
-        return NativeResultPair::miss();
-    }
-    let value = roots.value(1);
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        roots.value(0).trace_value_slots(visitor);
-        value.trace_value_slots(visitor);
-    };
-    match crate::array::dense_unshift_with_roots(arr, &mut interp.gc_heap, value, &mut visit) {
-        Ok(new_len) => {
-            NativeResultPair::success(Value::number(crate::NumberValue::from_f64(new_len as f64)))
+    interp.with_call_roots(&roots, |interp| {
+        let Some(arr) = roots.value(0).as_array() else {
+            return NativeResultPair::miss();
+        };
+        let len = crate::array::len(arr, &interp.gc_heap);
+        if !crate::array::is_fully_dense(arr, &interp.gc_heap)
+            || !dense_range_is_fast(arr, &interp.gc_heap, len, len + 1)
+        {
+            return NativeResultPair::miss();
         }
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+        let value = roots.value(1);
+        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+            roots.value(0).trace_value_slots(visitor);
+            value.trace_value_slots(visitor);
+        };
+        match crate::array::dense_unshift_with_roots(arr, &mut interp.gc_heap, value, &mut visit) {
+            Ok(new_len) => NativeResultPair::success(Value::number(crate::NumberValue::from_f64(
+                new_len as f64,
+            ))),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }
 
 /// Allocating `Array.prototype.push` over a dense array: the push the leaf
@@ -4021,32 +4000,31 @@ fn array_push_alloc_inner(
     }) else {
         return NativeResultPair::miss();
     };
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    let Some(arr) = roots.value(0).as_array() else {
-        return NativeResultPair::miss();
-    };
-    let len = crate::array::len(arr, &interp.gc_heap);
-    if !dense_range_is_fast(arr, &interp.gc_heap, len, len + 1) {
-        return NativeResultPair::miss();
-    }
-    let value = roots.value(1);
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        roots.value(0).trace_value_slots(visitor);
-        value.trace_value_slots(visitor);
-    };
-    let reserve = if len == 0 && value.is_int32() {
-        roots.value(2).as_i32().unwrap_or(0).clamp(0, 32 * 1024) as usize
-    } else {
-        0
-    };
-    match crate::array::push_with_roots(arr, &mut interp.gc_heap, value, reserve, &mut visit) {
-        Ok(new_len) => {
-            NativeResultPair::success(Value::number(crate::NumberValue::from_f64(new_len as f64)))
+    interp.with_call_roots(&roots, |interp| {
+        let Some(arr) = roots.value(0).as_array() else {
+            return NativeResultPair::miss();
+        };
+        let len = crate::array::len(arr, &interp.gc_heap);
+        if !dense_range_is_fast(arr, &interp.gc_heap, len, len + 1) {
+            return NativeResultPair::miss();
         }
-        Err(_) => NativeResultPair::out_of_memory(),
-    }
+        let value = roots.value(1);
+        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+            roots.value(0).trace_value_slots(visitor);
+            value.trace_value_slots(visitor);
+        };
+        let reserve = if len == 0 && value.is_int32() {
+            roots.value(2).as_i32().unwrap_or(0).clamp(0, 32 * 1024) as usize
+        } else {
+            0
+        };
+        match crate::array::push_with_roots(arr, &mut interp.gc_heap, value, reserve, &mut visit) {
+            Ok(new_len) => NativeResultPair::success(Value::number(crate::NumberValue::from_f64(
+                new_len as f64,
+            ))),
+            Err(_) => NativeResultPair::out_of_memory(),
+        }
+    })
 }
 
 fn heap_mut(heap: *mut otter_gc::GcHeap) -> Option<&'static mut otter_gc::GcHeap> {

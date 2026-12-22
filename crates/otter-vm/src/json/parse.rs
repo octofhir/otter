@@ -699,20 +699,26 @@ fn finish_object<'input>(
         entries: entries.as_slice(),
         stack,
     };
-    let _build_roots_guard = gc_heap.register_extra_roots(otter_gc::ExtraRoots::new(&build_roots));
-    for (k, v) in &entries {
-        let accepted = crate::object::define_own_property_in_place(
-            &mut obj,
-            gc_heap,
-            k,
-            crate::object::PropertyDescriptor::data(*v, true, true, true),
-        )?;
-        assert!(
-            accepted,
-            "a fresh extensible JSON object accepts complete data fields"
-        );
-    }
-    Ok(Value::object(obj))
+    otter_gc::GcHeap::with_extra_roots(
+        gc_heap,
+        |heap| heap,
+        &build_roots,
+        |gc_heap| {
+            for (k, v) in &entries {
+                let accepted = crate::object::define_own_property_in_place(
+                    &mut obj,
+                    gc_heap,
+                    k,
+                    crate::object::PropertyDescriptor::data(*v, true, true, true),
+                )?;
+                assert!(
+                    accepted,
+                    "a fresh extensible JSON object accepts complete data fields"
+                );
+            }
+            Ok(Value::object(obj))
+        },
+    )
 }
 
 fn trace_builder_stack(stack: &[Builder<'_>], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {

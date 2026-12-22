@@ -97,9 +97,21 @@ object allocator as bytecode. Its initializer and the collector borrow
 the same cells for both inline and overflow values. Cloning a heap image
 shares immutable buffers and hook lists. Restores own their writable pages.
 
-The next boundary is the remaining raw runtime root registrations during
-allocation. Preserve the single VM root walk and migrate owners one at
-a time. Measure allocation throughput and collection cost separately.
+A VM call publishes borrowed operands with `with_call_roots`. Runtime
+builders enter `with_runtime_roots`. Both end the registration before the
+borrow returns, including during unwinding. A detached activation stack
+is scanned during collection without copying slot addresses into a vector.
+The collector keeps its erased registrations and their guards private.
+
+The next boundary is writable slots in ordinary strong tracers. Internal
+`RootScope` users still guarantee the lifetime of each raw slot manually.
+Native contributors should use `NativeCtx::scope` and its typed builders.
+
+Measure warm schema lookups with
+`cargo run --release -p otter-vm --example layout_lookup`. The cache checks
+the root, tag and ordered keys on every hash match. This measurement
+excludes object creation. Measure local root publication separately with
+`cargo bench -p otter-gc --bench bench_handle_scope_overhead`.
 
 ### Reproduce the collection measurements
 

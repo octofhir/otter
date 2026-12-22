@@ -300,93 +300,95 @@ mod tests {
     fn regexp_result_keeps_one_layout_across_numeric_and_nonnumber_history() {
         let mut vm = Interpreter::new().expect("fixture interpreter");
         vm.gc_heap.set_gc_stress(0, false);
-        let _runtime_roots = vm.scope_runtime_roots_guard();
-        vm.with_handle_scope(|vm, scope| {
-            let regexp = crate::regexp::JsRegExp::compile_cached(
-                &mut vm.gc_heap,
-                &mut vm.regex_compile_cache,
-                &[u16::from(b'a')],
-                "",
-            )
-            .expect("plain pattern");
-            let receiver_root = vm.scoped_value(scope, Value::regexp(regexp));
-            let text = crate::string::JsString::from_str("a", &mut vm.gc_heap).expect("subject");
-            let input_root = vm.scoped_value(scope, Value::string(text));
-            let mut receiver = vm.escape_scoped(receiver_root);
-            let mut input = vm.escape_scoped(input_root);
-            // No scoped result builder has observed the fixed layout yet:
-            // its first String input must prepare the ordinary cold birth.
-            let first = folded(vm, &mut receiver, &mut input);
-            let first_root = vm.scoped_value(scope, first);
-            let logical = vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap();
-            let first_bag =
-                crate::array::expando_object(first.as_array().unwrap(), &vm.gc_heap).unwrap();
-            assert_eq!(
-                object::get_own(first_bag, &vm.gc_heap, "input"),
-                Some(input)
-            );
-            assert_eq!(
-                object::get_own(first_bag, &vm.gc_heap, "groups"),
-                Some(Value::UNDEFINED)
-            );
-            assert!(
-                vm.ordinary_set_data_property(first_bag, "index", Value::number_f64(1.5))
-                    .expect("user assignment promotes the actual record field")
-            );
-            receiver = vm.escape_scoped(receiver_root);
-            input = vm.escape_scoped(input_root);
-            let second = folded(vm, &mut receiver, &mut input);
-            assert_eq!(
-                vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap(),
-                logical
-            );
-            let second_bag =
-                crate::array::expando_object(second.as_array().unwrap(), &vm.gc_heap).unwrap();
-            assert_eq!(
-                vm.object_layout_cache
-                    .regexp(RegExpRecordLayout::Match)
-                    .unwrap()
-                    .shape_id(),
-                object::shape_id(second_bag, &vm.gc_heap),
-                "the existing private slot retains the one geometric layout"
-            );
-            assert_eq!(
-                object::get_own(second_bag, &vm.gc_heap, "index"),
-                Some(Value::number_i32(0)),
-                "the next integral index is independent of prior field values"
-            );
-            assert_eq!(
-                object::get_own(second_bag, &vm.gc_heap, "input"),
-                Some(input)
-            );
-            let first = vm.escape_scoped(first_root).as_array().unwrap();
-            let first_bag = crate::array::expando_object(first, &vm.gc_heap).unwrap();
-            assert_eq!(
-                object::get_own(first_bag, &vm.gc_heap, "index"),
-                Some(Value::number_f64(1.5)),
-                "a new result does not rewrite the previous match"
-            );
-            assert!(
-                vm.ordinary_set_data_property(first_bag, "index", Value::null())
-                    .expect("non-number assignment keeps the same geometry")
-            );
-            receiver = vm.escape_scoped(receiver_root);
-            input = vm.escape_scoped(input_root);
-            let third = folded(vm, &mut receiver, &mut input);
-            let third_bag =
-                crate::array::expando_object(third.as_array().unwrap(), &vm.gc_heap).unwrap();
-            assert_eq!(
-                vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap(),
-                logical,
-                "layout tokens are independent of stored value history"
-            );
-            assert_eq!(
-                vm.object_layout_cache
-                    .regexp(RegExpRecordLayout::Match)
-                    .unwrap()
-                    .shape_id(),
-                object::shape_id(third_bag, &vm.gc_heap)
-            );
-        });
+        vm.with_runtime_roots(|vm| {
+            vm.with_handle_scope(|vm, scope| {
+                let regexp = crate::regexp::JsRegExp::compile_cached(
+                    &mut vm.gc_heap,
+                    &mut vm.regex_compile_cache,
+                    &[u16::from(b'a')],
+                    "",
+                )
+                .expect("plain pattern");
+                let receiver_root = vm.scoped_value(scope, Value::regexp(regexp));
+                let text =
+                    crate::string::JsString::from_str("a", &mut vm.gc_heap).expect("subject");
+                let input_root = vm.scoped_value(scope, Value::string(text));
+                let mut receiver = vm.escape_scoped(receiver_root);
+                let mut input = vm.escape_scoped(input_root);
+                // No scoped result builder has observed the fixed layout yet:
+                // its first String input must prepare the ordinary cold birth.
+                let first = folded(vm, &mut receiver, &mut input);
+                let first_root = vm.scoped_value(scope, first);
+                let logical = vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap();
+                let first_bag =
+                    crate::array::expando_object(first.as_array().unwrap(), &vm.gc_heap).unwrap();
+                assert_eq!(
+                    object::get_own(first_bag, &vm.gc_heap, "input"),
+                    Some(input)
+                );
+                assert_eq!(
+                    object::get_own(first_bag, &vm.gc_heap, "groups"),
+                    Some(Value::UNDEFINED)
+                );
+                assert!(
+                    vm.ordinary_set_data_property(first_bag, "index", Value::number_f64(1.5))
+                        .expect("user assignment promotes the actual record field")
+                );
+                receiver = vm.escape_scoped(receiver_root);
+                input = vm.escape_scoped(input_root);
+                let second = folded(vm, &mut receiver, &mut input);
+                assert_eq!(
+                    vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap(),
+                    logical
+                );
+                let second_bag =
+                    crate::array::expando_object(second.as_array().unwrap(), &vm.gc_heap).unwrap();
+                assert_eq!(
+                    vm.object_layout_cache
+                        .regexp(RegExpRecordLayout::Match)
+                        .unwrap()
+                        .shape_id(),
+                    object::shape_id(second_bag, &vm.gc_heap),
+                    "the existing private slot retains the one geometric layout"
+                );
+                assert_eq!(
+                    object::get_own(second_bag, &vm.gc_heap, "index"),
+                    Some(Value::number_i32(0)),
+                    "the next integral index is independent of prior field values"
+                );
+                assert_eq!(
+                    object::get_own(second_bag, &vm.gc_heap, "input"),
+                    Some(input)
+                );
+                let first = vm.escape_scoped(first_root).as_array().unwrap();
+                let first_bag = crate::array::expando_object(first, &vm.gc_heap).unwrap();
+                assert_eq!(
+                    object::get_own(first_bag, &vm.gc_heap, "index"),
+                    Some(Value::number_f64(1.5)),
+                    "a new result does not rewrite the previous match"
+                );
+                assert!(
+                    vm.ordinary_set_data_property(first_bag, "index", Value::null())
+                        .expect("non-number assignment keeps the same geometry")
+                );
+                receiver = vm.escape_scoped(receiver_root);
+                input = vm.escape_scoped(input_root);
+                let third = folded(vm, &mut receiver, &mut input);
+                let third_bag =
+                    crate::array::expando_object(third.as_array().unwrap(), &vm.gc_heap).unwrap();
+                assert_eq!(
+                    vm.regexp_record_layout(RegExpRecordLayout::Match).unwrap(),
+                    logical,
+                    "layout tokens are independent of stored value history"
+                );
+                assert_eq!(
+                    vm.object_layout_cache
+                        .regexp(RegExpRecordLayout::Match)
+                        .unwrap()
+                        .shape_id(),
+                    object::shape_id(third_bag, &vm.gc_heap)
+                );
+            });
+        })
     }
 }

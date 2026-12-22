@@ -100,7 +100,7 @@ use std::time::Instant;
 use crate::compressed::{Cage, Gc, RawGc};
 use crate::ephemeron::EphemeronRegistry;
 use crate::external::SharedExternalState;
-use crate::extra_roots::ExtraRoots;
+use crate::extra_roots::SourceRegistry;
 use crate::finalize::WeakFinalizationRegistry;
 use crate::frame_roots::FrameRootProviders;
 use crate::handle::{GlobalHandleTable, HandleStack};
@@ -427,8 +427,8 @@ pub struct GcHeap {
     /// unreachable through the outer scope's Rust-local handles.
     /// Every live entry is traced; duplicates (the same interpreter
     /// re-registered by a nested scope) are skipped via
-    /// [`ExtraRoots::same_source`].
-    extra_roots: Vec<ExtraRoots>,
+    /// [`crate::ExtraRoots::same_source`].
+    extra_roots: SourceRegistry,
     frame_root_providers: FrameRootProviders,
     ephemerons: EphemeronRegistry,
     weak_finalization: WeakFinalizationRegistry,
@@ -622,7 +622,7 @@ impl GcHeap {
             global_handles: GlobalHandleTable::default(),
             embedder_roots: Default::default(),
             isolate_data: None,
-            extra_roots: Vec::new(),
+            extra_roots: SourceRegistry::default(),
             frame_root_providers: FrameRootProviders::new(),
             ephemerons: EphemeronRegistry::default(),
             weak_finalization: WeakFinalizationRegistry::default(),

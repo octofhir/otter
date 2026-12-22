@@ -8,12 +8,10 @@
 //! # Invariants
 //! - Providers are pushed on dispatch-loop entry and popped before the
 //!   provider object goes out of scope.
-//! - A root scope occupies one marker entry in the provider stack; its slots
-//!   live in one registry-owned slot stack tagged with that marker depth.
-//!   Slots are appended in non-decreasing owner depth, so popping to a depth
-//!   removes exactly the trailing slots of every scope at or above it.
-//! - Both stacks keep their capacity across pops: opening a scope and rooting
-//!   slots performs no heap allocation once the stacks have grown.
+//! - Scoped slots have independent, monotonic ownership. A dispatch
+//!   checkpoint removes any scope opened inside the borrowed turn.
+//! - Only frame providers carry addresses of interpreter stacks.
+//!   Scope guards own a registry reference and never address the heap.
 //! - Root tracing happens during a stop-the-world GC pause.
 //! - Only the scoped heap entry publishes a borrowed stack. The registry
 //!   and its cleanup guard never hand a provider pointer to the VM.
@@ -23,7 +21,7 @@
 //! - [`crate::root_scope`] — the RAII scope over the slot stack.
 
 use crate::compressed::RawGc;
-use crate::root_scope::ErasedSlotTracer;
+use crate::root_scope::{RootScope, ScopeRegistry};
 
 /// Safe callback surface for VM-owned active frame stacks.
 pub trait FrameRoots {
@@ -31,21 +29,18 @@ pub trait FrameRoots {
     fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc));
 }
 
-/// One slot rooted by an open root scope.
-#[derive(Clone, Copy)]
-struct ScopeSlot {
-    /// Provider-stack index of the owning scope marker.
-    owner: usize,
-    slot: *mut (),
-    tracer: ErasedSlotTracer,
-}
-
-/// LIFO registry of active frame-stack root providers.
+/// Registry of active frame stacks and temporary slots.
 #[derive(Default)]
 pub struct FrameRootProviders {
-    /// `None` marks an open root scope whose slots live in `scope_slots`.
-    providers: Vec<Option<*const dyn FrameRoots>>,
-    scope_slots: Vec<ScopeSlot>,
+    providers: Vec<*const dyn FrameRoots>,
+    slots: ScopeRegistry,
+}
+
+/// Restores borrowed providers and slots independently, even when a
+/// temporary scope was closed out of order.
+pub(crate) struct Checkpoint {
+    frames: usize,
+    slots: u64,
 }
 
 impl FrameRootProviders {
@@ -55,77 +50,46 @@ impl FrameRootProviders {
         Self::default()
     }
 
-    /// Publish the stack until the enclosing dispatch scope returns.
     pub(crate) fn push(&mut self, provider: &mut (dyn FrameRoots + 'static)) {
-        self.providers.push(Some(provider));
+        self.providers.push(provider);
     }
 
-    /// Push one root-scope marker and return the new stack depth.
-    pub(crate) fn push_scope(&mut self) -> usize {
-        self.providers.push(None);
-        self.providers.len()
+    pub(crate) fn open_scope(&self) -> RootScope {
+        self.slots.open()
     }
 
-    /// Root `slot` for the scope marker at provider index `owner`.
-    pub(crate) fn push_scope_slot(
-        &mut self,
-        owner: usize,
-        slot: *mut (),
-        tracer: ErasedSlotTracer,
-    ) {
-        debug_assert!(matches!(self.providers.get(owner), Some(None)));
-        debug_assert!(
-            self.scope_slots
-                .last()
-                .is_none_or(|last| last.owner <= owner),
-            "an outer root scope must not add slots while an inner scope is open"
-        );
-        self.scope_slots.push(ScopeSlot {
-            owner,
-            slot,
-            tracer,
-        });
-    }
-
-    /// Pop entries back down to `depth`.
-    pub(crate) fn pop_to(&mut self, depth: usize) {
-        debug_assert!(depth <= self.providers.len());
-        self.providers.truncate(depth);
-        while self
-            .scope_slots
-            .last()
-            .is_some_and(|slot| slot.owner >= depth)
-        {
-            self.scope_slots.pop();
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            frames: self.providers.len(),
+            slots: self.slots.checkpoint(),
         }
     }
 
-    /// Visit every registered provider in registration order, then every
-    /// scoped slot.
+    pub(crate) fn pop_to(&mut self, checkpoint: &Checkpoint) {
+        self.providers.truncate(checkpoint.frames);
+        self.slots.restore(checkpoint.slots);
+    }
+
+    /// Visit registered frame stacks first, followed by temporary slots.
     pub fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for provider in self.providers.iter().flatten() {
-            // SAFETY: providers are pushed only for lexical scopes where the
-            // pointed-to `FrameRoots` object remains alive, and GC root tracing
-            // runs synchronously before the matching pop.
+        for provider in &self.providers {
+            // SAFETY: the dispatch guard bounds the lifetime of every
+            // registered stack, and tracing is synchronous during a pause.
             unsafe { (&**provider).trace(visitor) };
         }
-        for slot in &self.scope_slots {
-            // SAFETY: `RootScope`'s contract — every registered slot outlives
-            // its scope, and the tracer matches the slot type.
-            unsafe { (slot.tracer)(slot.slot, visitor) };
-        }
+        self.slots.trace(visitor);
     }
 
-    /// Number of currently registered providers and root-scope markers.
+    /// Number of active providers and slot scopes.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.providers.len()
+        self.providers.len() + self.slots.len()
     }
 
-    /// `true` when no providers or root scopes are registered.
+    /// Whether there are no frame or temporary roots.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.providers.is_empty()
+        self.providers.is_empty() && self.slots.len() == 0
     }
 }
 

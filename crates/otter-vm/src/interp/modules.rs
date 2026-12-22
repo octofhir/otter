@@ -30,9 +30,7 @@ impl Interpreter {
         // Host-settlement entry point: runs outside any rooted VM
         // scope, and settling can allocate reaction records — root
         // the runtime state for the duration.
-        let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
-        let _extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
-        self.settle_dynamic_import_inner(token, outcome)
+        self.with_runtime_roots(|vm| vm.settle_dynamic_import_inner(token, outcome))
     }
 
     pub(crate) fn settle_dynamic_import_inner(

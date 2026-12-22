@@ -239,19 +239,9 @@ impl Interpreter {
         let statics = read_register(frame, statics_reg)?
             .as_object()
             .ok_or(VmError::TypeMismatch)?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        let class = ClassConstructor::new_with_roots(
-            &mut self.gc_heap,
-            ctor,
-            prototype,
-            statics,
-            &mut external_visit,
-        )?;
+        let class = self.with_allocation_roots(stack, |vm| {
+            ClassConstructor::new_with_roots(&mut vm.gc_heap, ctor, prototype, statics, &mut |_| {})
+        })?;
         let mut class_root = Value::class_constructor(class);
         let mut pending_roots = otter_gc::RootScope::new(&mut self.gc_heap);
         // SAFETY: the new class slot remains stationary through state-root
@@ -901,12 +891,9 @@ impl Interpreter {
         // relying on a caller whose argument slot has already been emptied by
         // a zero-copy hand-off.
         let roots = crate::call_ops::SyncJsCallRoots::call(this_value, Value::undefined(), args);
-        let roots_guard = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        let result = self.run_vm_intrinsic_sync_with_roots(stack, context, intrinsic, &roots);
-        drop(roots_guard);
-        result
+        self.with_call_roots(&roots, |vm| {
+            vm.run_vm_intrinsic_sync_with_roots(stack, context, intrinsic, &roots)
+        })
     }
 
     fn run_vm_intrinsic_sync_with_roots(
@@ -1736,25 +1723,22 @@ impl Interpreter {
         if owner.rare(&self.gc_heap).is_some() {
             return Ok(());
         }
-        let _runtime_roots_guard = stack.is_none().then(|| self.scope_runtime_roots_guard());
-        let (_allocation_roots_guard, stack_roots) = stack
-            .map(|stack| self.collect_allocation_roots(stack))
-            .unwrap_or_default();
-        let closure_slot: *mut Value = closure;
-        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &stack_roots {
-                visitor(slot);
-            }
-            // SAFETY: the caller's slot outlives the allocation.
-            unsafe { (*closure_slot).trace_value_slot_mut(visitor) };
-            for value in value_roots.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
+        let allocate = |vm: &mut Self| {
+            crate::closure_construct::alloc_closure_rare_with_roots(
+                &mut vm.gc_heap,
+                &mut |visitor| {
+                    closure.trace_value_slot_mut(visitor);
+                    for value in value_roots.iter_mut() {
+                        value.trace_value_slot_mut(visitor);
+                    }
+                },
+            )
         };
-        let rare =
-            crate::closure_construct::alloc_closure_rare_with_roots(&mut self.gc_heap, &mut visit)?;
-        // SAFETY: an initialized slot the collector rewrote in place.
-        let owner = unsafe { std::ptr::read_volatile(closure_slot) }
+        let rare = match stack {
+            Some(stack) => self.with_allocation_roots(stack, allocate),
+            None => self.with_runtime_roots(allocate),
+        }?;
+        let owner = closure
             .as_closure(&self.gc_heap)
             .ok_or(VmError::TypeMismatch)?;
         owner.install_rare(&mut self.gc_heap, rare);
@@ -1805,26 +1789,23 @@ impl Interpreter {
                 roots.extend(value_roots.iter_mut().map(|value| &mut **value));
                 self.alloc_stack_rooted_object_with_prototype_value(stack, &mut roots, prototype)?
             }
-            None => {
-                let _runtime_roots_guard = self.scope_runtime_roots_guard();
-                let closure_slot: *mut Value = closure;
+            None => self.with_runtime_roots(|vm| {
                 let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    // SAFETY: the caller's slot outlives the allocation.
-                    unsafe { (*closure_slot).trace_value_slot_mut(visitor) };
+                    closure.trace_value_slot_mut(visitor);
                     for value in value_roots.iter_mut() {
                         value.trace_value_slot_mut(visitor);
                     }
                 };
                 let root = object::heap_instance_root(
                     object::object_prototype_of_value(Some(prototype)),
-                    &mut self.gc_heap,
+                    &mut vm.gc_heap,
                     object::DEFAULT_INLINE_CAPACITY,
                     object::ShapeState::ORDINARY,
                     &mut visit,
                 )?;
-                self.shape_runtime.register_shape(&self.gc_heap, root);
-                object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut visit)?
-            }
+                vm.shape_runtime.register_shape(&vm.gc_heap, root);
+                object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut visit)
+            })?,
         };
         let owner = closure
             .as_closure(&self.gc_heap)
@@ -2295,38 +2276,40 @@ impl Interpreter {
         if key == "prototype" && has_prototype_property {
             return Ok(false);
         }
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let mut owner_value = owner.map_or_else(|| Value::function(function_id), Value::closure);
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the actual callable slot precedes the guard and is reloaded
-        // after the allocating dictionary owner returns.
-        unsafe { roots.add_value(&mut owner_value) };
-        let Some(metadata_key) = function_metadata::ordinary_function_metadata_key(key) else {
-            let owner = owner_value.as_closure(&self.gc_heap);
-            let deleted = match self.callable_bag_read(owner, function_id) {
-                Some(mut bag) => crate::object::delete(&mut bag, &mut self.gc_heap, key)?,
-                None => true,
+        self.with_runtime_roots(|vm| {
+            let mut owner_value =
+                owner.map_or_else(|| Value::function(function_id), Value::closure);
+            let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
+            // SAFETY: the actual callable slot precedes the guard and is reloaded
+            // after the allocating dictionary owner returns.
+            unsafe { roots.add_value(&mut owner_value) };
+            let Some(metadata_key) = function_metadata::ordinary_function_metadata_key(key) else {
+                let owner = owner_value.as_closure(&vm.gc_heap);
+                let deleted = match vm.callable_bag_read(owner, function_id) {
+                    Some(mut bag) => crate::object::delete(&mut bag, &mut vm.gc_heap, key)?,
+                    None => true,
+                };
+                if deleted && let Some(owner) = owner {
+                    owner.release_empty_own_props(&mut vm.gc_heap);
+                }
+                return Ok(deleted);
             };
-            if deleted && let Some(owner) = owner {
-                owner.release_empty_own_props(&mut self.gc_heap);
+            if let Some(mut bag) =
+                vm.callable_bag_read(owner_value.as_closure(&vm.gc_heap), function_id)
+                && crate::object::get_own_descriptor(bag, &vm.gc_heap, key).is_some()
+                && !crate::object::delete(&mut bag, &mut vm.gc_heap, key)?
+            {
+                return Ok(false);
             }
-            return Ok(deleted);
-        };
-        if let Some(mut bag) =
-            self.callable_bag_read(owner_value.as_closure(&self.gc_heap), function_id)
-            && crate::object::get_own_descriptor(bag, &self.gc_heap, key).is_some()
-            && !crate::object::delete(&mut bag, &mut self.gc_heap, key)?
-        {
-            return Ok(false);
-        }
-        match owner_value.as_closure(&self.gc_heap) {
-            Some(closure) => closure.set_metadata_deleted(&mut self.gc_heap, metadata_key, true),
-            None => {
-                self.function_deleted_metadata
-                    .insert((function_id, metadata_key));
+            match owner_value.as_closure(&vm.gc_heap) {
+                Some(closure) => closure.set_metadata_deleted(&mut vm.gc_heap, metadata_key, true),
+                None => {
+                    vm.function_deleted_metadata
+                        .insert((function_id, metadata_key));
+                }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     pub(crate) fn try_function_object_static_call(

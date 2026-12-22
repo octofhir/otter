@@ -82,20 +82,17 @@ impl RuntimeCall<'_> {
                     .read(statics)?
                     .as_object()
                     .ok_or(VmError::TypeMismatch)?;
-                let (_allocation_roots_guard, roots) =
-                    vm.collect_allocation_roots(unsafe { self.stack.as_ref() });
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for &slot in &roots {
-                        visitor(slot);
-                    }
-                };
-                let class = ClassConstructor::new_with_roots(
-                    &mut vm.gc_heap,
-                    ctor,
-                    prototype_object,
-                    statics_object,
-                    &mut external_visit,
-                )?;
+                // SAFETY: the activation keeps its stack alive and stationary during allocation.
+                let stack = unsafe { self.stack.as_ref() };
+                let class = vm.with_allocation_roots(stack, |vm| {
+                    ClassConstructor::new_with_roots(
+                        &mut vm.gc_heap,
+                        ctor,
+                        prototype_object,
+                        statics_object,
+                        &mut |_| {},
+                    )
+                })?;
                 let mut class_root = Value::class_constructor(class);
                 let mut pending_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
                 // SAFETY: the new class slot remains stationary through state-root

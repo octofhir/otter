@@ -168,9 +168,10 @@ fn completed_body_publication(tier: JitDebugTier, cancel_before_hook: bool) {
         .expect("verified evictable source");
     let fid = context.function_base();
     let space = context.space().clone();
-    let _runtime_roots = vm.scope_runtime_roots_guard();
+    assert!(!vm.gc_heap.has_extra_roots());
+    vm.with_runtime_roots(|vm| {
     assert!(
-        _runtime_roots.is_some(),
+        vm.gc_heap.has_extra_roots(),
         "this fresh fixture owns its runtime root registration"
     );
     let marker = vm.with_handle_scope(|vm, scope| {
@@ -195,7 +196,7 @@ fn completed_body_publication(tier: JitDebugTier, cancel_before_hook: bool) {
     let (ready, completed) = mpsc::channel();
     let (published, after_guard) = mpsc::channel();
     let (release, resume) = mpsc::channel();
-    let (mut bake, pending) = job(&vm, &context, tier, 71, None, None);
+    let (mut bake, pending) = job(vm, &context, tier, 71, None, None);
     let probe = PublicationProbe {
         marker: Arc::new(CalleeIdentityCell::holding(marker)),
         function_id: fid,
@@ -391,6 +392,7 @@ fn completed_body_publication(tier: JitDebugTier, cancel_before_hook: bool) {
         vm.jit_compile_queue.take_finished().is_empty(),
         "one job has one terminal ACK"
     );
+    })
 }
 
 #[test]

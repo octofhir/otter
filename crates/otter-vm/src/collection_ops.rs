@@ -49,127 +49,120 @@ impl Interpreter {
         seed: &Value,
         stack: &ActivationStack,
     ) -> Result<Value, VmError> {
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let seed_entries = if seed_is_present(seed) {
-            seed_array(seed, &self.gc_heap)?
-        } else {
-            Vec::new()
-        };
-        match kind {
-            "Map" => {
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for &slot in &roots {
-                        visitor(slot);
-                    }
-                    seed.trace_value_slots(visitor);
-                    for entry in &seed_entries {
-                        entry.trace_value_slots(visitor);
-                    }
-                };
-                let mut m = crate::collections::alloc_map_with_roots(
-                    &mut self.gc_heap,
-                    &mut external_visit,
-                )?;
-                for entry in &seed_entries {
-                    let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
-                    if crate::array::len(pair, &self.gc_heap) < 2 {
-                        return Err(VmError::TypeMismatch);
-                    }
-                    let key = crate::array::get(pair, &self.gc_heap, 0);
-                    let value = crate::array::get(pair, &self.gc_heap, 1);
-                    crate::collections::map_set_with_roots(
-                        &mut m,
-                        &mut self.gc_heap,
-                        key,
-                        value,
+        self.with_allocation_roots(stack, |vm| {
+            let seed_entries = if seed_is_present(seed) {
+                seed_array(seed, &vm.gc_heap)?
+            } else {
+                Vec::new()
+            };
+            match kind {
+                "Map" => {
+                    let mut external_visit =
+                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                            seed.trace_value_slots(visitor);
+                            for entry in &seed_entries {
+                                entry.trace_value_slots(visitor);
+                            }
+                        };
+                    let mut m = crate::collections::alloc_map_with_roots(
+                        &mut vm.gc_heap,
                         &mut external_visit,
                     )?;
-                }
-                Ok(Value::map(m))
-            }
-            "Set" => {
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for &slot in &roots {
-                        visitor(slot);
-                    }
-                    seed.trace_value_slots(visitor);
                     for entry in &seed_entries {
-                        entry.trace_value_slots(visitor);
+                        let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
+                        if crate::array::len(pair, &vm.gc_heap) < 2 {
+                            return Err(VmError::TypeMismatch);
+                        }
+                        let key = crate::array::get(pair, &vm.gc_heap, 0);
+                        let value = crate::array::get(pair, &vm.gc_heap, 1);
+                        crate::collections::map_set_with_roots(
+                            &mut m,
+                            &mut vm.gc_heap,
+                            key,
+                            value,
+                            &mut external_visit,
+                        )?;
                     }
-                };
-                let mut s = crate::collections::alloc_set_with_roots(
-                    &mut self.gc_heap,
-                    &mut external_visit,
-                )?;
-                for v in &seed_entries {
-                    crate::collections::set_add_with_roots(
-                        &mut s,
-                        &mut self.gc_heap,
-                        *v,
+                    Ok(Value::map(m))
+                }
+                "Set" => {
+                    let mut external_visit =
+                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                            seed.trace_value_slots(visitor);
+                            for entry in &seed_entries {
+                                entry.trace_value_slots(visitor);
+                            }
+                        };
+                    let mut s = crate::collections::alloc_set_with_roots(
+                        &mut vm.gc_heap,
                         &mut external_visit,
                     )?;
+                    for v in &seed_entries {
+                        crate::collections::set_add_with_roots(
+                            &mut s,
+                            &mut vm.gc_heap,
+                            *v,
+                            &mut external_visit,
+                        )?;
+                    }
+                    Ok(Value::set(s))
                 }
-                Ok(Value::set(s))
-            }
-            "WeakMap" => {
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for &slot in &roots {
-                        visitor(slot);
-                    }
-                    seed.trace_value_slots(visitor);
-                    for entry in &seed_entries {
-                        entry.trace_value_slots(visitor);
-                    }
-                };
-                let mut m = crate::collections::alloc_weak_map_with_roots(
-                    &mut self.gc_heap,
-                    &mut external_visit,
-                )?;
-                for entry in &seed_entries {
-                    let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
-                    if crate::array::len(pair, &self.gc_heap) < 2 {
-                        return Err(VmError::TypeMismatch);
-                    }
-                    let key = crate::array::get(pair, &self.gc_heap, 0);
-                    let value = crate::array::get(pair, &self.gc_heap, 1);
-                    crate::collections::weak_map_set_with_roots(
-                        &mut m,
-                        &mut self.gc_heap,
-                        key,
-                        value,
+                "WeakMap" => {
+                    let mut external_visit =
+                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                            seed.trace_value_slots(visitor);
+                            for entry in &seed_entries {
+                                entry.trace_value_slots(visitor);
+                            }
+                        };
+                    let mut m = crate::collections::alloc_weak_map_with_roots(
+                        &mut vm.gc_heap,
                         &mut external_visit,
-                    )
-                    .map_err(weak_collection_to_vm_error)?;
-                }
-                Ok(Value::weak_map(m))
-            }
-            "WeakSet" => {
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for &slot in &roots {
-                        visitor(slot);
-                    }
-                    seed.trace_value_slots(visitor);
+                    )?;
                     for entry in &seed_entries {
-                        entry.trace_value_slots(visitor);
+                        let pair = entry.as_array().ok_or(VmError::TypeMismatch)?;
+                        if crate::array::len(pair, &vm.gc_heap) < 2 {
+                            return Err(VmError::TypeMismatch);
+                        }
+                        let key = crate::array::get(pair, &vm.gc_heap, 0);
+                        let value = crate::array::get(pair, &vm.gc_heap, 1);
+                        crate::collections::weak_map_set_with_roots(
+                            &mut m,
+                            &mut vm.gc_heap,
+                            key,
+                            value,
+                            &mut external_visit,
+                        )
+                        .map_err(weak_collection_to_vm_error)?;
                     }
-                };
-                let mut s = crate::collections::alloc_weak_set_with_roots(
-                    &mut self.gc_heap,
-                    &mut external_visit,
-                )?;
-                for v in &seed_entries {
-                    crate::collections::weak_set_add_with_roots(
-                        &mut s,
-                        &mut self.gc_heap,
-                        *v,
-                        &mut external_visit,
-                    )
-                    .map_err(weak_collection_to_vm_error)?;
+                    Ok(Value::weak_map(m))
                 }
-                Ok(Value::weak_set(s))
+                "WeakSet" => {
+                    let mut external_visit =
+                        |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                            seed.trace_value_slots(visitor);
+                            for entry in &seed_entries {
+                                entry.trace_value_slots(visitor);
+                            }
+                        };
+                    let mut s = crate::collections::alloc_weak_set_with_roots(
+                        &mut vm.gc_heap,
+                        &mut external_visit,
+                    )?;
+                    for v in &seed_entries {
+                        crate::collections::weak_set_add_with_roots(
+                            &mut s,
+                            &mut vm.gc_heap,
+                            *v,
+                            &mut external_visit,
+                        )
+                        .map_err(weak_collection_to_vm_error)?;
+                    }
+                    Ok(Value::weak_set(s))
+                }
+                _ => Err(vm.err_unknown_intrinsic(format!("new {kind}").into())),
             }
-            _ => Err(self.err_unknown_intrinsic(format!("new {kind}").into())),
-        }
+        })
     }
 }
 

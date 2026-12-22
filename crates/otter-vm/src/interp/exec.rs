@@ -271,7 +271,7 @@ impl Interpreter {
     }
 
     /// Force a full GC cycle. Runtime-owned roots are supplied through the
-    /// heap's [`otter_gc::ExtraRoots`] callback so explicit GC and
+    /// heap's [`otter_gc::ExtraRootSource`] callback so explicit GC and
     /// allocation-triggered GC use the same root walk.
     ///
     /// **Debug / test only** — production embedders let the GC
@@ -285,16 +285,16 @@ impl Interpreter {
         &mut self,
         trigger: otter_gc::GcPauseTrigger,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
-        let _extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
-        let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        self.gc_heap.collect_full_observed(
-            &mut noop,
-            trigger,
-            otter_gc::FullGcGoal::ReleaseMemory,
-        )?;
-        self.enqueue_finalization_cleanup();
-        Ok(())
+        self.with_runtime_roots(|vm| {
+            let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            vm.gc_heap.collect_full_observed(
+                &mut noop,
+                trigger,
+                otter_gc::FullGcGoal::ReleaseMemory,
+            )?;
+            vm.enqueue_finalization_cleanup();
+            Ok(())
+        })
     }
 
     /// Turn finalization cells emptied by any collection since the last
@@ -485,18 +485,18 @@ impl Interpreter {
                 detail: self.take_error_detail(),
             });
         }
-        let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
-        let _extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
-        self.pending_uncaught_throw = None;
-        self.clear_throw_provenance();
-        match self.run_inner(context) {
-            Ok(v) => Ok(v),
-            Err((error, frames)) => Err(RunError {
-                error,
-                frames,
-                detail: self.take_error_detail(),
-            }),
-        }
+        self.with_runtime_roots(|vm| {
+            vm.pending_uncaught_throw = None;
+            vm.clear_throw_provenance();
+            match vm.run_inner(context) {
+                Ok(v) => Ok(v),
+                Err((error, frames)) => Err(RunError {
+                    error,
+                    frames,
+                    detail: vm.take_error_detail(),
+                }),
+            }
+        })
     }
 
     /// Drain record-owned jobs until quiescent. An escaping failure stops this
@@ -533,18 +533,18 @@ impl Interpreter {
         if !admitted {
             return Ok(false);
         }
-        let extra_roots = otter_gc::ExtraRoots::new(self as &Interpreter);
-        let _extra_roots_guard = self.gc_heap.register_extra_roots(extra_roots);
-        self.begin_work_budget_turn();
-        let result = if single {
-            self.record_runtime_microtask_drain_started();
-            self.drain_in_flight(report)
-        } else {
-            self.drain_microtasks_inner(report)
-        };
-        self.microtasks.end_drain();
-        self.finish_work_budget_turn();
-        result.map(|()| true)
+        self.with_runtime_roots(|vm| {
+            vm.begin_work_budget_turn();
+            let result = if single {
+                vm.record_runtime_microtask_drain_started();
+                vm.drain_in_flight(report)
+            } else {
+                vm.drain_microtasks_inner(report)
+            };
+            vm.microtasks.end_drain();
+            vm.finish_work_budget_turn();
+            result.map(|()| true)
+        })
     }
 
     pub(crate) fn drain_microtasks_inner(
@@ -760,77 +760,37 @@ impl Interpreter {
             return self
                 .run_async_gen_resume(&context, frame, cold, await_dst, fulfilled, value, owner);
         }
-        // Resolve callee → function_id + SELF. Mirrors the
-        // unwrap loop inside `invoke`, but for a top-level call
-        // (no caller frame to write back into).
-        let job = match task.kind {
-            MicrotaskKind::PassThrough { fulfilled } => MicrotaskJob::PassThrough { fulfilled },
-            MicrotaskKind::ResolveThenable => MicrotaskJob::ResolveThenable,
-            _ => MicrotaskJob::Call,
-        };
-        let mut result_capability = task.result_capability.clone();
-        let mut current = task.callee;
-        let mut effective_this = task.this_value;
-        let mut effective_args: SmallVec<[Value; 8]> = task.args.into_iter().collect();
-        // The task left the (traced) microtask queue; from here until
-        // the callee's own roots take over, these locals are the only
-        // owners of the callee/this/argument values. Everything below
-        // allocates before frame roots exist — the `this` box,
-        // bound-function unwrapping — and a moving
-        // scavenge in any of those would otherwise launder the
-        // argument values into foreign heap words. Register a live
-        // root over the locals for the whole invocation.
-        let locals_root = MicrotaskLocalsRoot {
-            current: &raw const current,
-            this_value: &raw const effective_this,
-            args: &raw const effective_args,
-            result_capability: &raw const result_capability,
-        };
-        let _locals_guard = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&locals_root));
+        // No GC between dequeue and dispatch. The activation owns the call
+        // operands once staged. Only the downstream capability must survive
+        // the call and any later allocation while converting a thrown error.
         let mut stack = ActivationStack::new();
         let floor = stack.floor();
         self.with_runtime_turn(&mut stack, |turn| {
-            let (interp, stack) = turn.into_parts();
-            let result = interp.invoke_microtask_rooted(
-                context,
-                job,
-                &mut result_capability,
-                &mut current,
-                &mut effective_this,
-                &mut effective_args,
-                stack,
-            );
-            interp.release_frames_above(stack, floor);
+            let (vm, stack) = turn.into_parts();
+            let result = vm.invoke_microtask_rooted(context, task, stack);
+            vm.release_frames_above(stack, floor);
             result
         })
     }
 
-    /// Body of [`Self::invoke_microtask`] running under the
-    /// locals-root registration (see there). The job's callable enters the
-    /// classifying trampoline like any other call; an async handler completes
-    /// with its result promise, which the downstream capability adopts.
+    /// Pass-through and thenable jobs transfer their operands immediately.
+    /// A reaction handler can run arbitrary JS before downstream settlement.
     fn invoke_microtask_rooted(
         &mut self,
         context: Option<&ExecutionContext>,
-        job: MicrotaskJob,
-        result_capability: &mut Option<crate::microtask::MicrotaskCapability>,
-        current: &mut Value,
-        effective_this: &mut Value,
-        effective_args: &mut SmallVec<[Value; 8]>,
+        task: Microtask,
         stack: &mut ActivationStack,
     ) -> Result<(), RunError> {
-        if !stack.is_runtime_rooted_by(self) {
-            return Err(RunError::bare(VmError::InvalidOperand));
-        }
-        let callee = *current;
-        let this_value = *effective_this;
-        let args = std::mem::take(effective_args);
+        let callee = task.callee;
+        let this_value = task.this_value;
+        let args: SmallVec<[Value; 8]> = task.args.into_iter().collect();
         let argument = args.first().copied().unwrap_or(Value::UNDEFINED);
-        match job {
-            MicrotaskJob::Call => {}
-            MicrotaskJob::PassThrough { fulfilled } => {
+        match task.kind {
+            MicrotaskKind::AsyncResume { .. } | MicrotaskKind::AsyncGenResume { .. } => {
+                return Err(RunError::bare(VmError::InvalidOperand));
+            }
+            MicrotaskKind::Call | MicrotaskKind::FinalizationCallback => {}
+            MicrotaskKind::PassThrough { fulfilled } => {
                 let outcome = if fulfilled {
                     Ok(argument)
                 } else {
@@ -839,11 +799,11 @@ impl Interpreter {
                 return self.settle_microtask_capability(
                     context,
                     stack,
-                    result_capability.take(),
+                    task.result_capability,
                     outcome,
                 );
             }
-            MicrotaskJob::ResolveThenable => {
+            MicrotaskKind::ResolveThenable => {
                 return crate::promise_dispatch::run_resolve_thenable_job(
                     self, stack, context, argument, this_value, callee,
                 )
@@ -854,43 +814,47 @@ impl Interpreter {
                 });
             }
         }
-        match self.run_callable_sync_rooted(stack, context, &callee, this_value, args) {
-            Ok(value) => self.settle_microtask_capability(
-                context,
-                stack,
-                result_capability.take(),
-                Ok(value),
-            ),
-            Err(error) => {
-                if result_capability.is_some()
-                    && !error.is_fatal()
-                    && !matches!(error, VmError::OutOfMemory { .. })
-                {
-                    // §27.2.1.3.2 step 1.f.iii: the rejection carries the
-                    // original thrown value when one was preserved.
-                    let reason = self
-                        .vm_error_to_throwable_with_stack_roots(context, stack, &error)
-                        .map_err(|error| RunError {
+        self.with_handle_scope(|vm, scope| {
+            let capability = task.result_capability.map(|cap| {
+                [cap.promise, cap.resolve, cap.reject].map(|value| vm.scoped_value(scope, value))
+            });
+            let reload = |vm: &Interpreter| {
+                capability.map(
+                    |[promise, resolve, reject]| microtask::MicrotaskCapability {
+                        promise: vm.escape_scoped(promise),
+                        resolve: vm.escape_scoped(resolve),
+                        reject: vm.escape_scoped(reject),
+                    },
+                )
+            };
+            match vm.run_callable_sync_rooted(stack, context, &callee, this_value, args) {
+                Ok(value) => vm.settle_microtask_capability(context, stack, reload(vm), Ok(value)),
+                Err(error) => {
+                    if capability.is_some()
+                        && !error.is_fatal()
+                        && !matches!(error, VmError::OutOfMemory { .. })
+                    {
+                        // §27.2.1.3.2 step 1.f.iii: the rejection carries the
+                        // original thrown value when one was preserved.
+                        let reason = vm
+                            .vm_error_to_throwable_with_stack_roots(context, stack, &error)
+                            .map_err(|error| RunError {
+                                error,
+                                frames: vm.take_uncaught_frames_or_snapshot(context),
+                                detail: vm.take_error_detail(),
+                            })?;
+                        vm.settle_microtask_capability(context, stack, reload(vm), Err(reason))
+                    } else {
+                        let frames = vm.take_uncaught_frames_or_snapshot(context);
+                        Err(RunError {
                             error,
-                            frames: self.take_uncaught_frames_or_snapshot(context),
-                            detail: self.take_error_detail(),
-                        })?;
-                    self.settle_microtask_capability(
-                        context,
-                        stack,
-                        result_capability.take(),
-                        Err(reason),
-                    )
-                } else {
-                    let frames = self.take_uncaught_frames_or_snapshot(context);
-                    Err(RunError {
-                        error,
-                        frames,
-                        detail: self.take_error_detail(),
-                    })
+                            frames,
+                            detail: vm.take_error_detail(),
+                        })
+                    }
                 }
             }
-        }
+        })
     }
 
     /// Resolve / reject the downstream promise that a reaction
@@ -1222,49 +1186,6 @@ impl Interpreter {
                 }
             }
         })()
-    }
-}
-
-/// What a non-resume microtask runs once its locals are rooted.
-#[derive(Clone, Copy)]
-enum MicrotaskJob {
-    /// Call the callee; settle the capability with its completion.
-    Call,
-    /// Settle the bare capability with the argument.
-    PassThrough { fulfilled: bool },
-    /// PromiseResolveThenableJob over (promise, thenable, then).
-    ResolveThenable,
-}
-
-/// Live root over [`Interpreter::invoke_microtask`]'s
-/// callee/this/argument locals: the values leave the traced microtask
-/// queue before the staged request owns them. Raw pointers because the
-/// locals are moved out while registered; the registration is popped
-/// before the locals drop.
-struct MicrotaskLocalsRoot {
-    current: *const Value,
-    this_value: *const Value,
-    args: *const SmallVec<[Value; 8]>,
-    result_capability: *const Option<crate::microtask::MicrotaskCapability>,
-}
-
-impl otter_gc::ExtraRootSource for MicrotaskLocalsRoot {
-    fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        // SAFETY: `invoke_microtask` pops this registration before the
-        // pointed-at locals go out of scope, so the reads always see
-        // the live locals.
-        unsafe {
-            (*self.current).trace_value_slots(visitor);
-            (*self.this_value).trace_value_slots(visitor);
-            for value in (*self.args).iter() {
-                value.trace_value_slots(visitor);
-            }
-            if let Some(capability) = &*self.result_capability {
-                capability.promise.trace_value_slots(visitor);
-                capability.resolve.trace_value_slots(visitor);
-                capability.reject.trace_value_slots(visitor);
-            }
-        }
     }
 }
 

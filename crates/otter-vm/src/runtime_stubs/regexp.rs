@@ -69,18 +69,17 @@ fn flatten_projection<const DELETE: bool>(
     let Ok(roots) = (unsafe { alloc_value_stub_call_roots(packet, safepoint, values) }) else {
         return NativeResultPair::miss();
     };
-    let _roots = vm
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    if subject.flatten_in_place(&mut vm.gc_heap).is_err() {
-        return NativeResultPair::out_of_memory();
-    }
-    let receiver = roots.value(0);
-    let subject = roots.value(1);
-    let result = if DELETE {
-        crate::regexp_fast::delete_length_leaf(vm, receiver, subject)
-    } else {
-        crate::regexp_fast::exec_leaf::<false, true>(vm, receiver, subject)
-    };
-    result.map_or_else(NativeResultPair::miss, NativeResultPair::success)
+    vm.with_call_roots(&roots, |vm| {
+        if subject.flatten_in_place(&mut vm.gc_heap).is_err() {
+            return NativeResultPair::out_of_memory();
+        }
+        let receiver = roots.value(0);
+        let subject = roots.value(1);
+        let result = if DELETE {
+            crate::regexp_fast::delete_length_leaf(vm, receiver, subject)
+        } else {
+            crate::regexp_fast::exec_leaf::<false, true>(vm, receiver, subject)
+        };
+        result.map_or_else(NativeResultPair::miss, NativeResultPair::success)
+    })
 }

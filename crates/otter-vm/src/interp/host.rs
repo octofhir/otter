@@ -83,6 +83,17 @@ impl Interpreter {
         unsafe { otter_gc::GcHeap::with_owner_roots(self, |vm| &mut vm.gc_heap, build) }
     }
 
+    /// Keep this call's operands and frame roots published until the
+    /// operation returns or unwinds. Existing owner roots stay visible.
+    #[inline]
+    pub(crate) fn with_call_roots<S: otter_gc::ExtraRootSource, R>(
+        &mut self,
+        source: &S,
+        body: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        otter_gc::GcHeap::with_extra_roots(self, |vm| &mut vm.gc_heap, source, body)
+    }
+
     /// Install the host-side timer scheduler. Called by the
     /// runtime layer at construction time so the JS-visible
     /// `setTimeout` / `setInterval` natives can route through the
@@ -778,16 +789,17 @@ impl Interpreter {
     /// embedders that need to inject a runtime-side value into
     /// scripts (e.g. host-bound promises, capability tokens).
     pub fn set_global(&mut self, name: &str, value: Value) -> Result<(), VmError> {
-        let _runtime_roots = self.scope_runtime_roots_guard();
-        let descriptor = crate::object::PropertyDescriptor::data(value, true, false, true);
-        if !crate::object::define_own_property_in_place(
-            &mut self.global_this,
-            &mut self.gc_heap,
-            name,
-            descriptor,
-        )? {
-            return Err(self.err_type(format!("Cannot define global property {name}").into()));
-        }
-        Ok(())
+        self.with_runtime_roots(|vm| {
+            let descriptor = crate::object::PropertyDescriptor::data(value, true, false, true);
+            if !crate::object::define_own_property_in_place(
+                &mut vm.global_this,
+                &mut vm.gc_heap,
+                name,
+                descriptor,
+            )? {
+                return Err(vm.err_type(format!("Cannot define global property {name}").into()));
+            }
+            Ok(())
+        })
     }
 }

@@ -691,60 +691,61 @@ mod tests {
                 let array = vm.scoped_array(scope, 0).unwrap();
                 let prototype = vm.scoped_object(scope).unwrap();
                 let statics = vm.scoped_object(scope).unwrap();
-                let _runtime_roots = vm.scope_runtime_roots_guard();
-                let prototype_object = vm.escape_scoped(prototype).as_object().unwrap();
-                let statics_object = vm.escape_scoped(statics).as_object().unwrap();
-                let class = ClassConstructor::new_with_roots(
-                    &mut vm.gc_heap,
-                    Value::function(0),
-                    prototype_object,
-                    statics_object,
-                    &mut |_| {},
-                )
-                .unwrap();
-                let class = vm.scoped_value(scope, Value::class_constructor(class));
-                let function = vm.scoped_value(scope, Value::function(0));
-                let null = vm.scoped_value(scope, Value::null());
-                for (target, requested) in [
-                    (object, array),
-                    (object, class),
-                    (array, class),
-                    (function, array),
-                    (object, null),
-                ] {
-                    let result = vm
-                        .object_protocol_value(
+                vm.with_runtime_roots(|vm| {
+                    let prototype_object = vm.escape_scoped(prototype).as_object().unwrap();
+                    let statics_object = vm.escape_scoped(statics).as_object().unwrap();
+                    let class = ClassConstructor::new_with_roots(
+                        &mut vm.gc_heap,
+                        Value::function(0),
+                        prototype_object,
+                        statics_object,
+                        &mut |_| {},
+                    )
+                    .unwrap();
+                    let class = vm.scoped_value(scope, Value::class_constructor(class));
+                    let function = vm.scoped_value(scope, Value::function(0));
+                    let null = vm.scoped_value(scope, Value::null());
+                    for (target, requested) in [
+                        (object, array),
+                        (object, class),
+                        (array, class),
+                        (function, array),
+                        (object, null),
+                    ] {
+                        let result = vm
+                            .object_protocol_value(
+                                stack,
+                                &context,
+                                ObjectProtocolValueOp::SetPrototype,
+                                vm.escape_scoped(target),
+                                vm.escape_scoped(requested),
+                            )
+                            .expect("object-family prototype completion");
+                        assert_eq!(result, Value::undefined());
+                        assert_eq!(
+                            vm.get_prototype_for_op(&vm.escape_scoped(target)).unwrap(),
+                            vm.escape_scoped(requested),
+                            "the requested object is the published prototype"
+                        );
+                    }
+                    assert!(matches!(
+                        vm.object_protocol_value(
                             stack,
                             &context,
                             ObjectProtocolValueOp::SetPrototype,
-                            vm.escape_scoped(target),
-                            vm.escape_scoped(requested),
-                        )
-                        .expect("object-family prototype completion");
-                    assert_eq!(result, Value::undefined());
+                            vm.escape_scoped(object),
+                            Value::number_i32(17),
+                        ),
+                        Err(super::CommittedValueError::JavaScript(
+                            VmError::TypeMismatch
+                        ))
+                    ));
                     assert_eq!(
-                        vm.get_prototype_for_op(&vm.escape_scoped(target)).unwrap(),
-                        vm.escape_scoped(requested),
-                        "the requested object is the published prototype"
+                        vm.get_prototype_for_op(&vm.escape_scoped(object)).unwrap(),
+                        Value::null(),
+                        "invalid prototypes do not mutate the receiver"
                     );
-                }
-                assert!(matches!(
-                    vm.object_protocol_value(
-                        stack,
-                        &context,
-                        ObjectProtocolValueOp::SetPrototype,
-                        vm.escape_scoped(object),
-                        Value::number_i32(17),
-                    ),
-                    Err(super::CommittedValueError::JavaScript(
-                        VmError::TypeMismatch
-                    ))
-                ));
-                assert_eq!(
-                    vm.get_prototype_for_op(&vm.escape_scoped(object)).unwrap(),
-                    Value::null(),
-                    "invalid prototypes do not mutate the receiver"
-                );
+                })
             });
         });
     }

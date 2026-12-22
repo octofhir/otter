@@ -94,12 +94,11 @@ fn append_inner(
     let mut units = [0; STRING_CHAR_SPAN_MAX as usize];
     let units = &mut units[..count as usize];
     crate::string::gc_body::copy_to_utf16(string.handle(), start, units);
-    let _roots = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    match crate::array::append_code_units(array, &mut interp.gc_heap, units, &mut |_| {}) {
-        Some(Ok(())) => NativeResultPair::success(Value::number_i32(count as i32)),
-        Some(Err(_)) => NativeResultPair::out_of_memory(),
-        None => NativeResultPair::miss(),
-    }
+    interp.with_call_roots(&roots, |interp| {
+        match crate::array::append_code_units(array, &mut interp.gc_heap, units, &mut |_| {}) {
+            Some(Ok(())) => NativeResultPair::success(Value::number_i32(count as i32)),
+            Some(Err(_)) => NativeResultPair::out_of_memory(),
+            None => NativeResultPair::miss(),
+        }
+    })
 }

@@ -593,86 +593,87 @@ mod tests {
     fn matched_transition_allocation_failure_is_not_a_cache_miss() {
         let mut interp = crate::Interpreter::with_string_heap_cap(4 * 1024 * 1024)
             .expect("fixture interpreter bootstrap");
-        let owner = otter_gc::ExtraRoots::new(&interp);
-        let _owner = interp.gc_heap_mut().register_extra_roots(owner);
-        let mut first = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("first receiver");
-        let mut second = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("second receiver");
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both receiver slots precede the scope and stay stationary
-        // through transition capture and the allocation-triggered full GC.
-        unsafe {
-            roots.add_object(&mut first);
-            roots.add_object(&mut second);
-        }
-        let key = super::super::intern_fixture_key(interp.gc_heap_mut(), "x");
-        let transition = capture_store_property_transition(
-            first,
-            interp.gc_heap_mut(),
-            key,
-            &Value::boolean(true),
-        )
-        .expect("capture an allocating dictionary transition");
-        assert!(transition.to_shape.get().is_null());
-        assert_eq!(
-            super::super::shape_id(second, interp.gc_heap()),
-            transition.from_shape_id
-        );
-        // A bootstrap allocation may survive its first collection. Settle
-        // the live set before filling the cap so emergency GC cannot simply
-        // reclaim unrelated bootstrap garbage and make the request succeed.
-        let mut settled = false;
-        for round in 0..8 {
-            let before = interp.gc_heap().stats().allocated_bytes;
+        interp.with_runtime_roots(|interp| {
+            let mut first = interp
+                .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
+                .expect("first receiver");
+            let mut second = interp
+                .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
+                .expect("second receiver");
+            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
+            // SAFETY: both receiver slots precede the scope and stay stationary
+            // through transition capture and the allocation-triggered full GC.
+            unsafe {
+                roots.add_object(&mut first);
+                roots.add_object(&mut second);
+            }
+            let key = super::super::intern_fixture_key(interp.gc_heap_mut(), "x");
+            let transition = capture_store_property_transition(
+                first,
+                interp.gc_heap_mut(),
+                key,
+                &Value::boolean(true),
+            )
+            .expect("capture an allocating dictionary transition");
+            assert!(transition.to_shape.get().is_null());
+            assert_eq!(
+                super::super::shape_id(second, interp.gc_heap()),
+                transition.from_shape_id
+            );
+            // A bootstrap allocation may survive its first collection. Settle
+            // the live set before filling the cap so emergency GC cannot simply
+            // reclaim unrelated bootstrap garbage and make the request succeed.
+            let mut settled = false;
+            for round in 0..8 {
+                let before = interp.gc_heap().stats().allocated_bytes;
+                interp
+                    .gc_heap_mut()
+                    .collect_full(&mut |_| {})
+                    .expect("settle live heap");
+                if round > 0 && before == interp.gc_heap().stats().allocated_bytes {
+                    settled = true;
+                    break;
+                }
+            }
+            assert!(settled, "bootstrap live set must stabilize");
+            let stats = interp.gc_heap().stats();
+            // Admission recomputes allocated + reserved after emergency GC;
+            // explicit collection leaves the conservative tracked counter intact.
+            let remaining =
+                stats.max_heap_bytes - stats.allocated_bytes as u64 - stats.reserved_bytes;
             interp
                 .gc_heap_mut()
-                .collect_full(&mut |_| {})
-                .expect("settle live heap");
-            if round > 0 && before == interp.gc_heap().stats().allocated_bytes {
-                settled = true;
-                break;
-            }
-        }
-        assert!(settled, "bootstrap live set must stabilize");
-        let stats = interp.gc_heap().stats();
-        // Admission recomputes allocated + reserved after emergency GC;
-        // explicit collection leaves the conservative tracked counter intact.
-        let remaining = stats.max_heap_bytes - stats.allocated_bytes as u64 - stats.reserved_bytes;
-        interp
-            .gc_heap_mut()
-            .reserve_bytes(remaining)
-            .expect("fill cap");
-        let before = (
-            interp.gc_heap().tracked_bytes(),
-            interp.gc_heap().gc_cycle_counts(),
-        );
-        let result = replay_store_property_transition(
-            second,
-            interp.gc_heap_mut(),
-            key,
-            transition.from_shape_id,
-            transition.atom_id,
-            transition.to_shape_id,
-            || transition.to_shape.get(),
-            &transition.kind,
-            transition.slot,
-            &Value::null(),
-        );
-        assert!(
-            matches!(result, Err(otter_gc::OutOfMemory::HeapCapExceeded { .. })),
-            "{result:?}: before={before:?}, after={:?}, cycles={:?}",
-            interp.gc_heap().tracked_bytes(),
-            interp.gc_heap().gc_cycle_counts()
-        );
-        assert_ne!(
-            interp.gc_heap().gc_cycle_counts(),
-            before.1,
-            "allocation must attempt GC before refusal"
-        );
-        assert_eq!(super::super::get_own(second, interp.gc_heap(), "x"), None);
-        interp.gc_heap_mut().release_bytes(remaining);
+                .reserve_bytes(remaining)
+                .expect("fill cap");
+            let before = (
+                interp.gc_heap().tracked_bytes(),
+                interp.gc_heap().gc_cycle_counts(),
+            );
+            let result = replay_store_property_transition(
+                second,
+                interp.gc_heap_mut(),
+                key,
+                transition.from_shape_id,
+                transition.atom_id,
+                transition.to_shape_id,
+                || transition.to_shape.get(),
+                &transition.kind,
+                transition.slot,
+                &Value::null(),
+            );
+            assert!(
+                matches!(result, Err(otter_gc::OutOfMemory::HeapCapExceeded { .. })),
+                "{result:?}: before={before:?}, after={:?}, cycles={:?}",
+                interp.gc_heap().tracked_bytes(),
+                interp.gc_heap().gc_cycle_counts()
+            );
+            assert_ne!(
+                interp.gc_heap().gc_cycle_counts(),
+                before.1,
+                "allocation must attempt GC before refusal"
+            );
+            assert_eq!(super::super::get_own(second, interp.gc_heap(), "x"), None);
+            interp.gc_heap_mut().release_bytes(remaining);
+        });
     }
 }

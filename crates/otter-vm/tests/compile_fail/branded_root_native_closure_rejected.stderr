@@ -1,4 +1,4 @@
-error[E0277]: `*const handle::GlobalHandleTable` cannot be sent between threads safely
+error[E0277]: `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>` cannot be sent between threads safely
   --> tests/compile_fail/branded_root_native_closure_rejected.rs:15:31
    |
 15 |           store_native_callback(move || {
@@ -9,9 +9,9 @@ error[E0277]: `*const handle::GlobalHandleTable` cannot be sent between threads 
    | |         required by a bound introduced by this call
 16 | |             std::hint::black_box(root);
 17 | |         });
-   | |_________^ `*const handle::GlobalHandleTable` cannot be sent between threads safely
+   | |_________^ `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>` cannot be sent between threads safely
    |
-   = help: within `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`, the trait `Send` is not implemented for `*const handle::GlobalHandleTable`
+   = help: within `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`, the trait `Send` is not implemented for `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>`
 note: required because it appears within the type `handle::GlobalHandle<OpaqueLeaf>`
   --> $WORKSPACE/crates/otter-gc/src/handle.rs
    |

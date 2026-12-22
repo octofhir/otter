@@ -33,47 +33,34 @@ pub(super) fn fit_preparation_call() -> otter_runtime::RuntimeNativeCall {
     RuntimeNativeCall::Dynamic(Arc::new(
         |ctx: &mut RuntimeNativeCtx<'_>, args: ValueWindow<'_>, _state: ValueWindow<'_>| {
             let vm = ctx.interp_mut();
-            let runtime_roots = otter_gc::ExtraRoots::new(&*vm);
-            let heap = vm.gc_heap_mut();
-            if !args.is_empty() || !heap.has_frame_root_providers() {
-                return Err(RuntimeNativeError::Error {
-                    message: "fit preparation requires its zero-argument rooted dispatch".into(),
-                });
-            }
-            // ExtraRoots identity is a conservative deduplication query: an
-            // optimized cross-crate thunk can differ from exec::run's thunk.
-            // Keep the actual Interpreter source registered for this whole
-            // scope, following Interpreter::scope_runtime_roots_guard. A
-            // duplicate source's collection hooks and visits are idempotent.
-            let _runtime_roots = if heap.has_extra_root_source(runtime_roots) {
-                None
-            } else {
-                Some(heap.register_extra_roots(runtime_roots))
-            };
-            if !heap.has_extra_root_source(runtime_roots) {
-                return Err(RuntimeNativeError::Error {
-                    message: "fit preparation requires its known runtime root source".into(),
-                });
-            }
-            if !heap.gc_stress_enabled() {
-                // This interpreted control runs after script preparation and
-                // before the tested calls. NativeCtx owns the rooted activation
-                // turn and the known runtime source remains registered; no
-                // Rust-local GC values need an additional external visitor.
-                // Four KiB exceeds all cells in each fixed, short fit probe.
-                const FIT_BYTES: usize = 4096;
-                let admitted = heap
-                    .ensure_machine_allocation_with_roots(FIT_BYTES, &mut |_| {})
-                    .map_err(|error| RuntimeNativeError::Error {
-                        message: error.to_string(),
-                    })?;
-                if !admitted || !heap.machine_allocation_ready(FIT_BYTES) {
+            vm.with_runtime_roots(|vm| {
+                let heap = vm.gc_heap_mut();
+                if !args.is_empty() || !heap.has_frame_root_providers() {
                     return Err(RuntimeNativeError::Error {
-                        message: "fit probe requires an admitted four-KiB LAB window".into(),
+                        message: "fit preparation requires its zero-argument rooted dispatch"
+                            .into(),
                     });
                 }
-            }
-            Ok(RuntimeValue::undefined())
+                if !heap.gc_stress_enabled() {
+                    // This interpreted control runs after script preparation and
+                    // before the tested calls. NativeCtx owns the rooted activation
+                    // turn and the known runtime source remains registered; no
+                    // Rust-local GC values need an additional external visitor.
+                    // Four KiB exceeds all cells in each fixed, short fit probe.
+                    const FIT_BYTES: usize = 4096;
+                    let admitted = heap
+                        .ensure_machine_allocation_with_roots(FIT_BYTES, &mut |_| {})
+                        .map_err(|error| RuntimeNativeError::Error {
+                            message: error.to_string(),
+                        })?;
+                    if !admitted || !heap.machine_allocation_ready(FIT_BYTES) {
+                        return Err(RuntimeNativeError::Error {
+                            message: "fit probe requires an admitted four-KiB LAB window".into(),
+                        });
+                    }
+                }
+                Ok(RuntimeValue::undefined())
+            })
         },
     ))
 }

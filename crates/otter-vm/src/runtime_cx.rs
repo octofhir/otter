@@ -429,14 +429,12 @@ impl<'rt> NativeCtx<'rt> {
         body: impl for<'turn> FnOnce(&mut NativeCtx<'turn>) -> R,
     ) -> R {
         let mut activations = ActivationStack::new();
-        interp.with_runtime_turn(&mut activations, |turn| {
-            let roots = NativeCallRoots::new(&call_info, &[]);
-            let _call_roots = turn
-                .interp
-                .gc_heap
-                .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-            let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
-            body(&mut ctx)
+        let roots = NativeCallRoots::new(&call_info, &[]);
+        interp.with_call_roots(&roots, |vm| {
+            vm.with_runtime_turn(&mut activations, |turn| {
+                let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
+                body(&mut ctx)
+            })
         })
     }
 

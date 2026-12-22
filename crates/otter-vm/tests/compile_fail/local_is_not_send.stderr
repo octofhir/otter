@@ -1,12 +1,18 @@
-error[E0277]: `*const HandleStack` cannot be sent between threads safely
+error[E0277]: `Rc<handle::StackState>` cannot be shared between threads safely
  --> tests/compile_fail/local_is_not_send.rs:7:21
   |
 7 |         assert_send(local);
-  |         ----------- ^^^^^ `*const HandleStack` cannot be sent between threads safely
+  |         ----------- ^^^^^ `Rc<handle::StackState>` cannot be shared between threads safely
   |         |
   |         required by a bound introduced by this call
   |
-  = help: within `Local<'_, ()>`, the trait `Send` is not implemented for `*const HandleStack`
+  = help: within `HandleScope`, the trait `Sync` is not implemented for `Rc<handle::StackState>`
+note: required because it appears within the type `HandleScope`
+ --> $WORKSPACE/crates/otter-gc/src/handle.rs
+  |
+  | pub struct HandleScope {
+  |            ^^^^^^^^^^^
+  = note: required for `&HandleScope` to implement `Send`
 note: required because it appears within the type `Local<'_, ()>`
  --> $WORKSPACE/crates/otter-gc/src/handle.rs
   |

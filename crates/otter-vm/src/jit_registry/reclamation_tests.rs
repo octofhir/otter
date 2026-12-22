@@ -286,8 +286,14 @@ fn reclamation_keeps_invalid_generation_constants_until_physical_retirement() {
     );
     {
         let roots = RegistryRoots(&registry);
-        let _guard = heap.register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        heap.collect_minor_with_roots(&mut |_| {}).unwrap();
+        otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &roots,
+            |heap| {
+                heap.collect_minor_with_roots(&mut |_| {}).unwrap();
+            },
+        );
     }
     let relocated = held.held();
     assert_ne!(

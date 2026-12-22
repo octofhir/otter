@@ -3003,13 +3003,10 @@ impl Interpreter {
             let (Some(array), Some(source)) = (array.as_array(), source.as_array()) else {
                 return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
             };
-            let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                for &slot in &roots {
-                    visitor(slot);
-                }
-            };
-            if array::append_plain_dense(array, source, &mut self.gc_heap, &mut external_visit)
+            if self
+                .with_allocation_roots(stack, |vm| {
+                    array::append_plain_dense(array, source, &mut vm.gc_heap, &mut |_| {})
+                })
                 .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?
             {
                 return Ok(());
@@ -3021,15 +3018,11 @@ impl Interpreter {
             .map_err(CommittedValueError::Fatal)?
             .as_array()
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        let (_allocation_roots_guard, roots) = self.collect_allocation_roots(stack);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &roots {
-                visitor(slot);
-            }
-        };
-        array::extend_with_roots(array, &mut self.gc_heap, &values, &mut external_visit)
-            .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?;
-        Ok(())
+        self.with_allocation_roots(stack, |vm| {
+            array::extend_with_roots(array, &mut vm.gc_heap, &values, &mut |_| {})
+                .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?;
+            Ok(())
+        })
     }
 
     /// §7.4.13 IteratorToList(GetIterator(iterable, sync)).
@@ -3850,13 +3843,12 @@ impl Interpreter {
                     .map_err(CommittedValueError::JavaScript);
             }
         };
-        let mut frame = Box::new(
-            self.resume_parked_frame(*frame)
-                .map_err(CommittedValueError::Fatal)?,
-        );
-        let input_roots = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(frame.as_ref()));
+        // Attaching cold storage and seeding registers do not allocate GC
+        // objects. Publish the frame on the stack before dispatch can collect.
+        // A return at the initial suspension discards the frame entirely.
+        let mut frame = self
+            .resume_parked_frame(*frame)
+            .map_err(CommittedValueError::Fatal)?;
         if let Some(c) = cold {
             self.prepared_attach_cold(&mut frame, *c);
         }
@@ -3884,8 +3876,7 @@ impl Interpreter {
                 handle.set_async_state(&mut self.gc_heap, AsyncGeneratorState::Executing);
             }
             let floor = stack.floor();
-            drop(input_roots);
-            stack.push(*frame);
+            stack.push(frame);
             return self.finish_generator_dispatch(stack, floor, context, handle, is_async);
         }
         // Suspended at the start (§27.5.3.3/.4): the body has not run, so
@@ -3916,8 +3907,7 @@ impl Interpreter {
             }
         }
         let floor = stack.floor();
-        drop(input_roots);
-        stack.push(*frame);
+        stack.push(frame);
         let is_async = handle.is_async(&self.gc_heap);
         if is_async {
             handle.set_async_state(&mut self.gc_heap, AsyncGeneratorState::Executing);

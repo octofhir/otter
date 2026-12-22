@@ -413,25 +413,31 @@ mod tests {
             ],
             live: Cell::new([observed, crate::Value::undefined()]),
         };
-        let _registration = heap.register_extra_roots(otter_gc::ExtraRoots::new(&owners));
-        heap.collect_minor_with_roots(&mut |_| {})
-            .expect("moving collection");
-        assert_ne!(owners.live.get()[0], observed);
-        assert_eq!(
-            cache.value.load(Ordering::Relaxed),
-            owners.live.get()[0].to_bits()
-        );
-        assert_ne!(held.value.load(Ordering::Relaxed), constant.to_bits());
-        owners.live.set([crate::Value::undefined(); 2]);
-        heap.collect_full(&mut |_| {}).expect("full collection");
-        assert_eq!(
-            cache.value.load(Ordering::Relaxed),
-            CalleeIdentityCell::EMPTY
-        );
-        let held_value = crate::Value::from_bits(held.value.load(Ordering::Relaxed));
-        assert_eq!(
-            heap.raw_type_tag(held_value.as_raw_gc().expect("constant")),
-            Some(crate::context::CONTEXT_BODY_TYPE_TAG)
+        otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &owners,
+            |heap| {
+                heap.collect_minor_with_roots(&mut |_| {})
+                    .expect("moving collection");
+                assert_ne!(owners.live.get()[0], observed);
+                assert_eq!(
+                    cache.value.load(Ordering::Relaxed),
+                    owners.live.get()[0].to_bits()
+                );
+                assert_ne!(held.value.load(Ordering::Relaxed), constant.to_bits());
+                owners.live.set([crate::Value::undefined(); 2]);
+                heap.collect_full(&mut |_| {}).expect("full collection");
+                assert_eq!(
+                    cache.value.load(Ordering::Relaxed),
+                    CalleeIdentityCell::EMPTY
+                );
+                let held_value = crate::Value::from_bits(held.value.load(Ordering::Relaxed));
+                assert_eq!(
+                    heap.raw_type_tag(held_value.as_raw_gc().expect("constant")),
+                    Some(crate::context::CONTEXT_BODY_TYPE_TAG)
+                );
+            },
         );
     }
 
@@ -450,37 +456,43 @@ mod tests {
             roots: vec![CompilationRoot::Instanceof(Arc::clone(&pair))],
             live: Cell::new([target, prototype]),
         };
-        let _registration = heap.register_extra_roots(otter_gc::ExtraRoots::new(&owners));
-        heap.collect_minor_with_roots(&mut |_| {})
-            .expect("moving collection");
-        assert_ne!(owners.live.get()[0], target);
-        assert_ne!(owners.live.get()[1], prototype);
-        assert_eq!(
-            pair.target.load(Ordering::Relaxed),
-            owners.live.get()[0].to_bits()
+        otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &owners,
+            |heap| {
+                heap.collect_minor_with_roots(&mut |_| {})
+                    .expect("moving collection");
+                assert_ne!(owners.live.get()[0], target);
+                assert_ne!(owners.live.get()[1], prototype);
+                assert_eq!(
+                    pair.target.load(Ordering::Relaxed),
+                    owners.live.get()[0].to_bits()
+                );
+                assert_eq!(
+                    pair.prototype.load(Ordering::Relaxed),
+                    owners.live.get()[1].to_bits()
+                );
+                assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
+                pair.receiver_shape.store(
+                    owners.live.get()[0].as_raw_gc().unwrap().0,
+                    Ordering::Relaxed,
+                );
+                owners
+                    .live
+                    .set([owners.live.get()[0], crate::Value::undefined()]);
+                heap.collect_full(&mut |_| {})
+                    .expect("partial reachability");
+                assert_eq!(
+                    pair.target.load(Ordering::Relaxed),
+                    CalleeIdentityCell::EMPTY
+                );
+                assert_eq!(
+                    pair.prototype.load(Ordering::Relaxed),
+                    CalleeIdentityCell::EMPTY
+                );
+                assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
+            },
         );
-        assert_eq!(
-            pair.prototype.load(Ordering::Relaxed),
-            owners.live.get()[1].to_bits()
-        );
-        assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
-        pair.receiver_shape.store(
-            owners.live.get()[0].as_raw_gc().unwrap().0,
-            Ordering::Relaxed,
-        );
-        owners
-            .live
-            .set([owners.live.get()[0], crate::Value::undefined()]);
-        heap.collect_full(&mut |_| {})
-            .expect("partial reachability");
-        assert_eq!(
-            pair.target.load(Ordering::Relaxed),
-            CalleeIdentityCell::EMPTY
-        );
-        assert_eq!(
-            pair.prototype.load(Ordering::Relaxed),
-            CalleeIdentityCell::EMPTY
-        );
-        assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
     }
 }

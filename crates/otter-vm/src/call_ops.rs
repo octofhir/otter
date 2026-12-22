@@ -255,13 +255,12 @@ pub(crate) fn with_frame_native_ctx<R>(
     let roots = NativeCallRoots::new(&call_info, &[]);
     // Pushed (not installed) so any outer scope's value/slice roots
     // stay visible to scavenges triggered inside this native.
-    let _roots_guard = interp
-        .gc_heap
-        .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-    debug_assert!(interp.gc_heap.has_frame_root_providers());
-    let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
-    let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
-    body(&mut ctx)
+    interp.with_call_roots(&roots, |interp| {
+        debug_assert!(interp.gc_heap.has_frame_root_providers());
+        let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(interp, stack);
+        let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
+        body(&mut ctx)
+    })
 }
 
 impl Interpreter {
@@ -402,23 +401,22 @@ impl Interpreter {
         // constructor triggers; `args` is the published host frame's window,
         // which that frame traces in place.
         let roots = NativeCallRoots::new(&call_info, &[]);
-        let _roots_guard = self
-            .gc_heap
-            .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-        let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(self, stack);
-        let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
-        let raw = call.invoke(&mut ctx, args);
-        let rooted_this = *ctx.this_value();
-        let (interp, _) = ctx.cx.into_parts();
-        let result = raw?;
-        // The constructor ran under its own realm. A body-slot exotic it
-        // built carries no `[[Prototype]]`, so stamp the realm's
-        // intrinsic before the value escapes into another one.
-        interp.register_exotic_realm_proto(&result);
-        Ok(if result.is_object_type() {
-            result
-        } else {
-            rooted_this
+        self.with_call_roots(&roots, |vm| {
+            let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
+            let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
+            let raw = call.invoke(&mut ctx, args);
+            let rooted_this = *ctx.this_value();
+            let (interp, _) = ctx.cx.into_parts();
+            let result = raw?;
+            // The constructor ran under its own realm. A body-slot exotic it
+            // built carries no `[[Prototype]]`, so stamp the realm's
+            // intrinsic before the value escapes into another one.
+            interp.register_exotic_realm_proto(&result);
+            Ok(if result.is_object_type() {
+                result
+            } else {
+                rooted_this
+            })
         })
     }
 
@@ -991,25 +989,24 @@ impl Interpreter {
             let window = ValueWindow::from(args.as_slice());
             let windows = [window];
             let roots = NativeCallRoots::new(&call_info, &windows);
-            let _roots_guard = vm
-                .gc_heap
-                .register_extra_roots(otter_gc::ExtraRoots::new(&roots));
-            let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
-            let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
-            let result = call.invoke(&mut ctx, window);
-            let (vm, stack) = ctx.cx.into_parts();
-            // A failure projects once at this boundary, as a native body's
-            // completion does in its host frame.
-            Ok(result.map_err(|error| {
-                let error = match crate::error_ops::native_error_to_committed_with_stack(
-                    vm, stack, context, error,
-                ) {
-                    crate::CommittedValueError::JavaScript(error)
-                    | crate::CommittedValueError::Fatal(error) => error,
-                };
-                vm.record_throw_site();
-                error
-            }))
+            vm.with_call_roots(&roots, |vm| {
+                let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
+                let mut ctx = NativeCtx::from_runtime_turn(turn, &call_info, context);
+                let result = call.invoke(&mut ctx, window);
+                let (vm, stack) = ctx.cx.into_parts();
+                // A failure projects once at this boundary, as a native body's
+                // completion does in its host frame.
+                Ok(result.map_err(|error| {
+                    let error = match crate::error_ops::native_error_to_committed_with_stack(
+                        vm, stack, context, error,
+                    ) {
+                        crate::CommittedValueError::JavaScript(error)
+                        | crate::CommittedValueError::Fatal(error) => error,
+                    };
+                    vm.record_throw_site();
+                    error
+                }))
+            })
         };
         let result = match realm_global {
             Some(global) => self.with_host_realm_global(global, invoke),

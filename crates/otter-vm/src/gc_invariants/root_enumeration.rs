@@ -635,6 +635,61 @@ fn microtask_payload_root_survives_force_gc() {
 }
 
 #[test]
+fn pending_and_in_flight_jobs_forward_every_alias() {
+    use crate::{Microtask, MicrotaskKind, Value, microtask::MicrotaskCapability};
+
+    let mut vm = Interpreter::new().unwrap();
+    let object = vm.alloc_bare_object().unwrap();
+    let before = object.offset();
+    let value = Value::object(object);
+    let task = || Microtask {
+        callee: value,
+        this_value: value,
+        args: smallvec::smallvec![value; 6],
+        context: None,
+        realm_id: 0,
+        result_capability: Some(MicrotaskCapability {
+            promise: value,
+            resolve: value,
+            reject: value,
+        }),
+        async_context: value,
+        kind: MicrotaskKind::Call,
+    };
+    vm.microtasks_mut().enqueue(task());
+    assert_eq!(vm.microtasks_mut().begin_drain(), Some(1));
+    vm.microtasks_mut().enqueue(task());
+    vm.collect_minor_tracing_runtime_roots();
+
+    let queue = vm.microtasks_mut();
+    let first = queue.next_in_flight().unwrap();
+    let moved = first.this_value;
+    assert_ne!(before, moved.as_object().unwrap().offset());
+    queue.end_drain();
+    assert_eq!(queue.begin_drain(), Some(1));
+    let second = queue.next_in_flight().unwrap();
+    queue.end_drain();
+    for job in [first, second] {
+        let capability = job.result_capability.unwrap();
+        for alias in [
+            job.callee,
+            job.this_value,
+            job.async_context,
+            capability.promise,
+            capability.resolve,
+            capability.reject,
+        ] {
+            assert_eq!(alias.as_raw_gc(), moved.as_raw_gc());
+        }
+        assert!(
+            job.args
+                .iter()
+                .all(|arg| arg.as_raw_gc() == moved.as_raw_gc())
+        );
+    }
+}
+
+#[test]
 fn parked_frame_keeps_alive() {
     use crate::generator::PARKED_FRAME_BODY_TYPE_TAG;
     use crate::{PromiseCapability, Value};

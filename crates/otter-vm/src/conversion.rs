@@ -182,6 +182,7 @@ impl Interpreter {
         //    to `dst`; if primitive, finish.
         let resume = self
             .frame_cold(&stack[top_idx])
+            .as_deref()
             .and_then(|c| c.pending_to_primitive.as_ref())
             .filter(|s| s.pc == pc && s.dst == dst)
             .cloned();

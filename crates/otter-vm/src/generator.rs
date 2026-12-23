@@ -15,6 +15,7 @@
 //! - Every operation that reads or mutates a body receives an explicit
 //!   [`otter_gc::GcHeap`].
 //! - Stored states own register snapshots and never retain active windows.
+//! - Relocation and remembered writes enumerate the same owned frame fields.
 //! - Resume consumes a stored state before publishing a new active frame.
 //! - A [`ParkedFrame`] is single-shot: the first settling reaction
 //!   takes the frame; the twin reaction observes `None`.
@@ -24,6 +25,8 @@
 //! - <https://tc39.es/ecma262/#sec-generator-objects>
 //! - <https://tc39.es/ecma262/#await>
 //! - [GC API](../../../docs/book/src/engine/gc-api.md)
+
+#![forbid(unsafe_code)]
 
 use crate::{GeneratorResumeKind, frame_state::ParkedFrameState};
 use otter_gc::raw::{RawGc, SlotVisitor};
@@ -163,7 +166,10 @@ impl GeneratorBody {
     }
 }
 
-fn trace_parked_frame_state(field: &Option<Box<ParkedFrameState>>, visitor: &mut SlotVisitor<'_>) {
+fn trace_parked_frame_state(
+    field: &mut Option<Box<ParkedFrameState>>,
+    visitor: &mut SlotVisitor<'_>,
+) {
     if let Some(state) = field {
         state.trace_slots(visitor);
     }
@@ -174,26 +180,32 @@ fn trace_parked_frame_state(field: &Option<Box<ParkedFrameState>>, visitor: &mut
 /// collection, a scavenge sees the parked registers only through the
 /// remembered set; without these barriers a young referent of a suspended
 /// frame is collected out from under the resume.
-pub(crate) fn record_parked_frame_writes<T: ?Sized>(
+fn record_parked_frame_writes<T: ?Sized>(
     heap: &mut otter_gc::GcHeap,
     parent: otter_gc::Gc<T>,
-    frame: &ParkedFrameState,
-    cold: Option<&crate::cold_frame::ColdFrame>,
+    frame: &mut ParkedFrameState,
+    cold: Option<&mut crate::cold_frame::ColdFrame>,
 ) {
-    let mut visit = |slot: *mut otter_gc::raw::RawGc| {
-        // SAFETY: the trace hands pointers into the live frame snapshot; the
-        // slot is only read to record its edge, never rewritten.
-        let raw = unsafe { *slot };
-        heap.record_write_edge(parent, raw);
-    };
-    frame.trace_slots(&mut visit);
+    struct Writes<'a, T: ?Sized>(&'a mut otter_gc::GcHeap, otter_gc::Gc<T>);
+    impl<T: ?Sized> crate::frame_state::FrameEdges for Writes<'_, T> {
+        fn value(&mut self, value: &mut crate::Value) {
+            self.0.record_write(self.1, value);
+        }
+
+        fn handle<U>(&mut self, handle: &mut otter_gc::Gc<U>) {
+            self.0.record_write(self.1, handle);
+        }
+    }
+
+    let mut writes = Writes(heap, parent);
+    frame.trace_slots(&mut writes);
     if let Some(cold) = cold {
-        cold.trace_cold_slots(&mut visit);
+        cold.trace_cold_slots(&mut writes);
     }
 }
 
 fn trace_generator_cold(
-    field: &Option<Box<crate::cold_frame::ColdFrame>>,
+    field: &mut Option<Box<crate::cold_frame::ColdFrame>>,
     visitor: &mut SlotVisitor<'_>,
 ) {
     if let Some(cold) = field {
@@ -333,10 +345,8 @@ impl JsGenerator {
         self.inner == other.inner
     }
 
-    /// Trace this handle as a root slot.
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = &self.inner as *const otter_gc::Gc<GeneratorBody> as *mut RawGc;
-        visitor(p);
+    pub(crate) fn body_handle_mut(&mut self) -> &mut otter_gc::Gc<GeneratorBody> {
+        &mut self.inner
     }
 
     /// Trace this handle as a mutable root slot.
@@ -443,13 +453,13 @@ impl JsGenerator {
     pub fn park_after_yield(
         &self,
         heap: &mut otter_gc::GcHeap,
-        frame: ParkedFrameState,
-        cold: Option<Box<crate::cold_frame::ColdFrame>>,
+        mut frame: ParkedFrameState,
+        mut cold: Option<Box<crate::cold_frame::ColdFrame>>,
         kind_dst: u16,
         value_dst: u16,
         yielded: Option<crate::Value>,
     ) {
-        record_parked_frame_writes(heap, self.inner, &frame, cold.as_deref());
+        record_parked_frame_writes(heap, self.inner, &mut frame, cold.as_deref_mut());
         heap.with_payload(self.inner, |body| {
             body.frame = Some(Box::new(frame));
             body.cold = cold;
@@ -509,10 +519,10 @@ impl JsGenerator {
     pub fn park_frame(
         &self,
         heap: &mut otter_gc::GcHeap,
-        frame: ParkedFrameState,
-        cold: Option<Box<crate::cold_frame::ColdFrame>>,
+        mut frame: ParkedFrameState,
+        mut cold: Option<Box<crate::cold_frame::ColdFrame>>,
     ) {
-        record_parked_frame_writes(heap, self.inner, &frame, cold.as_deref());
+        record_parked_frame_writes(heap, self.inner, &mut frame, cold.as_deref_mut());
         heap.with_payload(self.inner, |body| {
             body.frame = Some(Box::new(frame));
             body.cold = cold;
@@ -639,32 +649,28 @@ impl PartialEq for JsGenerator {
 /// frame had no cold state).
 pub fn alloc_parked_frame(
     heap: &mut otter_gc::GcHeap,
-    frame: ParkedFrameState,
-    cold: Option<Box<crate::cold_frame::ColdFrame>>,
+    mut frame: ParkedFrameState,
+    mut cold: Option<Box<crate::cold_frame::ColdFrame>>,
 ) -> Result<ParkedFrame, otter_gc::OutOfMemory> {
-    let parked = heap.alloc_old(ParkedFrameBody {
-        frame: Some(Box::new(frame)),
-        cold,
-    })?;
-    // The body lands straight in old space, so a scavenge sees the parked
-    // snapshot only through the remembered set: record every edge it carries.
-    let mut edges: Vec<otter_gc::raw::RawGc> = Vec::new();
-    heap.read_payload(parked, |body| {
-        let mut visit = |slot: *mut otter_gc::raw::RawGc| {
-            // SAFETY: the trace hands pointers into the live snapshot; the
-            // slot is only read to collect its edge.
-            edges.push(unsafe { *slot });
-        };
-        if let Some(frame) = body.frame.as_deref() {
-            frame.trace_slots(&mut visit);
-        }
-        if let Some(cold) = body.cold.as_deref() {
-            cold.trace_cold_slots(&mut visit);
-        }
+    // Keep ownership outside the old cell until the last safepoint. This
+    // lets the same typed walk record writes without copying raw edges.
+    let parked = heap.alloc_old_with_roots(
+        ParkedFrameBody {
+            frame: None,
+            cold: None,
+        },
+        &mut |visitor| {
+            frame.trace_slots(visitor);
+            if let Some(cold) = &mut cold {
+                cold.trace_cold_slots(visitor);
+            }
+        },
+    )?;
+    record_parked_frame_writes(heap, parked, &mut frame, cold.as_deref_mut());
+    heap.with_payload(parked, |body| {
+        body.frame = Some(Box::new(frame));
+        body.cold = cold;
     });
-    for raw in edges {
-        heap.record_write_edge(parked, raw);
-    }
     Ok(parked)
 }
 

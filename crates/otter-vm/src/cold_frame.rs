@@ -14,6 +14,8 @@
 //!
 //! # Invariants
 //! - `ColdFrameIdx` indexes `ColdFramePool::slots` as `idx.get() - 1`.
+//! - A cold read guard must end before a safepoint. The collector borrows
+//!   the live records exclusively while forwarding their fields.
 //! - Released slots are reset to [`ColdFrame::default`] so a freshly
 //!   acquired slot never observes a previous frame's state.
 //! - Frames parked off the dispatcher stack (async await / generator
@@ -25,6 +27,9 @@
 //! # See also
 //! - [`crate::frame_state`]
 
+#![forbid(unsafe_code)]
+
+use std::cell::{Ref, RefCell};
 use std::num::NonZeroU32;
 
 use otter_gc::raw::SlotVisitor;
@@ -138,28 +143,31 @@ impl ColdFrame {
     /// `crate::Frame::trace_frame_slots` traces hot fields; the
     /// caller must additionally trace this record for any frame whose
     /// `cold` slot is `Some`.
-    pub fn trace_cold_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        if let Some(async_state) = &self.async_state {
-            async_state.result_promise.trace_value_slots(visitor);
+    pub(crate) fn trace_cold_slots(
+        &mut self,
+        visitor: &mut (impl crate::frame_state::FrameEdges + ?Sized),
+    ) {
+        if let Some(async_state) = &mut self.async_state {
+            visitor.handle(async_state.result_promise.body_handle_mut());
         }
-        if let Some(owner) = &self.generator_owner {
-            owner.trace_value_slots(visitor);
+        if let Some(owner) = &mut self.generator_owner {
+            visitor.handle(owner.body_handle_mut());
         }
-        if let Some(p) = &self.pending_to_primitive {
-            p.obj.trace_value_slots(visitor);
+        if let Some(p) = &mut self.pending_to_primitive {
+            visitor.value(&mut p.obj);
         }
-        if let Some(p) = &self.pending_bind_function {
-            p.target.trace_value_slots(visitor);
-            p.bound_this.trace_value_slots(visitor);
-            for arg in &p.bound_args {
-                arg.trace_value_slots(visitor);
+        if let Some(p) = &mut self.pending_bind_function {
+            visitor.value(&mut p.target);
+            visitor.value(&mut p.bound_this);
+            for arg in &mut p.bound_args {
+                visitor.value(arg);
             }
-            if let Some(name) = &p.target_length {
-                name.trace_value_slots(visitor);
+            if let Some(name) = &mut p.target_length {
+                visitor.value(name);
             }
         }
-        if let Some(p) = &self.pending_iterator_next {
-            p.iterator.trace_value_slots(visitor);
+        if let Some(p) = &mut self.pending_iterator_next {
+            visitor.value(&mut p.iterator);
         }
         // `pending_get_iterator` carries only pc + dst, no values.
     }
@@ -172,7 +180,7 @@ impl ColdFrame {
 /// so the backing `Vec<ColdFrame>` stays small.
 #[derive(Debug, Default)]
 pub struct ColdFramePool {
-    slots: Vec<ColdFrame>,
+    slots: RefCell<Vec<ColdFrame>>,
     free: Vec<u32>,
 }
 
@@ -186,7 +194,7 @@ impl ColdFramePool {
     /// Drop every pool slot. Called when the interpreter is reset
     /// between top-level runs.
     pub fn clear(&mut self) {
-        self.slots.clear();
+        self.slots.get_mut().clear();
         self.free.clear();
     }
 
@@ -194,11 +202,11 @@ impl ColdFramePool {
     pub fn acquire(&mut self) -> ColdFrameIdx {
         if let Some(slot) = self.free.pop() {
             // Slot was reset on release; only the acquired flag is restored.
-            self.slots[slot as usize].acquired = true;
+            self.slots.get_mut()[slot as usize].acquired = true;
             return ColdFrameIdx::from_slot(slot);
         }
-        let slot = u32::try_from(self.slots.len()).expect("cold-frame pool fits in u32");
-        self.slots.push(ColdFrame {
+        let slot = u32::try_from(self.slots.get_mut().len()).expect("cold-frame pool fits in u32");
+        self.slots.get_mut().push(ColdFrame {
             acquired: true,
             ..ColdFrame::default()
         });
@@ -209,7 +217,7 @@ impl ColdFramePool {
     /// callers never observe leftover state.
     pub fn release(&mut self, idx: ColdFrameIdx) {
         let slot = idx.slot();
-        self.slots[slot] = ColdFrame::default();
+        self.slots.get_mut()[slot] = ColdFrame::default();
         self.free.push(slot as u32);
     }
 
@@ -218,7 +226,7 @@ impl ColdFramePool {
     /// and must carry its cold state on a heap-owned continuation.
     pub fn detach(&mut self, idx: ColdFrameIdx) -> ColdFrame {
         let slot = idx.slot();
-        let owned = std::mem::take(&mut self.slots[slot]);
+        let owned = std::mem::take(&mut self.slots.get_mut()[slot]);
         self.free.push(slot as u32);
         owned
     }
@@ -227,9 +235,9 @@ impl ColdFramePool {
     /// async/generator resume to restore the parked cold state.
     pub fn attach(&mut self, cold: ColdFrame) -> ColdFrameIdx {
         let idx = self.acquire();
-        self.slots[idx.slot()] = cold;
+        self.slots.get_mut()[idx.slot()] = cold;
         // The re-attached record travels without pool bookkeeping.
-        self.slots[idx.slot()].acquired = true;
+        self.slots.get_mut()[idx.slot()].acquired = true;
         idx
     }
 
@@ -237,21 +245,21 @@ impl ColdFramePool {
     /// option shape is for caller ergonomics with `Option<ColdFrameIdx>`.
     #[inline]
     #[must_use]
-    pub fn get(&self, idx: ColdFrameIdx) -> &ColdFrame {
-        &self.slots[idx.slot()]
+    pub fn get(&self, idx: ColdFrameIdx) -> Ref<'_, ColdFrame> {
+        Ref::map(self.slots.borrow(), |slots| &slots[idx.slot()])
     }
 
     /// Mutable borrow of a slot.
     #[inline]
     #[must_use]
     pub fn get_mut(&mut self, idx: ColdFrameIdx) -> &mut ColdFrame {
-        &mut self.slots[idx.slot()]
+        &mut self.slots.get_mut()[idx.slot()]
     }
 
     /// Number of live (acquired but not released) slots.
     #[must_use]
     pub fn live_len(&self) -> usize {
-        self.slots.len() - self.free.len()
+        self.slots.borrow().len() - self.free.len()
     }
 
     /// Trace every pool slot. Released slots are reset to the empty
@@ -261,7 +269,7 @@ impl ColdFramePool {
     /// the frame is pushed onto any traced stack — alive and forwarded
     /// across a collection.
     pub fn trace_all(&self, visitor: &mut SlotVisitor<'_>) {
-        for slot in &self.slots {
+        for slot in self.slots.borrow_mut().iter_mut() {
             if slot.acquired {
                 slot.trace_cold_slots(visitor);
             }

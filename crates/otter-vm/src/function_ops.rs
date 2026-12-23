@@ -456,6 +456,7 @@ impl Interpreter {
         let pc = stack[top_idx].pc;
         let state = self
             .frame_cold(&stack[top_idx])
+            .as_deref()
             .and_then(|c| c.pending_bind_function.as_ref())
             .filter(|state| state.pc == pc && state.dst == dst)
             .cloned()?;

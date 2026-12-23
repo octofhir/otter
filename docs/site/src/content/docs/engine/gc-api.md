@@ -166,6 +166,13 @@ fixpoint.
 `FrameRoots::relocate` receives a `RootRelocator` and updates the actual
 registers or queued inputs. A copied value is not a writable root.
 
+Pending and in-flight microtasks stay in queue-owned storage. The collector
+borrows each generation exclusively during relocation. Release read guards
+on cold frame records before any safepoint. Once a frame is suspended,
+its registers, arguments and detached cold record belong to the continuation.
+The same field walk updates moved references and records edges when the
+frame is installed in an old generator or async continuation.
+
 Realm intrinsics keep each prototype, callable and accessor handle in a
 `RootCell`. Collection skips null handles. Snapshot restore walks the same
 slots in the same order, including empty cells. This lets a fresh realm

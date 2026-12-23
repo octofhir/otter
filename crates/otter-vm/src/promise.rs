@@ -868,13 +868,9 @@ impl JsPromiseHandle {
         }
     }
 
-    /// Trace this handle as a root slot.
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        match &self.inner {
-            PromiseRepr::Pure(promise) => {
-                let p = &promise.inner as *const otter_gc::Gc<PurePromiseBody> as *mut RawGc;
-                visitor(p);
-            }
+    pub(crate) fn body_handle_mut(&mut self) -> &mut otter_gc::Gc<PurePromiseBody> {
+        match &mut self.inner {
+            PromiseRepr::Pure(promise) => &mut promise.inner,
         }
     }
 

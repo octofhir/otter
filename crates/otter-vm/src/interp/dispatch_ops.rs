@@ -819,6 +819,7 @@ impl Interpreter {
         // promise, rooted across the await's allocations.
         let result = self
             .frame_cold(run.activation.frame())
+            .as_deref()
             .and_then(|cold| cold.async_state.as_ref())
             .map_or(Value::undefined(), |state| {
                 Value::promise(state.result_promise)

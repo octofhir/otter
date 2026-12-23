@@ -54,6 +54,7 @@ mod ownership;
 
 pub(crate) use globals::Intrinsic;
 
+use std::cell::{Ref, RefCell};
 use std::collections::VecDeque;
 
 use smallvec::SmallVec;
@@ -210,23 +211,21 @@ impl MicrotaskCapability {
     }
 }
 
-/// Sync deque + optional async inbox + drain bookkeeping.
-///
-/// Owned by [`crate::Interpreter`] as a plain field — every method
-/// that touches the queue takes `&mut self`. No `RefCell`, no
-/// `UnsafeCell`.
+/// The dispatcher mutates each generation through exclusive access. GC
+/// borrows queued records only for the synchronous duration of its walk.
+/// No queue borrow survives dispatch into user code.
 #[derive(Debug, Default)]
 pub struct MicrotaskQueue {
     /// Pending jobs admitted by native calls and reaction publication on the
     /// active interpreter turn.
-    pending: VecDeque<Microtask>,
+    pending: RefCell<VecDeque<Microtask>>,
     /// Tasks of the generation currently being drained. Owned by the
     /// queue — not handed to the driver by value — so tasks waiting
     /// behind the one being executed stay visible to the GC root
     /// walk. A parked async frame in here holds raw `Value` register
     /// slots; if a scavenge during task `k` cannot see task `k+1`,
     /// the later frame resumes over freed/moved objects.
-    in_flight: VecDeque<Microtask>,
+    in_flight: RefCell<VecDeque<Microtask>>,
     /// Reentrant-drain depth. Only the outermost drain finalises;
     /// nested calls return immediately (no-op) so a microtask body
     /// can call `drain_microtasks` itself without recursing.
@@ -250,12 +249,12 @@ impl MicrotaskQueue {
     /// `true` when the sync side has tasks pending.
     #[must_use]
     pub fn has_pending_sync(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.borrow().is_empty()
     }
 
     /// Borrow a stable FIFO only between drains, including after an error.
-    pub(crate) fn checkpoint_jobs(&self) -> Option<&VecDeque<Microtask>> {
-        (self.drain_depth == 0 && self.in_flight.is_empty()).then_some(&self.pending)
+    pub(crate) fn checkpoint_jobs(&self) -> Option<Ref<'_, VecDeque<Microtask>>> {
+        (self.drain_depth == 0 && self.in_flight.borrow().is_empty()).then(|| self.pending.borrow())
     }
 
     /// Generation counter — increments once per swap during drain.
@@ -268,10 +267,9 @@ impl MicrotaskQueue {
     /// Enqueue from the interpreter thread. Cheap: one
     /// `VecDeque::push_back` plus a high-water update.
     pub fn enqueue(&mut self, task: Microtask) {
-        self.pending.push_back(task);
-        if self.pending.len() > self.high_water {
-            self.high_water = self.pending.len();
-        }
+        let pending = self.pending.get_mut();
+        pending.push_back(task);
+        self.high_water = self.high_water.max(pending.len());
     }
 
     /// Drain bookkeeping — see module docstring. Moves the current
@@ -294,14 +292,15 @@ impl MicrotaskQueue {
     /// Admit a single FIFO record without moving the unexecuted tail.
     /// A refused budget checkpoint returns it through ordinary end_drain.
     pub(crate) fn begin_step(&mut self) -> bool {
-        if self.drain_depth != 0 || self.pending.is_empty() {
+        if self.drain_depth != 0 || self.pending.get_mut().is_empty() {
             return false;
         }
-        debug_assert!(self.in_flight.is_empty());
+        debug_assert!(self.in_flight.get_mut().is_empty());
         self.drain_depth = 1;
         self.generation += 1;
         self.in_flight
-            .push_back(self.pending.pop_front().expect("pending job"));
+            .get_mut()
+            .push_back(self.pending.get_mut().pop_front().expect("pending job"));
         true
     }
 
@@ -309,21 +308,21 @@ impl MicrotaskQueue {
     /// Rejection and finalization checkpoints run inside this same extent.
     pub(crate) fn next_generation(&mut self) -> usize {
         debug_assert_eq!(self.drain_depth, 1);
-        debug_assert!(self.in_flight.is_empty());
+        debug_assert!(self.in_flight.get_mut().is_empty());
         self.generation += 1;
         std::mem::swap(&mut self.pending, &mut self.in_flight);
-        self.in_flight.len()
+        self.in_flight.get_mut().len()
     }
 
     /// Whether the current generation has work; budget checks run before a
     /// record is removed from this collector-traced owner.
     pub(crate) fn has_in_flight(&self) -> bool {
-        !self.in_flight.is_empty()
+        !self.in_flight.borrow().is_empty()
     }
 
     /// Pop the next task of the in-flight generation, if any.
     pub fn next_in_flight(&mut self) -> Option<Microtask> {
-        self.in_flight.pop_front()
+        self.in_flight.get_mut().pop_front()
     }
 
     /// End-of-drain bookkeeping. Decrements `drain_depth` and
@@ -334,8 +333,8 @@ impl MicrotaskQueue {
     /// successful [`Self::begin_drain`].
     pub fn end_drain(&mut self) {
         debug_assert!(self.drain_depth > 0);
-        while let Some(task) = self.in_flight.pop_back() {
-            self.pending.push_front(task);
+        while let Some(task) = self.in_flight.get_mut().pop_back() {
+            self.pending.get_mut().push_front(task);
         }
         self.drain_depth = self.drain_depth.saturating_sub(1);
     }
@@ -343,7 +342,7 @@ impl MicrotaskQueue {
     /// `true` if the sync side has work.
     #[must_use]
     pub fn has_any_pending(&self) -> bool {
-        !self.pending.is_empty() || !self.in_flight.is_empty()
+        !self.pending.borrow().is_empty() || !self.in_flight.borrow().is_empty()
     }
 
     /// Hot-path testing helper — clear the queue without going
@@ -351,8 +350,8 @@ impl MicrotaskQueue {
     /// between assertions.
     #[doc(hidden)]
     pub fn clear_for_tests(&mut self) {
-        self.pending.clear();
-        self.in_flight.clear();
+        self.pending.get_mut().clear();
+        self.in_flight.get_mut().clear();
         self.drain_depth = 0;
     }
 }
@@ -386,19 +385,19 @@ impl Microtask {
     }
 
     /// Trace every GC-bearing value slot held by this queued task.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.callee.trace_value_slots(visitor);
-        self.this_value.trace_value_slots(visitor);
-        self.async_context.trace_value_slots(visitor);
-        for arg in &self.args {
-            arg.trace_value_slots(visitor);
+    pub(crate) fn trace_gc_slots(&mut self, visitor: &mut dyn FnMut(*mut RawGc)) {
+        self.callee.trace_value_slot_mut(visitor);
+        self.this_value.trace_value_slot_mut(visitor);
+        self.async_context.trace_value_slot_mut(visitor);
+        for arg in &mut self.args {
+            arg.trace_value_slot_mut(visitor);
         }
-        if let Some(capability) = &self.result_capability {
-            capability.promise.trace_value_slots(visitor);
-            capability.resolve.trace_value_slots(visitor);
-            capability.reject.trace_value_slots(visitor);
+        if let Some(capability) = &mut self.result_capability {
+            capability.promise.trace_value_slot_mut(visitor);
+            capability.resolve.trace_value_slot_mut(visitor);
+            capability.reject.trace_value_slot_mut(visitor);
         }
-        match &self.kind {
+        match &mut self.kind {
             MicrotaskKind::Call
             | MicrotaskKind::FinalizationCallback
             | MicrotaskKind::PassThrough { .. }
@@ -416,7 +415,7 @@ impl Microtask {
                 if let Some(c) = cold {
                     c.trace_cold_slots(visitor);
                 }
-                owner.trace_value_slots(visitor);
+                owner.trace_value_slots_mut(visitor);
             }
         }
     }
@@ -424,7 +423,12 @@ impl Microtask {
 
 impl MicrotaskQueue {
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        for task in self.pending.iter().chain(&self.in_flight) {
+        for task in self
+            .pending
+            .borrow()
+            .iter()
+            .chain(self.in_flight.borrow().iter())
+        {
             task.visit_function_ids(visitor);
         }
     }
@@ -432,10 +436,10 @@ impl MicrotaskQueue {
     /// Trace every queued isolate-local task — both the pending
     /// generation and the in-flight one a drain is executing.
     pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for task in &self.pending {
+        for task in self.pending.borrow_mut().iter_mut() {
             task.trace_gc_slots(visitor);
         }
-        for task in &self.in_flight {
+        for task in self.in_flight.borrow_mut().iter_mut() {
             task.trace_gc_slots(visitor);
         }
     }

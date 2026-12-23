@@ -3924,6 +3924,7 @@ impl Interpreter {
             // 1. Resume path.
             let resume = interp
                 .frame_cold(&stack[top_idx])
+                .as_deref()
                 .and_then(|c| c.pending_get_iterator.as_ref())
                 .filter(|s| s.pc == pc && s.dst == dst)
                 .cloned();
@@ -4040,6 +4041,7 @@ impl Interpreter {
         // 1. Resume path — read the parked record.
         let resume = self
             .frame_cold(&stack[top_idx])
+            .as_deref()
             .and_then(|c| c.pending_iterator_next.as_ref())
             .filter(|s| s.pc == pc && s.value_dst == value_dst && s.done_dst == done_dst)
             .cloned();

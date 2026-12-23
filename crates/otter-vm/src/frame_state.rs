@@ -71,13 +71,26 @@ const _: () = assert!(REGISTER_SLOT_BYTES == 8);
 #[derive(Debug)]
 pub struct OwnedRegisterSnapshot(SmallVec<[Value; 8]>);
 
-impl OwnedRegisterSnapshot {
-    pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        for value in &self.0 {
-            value.trace_value_slots(visitor);
-        }
+/// One enumeration for pending allocation, relocation and remembered writes.
+/// The visitor cannot retain a reference to a field beyond the call.
+pub(crate) trait FrameEdges {
+    fn value(&mut self, value: &mut Value);
+    fn handle<T>(&mut self, handle: &mut otter_gc::Gc<T>);
+}
+
+impl FrameEdges for SlotVisitor<'_> {
+    fn value(&mut self, value: &mut Value) {
+        value.trace_value_slot_mut(self);
     }
 
+    fn handle<T>(&mut self, handle: &mut otter_gc::Gc<T>) {
+        if !handle.is_null() {
+            self(std::ptr::from_mut(handle).cast());
+        }
+    }
+}
+
+impl OwnedRegisterSnapshot {
     fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for value in &self.0 {
             crate::code_liveness::visit_value(value, visitor);
@@ -391,32 +404,17 @@ impl ParkedFrameState {
         }
     }
 
-    pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        self.registers.trace_slots(visitor);
-        for value in &self.arguments {
-            value.trace_value_slots(visitor);
+    pub(crate) fn trace_slots(&mut self, visitor: &mut (impl FrameEdges + ?Sized)) {
+        for value in self.registers.0.iter_mut().chain(&mut self.arguments) {
+            visitor.value(value);
         }
-        self.self_value.trace_value_slots(visitor);
-        self.this_value.trace_value_slots(visitor);
-        self.new_target_value.trace_value_slots(visitor);
-        self.construct_receiver.trace_value_slots(visitor);
-        if !self.derived_this_context.is_null() {
-            visitor(
-                std::ptr::addr_of!(self.derived_this_context)
-                    .cast_mut()
-                    .cast(),
-            );
-        }
-        if !self.construct_layout.is_null() {
-            visitor(std::ptr::addr_of!(self.construct_layout).cast_mut().cast());
-        }
-        if !self.arguments_object.is_null() {
-            visitor(
-                std::ptr::addr_of!(self.arguments_object)
-                    .cast_mut()
-                    .cast::<otter_gc::raw::RawGc>(),
-            );
-        }
+        visitor.value(&mut self.self_value);
+        visitor.value(&mut self.this_value);
+        visitor.value(&mut self.new_target_value);
+        visitor.value(&mut self.construct_receiver);
+        visitor.handle(&mut self.derived_this_context);
+        visitor.handle(&mut self.construct_layout);
+        visitor.handle(&mut self.arguments_object);
     }
 
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {

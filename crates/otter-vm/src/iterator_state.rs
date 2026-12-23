@@ -437,7 +437,7 @@ pub enum IteratorState {
     /// `Value::Generator` driven through the iterator protocol.
     Generator {
         /// Underlying generator handle.
-        #[pelt(via = crate::generator::JsGenerator::trace_value_slots)]
+        #[pelt(via = crate::generator::JsGenerator::trace_value_slots_mut)]
         handle: crate::generator::JsGenerator,
     },
     /// Lazy `Iterator.prototype.flatMap(mapper)` wrapper.

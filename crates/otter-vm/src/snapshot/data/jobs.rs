@@ -47,7 +47,7 @@ pub(super) fn capture(
     let frames = bindings_for(vm, roles.resumes)?;
     let mut parents = VecDeque::new();
     encoder.output.len(queue.len());
-    for task in queue {
+    for task in queue.iter() {
         if task.realm_id != 0
             || !task.this_value.is_undefined()
             || !task.async_context.is_undefined()

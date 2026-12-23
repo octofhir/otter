@@ -629,13 +629,14 @@ mod tests {
         vm.with_runtime_roots(|vm| {
             assert!(!vm.gc_heap.has_frame_root_providers());
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
-            let record = vm
+            let iterator = vm
                 .cold_frames
                 .get(index)
                 .pending_iterator_next
                 .as_ref()
-                .unwrap();
-            assert_ne!(record.iterator.as_raw_gc().unwrap(), original);
+                .unwrap()
+                .iterator;
+            assert_ne!(iterator.as_raw_gc().unwrap(), original);
             vm.cold_frames.release(index);
         })
     }

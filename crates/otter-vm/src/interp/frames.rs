@@ -25,7 +25,10 @@ impl Interpreter {
     /// Borrow the cold record attached to `frame`, if any.
     #[inline]
     #[must_use]
-    pub(crate) fn frame_cold(&self, frame: &Frame) -> Option<&cold_frame::ColdFrame> {
+    pub(crate) fn frame_cold(
+        &self,
+        frame: &Frame,
+    ) -> Option<std::cell::Ref<'_, cold_frame::ColdFrame>> {
         frame.cold.map(|idx| self.cold_frames.get(idx))
     }
 

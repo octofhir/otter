@@ -14,6 +14,8 @@
 //!   words and Int32 words address the same indexed element, including `-0`.
 //! - TypedArray writes convert their value before checking the live index,
 //!   reloading the rooted view if conversion can enter JavaScript.
+//! - Slow keyed reads keep the receiver live across key coercion and
+//!   reload it before invoking a getter returned by the shared lookup.
 //! - Expando storage never replaces the original Array receiver during
 //!   prototype lookup or accessor invocation.
 //!
@@ -29,7 +31,6 @@ use crate::activation_stack::ActivationStack;
 use crate::binary::JsTypedArray;
 use crate::{
     ExecutionContext, Interpreter, Value, VmError, VmGetOutcome, VmPropertyKey, binary, object,
-    read_register, rooting::RootScopeExt, write_register,
 };
 
 impl Interpreter {
@@ -78,25 +79,6 @@ impl Interpreter {
         }
         recv.as_typed_array(&self.gc_heap)
             .is_some_and(|view| index >= view.length(&self.gc_heap))
-    }
-
-    pub(crate) fn run_load_element_regs(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top_idx: usize,
-        dst: u16,
-        recv_reg: u16,
-        idx_reg: u16,
-    ) -> Result<(), CommittedValueError> {
-        let receiver =
-            *read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
-        let key = *read_register(&stack[top_idx], idx_reg).map_err(CommittedValueError::Fatal)?;
-        let value = self.load_element_values(stack, context, receiver, key)?;
-        write_register(&mut stack[top_idx], dst, value).map_err(CommittedValueError::Fatal)?;
-        stack[top_idx]
-            .advance_pc()
-            .map_err(CommittedValueError::Fatal)
     }
 
     /// Ordinary `[[Get]]` of a string or symbol key answered from data properties
@@ -247,8 +229,8 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        mut recv: Value,
-        mut idx_value_raw: Value,
+        recv: Value,
+        idx_value_raw: Value,
     ) -> Result<Value, CommittedValueError> {
         if let Some(result) = self.load_typed_number_element(recv, idx_value_raw) {
             return result;
@@ -305,339 +287,128 @@ impl Interpreter {
                 return Ok(resolved.value);
             }
         }
-        let mut idx_value = Value::undefined();
-        let mut result = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: all rooted locals precede `roots` and remain stationary until
-        // the scope is explicitly dropped after the complete observable get.
-        unsafe {
-            roots.add_value(&mut recv);
-            roots.add_value(&mut idx_value_raw);
-            roots.add_value(&mut idx_value);
-            roots.add_value(&mut result);
-        }
         if recv.is_nullish() {
             let key = self.element_key_text(idx_value_raw);
             return Err(CommittedValueError::JavaScript(
                 self.nullish_read_error(&recv, key.as_deref()),
             ));
         }
-        idx_value = self.coerce_property_key_value(stack, context, idx_value_raw)?;
-        // Exotic receivers that keep their own-property bag on an expando —
-        // RegExp, Map, Set, class constructors, boxed primitives — dispatch on
-        // a string or symbol key only. A numeric index reaches them still
-        // spelled as a Number, so give them the `ToPropertyKey` string here
-        // instead of leaving the family match to fail. Arrays, typed arrays,
-        // strings, and ordinary objects keep the raw numeric key for their
-        // integer fast paths.
-        if let Some(number) = idx_value.as_number()
-            && recv.as_object().is_none()
-            && recv.as_array().is_none()
-            && recv.as_typed_array(&self.gc_heap).is_none()
-            && recv.as_string(&self.gc_heap).is_none()
-        {
-            let spelled = number.to_display_string();
-            idx_value = Value::string(
-                crate::string::JsString::from_str(&spelled, &mut self.gc_heap)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
-            );
+        self.with_handle_scope(|vm, scope| {
+            let receiver = vm.scoped_value(scope, recv);
+            let key = vm.coerce_property_key_value(stack, context, idx_value_raw)?;
+            vm.load_coerced_element(stack, context, receiver, key)
+        })
+    }
+
+    /// The caller holds the receiver and has already run observable ToPropertyKey.
+    pub(super) fn load_coerced_element(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        receiver: crate::Local<'_>,
+        key: Value,
+    ) -> Result<Value, CommittedValueError> {
+        let recv = self.escape_scoped(receiver);
+
+        // Non-symbol String keys use the primitive's UTF-16 index and
+        // prototype semantics. A symbol walks the wrapper prototype below.
+        if let Some(string) = recv.as_string(&self.gc_heap) {
+            if let Some(text) = key.as_string(&self.gc_heap) {
+                let name = text.to_key_spelling(&self.gc_heap);
+                return self.load_string_primitive_property(stack, context, &recv, string, &name);
+            }
+            if let Some(number) = key.as_number() {
+                return self.load_string_primitive_property(
+                    stack,
+                    context,
+                    &recv,
+                    string,
+                    &number.to_display_string(),
+                );
+            }
         }
-        let value = if let Some(obj) = recv.as_object() {
-            let name: std::sync::Arc<str>;
-            let key = if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                VmPropertyKey::Symbol(sym)
-            } else if let Some((atom, spelling)) = idx_value
+        if let Some(array) = recv.as_array()
+            && let Some(index) = key.as_number().and_then(crate::array::index_from_number)
+            && !crate::array::has_index_accessors(array, &self.gc_heap)
+            && crate::array::has_own_element(array, &self.gc_heap, index)
+        {
+            return Ok(crate::array::get(array, &self.gc_heap, index));
+        }
+        if let Some(result) = self.load_typed_number_element(recv, key) {
+            return result;
+        }
+
+        let wrapper = if recv.is_string() {
+            Some("String")
+        } else if recv.is_symbol() {
+            Some("Symbol")
+        } else if recv.is_boolean() {
+            Some("Boolean")
+        } else if recv.is_number() {
+            Some("Number")
+        } else if recv.is_big_int() {
+            Some("BigInt")
+        } else {
+            None
+        };
+        let start = if let Some(name) = wrapper {
+            let proto = self
+                .constructor_prototype_value(name)
+                .map_err(CommittedValueError::Fatal)?;
+            if proto.is_nullish() {
+                return Ok(Value::undefined());
+            }
+            proto
+        } else {
+            recv
+        };
+
+        // Preserve atom identity for ordinary objects and spell integer
+        // array indices on the stack. Exotic numeric keys need a spelling,
+        // not a separately allocated JS string.
+        let name: std::sync::Arc<str>;
+        let mut digits = itoa::Buffer::new();
+        let key = if let Some(symbol) = key.as_symbol(&self.gc_heap) {
+            VmPropertyKey::Symbol(symbol)
+        } else if recv.as_object().is_some() {
+            if let Some((atom, spelling)) = key
                 .as_string(&self.gc_heap)
-                .and_then(|key| self.interned_string_key(key))
+                .and_then(|text| self.interned_string_key(text))
             {
-                // An interned key spells its atom: no decoding, one lookup.
                 name = spelling;
                 VmPropertyKey::Atom(crate::property_atom::AtomizedPropertyKey::new(
                     crate::property_atom::PropertyAtom::new(atom),
                     &name,
                 ))
             } else {
-                name = if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                    key.to_key_spelling(&self.gc_heap).into()
-                } else if let Some(n) = idx_value.as_number() {
-                    n.to_display_string().into()
+                name = if let Some(text) = key.as_string(&self.gc_heap) {
+                    text.to_key_spelling(&self.gc_heap).into()
+                } else if let Some(number) = key.as_number() {
+                    number.to_display_string().into()
                 } else {
                     return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
                 };
-                // Atomized once for the whole prototype walk.
                 VmPropertyKey::Atom(self.atomized_key(&name))
-            };
-            match self.ordinary_get_value(
-                stack,
-                Some(context),
-                Value::object(obj),
-                recv,
-                &key,
-                0,
-            )? {
-                VmGetOutcome::Value(value) => value,
-                VmGetOutcome::InvokeGetter { getter } => self
-                    .run_callable_sync_rooted(stack, Some(context), &getter, recv, SmallVec::new())
-                    .map_err(CommittedValueError::completed_call)?,
             }
-        } else if let Some(arr) = recv.as_array() {
-            if let Some(index) = idx_value
-                .as_number()
-                .and_then(crate::array::index_from_number)
-                && !crate::array::has_index_accessors(arr, &self.gc_heap)
-                && crate::array::has_own_element(arr, &self.gc_heap, index)
-            {
-                crate::array::get(arr, &self.gc_heap, index)
-            } else {
-                let mut digits = itoa::Buffer::new();
-                let key = if let Some(symbol) = idx_value.as_symbol(&self.gc_heap) {
-                    VmPropertyKey::Symbol(symbol)
-                } else if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                    VmPropertyKey::OwnedString(key.to_key_spelling(&self.gc_heap))
-                } else if let Some(index) = idx_value.as_i32() {
-                    // An integer key is spelled on the stack, not allocated.
-                    VmPropertyKey::Atom(self.index_atomized_key(index, &mut digits))
-                } else if let Some(number) = idx_value.as_number() {
-                    VmPropertyKey::OwnedString(number.to_display_string())
-                } else {
-                    return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-                };
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    VmGetOutcome::Value(value) => value,
-                    VmGetOutcome::InvokeGetter { getter } => self
-                        .run_callable_sync_rooted(
-                            stack,
-                            Some(context),
-                            &getter,
-                            recv,
-                            SmallVec::new(),
-                        )
-                        .map_err(CommittedValueError::completed_call)?,
-                }
-            }
-        } else if recv.as_function().is_some() || recv.as_closure(&self.gc_heap).is_some() {
-            // Computed keys walk the ordinary [[Get]] ladder like dotted
-            // access: own slots (allocating a default `prototype`), then the
-            // function's prototype chain.
-            let key = if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                Some(VmPropertyKey::OwnedString(
-                    key.to_key_spelling(&self.gc_heap),
-                ))
-            } else {
-                idx_value
-                    .as_symbol(&self.gc_heap)
-                    .map(VmPropertyKey::Symbol)
-            };
-            if let Some(key) = key {
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            }
-        } else if recv.as_native_function().is_some() {
-            // Computed string keys walk the same ordinary [[Get]]
-            // ladder as dotted access (own props, then the
-            // prototype_override chain down to %Function.prototype%) —
-            // the old own-descriptor read made Object['toString']
-            // undefined while Object.toString resolved.
-            if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                let key = key.to_key_spelling(&self.gc_heap);
-                let key = VmPropertyKey::OwnedString(key);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                let key = VmPropertyKey::Symbol(sym);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            }
-        } else if recv.as_bound_function().is_some() {
-            // Same ladder for bound functions — own descriptor first,
-            // then %Function.prototype% via the shared resolver.
-            if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                let key = key.to_key_spelling(&self.gc_heap);
-                let key = VmPropertyKey::OwnedString(key);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                let key = VmPropertyKey::Symbol(sym);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            }
-        } else if recv.is_typed_array() {
-            let key = if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                VmPropertyKey::OwnedString(key.to_key_spelling(&self.gc_heap))
-            } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                VmPropertyKey::Symbol(sym)
-            } else if let Some(result) = self.load_typed_number_element(recv, idx_value) {
-                return result;
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            };
-            match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                VmGetOutcome::Value(v) => v,
-                VmGetOutcome::InvokeGetter { getter } => self
-                    .run_callable_sync_rooted(stack, Some(context), &getter, recv, SmallVec::new())
-                    .map_err(CommittedValueError::completed_call)?,
-            }
-        } else if let Some(s) = recv.as_string(&self.gc_heap) {
-            // §10.4.3 String exotic [[GetOwnProperty]] — UTF-16 code
-            // unit indexed access then String.prototype fallback.
-            if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                let name = key.to_key_spelling(&self.gc_heap);
-                self.load_string_primitive_property(stack, context, &recv, s, &name)?
-            } else if let Some(n) = idx_value.as_number() {
-                // §10.4.3.5 — every numeric index, in- or out-of-bounds,
-                // goes through the one String [[Get]] funnel so OOB
-                // reads return `undefined` (not the empty string) and
-                // the prototype fallback stays consistent.
-                let name = n.to_display_string();
-                self.load_string_primitive_property(stack, context, &recv, s, &name)?
-            } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                let key = VmPropertyKey::Symbol(sym);
-                let proto = self
-                    .constructor_prototype_value("String")
-                    .map_err(CommittedValueError::Fatal)?;
-                if proto.is_nullish() {
-                    Value::undefined()
-                } else {
-                    match self.ordinary_get_value(stack, Some(context), proto, recv, &key, 0)? {
-                        crate::VmGetOutcome::Value(v) => v,
-                        crate::VmGetOutcome::InvokeGetter { getter } => {
-                            let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                            self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                                .map_err(CommittedValueError::completed_call)?
-                        }
-                    }
-                }
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            }
-        } else if recv.as_regexp().is_some() {
-            if let Some(key) = idx_value.as_string(&self.gc_heap) {
-                // Computed string-key on RegExp: the ordinary [[Get]]
-                // funnel owns expando, `lastIndex`, the prototype
-                // override (cross-realm literals), and the observable
-                // `%RegExp.prototype%` accessors — identical to the
-                // static-key path.
-                let name = key.to_key_spelling(&self.gc_heap);
-                let key = VmPropertyKey::OwnedString(name);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                let key = VmPropertyKey::Symbol(sym);
-                match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            }
-        } else if recv.is_symbol() || recv.is_boolean() || recv.is_number() || recv.is_big_int() {
-            // §7.1.18 ToObject — primitive receivers walk wrapper
-            // prototype for string/symbol/number key access.
-            let ctor_name = if recv.is_symbol() {
-                "Symbol"
-            } else if recv.is_boolean() {
-                "Boolean"
-            } else if recv.is_number() {
-                "Number"
-            } else {
-                "BigInt"
-            };
-            let key = if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                VmPropertyKey::Symbol(sym)
-            } else if let Some(s) = idx_value.as_string(&self.gc_heap) {
-                VmPropertyKey::OwnedString(s.to_key_spelling(&self.gc_heap))
-            } else if let Some(n) = idx_value.as_number() {
-                VmPropertyKey::OwnedString(n.to_display_string())
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            };
-            let proto = self
-                .constructor_prototype_value(ctor_name)
-                .map_err(CommittedValueError::Fatal)?;
-            if proto.is_nullish() {
-                Value::undefined()
-            } else {
-                match self.ordinary_get_value(stack, Some(context), proto, recv, &key, 0)? {
-                    crate::VmGetOutcome::Value(v) => v,
-                    crate::VmGetOutcome::InvokeGetter { getter } => {
-                        let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                        self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                            .map_err(CommittedValueError::completed_call)?
-                    }
-                }
-            }
+        } else if let Some(text) = key.as_string(&self.gc_heap) {
+            VmPropertyKey::OwnedString(text.to_key_spelling(&self.gc_heap))
+        } else if recv.as_array().is_some()
+            && let Some(index) = key.as_i32()
+        {
+            VmPropertyKey::Atom(self.index_atomized_key(index, &mut digits))
+        } else if let Some(number) = key.as_number() {
+            VmPropertyKey::OwnedString(number.to_display_string())
         } else {
-            // Remaining heap receivers — class constructors, proxies and every
-            // family `get_walks_prototype_chain` names — resolve through the
-            // generic value-level [[Get]] funnel, exactly as the interpreter
-            // opcode routes them.
-            let key = if let Some(sym) = idx_value.as_symbol(&self.gc_heap) {
-                VmPropertyKey::Symbol(sym)
-            } else if let Some(k) = idx_value.as_string(&self.gc_heap) {
-                VmPropertyKey::OwnedString(k.to_key_spelling(&self.gc_heap))
-            } else if let Some(n) = idx_value.as_number() {
-                VmPropertyKey::OwnedString(n.to_display_string())
-            } else {
-                return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-            };
-            match self.ordinary_get_value(stack, Some(context), recv, recv, &key, 0)? {
-                crate::VmGetOutcome::Value(v) => v,
-                crate::VmGetOutcome::InvokeGetter { getter } => {
-                    let args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
-                    self.run_callable_sync_rooted(stack, Some(context), &getter, recv, args)
-                        .map_err(CommittedValueError::completed_call)?
-                }
-            }
+            return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
         };
-        result = value;
-        drop(roots);
-        Ok(result)
+        match self.ordinary_get_value(stack, Some(context), start, recv, &key, 0)? {
+            VmGetOutcome::Value(value) => Ok(value),
+            VmGetOutcome::InvokeGetter { getter } => {
+                let recv = self.escape_scoped(receiver);
+                self.run_callable_sync_rooted(stack, Some(context), &getter, recv, SmallVec::new())
+                    .map_err(CommittedValueError::completed_call)
+            }
+        }
     }
 
     /// §10.4.5.16 step 2 — convert a value being stored into a typed

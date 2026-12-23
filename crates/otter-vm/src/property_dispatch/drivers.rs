@@ -453,9 +453,9 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        (dst, key_reg): (u16, u16),
+        dst: u16,
         (receiver, key_value_raw): (Value, Value),
-    ) -> Result<bool, CommittedValueError> {
+    ) -> Result<(), CommittedValueError> {
         let top_idx = stack.len() - 1;
         let own = if let Some(arr) = receiver.as_array() {
             key_value_raw
@@ -470,38 +470,54 @@ impl Interpreter {
             let frame = &mut stack[top_idx];
             write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
             frame.advance_pc().map_err(CommittedValueError::Fatal)?;
-            return Ok(true);
+            return Ok(());
         }
-        // Key coercion, accessors and descriptor reads below may collect:
-        // the receiver lives in a scope and is re-read at every use.
-        self.with_handle_scope(|interp, scope| {
-            let receiver = interp.scoped_value(scope, receiver);
-            interp.drive_load_element_generic(stack, context, receiver, key_value_raw, dst, key_reg)
-        })
-    }
-
-    /// Generic computed `[[Get]]` for [`Self::drive_load_element`] with the
-    /// receiver rooted in the caller's handle scope.
-    fn drive_load_element_generic(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        receiver_root: crate::Local<'_>,
-        key_value_raw: Value,
-        dst: u16,
-        key_reg: u16,
-    ) -> Result<bool, CommittedValueError> {
-        let top_idx = stack.len() - 1;
-        let receiver = self.escape_scoped(receiver_root);
         if receiver.is_nullish() {
             let key = self.element_key_text(key_value_raw);
             return Err(CommittedValueError::JavaScript(
                 self.nullish_read_error(&receiver, key.as_deref()),
             ));
         }
-        let key_value = self.coerce_property_key_value(stack, context, key_value_raw)?;
-        write_register(&mut stack[top_idx], key_reg, key_value)
-            .map_err(CommittedValueError::Fatal)?;
+        let value = if receiver.is_string() || receiver.as_array().is_some() {
+            self.load_element_values(stack, context, receiver, key_value_raw)?
+        } else {
+            // The input register can be a live local, not scratch space.
+            // Neither coercion nor an accessor lookup may overwrite it.
+            return self.with_handle_scope(|vm, scope| {
+                let owner = vm.scoped_value(scope, receiver);
+                let key = vm.coerce_property_key_value(stack, context, key_value_raw)?;
+                let key = vm.scoped_value(scope, key);
+                if vm.drive_load_element_generic(
+                    stack,
+                    context,
+                    owner,
+                    vm.escape_scoped(key),
+                    dst,
+                )? {
+                    return Ok(());
+                }
+                let value =
+                    vm.load_coerced_element(stack, context, owner, vm.escape_scoped(key))?;
+                let frame = &mut stack[top_idx];
+                write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
+                frame.advance_pc().map_err(CommittedValueError::Fatal)
+            });
+        };
+        let frame = &mut stack[top_idx];
+        write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
+        frame.advance_pc().map_err(CommittedValueError::Fatal)
+    }
+
+    /// Dispatch an ordinary lookup or a deferred accessor for a converted key.
+    fn drive_load_element_generic(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        receiver_root: crate::Local<'_>,
+        key_value: Value,
+        dst: u16,
+    ) -> Result<bool, CommittedValueError> {
+        let top_idx = stack.len() - 1;
         let receiver = self.escape_scoped(receiver_root);
         if let Some(value) = self
             .load_typed_number_element(receiver, key_value)

@@ -1421,7 +1421,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_idx: usize = run.top_idx;
         let function_id: u32 = run.function_id;
         let jit_installed: bool = run.jit_installed;
         let (dst, recv_reg, key_reg) = instr.reg3();
@@ -1462,34 +1461,13 @@ impl Interpreter {
                 return Ok(OpStep::Activation);
             }
         }
-        if match self.drive_load_element(
-            run.activation.stack(),
-            context,
-            (dst, key_reg),
-            (recv, key),
-        ) {
-            Ok(value) => value,
+        match self.drive_load_element(run.activation.stack(), context, dst, (recv, key)) {
+            Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
-        } {
-            return Ok(OpStep::Activation);
         }
-        (match self.run_load_element_regs(
-            context,
-            run.activation.stack(),
-            top_idx,
-            dst,
-            recv_reg,
-            key_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
         Ok(OpStep::Activation)
     }
 

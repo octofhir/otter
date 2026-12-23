@@ -15,8 +15,9 @@
 //! - `jit_spread_call_ops` owns canonical arguments materialization.
 //! - `otter-compiler/src/arguments_elision.rs` proves the identity cannot escape.
 
+#![forbid(unsafe_code)]
+
 use crate::native_abi::CommittedValueError;
-use crate::rooting::RootScopeExt;
 use crate::{
     ActivationStack, ActiveFrameMut, ActiveFrameRef, ExecutionContext, Interpreter, Value, VmError,
 };
@@ -71,16 +72,14 @@ impl Interpreter {
         {
             return Ok(value);
         }
-        let mut rooted_key = key.unwrap_or_else(Value::undefined);
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the stack slot remains stationary until roots is dropped.
-        unsafe {
-            roots.add_value(&mut rooted_key);
-        }
-        let object = self
-            .materialize_frame_arguments_object(context, stack, index)
-            .map_err(CommittedValueError::JavaScript)?;
-        self.materialized_argument_read(context, stack, object, key.map(|_| rooted_key))
+        self.with_handle_scope(|vm, scope| {
+            let key = key.map(|value| vm.scoped_value(scope, value));
+            let object = vm
+                .materialize_frame_arguments_object(context, stack, index)
+                .map_err(CommittedValueError::JavaScript)?;
+            let key = key.map(|local| vm.escape_scoped(local));
+            vm.materialized_argument_read(context, stack, object, key)
+        })
     }
 
     pub(crate) fn jit_read_arguments(
@@ -96,15 +95,13 @@ impl Interpreter {
         {
             return Ok(value);
         }
-        let mut rooted_key = key.unwrap_or_else(Value::undefined);
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the stack slot remains stationary until roots is dropped.
-        unsafe {
-            roots.add_value(&mut rooted_key);
-        }
-        let object = self
-            .jit_materialize_arguments(context, stack, frame)
-            .map_err(CommittedValueError::JavaScript)?;
-        self.materialized_argument_read(context, stack, object, key.map(|_| rooted_key))
+        self.with_handle_scope(|vm, scope| {
+            let key = key.map(|value| vm.scoped_value(scope, value));
+            let object = vm
+                .jit_materialize_arguments(context, stack, frame)
+                .map_err(CommittedValueError::JavaScript)?;
+            let key = key.map(|local| vm.escape_scoped(local));
+            vm.materialized_argument_read(context, stack, object, key)
+        })
     }
 }

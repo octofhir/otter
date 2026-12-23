@@ -27,6 +27,8 @@
 //! - [`crate::executable`]
 //! - [`crate::object`]
 
+#![forbid(unsafe_code)]
+
 use crate::activation_stack::ActivationStack;
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;

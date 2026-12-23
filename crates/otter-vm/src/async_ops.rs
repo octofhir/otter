@@ -29,6 +29,8 @@
 //! - [`crate::promise_dispatch`]
 //! - [`otter_bytecode::ExceptionHandler`]
 
+#![forbid(unsafe_code)]
+
 use crate::activation_stack::{ActivationFloor, ActivationStack, ThrowSite};
 
 use crate::promise::JsPromise;
@@ -561,76 +563,73 @@ impl Interpreter {
         }
         let inherited_provenance = self.pending_throw_provenance.is_some();
         let mut unwound_sites: Option<Vec<crate::native_stack_snapshot::FrameSite>> = None;
-        let mut value = value;
-        let mut value_root = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: `value` precedes the scope and stays in place until it
-        // lands in a register, a pending-throw root, or a rejected promise;
-        // settling a promise allocates.
-        unsafe {
-            crate::rooting::RootScopeExt::add_value(&mut value_root, &mut value);
-        }
-        let mut site = site;
-        loop {
-            if stack.is_at_floor(floor) {
-                if inherited_provenance {
-                    self.settle_throw_provenance(context);
-                } else {
-                    let frames = match unwound_sites.take() {
-                        Some(sites) => crate::native_stack_snapshot::resolve_frame_sites(
-                            context,
-                            &sites,
-                            usize::MAX,
-                        ),
-                        None => self.snapshot_active_frames(context, usize::MAX),
-                    };
-                    self.set_uncaught_frames(frames);
+        self.with_handle_scope(|vm, scope| {
+            let thrown = vm.scoped_value(scope, value);
+            let mut site = site;
+            loop {
+                if stack.is_at_floor(floor) {
+                    if inherited_provenance {
+                        vm.settle_throw_provenance(context);
+                    } else {
+                        let frames = match unwound_sites.take() {
+                            Some(sites) => crate::native_stack_snapshot::resolve_frame_sites(
+                                context,
+                                &sites,
+                                usize::MAX,
+                            ),
+                            None => vm.snapshot_active_frames(context, usize::MAX),
+                        };
+                        vm.set_uncaught_frames(frames);
+                    }
+                    if let Some(error) = uncaught_error.take() {
+                        return Err(error);
+                    }
+                    let value = vm.escape_scoped(thrown);
+                    let display = vm.render_thrown(&value);
+                    vm.pending_uncaught_throw = Some(value);
+                    return Err(vm.err_uncaught(display.into()));
                 }
-                if let Some(error) = uncaught_error.take() {
-                    return Err(error);
+                let frame = stack.last_mut().expect("frame present");
+                if let Some(handler) = frame_handler(context, frame, site)? {
+                    frame.pc = handler.target;
+                    let slot = frame
+                        .registers
+                        .get_mut(usize::from(handler.exception))
+                        .ok_or(VmError::InvalidOperand)?;
+                    *slot = vm.escape_scoped(thrown);
+                    vm.clear_throw_provenance();
+                    return Ok(());
                 }
-                let display = self.render_thrown(&value);
-                self.pending_uncaught_throw = Some(value);
-                return Err(self.err_uncaught(display.into()));
-            }
-            let frame = stack.last_mut().expect("frame present");
-            if let Some(handler) = frame_handler(context, frame, site)? {
-                frame.pc = handler.target;
-                let slot = frame
-                    .registers
-                    .get_mut(usize::from(handler.exception))
-                    .ok_or(VmError::InvalidOperand)?;
-                *slot = value;
-                self.clear_throw_provenance();
-                return Ok(());
-            }
-            site = ThrowSite::AfterCall;
-            // Async frames absorb their own unhandled throws into the
-            // result promise as a rejection — spec §27.7.5.3 step 1.h.iii.
-            if self.frame_has_async_state(stack.last().expect("frame still present")) {
-                let popped = stack.pop().expect("frame existed at last");
-                self.complete_interpreted_retraining_activation(popped);
-                let result_promise = self
-                    .frame_take_async_state(popped)
-                    .expect("async ownership checked just above")
-                    .result_promise;
-                self.frame_release_cold(popped);
-                // The rejected promise is the activation's completion.
-                self.completed_activation_result = Some(Value::promise(result_promise));
-                let jobs = result_promise.reject(&mut self.gc_heap, value);
-                self.note_settle_rejection(&jobs, Some(context));
-                for j in jobs.jobs {
-                    self.microtasks.enqueue(j);
+                site = ThrowSite::AfterCall;
+                // Async frames absorb their own unhandled throws into the
+                // result promise as a rejection — spec §27.7.5.3 step 1.h.iii.
+                if vm.frame_has_async_state(stack.last().expect("frame still present")) {
+                    let popped = stack.pop().expect("frame existed at last");
+                    vm.complete_interpreted_retraining_activation(popped);
+                    let result_promise = vm
+                        .frame_take_async_state(popped)
+                        .expect("async ownership checked just above")
+                        .result_promise;
+                    vm.frame_release_cold(popped);
+                    // The rejected promise is the activation's completion.
+                    vm.completed_activation_result = Some(Value::promise(result_promise));
+                    let reason = vm.escape_scoped(thrown);
+                    let jobs = result_promise.reject(&mut vm.gc_heap, reason);
+                    vm.note_settle_rejection(&jobs, Some(context));
+                    for j in jobs.jobs {
+                        vm.microtasks.enqueue(j);
+                    }
+                    vm.clear_throw_provenance();
+                    return Ok(());
                 }
-                self.clear_throw_provenance();
-                return Ok(());
+                if !inherited_provenance && unwound_sites.is_none() {
+                    unwound_sites = Some(vm.capture_active_sites(usize::MAX));
+                }
+                let popped = stack.pop().expect("frame still present");
+                vm.complete_interpreted_retraining_activation(popped);
+                vm.frame_release_cold(popped);
             }
-            if !inherited_provenance && unwound_sites.is_none() {
-                unwound_sites = Some(self.capture_active_sites(usize::MAX));
-            }
-            let popped = stack.pop().expect("frame still present");
-            self.complete_interpreted_retraining_activation(popped);
-            self.frame_release_cold(popped);
-        }
+        })
     }
 }
 

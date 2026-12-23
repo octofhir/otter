@@ -36,7 +36,6 @@
 //!   reservation generated allocation groups also use.
 
 use crate::regexp::engine::{MatchGroups, MatchOffsets};
-use crate::rooting::RootScopeExt;
 use crate::string::gc_body::{SubstringCell, SubstringSource};
 use crate::{Interpreter, Value, VmError};
 use std::mem::MaybeUninit;
@@ -202,15 +201,18 @@ pub(crate) fn build_match_result_folded(
     {
         return Ok(None);
     }
-    let mut roots = otter_gc::RootScope::new(&mut interp.gc_heap);
-    // SAFETY: both slots belong to the caller and outlive the scope. Cold
-    // record-layout preparation can collect before any result size is known.
-    unsafe {
-        roots.add_value(receiver);
-        roots.add_value(input);
-    }
-    let Some(shape) = interp.regexp_match_shape()? else {
-        return Ok(None);
+    let shape = if let Some(shape) = interp.cached_regexp_match_shape() {
+        shape
+    } else {
+        // Only a cold layout lookup can allocate. Refresh both caller slots
+        // before propagating a failed lookup or reservation.
+        let roots = crate::runtime_cx::NativeCallRoots::new(*receiver, std::slice::from_mut(input));
+        let result = interp.with_call_roots(&roots, Interpreter::regexp_match_shape);
+        *receiver = roots.receiver();
+        let Some(shape) = result? else {
+            return Ok(None);
+        };
+        shape
     };
     let text = input
         .as_string(&interp.gc_heap)
@@ -227,7 +229,10 @@ pub(crate) fn build_match_result_folded(
     }
     if !interp
         .gc_heap
-        .ensure_machine_allocation_with_roots(plan.bytes, &mut |_| {})?
+        .ensure_machine_allocation_with_roots(plan.bytes, &mut |visitor| {
+            receiver.trace_value_slot_mut(visitor);
+            input.trace_value_slot_mut(visitor);
+        })?
     {
         return Ok(None);
     }

@@ -31,7 +31,7 @@ use crate::property_ic::LoadHit;
 use crate::{
     ActiveFrameMut, ActiveFrameRef, ExecutionContext, Interpreter, Value, VmError, VmPropertyKey,
     object, property_atom::AtomizedPropertyKey, property_ic::PropertyIcKind, read_register,
-    rooting::RootScopeExt, value_kind_name,
+    value_kind_name,
 };
 use otter_bytecode::Op;
 
@@ -950,19 +950,17 @@ impl Interpreter {
                     if !object::keyed_addition_normalizes(obj, &self.gc_heap, key.atom().id()) {
                         // Interning the child shape may collect; a refused add leaves
                         // the full path below with current receiver and key words.
-                        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-                        // SAFETY: both locals stay declared and unmoved while the
-                        // scope is live; it is dropped before either is read again.
-                        unsafe {
-                            roots.add_value(&mut receiver);
-                            roots.add_value(&mut key_value);
-                        }
-                        let transition = self
-                            .capture_store_property_transition_with_stack_roots(
-                                stack, &mut obj, key, &mut value,
-                            )
-                            .map_err(CommittedValueError::JavaScript)?;
-                        drop(roots);
+                        let transition = self.with_handle_scope(|vm, scope| {
+                            let pending_key = vm.scoped_value(scope, key_value);
+                            let transition = vm
+                                .capture_store_property_transition_with_stack_roots(
+                                    stack, &mut obj, key, &mut value,
+                                )
+                                .map_err(CommittedValueError::JavaScript)?;
+                            key_value = vm.escape_scoped(pending_key);
+                            receiver = Value::object(obj);
+                            Ok::<_, CommittedValueError>(transition)
+                        })?;
                         if let Some(transition) = transition {
                             self.property_cache.record_store(transition);
                             return Ok(());
@@ -1011,112 +1009,108 @@ impl Interpreter {
                 return Ok(());
             }
         }
-        let mut property_key = Value::undefined();
         let strict = force_strict || context.function_is_strict(function_id);
+        self.with_handle_scope(|vm, scope| {
+            let owner = vm.scoped_value(scope, receiver);
+            let pending = vm.scoped_value(scope, value);
+            let property_key = vm.coerce_property_key_value(stack, context, key_value)?;
+            let receiver = vm.escape_scoped(owner);
+            let value = vm.escape_scoped(pending);
+            if let Some(result) =
+                vm.store_typed_number_element(stack, context, receiver, property_key, value)
+            {
+                return result;
+            }
 
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: all four locals are declared before `roots` and remain live
-        // and unmoved until the scope is explicitly dropped below.
-        unsafe {
-            roots.add_value(&mut receiver);
-            roots.add_value(&mut key_value);
-            roots.add_value(&mut value);
-            roots.add_value(&mut property_key);
-        }
-        property_key = self.coerce_property_key_value(stack, context, key_value)?;
-        if let Some(result) =
-            self.store_typed_number_element(stack, context, receiver, property_key, value)
-        {
-            return result;
-        }
+            let name: std::sync::Arc<str>;
+            let mut digits = itoa::Buffer::new();
+            let key = if let Some(symbol) = property_key.as_symbol(&vm.gc_heap) {
+                VmPropertyKey::Symbol(symbol)
+            } else if let Some((atom, spelling)) = property_key
+                .as_string(&vm.gc_heap)
+                .and_then(|key| vm.interned_string_key(key))
+            {
+                name = spelling;
+                VmPropertyKey::Atom(crate::property_atom::AtomizedPropertyKey::new(
+                    crate::property_atom::PropertyAtom::new(atom),
+                    &name,
+                ))
+            } else if let Some(string) = property_key.as_string(&vm.gc_heap) {
+                VmPropertyKey::OwnedString(string.to_key_spelling(&vm.gc_heap))
+            } else if let Some(index) = property_key.as_i32() {
+                // An integer key is spelled on the stack, not allocated.
+                VmPropertyKey::Atom(vm.index_atomized_key(index, &mut digits))
+            } else if let Some(number) = property_key.as_number() {
+                VmPropertyKey::OwnedString(number.to_display_string())
+            } else {
+                return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
+            };
 
-        let name: std::sync::Arc<str>;
-        let mut digits = itoa::Buffer::new();
-        let key = if let Some(symbol) = property_key.as_symbol(&self.gc_heap) {
-            VmPropertyKey::Symbol(symbol)
-        } else if let Some((atom, spelling)) = property_key
-            .as_string(&self.gc_heap)
-            .and_then(|key| self.interned_string_key(key))
-        {
-            name = spelling;
-            VmPropertyKey::Atom(crate::property_atom::AtomizedPropertyKey::new(
-                crate::property_atom::PropertyAtom::new(atom),
-                &name,
-            ))
-        } else if let Some(string) = property_key.as_string(&self.gc_heap) {
-            VmPropertyKey::OwnedString(string.to_key_spelling(&self.gc_heap))
-        } else if let Some(index) = property_key.as_i32() {
-            // An integer key is spelled on the stack, not allocated.
-            VmPropertyKey::Atom(self.index_atomized_key(index, &mut digits))
-        } else if let Some(number) = property_key.as_number() {
-            VmPropertyKey::OwnedString(number.to_display_string())
-        } else {
-            return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
-        };
-
-        if receiver.is_undefined() || receiver.is_null() || receiver.is_hole() {
-            return Err(CommittedValueError::JavaScript(self.err_type(
-                (format!("Cannot set property on {}", value_kind_name(&receiver))).into(),
-            )));
-        }
-        // A keyed store that adds a string-keyed property may first leave its
-        // receiver in dictionary mode.
-        if let Some(mut obj) = receiver.as_object()
-            && let Some(atom) = (match &key {
-                VmPropertyKey::Atom(key) => Some(key.atom().id()),
-                VmPropertyKey::OwnedString(name) => {
-                    Some(crate::isolate_names::names(&self.gc_heap).lookup(name))
-                }
-                VmPropertyKey::Symbol(_) => None,
-                VmPropertyKey::String(name) => {
-                    Some(crate::isolate_names::names(&self.gc_heap).lookup(name))
-                }
-            })
-            && object::keyed_addition_normalizes(obj, &self.gc_heap, atom)
-            && matches!(
-                self.lookup_own_vm_property_key(obj, &key),
-                crate::object::PropertyLookup::Absent
-            )
-        {
-            crate::object::normalize_before_keyed_addition(&mut obj, &mut self.gc_heap, atom)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-        }
-        let wrapper_name = if receiver.is_boolean() {
-            Some(crate::realm_intrinsics::Intrinsic::BooleanPrototype)
-        } else if receiver.is_number() {
-            Some(crate::realm_intrinsics::Intrinsic::NumberPrototype)
-        } else if receiver.is_string() {
-            Some(crate::realm_intrinsics::Intrinsic::StringPrototype)
-        } else if receiver.is_symbol() {
-            Some(crate::realm_intrinsics::Intrinsic::SymbolPrototype)
-        } else if receiver.is_big_int() {
-            Some(crate::realm_intrinsics::Intrinsic::BigIntPrototype)
-        } else {
-            None
-        };
-        let accepted = if let Some(wrapper_name) = wrapper_name {
-            let parent = self
-                .primitive_wrapper_prototype(wrapper_name)
-                .map_err(CommittedValueError::JavaScript)?;
-            self.ordinary_set_data_value(
-                stack,
-                context,
-                Value::object(parent),
-                &key,
-                value,
-                receiver,
-                0,
-            )?
-        } else {
-            self.ordinary_set_data_value(stack, context, receiver, &key, value, receiver, 0)?
-        };
-        if !accepted {
-            let name = key.string_name().unwrap_or("symbol");
-            self.failed_set_result(strict, format!("Cannot assign to property '{name}'"))
-                .map_err(CommittedValueError::JavaScript)?;
-        }
-        drop(roots);
-        Ok(())
+            if receiver.is_undefined() || receiver.is_null() || receiver.is_hole() {
+                return Err(CommittedValueError::JavaScript(vm.err_type(
+                    (format!("Cannot set property on {}", value_kind_name(&receiver))).into(),
+                )));
+            }
+            // A keyed store that adds a string-keyed property may first leave its
+            // receiver in dictionary mode.
+            if let Some(mut obj) = receiver.as_object()
+                && let Some(atom) = (match &key {
+                    VmPropertyKey::Atom(key) => Some(key.atom().id()),
+                    VmPropertyKey::OwnedString(name) => {
+                        Some(crate::isolate_names::names(&vm.gc_heap).lookup(name))
+                    }
+                    VmPropertyKey::Symbol(_) => None,
+                    VmPropertyKey::String(name) => {
+                        Some(crate::isolate_names::names(&vm.gc_heap).lookup(name))
+                    }
+                })
+                && object::keyed_addition_normalizes(obj, &vm.gc_heap, atom)
+                && matches!(
+                    vm.lookup_own_vm_property_key(obj, &key),
+                    crate::object::PropertyLookup::Absent
+                )
+            {
+                crate::object::normalize_before_keyed_addition(&mut obj, &mut vm.gc_heap, atom)
+                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
+            }
+            let receiver = vm.escape_scoped(owner);
+            let value = vm.escape_scoped(pending);
+            let wrapper_name = if receiver.is_boolean() {
+                Some(crate::realm_intrinsics::Intrinsic::BooleanPrototype)
+            } else if receiver.is_number() {
+                Some(crate::realm_intrinsics::Intrinsic::NumberPrototype)
+            } else if receiver.is_string() {
+                Some(crate::realm_intrinsics::Intrinsic::StringPrototype)
+            } else if receiver.is_symbol() {
+                Some(crate::realm_intrinsics::Intrinsic::SymbolPrototype)
+            } else if receiver.is_big_int() {
+                Some(crate::realm_intrinsics::Intrinsic::BigIntPrototype)
+            } else {
+                None
+            };
+            let accepted = if let Some(wrapper_name) = wrapper_name {
+                let parent = vm
+                    .primitive_wrapper_prototype(wrapper_name)
+                    .map_err(CommittedValueError::JavaScript)?;
+                vm.ordinary_set_data_value(
+                    stack,
+                    context,
+                    Value::object(parent),
+                    &key,
+                    value,
+                    receiver,
+                    0,
+                )?
+            } else {
+                vm.ordinary_set_data_value(stack, context, receiver, &key, value, receiver, 0)?
+            };
+            if !accepted {
+                let name = key.string_name().unwrap_or("symbol");
+                vm.failed_set_result(strict, format!("Cannot assign to property '{name}'"))
+                    .map_err(CommittedValueError::JavaScript)?;
+            }
+            Ok(())
+        })
     }
 
     /// A primitive string needs no observable key coercion. Complete a

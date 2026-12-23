@@ -16,12 +16,15 @@
 //!   comparison. The cache borrows the input and holds only a weak shape id.
 //!   The prototype is fixed for the duration of the parse.
 
+#![forbid(unsafe_code)]
+
 use std::borrow::Cow;
 
 use otter_gc::{GcHeap, OutOfMemory, SitePlacement, heap::RootSlotVisitor};
 use smallvec::SmallVec;
 
 use crate::Value;
+use crate::gc_trace::RootCell;
 use crate::object::{self, PropertyFlags, ShapeState, shape_interner::ShapeInterner};
 
 pub(super) const NEW_TRANSITIONS_PER_PARSE: u8 = 32;
@@ -39,7 +42,7 @@ pub(super) struct LastLayout<'input> {
 pub(super) fn materialize<'input>(
     heap: &mut GcHeap,
     prototype: Value,
-    entries: &[(Cow<'input, str>, Value)],
+    entries: &[(Cow<'input, str>, RootCell<Value>)],
     last: &mut LastLayout<'input>,
     remaining: &mut u8,
     roots: &mut RootSlotVisitor<'_>,
@@ -70,7 +73,7 @@ pub(super) fn materialize<'input>(
     };
 
     let mut values: SmallVec<[Value; INLINE_FIELDS]> =
-        entries.iter().map(|(_, value)| *value).collect();
+        entries.iter().map(|(_, value)| value.get()).collect();
     let object = object::alloc_object_with_shape_and_values_roots(
         heap,
         shape,
@@ -84,7 +87,7 @@ pub(super) fn materialize<'input>(
 fn resolve_layout(
     heap: &mut GcHeap,
     prototype: Value,
-    entries: &[(Cow<'_, str>, Value)],
+    entries: &[(Cow<'_, str>, RootCell<Value>)],
     remaining: &mut u8,
     roots: &mut RootSlotVisitor<'_>,
 ) -> Result<Option<object::shape_body::ShapeHandle>, OutOfMemory> {

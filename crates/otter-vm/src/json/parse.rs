@@ -17,6 +17,8 @@
 //!   records install their data properties in input order.
 //! - Unescaped keys borrow their spelling from the input until the object
 //!   is materialized. Escaped keys own their decoded spelling.
+//! - Object fields and the prototype live in cells. Array elements are
+//!   borrowed exclusively for relocation, including during dictionary growth.
 //! - Numeric rows use the ordinary dense constructor directly. Mixed rows
 //!   transfer their numeric prefix to the traced builder before reading children.
 //! - One cleared buffer can be reused by sibling arrays. Reviver source
@@ -35,6 +37,8 @@
 //! - [`crate::array::from_values_with_roots`] constructs dense arrays.
 //! - [`super::record`] resolves ordinary object layouts.
 
+#![forbid(unsafe_code)]
+
 mod flat;
 
 use std::borrow::Cow;
@@ -42,8 +46,8 @@ use std::borrow::Cow;
 use otter_gc::heap::RootSlotVisitor;
 
 use crate::Value;
+use crate::gc_trace::RootCell;
 use crate::number::NumberValue;
-use crate::rooting::RootScopeExt;
 use crate::string::JsString;
 
 use super::MAX_NESTING_DEPTH;
@@ -81,7 +85,7 @@ enum Builder<'input> {
         elements: Vec<Value>,
     },
     Object {
-        entries: Vec<(Cow<'input, str>, Value)>,
+        entries: Vec<(Cow<'input, str>, RootCell<Value>)>,
         pending_key: Cow<'input, str>,
     },
 }
@@ -368,15 +372,11 @@ pub(crate) fn parse_with_roots(
     external_visit: &mut RootSlotVisitor<'_>,
     object_proto: Option<Value>,
 ) -> Result<Value, ParseError> {
-    // The collector rewrites the rooted slot through its address; readers
-    // share it as a `Cell` so no reference assumes it stays unchanged.
-    let prototype = std::cell::Cell::new(object_proto.unwrap_or_else(Value::null));
-    let mut roots = otter_gc::RootScope::new(gc_heap);
-    // SAFETY: the canonical prototype slot precedes the guard and remains
-    // stationary through every string/container allocation and root lookup.
-    unsafe {
-        roots.add_value(&mut *prototype.as_ptr());
-    }
+    let prototype = RootCell::new(object_proto.unwrap_or_else(Value::null));
+    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+        external_visit(visitor);
+        prototype.trace(visitor);
+    };
     let mut cursor = Cursor {
         text,
         pos: 0,
@@ -384,7 +384,7 @@ pub(crate) fn parse_with_roots(
         last_layout: Default::default(),
     };
     cursor.skip_ws();
-    let value = read_value(&mut cursor, gc_heap, external_visit, &prototype)?;
+    let value = read_value(&mut cursor, gc_heap, &mut visit, &prototype)?;
     cursor.skip_ws();
     if cursor.pos != text.len() {
         return Err(ParseError::at(cursor.pos, "unexpected trailing content"));
@@ -435,7 +435,7 @@ fn read_value(
     cursor: &mut Cursor<'_>,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
-    object_proto: &std::cell::Cell<Value>,
+    object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut stack = Vec::new();
     let mut spare = Vec::new();
@@ -458,21 +458,21 @@ fn read_value(
                         stack.push(Builder::Array { elements });
                         continue 'read;
                     }
-                    finish_array(elements, &mut spare, &stack, gc_heap, external_visit)?
+                    finish_array(elements, &mut spare, &mut stack, gc_heap, external_visit)?
                 } else if let Some(record) = flat::try_record(cursor, gc_heap) {
                     record
                 } else if cursor.peek() == Some(b'}') {
                     cursor.pos += 1;
                     finish_object(
                         Vec::new(),
-                        &stack,
+                        &mut stack,
                         cursor,
                         gc_heap,
                         external_visit,
                         object_proto,
                     )?
                 } else {
-                    let key = read_key_and_colon(cursor, gc_heap, &stack, external_visit)?;
+                    let key = read_key_and_colon(cursor, gc_heap, &mut stack, external_visit)?;
                     stack.push(Builder::Object {
                         entries: Vec::new(),
                         pending_key: key,
@@ -480,7 +480,7 @@ fn read_value(
                     continue 'read;
                 }
             }
-            b'"' => Value::string(read_string(cursor, gc_heap, &stack, external_visit)?),
+            b'"' => Value::string(read_string(cursor, gc_heap, &mut stack, external_visit)?),
             b't' => {
                 consume_keyword(cursor, b"true")?;
                 Value::boolean(true)
@@ -515,9 +515,9 @@ fn read_value(
                     entries,
                     pending_key,
                 } => {
-                    entries.push((std::mem::take(pending_key), value));
+                    entries.push((std::mem::take(pending_key), RootCell::new(value)));
                     if !end_container(cursor, b'}', "object")? {
-                        let key = read_key_and_colon(cursor, gc_heap, &stack, external_visit)?;
+                        let key = read_key_and_colon(cursor, gc_heap, &mut stack, external_visit)?;
                         let Some(Builder::Object { pending_key, .. }) = stack.last_mut() else {
                             unreachable!()
                         };
@@ -528,11 +528,11 @@ fn read_value(
             }
             value = match stack.pop().expect("completed container") {
                 Builder::Array { elements } => {
-                    finish_array(elements, &mut spare, &stack, gc_heap, external_visit)?
+                    finish_array(elements, &mut spare, &mut stack, gc_heap, external_visit)?
                 }
                 Builder::Object { entries, .. } => finish_object(
                     entries,
-                    &stack,
+                    &mut stack,
                     cursor,
                     gc_heap,
                     external_visit,
@@ -589,7 +589,7 @@ fn end_container(cursor: &mut Cursor<'_>, close: u8, name: &str) -> Result<bool,
 fn read_key_and_colon<'input>(
     cursor: &mut Cursor<'input>,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder<'_>],
+    stack: &mut [Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<Cow<'input, str>, ParseError> {
     let key = read_object_key(cursor, heap, stack, external_visit)?;
@@ -602,7 +602,7 @@ fn read_key_and_colon<'input>(
 fn finish_array(
     mut elements: Vec<Value>,
     spare: &mut Vec<Value>,
-    stack: &[Builder<'_>],
+    stack: &mut [Builder<'_>],
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<Value, ParseError> {
@@ -626,18 +626,18 @@ fn finish_array(
 }
 
 fn finish_object<'input>(
-    entries: Vec<(Cow<'input, str>, Value)>,
-    stack: &[Builder<'_>],
+    entries: Vec<(Cow<'input, str>, RootCell<Value>)>,
+    stack: &mut [Builder<'_>],
     cursor: &mut Cursor<'input>,
     gc_heap: &mut otter_gc::GcHeap,
     external_visit: &mut RootSlotVisitor<'_>,
-    object_proto: &std::cell::Cell<Value>,
+    object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
         external_visit(visitor);
         trace_builder_stack(stack, visitor);
         for (_, value) in &entries {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
     };
     if let Some(value) = super::record::materialize(
@@ -663,53 +663,31 @@ fn finish_object<'input>(
         crate::object::shape_body::dictionary_of(root),
         &mut roots,
     )?;
-    // Filling each property can grow the value slab — an allocation
-    // that may collect. The object being
-    // filled, the values not yet installed, and the enclosing builder
-    // stack live only in Rust locals, so root them in place for the
-    // duration (the object's `Gc` handle is `repr(transparent)` over its
-    // compressed offset, so the collector rewrites `obj` through the slot
-    // it is traced by — the same in-place rooting the interpreter frame
-    // registers use across an allocating opcode).
-    struct ObjectBuildRoots<'input> {
-        obj: *mut crate::object::JsObject,
-        entries: *const [(Cow<'input, str>, Value)],
-        stack: *const [Builder<'input>],
-    }
-    impl otter_gc::ExtraRootSource for ObjectBuildRoots<'_> {
+    // Unlike the direct allocator, descriptor installation may collect
+    // inside several operations. Borrow the same pending roots for that
+    // interval. Each installation refreshes the receiver itself.
+    struct PendingFields<'a, 'v>(std::cell::RefCell<&'a mut RootSlotVisitor<'v>>);
+    impl otter_gc::ExtraRootSource for PendingFields<'_, '_> {
         fn visit_extra_roots(
             &self,
             _roots: otter_gc::RootSet,
             visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
         ) {
-            // SAFETY: the source outlives its registration (popped below),
-            // and only the STW collector reads it, while the mutator is
-            // paused inside an allocation.
-            unsafe {
-                visitor(self.obj.cast::<otter_gc::raw::RawGc>());
-                for (_, value) in &*self.entries {
-                    value.trace_value_slots(visitor);
-                }
-                trace_builder_stack(&*self.stack, visitor);
-            }
+            (self.0.borrow_mut())(visitor);
         }
     }
-    let build_roots = ObjectBuildRoots {
-        obj: &mut obj,
-        entries: entries.as_slice(),
-        stack,
-    };
+    let pending = PendingFields(std::cell::RefCell::new(&mut roots));
     otter_gc::GcHeap::with_extra_roots(
         gc_heap,
         |heap| heap,
-        &build_roots,
-        |gc_heap| {
-            for (k, v) in &entries {
+        &pending,
+        |heap| {
+            for (key, value) in &entries {
                 let accepted = crate::object::define_own_property_in_place(
                     &mut obj,
-                    gc_heap,
-                    k,
-                    crate::object::PropertyDescriptor::data(*v, true, true, true),
+                    heap,
+                    key,
+                    crate::object::PropertyDescriptor::data(value.get(), true, true, true),
                 )?;
                 assert!(
                     accepted,
@@ -721,17 +699,20 @@ fn finish_object<'input>(
     )
 }
 
-fn trace_builder_stack(stack: &[Builder<'_>], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+fn trace_builder_stack(
+    stack: &mut [Builder<'_>],
+    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
+) {
     for builder in stack {
         match builder {
             Builder::Array { elements } => {
                 for value in elements {
-                    value.trace_value_slots(visitor);
+                    value.trace_value_slot_mut(visitor);
                 }
             }
             Builder::Object { entries, .. } => {
                 for (_, value) in entries {
-                    value.trace_value_slots(visitor);
+                    value.trace(visitor);
                 }
             }
         }
@@ -751,7 +732,7 @@ fn consume_keyword(cursor: &mut Cursor<'_>, keyword: &[u8]) -> Result<(), ParseE
 fn read_object_key<'input>(
     cursor: &mut Cursor<'input>,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder<'_>],
+    stack: &mut [Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<Cow<'input, str>, ParseError> {
     if cursor.peek() != Some(b'"') {
@@ -882,7 +863,7 @@ fn read_number(cursor: &mut Cursor<'_>) -> Result<NumberValue, ParseError> {
 fn read_string(
     cursor: &mut Cursor<'_>,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder<'_>],
+    stack: &mut [Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsString, ParseError> {
     debug_assert_eq!(cursor.peek(), Some(b'"'));
@@ -923,7 +904,7 @@ fn read_string_with_escapes(
     cursor: &mut Cursor<'_>,
     plain_start: usize,
     heap: &mut otter_gc::GcHeap,
-    stack: &[Builder<'_>],
+    stack: &mut [Builder<'_>],
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsString, ParseError> {
     // Lift the plain prefix into a UTF-16 buffer. It holds no quote,

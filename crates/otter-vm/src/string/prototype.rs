@@ -2298,20 +2298,12 @@ fn impl_split(
     // step 8 — `lim = 0` returns an empty array, ahead of the
     // `undefined` separator whole-string case (step 9).
     if limit == 0 {
-        return Ok(Value::array(ctx.array_from_elements_with_roots(
-            std::iter::empty(),
-            &mut [],
-            &mut [],
-        )?));
+        return Ok(Value::array(ctx.array_from_elements(std::iter::empty())?));
     }
     // step 9 — a `undefined` / missing separator yields `[S]`.
     let Some(separator) = separator else {
         let singleton = [Value::string(recv)];
-        return Ok(Value::array(ctx.array_from_elements_with_roots(
-            singleton,
-            &mut [],
-            &mut [],
-        )?));
+        return Ok(Value::array(ctx.array_from_elements(singleton)?));
     };
 
     let recv_units = recv.to_utf16_vec(ctx.heap_mut());
@@ -2331,11 +2323,7 @@ fn impl_split(
             };
             out.push(Value::string(part));
         }
-        return Ok(Value::array(ctx.array_from_elements_with_roots(
-            out,
-            &mut [],
-            &mut [],
-        )?));
+        return Ok(Value::array(ctx.array_from_elements(out)?));
     }
 
     let mut out: Vec<Value> = Vec::new();
@@ -2375,11 +2363,7 @@ fn impl_split(
         };
         out.push(Value::string(part));
     }
-    Ok(Value::array(ctx.array_from_elements_with_roots(
-        out,
-        &mut [],
-        &mut [],
-    )?))
+    Ok(Value::array(ctx.array_from_elements(out)?))
 }
 
 /// Common limit-arg parser shared by string-separator and
@@ -2468,11 +2452,7 @@ fn regex_split(
     limit: u32,
 ) -> Result<Value, NativeError> {
     if limit == 0 {
-        return Ok(Value::array(ctx.array_from_elements_with_roots(
-            std::iter::empty(),
-            &mut [],
-            &mut [],
-        )?));
+        return Ok(Value::array(ctx.array_from_elements(std::iter::empty())?));
     }
     let recv_units = recv.to_utf16_vec(ctx.heap_mut());
     let mut out: Vec<Value> = Vec::new();
@@ -2520,11 +2500,7 @@ fn regex_split(
         let part = JsString::from_utf16_units(&recv_units[cursor..], ctx.heap_mut())?;
         out.push(Value::string(part));
     }
-    Ok(Value::array(ctx.array_from_elements_with_roots(
-        out,
-        &mut [],
-        &mut [],
-    )?))
+    Ok(Value::array(ctx.array_from_elements(out)?))
 }
 
 /// §22.1.3.13 step 6 / §22.1.3.14 step 6 / §22.1.3.15 step 4: when

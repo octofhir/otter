@@ -353,17 +353,12 @@ impl Interpreter {
             if produced.is_generator()
                 && (primordial || interp.proven_generator_next(interp.escape_scoped(produced_root)))
             {
-                let mut produced = interp.escape_scoped(produced_root);
+                let produced = interp.escape_scoped(produced_root);
                 let handle = produced
                     .as_generator()
                     .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
                 let iter = interp
-                    .alloc_stack_rooted_iterator_state(
-                        stack,
-                        IteratorState::Generator { handle },
-                        &mut [&mut produced],
-                        &mut [],
-                    )
+                    .alloc_stack_iterator(stack, IteratorState::Generator { handle })
                     .map_err(CommittedValueError::JavaScript)?;
                 return Ok(Value::iterator(iter));
             }
@@ -415,12 +410,7 @@ impl Interpreter {
                 return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
             };
             let iter = interp
-                .alloc_stack_rooted_iterator_state(
-                    stack,
-                    iter_state,
-                    &mut [&mut interp.escape_scoped(produced_root)],
-                    &mut [],
-                )
+                .alloc_stack_iterator(stack, iter_state)
                 .map_err(CommittedValueError::JavaScript)?;
             Ok(Value::iterator(iter))
         })
@@ -1463,27 +1453,14 @@ impl Interpreter {
                             ),
                         ));
                     };
-                    let mut iter_root = Value::iterator(*iter);
-                    let mut source_root = Value::iterator(source);
-                    let mut mapper_root =
-                        self.gc_heap.read_payload(*iter, |state| match &**state {
-                            IteratorState::FlatMap { mapper, .. } => *mapper,
-                            _ => Value::undefined(),
-                        });
                     let new_inner = self
-                        .alloc_runtime_rooted_iterator_state(
-                            inner_state,
-                            &mut [&mut iter_root, &mut source_root, &mut mapper_root],
-                            &mut [],
-                        )
+                        .alloc_child_iterator(*iter, inner_state)
                         .map_err(CommittedValueError::JavaScript)?;
                     self.gc_heap.with_payload(*iter, |state| {
                         if let IteratorState::FlatMap { inner: slot, .. } = &mut **state {
                             *slot = Some(new_inner);
                         }
                     });
-                    // A freshly allocated inner iterator is young; the helper
-                    // holding it may already be old.
                     self.gc_heap.write_barrier(*iter, new_inner);
                     inner = Some(new_inner);
                 }
@@ -1732,7 +1709,7 @@ impl Interpreter {
                         // §7.4.4 GetIteratorDirect — `next` is cached
                         // once per opened iterator.
                         let key = VmPropertyKey::String("next");
-                        let (mut opened, mut next_method) = self.with_handle_scope(
+                        let (opened, next_method) = self.with_handle_scope(
                             |interp, scope| -> Result<_, CommittedValueError> {
                                 let opened = interp.scoped_value(scope, opened);
                                 let outcome = interp.ordinary_get_value(
@@ -1761,15 +1738,13 @@ impl Interpreter {
                                 ))
                             },
                         )?;
-                        let mut iter_root = Value::iterator(*iter);
                         let new_inner = self
-                            .alloc_runtime_rooted_iterator_state(
+                            .alloc_child_iterator(
+                                *iter,
                                 IteratorState::User {
                                     iterator: opened,
                                     next_method: Some(next_method),
                                 },
-                                &mut [&mut iter_root, &mut opened, &mut next_method],
-                                &mut [],
                             )
                             .map_err(CommittedValueError::JavaScript)?;
                         self.gc_heap.with_payload(*iter, |state| {
@@ -1902,46 +1877,6 @@ impl Interpreter {
         array::push_with_roots(target, &mut self.gc_heap, value, 0, &mut external_visit)
             .map_err(VmError::from)?;
         Ok(())
-    }
-
-    /// Re-point a freshly allocated `Zip` helper at its lists.
-    ///
-    /// The state body is filled in *after* the allocation that creates
-    /// it, so a collection driven by that allocation updates only the
-    /// caller's rooted `Value` locals — the handles copied into the body
-    /// beforehand can be stale. Rewriting them here from the rooted
-    /// values is the fixup, and each store needs a barrier because the
-    /// helper may already have been tenured.
-    pub(crate) fn zip_relink_lists(&mut self, iter: IteratorHandle, lists: [Value; 4]) {
-        let arrays: [array::JsArray; 4] = match [
-            lists[0].as_array(),
-            lists[1].as_array(),
-            lists[2].as_array(),
-            lists[3].as_array(),
-        ] {
-            [Some(iters), Some(padding), Some(keys), Some(results)] => {
-                [iters, padding, keys, results]
-            }
-            _ => return,
-        };
-        self.gc_heap.with_payload(iter, |state| {
-            if let IteratorState::Zip {
-                iters,
-                padding,
-                keys,
-                results,
-                ..
-            } = &mut **state
-            {
-                *iters = arrays[0];
-                *padding = arrays[1];
-                *keys = arrays[2];
-                *results = arrays[3];
-            }
-        });
-        for array in arrays {
-            self.gc_heap.write_barrier(iter, array);
-        }
     }
 
     /// Snapshot the still-open inputs of a `Zip` helper.
@@ -3153,7 +3088,7 @@ impl Interpreter {
             }
         }
         // Proving the generator above may have moved the iterable.
-        let mut iterable = self.iteration_anchor(base);
+        let iterable = self.iteration_anchor(base);
         // A built-in state whose stepping is the built-in `next` runs
         // directly: a proven iterable's fresh state, a proven iterator itself,
         // or the record GetIterator produced with the built-in `next`.
@@ -3161,7 +3096,7 @@ impl Interpreter {
             let state = crate::iteration_protocol::proven_iterator_state(iterable, &self.gc_heap)
                 .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
             let handle = self
-                .alloc_stack_rooted_iterator_state(stack, state, &mut [&mut iterable], &mut [])
+                .alloc_stack_iterator(stack, state)
                 .map_err(CommittedValueError::JavaScript)?;
             self.push_iteration_anchor(Value::iterator(handle));
             true

@@ -9,6 +9,7 @@
 //! - Array literal allocation from variadic register operands.
 //! - Dense virtual-object graph materialization for optimizing deopt.
 //! - Array push helper used by spread/rest lowering.
+//! - Iterator state allocation for native and interpreter callers.
 //! - WeakRef and FinalizationRegistry allocation.
 //!
 //! # Invariants
@@ -326,40 +327,41 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn alloc_runtime_rooted_iterator_state(
+    /// The pending body traces all state inputs, including the lists of a
+    /// zip helper. Only copy the origin across allocation, never the realm's
+    /// moving prototype. Iterator handles remain tenured for native drains.
+    pub(crate) fn allocate_iterator_body(
         &mut self,
         state: IteratorState,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
+    ) -> Result<IteratorHandle, otter_gc::OutOfMemory> {
+        let origin = state.builtin_origin();
+        let handle = self
+            .gc_heap
+            .alloc_old(crate::iterator_state::IteratorBody::new(state))?;
+        let prototype = origin
+            .and_then(|kind| self.active_realm_iterator_prototype_for(kind))
+            .map(Value::object);
+        self.register_iterator_prototype_override(handle, prototype);
+        Ok(handle)
+    }
+
+    /// Keep a suspended helper and its callback alive until the child can
+    /// be installed. The child state traces its own inputs during allocation.
+    pub(crate) fn alloc_child_iterator(
+        &mut self,
+        parent: IteratorHandle,
+        state: IteratorState,
     ) -> Result<IteratorHandle, VmError> {
-        self.with_runtime_roots(|vm| {
-            let prototype = vm.iterator_prototype_override_for_state(&state);
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            // Old-space: iterator handles are copied into Rust locals across
-            // GC-bearing calls (IteratorStep drains, native `next` bodies), so
-            // the cell must never move under a young-space scavenge.
-            let handle = vm
-                .gc_heap
-                .alloc_old_with_roots(
-                    crate::iterator_state::IteratorBody::new(state),
-                    &mut external_visit,
-                )
-                .map_err(VmError::from)?;
-            vm.register_iterator_prototype_override(handle, prototype);
-            Ok(handle)
-        })
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+        scope.local(parent);
+        self.alloc_runtime_iterator(state)
+    }
+
+    pub(crate) fn alloc_runtime_iterator(
+        &mut self,
+        state: IteratorState,
+    ) -> Result<IteratorHandle, VmError> {
+        self.with_runtime_roots(|vm| vm.allocate_iterator_body(state).map_err(VmError::from))
     }
 
     pub(crate) fn make_runtime_rooted_iter_result(
@@ -651,40 +653,13 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn alloc_stack_rooted_iterator_state(
+    pub(crate) fn alloc_stack_iterator(
         &mut self,
         stack: &ActivationStack,
         state: IteratorState,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<IteratorHandle, VmError> {
         self.with_allocation_roots(stack, |vm| {
-            let prototype = vm.iterator_prototype_override_for_state(&state);
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            // Old-space for the same reason as
-            // `alloc_runtime_rooted_iterator_state`: the handle outlives this
-            // call inside Rust locals that a moving scavenge cannot rewrite.
-            let handle = vm
-                .gc_heap
-                .alloc_old_with_roots(
-                    crate::iterator_state::IteratorBody::new(state),
-                    &mut external_visit,
-                )
-                .map_err(VmError::from)?;
-            vm.register_iterator_prototype_override(handle, prototype);
-            Ok(handle)
+            vm.allocate_iterator_body(state).map_err(VmError::from)
         })
     }
 
@@ -1113,7 +1088,10 @@ impl Interpreter {
         let frame = &stack[top_idx];
         let target = *read_register(frame, target_reg)?;
         let weak_ref = self.with_allocation_roots(stack, |vm| {
-            crate::weak_refs::alloc_weak_ref_with_roots(&mut vm.gc_heap, &target, &mut |_| {})
+            vm.with_handle_scope(|vm, scope| {
+                let target = vm.scoped_value(scope, target);
+                crate::weak_refs::alloc_weak_ref(vm, target, None)
+            })
         })?;
         let frame = &mut stack[top_idx];
         write_register(frame, dst, Value::weak_ref(weak_ref))?;
@@ -1134,13 +1112,13 @@ impl Interpreter {
         let registry = self.with_allocation_roots(stack, |vm| {
             let realm_id = vm.reaction_realm(Some(callback), vm.active_realm_id)?;
             let async_context = vm.async_context();
-            crate::weak_refs::alloc_finalization_registry_with_context_and_roots(
+            crate::weak_refs::alloc_finalization_registry(
                 &mut vm.gc_heap,
                 callback,
                 Some(context.clone()),
                 realm_id,
                 async_context,
-                &mut |_| {},
+                None,
             )
         })?;
         let frame = &mut stack[top_idx];

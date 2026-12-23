@@ -71,8 +71,8 @@ use std::marker::PhantomData;
 use otter_gc::raw::RawGc;
 
 use crate::{
-    ActivationStack, ErrorSourcePosition, ExecutionContext, Interpreter, IteratorHandle,
-    IteratorState, Local, NativeError, Value, VmError, array,
+    ActivationStack, ErrorSourcePosition, ExecutionContext, Interpreter, Local, NativeError, Value,
+    VmError, array,
     bigint::BigIntValue,
     binary::array_buffer::JsArrayBuffer,
     collections,
@@ -714,7 +714,22 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Allocate an ordinary object through the native root contract.
     pub fn alloc_object(&mut self) -> Result<object::JsObject, otter_gc::OutOfMemory> {
-        self.alloc_object_with_roots(&mut [], &mut [])
+        let prototype = self.cx.interp.object_prototype_object_opt();
+        let root = object::heap_instance_root(
+            prototype.map_or(
+                object::ObjectPrototype::Null,
+                object::ObjectPrototype::Object,
+            ),
+            self.heap_mut(),
+            object::DEFAULT_INLINE_CAPACITY,
+            object::ShapeState::ORDINARY,
+            &mut |_| {},
+        )?;
+        self.cx
+            .interp
+            .shape_runtime
+            .register_shape(&self.cx.interp.gc_heap, root);
+        object::alloc_object_with_shape_roots(self.heap_mut(), root, &mut |_| {})
     }
 
     /// Insert a generic persistent root for a host-owned resource.
@@ -730,7 +745,10 @@ impl<'rt> NativeCtx<'rt> {
         &mut self,
         value: Value,
     ) -> Result<crate::PersistentRootId, crate::VmError> {
-        let weak_ref = self.alloc_weak_ref(&value, &mut [], &mut [])?;
+        let weak_ref = self.scope(|mut scope| {
+            let target = scope.value(value);
+            weak_refs::alloc_weak_ref(scope.context().interp_mut(), target, None)
+        })?;
         Ok(self.cx.interp.persistent_root_insert_weak(weak_ref))
     }
 
@@ -743,37 +761,6 @@ impl<'rt> NativeCtx<'rt> {
     /// Remove a generic persistent root.
     pub fn persistent_root_remove(&mut self, id: crate::PersistentRootId) -> Option<Value> {
         self.cx.interp.persistent_root_remove(id)
-    }
-
-    /// Allocate an ordinary object while keeping additional local values alive.
-    pub(crate) fn alloc_object_with_roots(
-        &mut self,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<object::JsObject, otter_gc::OutOfMemory> {
-        // OrdinaryObjectCreate(%Object.prototype%) — natives building
-        // JS-visible objects (resolvedOptions, formatToParts entries, …)
-        // expect `hasOwnProperty` & friends to resolve. Root preparation may
-        // collect, so pending values enter the same visitor as body allocation.
-        let prototype = self.cx.interp.object_prototype_object_opt();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        let root = object::heap_instance_root(
-            prototype.map_or(
-                object::ObjectPrototype::Null,
-                object::ObjectPrototype::Object,
-            ),
-            self.heap_mut(),
-            object::DEFAULT_INLINE_CAPACITY,
-            object::ShapeState::ORDINARY,
-            &mut external_visit,
-        )?;
-        self.cx
-            .interp
-            .shape_runtime
-            .register_shape(&self.cx.interp.gc_heap, root);
-        object::alloc_object_with_shape_roots(self.heap_mut(), root, &mut external_visit)
     }
 
     /// Allocate a host-data object through the native root contract.
@@ -1271,42 +1258,25 @@ impl<'rt> NativeCtx<'rt> {
         collections::alloc_weak_set_with_roots(self.heap_mut(), &mut external_visit)
     }
 
-    /// Allocate a `WeakRef` body through the native root contract.
-    pub(crate) fn alloc_weak_ref(
-        &mut self,
-        target: &Value,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<weak_refs::JsWeakRef, crate::VmError> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        weak_refs::alloc_weak_ref_with_roots(self.heap_mut(), target, &mut external_visit)
-    }
-
     /// Allocate a `FinalizationRegistry` body through the native root contract.
     pub(crate) fn alloc_finalization_registry(
         &mut self,
         cleanup_callback: Value,
         cleanup_context: Option<ExecutionContext>,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
+        prototype: Option<Value>,
     ) -> Result<weak_refs::JsFinalizationRegistry, crate::VmError> {
         let realm_id = self
             .cx
             .interp
             .reaction_realm(Some(cleanup_callback), self.cx.interp.active_realm_id)?;
         let async_context = self.cx.interp.async_context();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        weak_refs::alloc_finalization_registry_with_context_and_roots(
+        weak_refs::alloc_finalization_registry(
             self.heap_mut(),
             cleanup_callback,
             cleanup_context,
             realm_id,
             async_context,
-            &mut external_visit,
+            prototype,
         )
     }
 
@@ -1407,31 +1377,10 @@ impl<'rt> NativeCtx<'rt> {
     where
         I: IntoIterator<Item = Value>,
     {
-        self.array_from_elements_with_roots(elements, &mut [], &mut [])
-    }
-
-    /// Allocate an array while keeping additional local values alive.
-    pub(crate) fn array_from_elements_with_roots<I>(
-        &mut self,
-        elements: I,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<array::JsArray, otter_gc::OutOfMemory>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        let elements: Vec<Value> = elements.into_iter().collect();
-        let mut prototype = self.cx.interp.current_array_prototype_override();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-            if let Some(prototype) = &mut prototype {
-                prototype.trace_value_slot_mut(visitor);
-            }
-        };
-        let array =
-            array::from_elements_with_roots(self.heap_mut(), elements, &mut external_visit)?;
-        let array = self.cx.interp.register_array_prototype_override(array)?;
-        Ok(array)
+        // The array builder collects and traces its inputs once. Realm
+        // metadata is read from the live runtime after the allocation.
+        let array = array::from_elements_with_roots(self.heap_mut(), elements, &mut |_| {})?;
+        self.cx.interp.register_array_prototype_override(array)
     }
 
     /// Allocate a zero-filled fixed-length `ArrayBuffer` through the native
@@ -1497,33 +1446,6 @@ impl<'rt> NativeCtx<'rt> {
             visit_native_value_roots(visitor, &mut [&mut value_root], &mut []);
         };
         array::push_with_roots(array, self.heap_mut(), value, 0, &mut external_visit)
-    }
-
-    /// Allocate iterator state through the native root contract.
-    pub(crate) fn alloc_iterator_state(
-        &mut self,
-        state: IteratorState,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<IteratorHandle, otter_gc::OutOfMemory> {
-        let mut prototype = self.cx.interp.iterator_prototype_override_for_state(&state);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-            if let Some(prototype) = &mut prototype {
-                prototype.trace_value_slot_mut(visitor);
-            }
-        };
-        // Old-space: native callers copy the returned handle into Rust
-        // locals across GC-bearing calls, so the cell must never move
-        // under a young-space scavenge.
-        let handle = self.heap_mut().alloc_old_with_roots(
-            crate::iterator_state::IteratorBody::new(state),
-            &mut external_visit,
-        )?;
-        self.cx
-            .interp
-            .register_iterator_prototype_override(handle, prototype);
-        Ok(handle)
     }
 
     /// The interpreter's host service of type `T`, cloned out so the
@@ -1622,43 +1544,20 @@ impl<'rt> NativeCtx<'rt> {
         &mut self,
         bytes: Vec<u8>,
     ) -> Result<crate::binary::JsArrayBuffer, otter_gc::OutOfMemory> {
-        self.array_buffer_from_bytes_rooted(bytes, &mut [], &mut [])
+        crate::binary::JsArrayBuffer::from_bytes_with_roots(bytes, self.cx.heap_mut(), &mut |_| {})
     }
 
-    /// VM-internal variant for algorithms that have not yet adopted handles.
-    pub(crate) fn array_buffer_from_bytes_rooted(
-        &mut self,
-        bytes: Vec<u8>,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::binary::JsArrayBuffer, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        crate::binary::JsArrayBuffer::from_bytes_with_roots(
-            bytes,
-            self.cx.heap_mut(),
-            &mut external_visit,
-        )
-    }
-
-    /// Allocate a resizable `ArrayBuffer` backing store under the same
-    /// root contract as [`Self::array_buffer_from_bytes_rooted`].
-    pub(crate) fn array_buffer_resizable_rooted(
+    /// Allocate a resizable backing store without borrowing caller slots.
+    pub(crate) fn array_buffer_resizable(
         &mut self,
         len: usize,
         max_byte_length: usize,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<Option<crate::binary::JsArrayBuffer>, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
         crate::binary::JsArrayBuffer::new_resizable_with_roots(
             len,
             max_byte_length,
             self.cx.heap_mut(),
-            &mut external_visit,
+            &mut |_| {},
         )
     }
 
@@ -4256,13 +4155,17 @@ mod tests {
             &mut interp,
             NativeCallInfo::construct(Value::undefined(), Some(Value::undefined())),
             |ctx| {
-                let target = Value::object(ctx.alloc_object().expect("target"));
-                let _weak_ref = ctx
-                    .alloc_weak_ref(&target, &mut [], &mut [])
-                    .expect("native weak ref allocation");
-                let _registry = ctx
-                    .alloc_finalization_registry(cleanup, None, &mut [], &mut [])
-                    .expect("native finalization registry allocation");
+                ctx.scope(|mut scope| {
+                    let cleanup = scope.value(cleanup);
+                    let target = scope.object().expect("target");
+                    crate::weak_refs::alloc_weak_ref(scope.context().interp_mut(), target, None)
+                        .expect("native weak ref allocation");
+                    let cleanup = scope.raw(cleanup);
+                    scope
+                        .context()
+                        .alloc_finalization_registry(cleanup, None, None)
+                        .expect("native finalization registry allocation");
+                });
             },
         );
         let after = interp.gc_heap().stats().new_allocated_bytes;

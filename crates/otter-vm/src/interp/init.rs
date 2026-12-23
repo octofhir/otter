@@ -704,16 +704,6 @@ impl Interpreter {
             })
     }
 
-    pub(crate) fn iterator_prototype_override_for_state(
-        &self,
-        state: &IteratorState,
-    ) -> Option<Value> {
-        state
-            .builtin_origin()
-            .and_then(|origin| self.active_realm_iterator_prototype_for(origin))
-            .map(Value::object)
-    }
-
     pub(crate) fn register_iterator_prototype_override(
         &mut self,
         handle: IteratorHandle,

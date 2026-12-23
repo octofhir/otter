@@ -762,7 +762,7 @@ fn finalization_jobs_keep_creation_realm_async_and_held_aliases_through_actual_g
                     let callback = scope.raw(cleanup);
                     let registry = scope
                         .context()
-                        .alloc_finalization_registry(callback, None, &mut [], &mut [])
+                        .alloc_finalization_registry(callback, None, None)
                         .map_err(|error| {
                             crate::native_function::vm_to_native_error(
                                 scope.context().interp_mut(),

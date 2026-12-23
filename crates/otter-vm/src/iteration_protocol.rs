@@ -201,15 +201,10 @@ impl Interpreter {
             if let Some(kind) = interp.plain_iterable(value)
                 && (primordial || interp.iterable_proven(kind))
             {
-                let mut value = interp.escape_scoped(root);
+                let value = interp.escape_scoped(root);
                 let state = proven_iterator_state(value, &interp.gc_heap)
                     .ok_or(crate::VmError::InvalidOperand)?;
-                let iterator = interp.alloc_stack_rooted_iterator_state(
-                    stack,
-                    state,
-                    &mut [&mut value],
-                    &mut [],
-                )?;
+                let iterator = interp.alloc_stack_iterator(stack, state)?;
                 return Ok(Some(Value::iterator(iterator)));
             }
             let value = interp.escape_scoped(root);
@@ -222,16 +217,12 @@ impl Interpreter {
             if !value.is_generator() || !(primordial || interp.proven_generator_iterable(value)) {
                 return Ok(None);
             }
-            let mut value = interp.escape_scoped(root);
+            let value = interp.escape_scoped(root);
             let Some(handle) = value.as_generator() else {
                 return Ok(None);
             };
-            let iterator = interp.alloc_stack_rooted_iterator_state(
-                stack,
-                IteratorState::Generator { handle },
-                &mut [&mut value],
-                &mut [],
-            )?;
+            let iterator =
+                interp.alloc_stack_iterator(stack, IteratorState::Generator { handle })?;
             Ok(Some(Value::iterator(iterator)))
         })
     }

@@ -863,7 +863,7 @@ fn ab_transfer_inner(
         } else {
             let result = scope
                 .context()
-                .array_buffer_resizable_rooted(new_len, max, &mut [], &mut [])?
+                .array_buffer_resizable(new_len, max)?
                 .ok_or_else(|| NativeError::TypeError {
                     name,
                     reason: "allocation failed".to_string(),

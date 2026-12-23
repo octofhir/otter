@@ -18,6 +18,8 @@
 //!   primitive target throws `TypeError`.
 //! - `new FinalizationRegistry(cleanup)` requires `cleanup` to be
 //!   callable; otherwise `TypeError`.
+//! - Prototype lookup may reenter JS. Keep the argument in a local and
+//!   publish the prototype with the pending body only after lookup.
 //! - `.deref()` / `.register()` / `.unregister()` are real own
 //!   data properties on the prototype.
 //!
@@ -82,13 +84,13 @@ fn weak_ref_ctor_call(
             reason: "target cannot be held weakly".to_string(),
         });
     }
-    let weak_ref = ctx
-        .alloc_weak_ref(&target, &mut [], &mut [])
-        .map_err(|_| oom("WeakRef"))?;
-    if let Some(proto) = crate::bootstrap::native_new_target_prototype(ctx, "WeakRef")? {
-        weak_refs::set_weak_ref_prototype_override(weak_ref, ctx.heap_mut(), Some(proto));
-    }
-    Ok(Value::weak_ref(weak_ref))
+    ctx.scope(|mut scope| {
+        let target = scope.value(target);
+        let proto = crate::bootstrap::native_new_target_prototype(scope.context(), "WeakRef")?;
+        weak_refs::alloc_weak_ref(scope.context().interp_mut(), target, proto)
+            .map(Value::weak_ref)
+            .map_err(|_| oom("WeakRef"))
+    })
 }
 
 fn fr_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
@@ -106,18 +108,17 @@ fn fr_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
         });
     }
     let context = ctx.execution_context().cloned();
-    let registry = ctx
-        .alloc_finalization_registry(cleanup, context, &mut [], &mut [])
-        .map_err(|_| oom("FinalizationRegistry"))?;
-    if let Some(proto) = crate::bootstrap::native_new_target_prototype(ctx, "FinalizationRegistry")?
-    {
-        weak_refs::set_finalization_registry_prototype_override(
-            registry,
-            ctx.heap_mut(),
-            Some(proto),
-        );
-    }
-    Ok(Value::finalization_registry(registry))
+    ctx.scope(|mut scope| {
+        let cleanup = scope.value(cleanup);
+        let proto =
+            crate::bootstrap::native_new_target_prototype(scope.context(), "FinalizationRegistry")?;
+        let cleanup = scope.raw(cleanup);
+        scope
+            .context()
+            .alloc_finalization_registry(cleanup, context, proto)
+            .map(Value::finalization_registry)
+            .map_err(|_| oom("FinalizationRegistry"))
+    })
 }
 
 // ---------------------------------------------------------------

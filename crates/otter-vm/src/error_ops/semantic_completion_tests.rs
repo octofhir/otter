@@ -113,18 +113,14 @@ fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom
                             },
                         )?;
                         scope.set(source, "return", close)?;
-                        let mut source_value = scope.raw(source);
-                        let mut next_value = scope.raw(next);
+                        let source_value = scope.raw(source);
+                        let next_value = scope.raw(next);
                         let source = scope.with_turn_parts(|interp, _| {
                             interp
-                                .alloc_runtime_rooted_iterator_state(
-                                    crate::IteratorState::User {
-                                        iterator: source_value,
-                                        next_method: Some(next_value),
-                                    },
-                                    &mut [&mut source_value, &mut next_value],
-                                    &mut [],
-                                )
+                                .alloc_runtime_iterator(crate::IteratorState::User {
+                                    iterator: source_value,
+                                    next_method: Some(next_value),
+                                })
                                 .map_err(|error| {
                                     crate::native_function::vm_to_native_error(
                                         interp,
@@ -133,19 +129,15 @@ fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom
                                     )
                                 })
                         })?;
-                        let mut mapper = scope.raw(callback);
+                        let mapper = scope.raw(callback);
                         let iterator = scope.with_turn_parts(|interp, _| {
                             interp
-                                .alloc_runtime_rooted_iterator_state(
-                                    crate::IteratorState::Map {
-                                        source,
-                                        mapper,
-                                        running: false,
-                                        counter: 0,
-                                    },
-                                    &mut [&mut mapper, &mut Value::iterator(source)],
-                                    &mut [],
-                                )
+                                .alloc_runtime_iterator(crate::IteratorState::Map {
+                                    source,
+                                    mapper,
+                                    running: false,
+                                    counter: 0,
+                                })
                                 .map_err(|error| {
                                     crate::native_function::vm_to_native_error(
                                         interp,
@@ -163,24 +155,20 @@ fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom
                         let matcher = scope.construct(constructor, &[pattern, flags])?;
                         scope.set(matcher, "exec", callback)?;
                         let input = scope.string("x")?;
-                        let mut matcher = scope.raw(matcher);
+                        let matcher = scope.raw(matcher);
                         let input = scope
                             .raw(input)
                             .as_string(scope.context().heap())
                             .ok_or(NativeError::InvalidOperand)?;
                         let iterator = scope.with_turn_parts(|interp, _| {
                             interp
-                                .alloc_runtime_rooted_iterator_state(
-                                    crate::IteratorState::RegExpString {
-                                        matcher,
-                                        input,
-                                        global: true,
-                                        full_unicode: false,
-                                        done: false,
-                                    },
-                                    &mut [&mut matcher, &mut Value::string(input)],
-                                    &mut [],
-                                )
+                                .alloc_runtime_iterator(crate::IteratorState::RegExpString {
+                                    matcher,
+                                    input,
+                                    global: true,
+                                    full_unicode: false,
+                                    done: false,
+                                })
                                 .map_err(|error| {
                                     crate::native_function::vm_to_native_error(
                                         interp,

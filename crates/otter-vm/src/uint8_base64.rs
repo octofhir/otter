@@ -460,9 +460,7 @@ fn u8_to_hex(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, N
 /// Build the `{ read, written }` result Record returned by the
 /// `setFrom*` methods (ordinary object, enumerable data properties).
 fn set_result(ctx: &mut NativeCtx<'_>, read: usize, written: usize) -> Result<Value, NativeError> {
-    let obj = ctx
-        .alloc_object_with_roots(&mut [], &mut [])
-        .map_err(|_| type_err("out of memory"))?;
+    let obj = ctx.alloc_object().map_err(|_| type_err("out of memory"))?;
     object::define_own_property(
         obj,
         ctx.heap_mut(),

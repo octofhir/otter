@@ -45,7 +45,6 @@ use crate::collections::{
 };
 use crate::execution_context::ExecutionContext;
 use crate::object::{OBJECT_BODY_TYPE_TAG, ObjectBody};
-use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::{RawGc, SlotVisitor};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`WeakRefBody`].
@@ -214,36 +213,21 @@ pub struct FinalizationJob {
     pub held_value: Value,
 }
 
-/// Allocate a fresh `WeakRef` while exposing caller-owned roots.
-///
-/// # Errors
-///
-/// Returns [`crate::VmError::TypeMismatch`] when `target` cannot be
-/// held weakly by the currently migrated GC value model, or
-/// [`crate::VmError::OutOfMemory`] if the heap allocation fails.
-pub(crate) fn alloc_weak_ref_with_roots(
-    heap: &mut otter_gc::GcHeap,
-    target: &Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+/// Keep the target strong only through allocation. The pending body traces
+/// the prototype; its weak edge is filled from the relocated local afterwards.
+pub(crate) fn alloc_weak_ref(
+    vm: &mut crate::Interpreter,
+    target: crate::handles::Local<'_>,
+    prototype_override: Option<Value>,
 ) -> Result<JsWeakRef, crate::VmError> {
-    // The allocation can move a young target. Root a mutable local copy and
-    // read the target back from it: rewriting the caller's `&Value` through a
-    // shared reference would leave the compiler free to reuse the stale bits.
-    let mut target = *target;
-    weak_target_raw(&target)?;
-    let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        target.trace_value_slot_mut(visitor);
-    };
-    let weak_ref = heap.alloc_with_roots(
-        WeakRefBody {
-            map: otter_gc::cell_map::TypeMap::NEW,
-            target: RawGc::NULL,
-            prototype_override: None,
-        },
-        &mut allocation_roots,
-    )?;
-    let target = weak_target_raw(&target)?;
+    weak_target_raw(&vm.escape_scoped(target))?;
+    let weak_ref = vm.gc_heap_mut().alloc(WeakRefBody {
+        map: otter_gc::cell_map::TypeMap::NEW,
+        target: RawGc::NULL,
+        prototype_override,
+    })?;
+    let target = weak_target_raw(&vm.escape_scoped(target))?;
+    let heap = vm.gc_heap_mut();
     heap.with_payload(weak_ref, |body| {
         body.target = target;
     });
@@ -275,20 +259,6 @@ pub(crate) fn weak_ref_prototype_override(
     heap.read_payload(weak_ref, |body| body.prototype_override)
 }
 
-pub(crate) fn set_weak_ref_prototype_override(
-    weak_ref: JsWeakRef,
-    heap: &mut otter_gc::GcHeap,
-    proto: Option<Value>,
-) {
-    let barrier_value = proto;
-    heap.with_payload(weak_ref, |body| {
-        body.prototype_override = proto;
-    });
-    if let Some(value) = &barrier_value {
-        heap.record_write(weak_ref, value);
-    }
-}
-
 /// Return the target while live, otherwise `undefined`.
 #[must_use]
 pub fn weak_ref_deref(weak_ref: JsWeakRef, heap: &otter_gc::GcHeap) -> Value {
@@ -299,38 +269,27 @@ pub fn weak_ref_deref(weak_ref: JsWeakRef, heap: &otter_gc::GcHeap) -> Value {
     raw_to_value(heap, target).unwrap_or(Value::undefined())
 }
 
-/// Allocate a fresh `FinalizationRegistry` while exposing caller-owned roots.
-///
-/// `cleanup_callback` is traced explicitly across allocation because it is not
-/// reachable from the heap until the registry body has been installed.
-pub(crate) fn alloc_finalization_registry_with_context_and_roots(
+/// The pending body traces the callback, async context and prototype together.
+pub(crate) fn alloc_finalization_registry(
     heap: &mut otter_gc::GcHeap,
     cleanup_callback: Value,
     cleanup_context: Option<ExecutionContext>,
     cleanup_realm_id: u32,
     cleanup_async_context: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    prototype_override: Option<Value>,
 ) -> Result<JsFinalizationRegistry, crate::VmError> {
     if !is_callable(&cleanup_callback) {
         return Err(crate::VmError::NotCallable);
     }
-    // `cleanup_callback` moves into the pending payload, which the allocator
-    // traces as a moving root until the body is installed.
-    let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-    };
-    let registry = heap.alloc_with_roots(
-        FinalizationRegistryBody {
-            map: otter_gc::cell_map::TypeMap::NEW,
-            cleanup_callback,
-            cleanup_context,
-            cleanup_realm_id,
-            cleanup_async_context,
-            cells: Vec::new(),
-            prototype_override: None,
-        },
-        &mut allocation_roots,
-    )?;
+    let registry = heap.alloc(FinalizationRegistryBody {
+        map: otter_gc::cell_map::TypeMap::NEW,
+        cleanup_callback,
+        cleanup_context,
+        cleanup_realm_id,
+        cleanup_async_context,
+        cells: Vec::new(),
+        prototype_override,
+    })?;
     heap.register_ephemeron_table(registry);
     heap.register_finalization_registry(registry);
     Ok(registry)
@@ -366,20 +325,6 @@ pub(crate) fn finalization_registry_prototype_override(
     heap: &otter_gc::GcHeap,
 ) -> Option<Value> {
     heap.read_payload(registry, |body| body.prototype_override)
-}
-
-pub(crate) fn set_finalization_registry_prototype_override(
-    registry: JsFinalizationRegistry,
-    heap: &mut otter_gc::GcHeap,
-    proto: Option<Value>,
-) {
-    let barrier_value = proto;
-    heap.with_payload(registry, |body| {
-        body.prototype_override = proto;
-    });
-    if let Some(value) = &barrier_value {
-        heap.record_write(registry, value);
-    }
 }
 
 /// Register a target/held-value pair.

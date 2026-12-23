@@ -1850,7 +1850,7 @@ fn settled_element_function(
             if fill_slot(&slots, ctx.heap_mut(), values, index, record) {
                 let values = capture_array(captures[3]);
                 let collected = collect_values(ctx.heap(), values);
-                let arr = ctx.array_from_elements_with_roots(collected, &mut [], &mut [])?;
+                let arr = ctx.array_from_elements(collected)?;
                 let cap = capability_from_captures(captures, &cap);
                 call_capability_resolve_native(ctx, &cap, Value::array(arr))?;
             }
@@ -2050,8 +2050,7 @@ fn static_all_generic(
                         let v = args.first().cloned().unwrap_or(Value::undefined());
                         if fill_slot(&slots_for_fulfill, ctx.heap_mut(), values, i, v) {
                             let collected = collect_values(ctx.heap(), values);
-                            let arr =
-                                ctx.array_from_elements_with_roots(collected, &mut [], &mut [])?;
+                            let arr = ctx.array_from_elements(collected)?;
                             // The array build moved the young capability
                             // functions; the traced captures slab holds them.
                             let cap = capability_from_captures(captures, &cap_for_fulfill);
@@ -2918,8 +2917,8 @@ fn consume_already_resolved(interp: &mut Interpreter, captures: ValueWindow<'_>)
     true
 }
 
-/// Both functions share one settlement flag. Reload the two captures after
-/// allocating resolve; neither callback retains a copied JS handle in Rust.
+/// Each pair has a fresh settlement flag and a single immutable capture
+/// slab. The flag lives in a separate traced cell, not a mutable window.
 fn resolving_functions<'s>(
     interp: &mut Interpreter,
     scope: &'s crate::handles::HandleScope,
@@ -2927,25 +2926,22 @@ fn resolving_functions<'s>(
     context: Option<ExecutionContext>,
 ) -> Result<(Local<'s>, Local<'s>), otter_gc::OutOfMemory> {
     let flag = alloc_already_resolved_cell(interp.gc_heap_mut())?;
-    let flag = interp.scoped_value(scope, flag);
-    let captures = |vm: &Interpreter| smallvec![vm.escape_scoped(promise), vm.escape_scoped(flag)];
     let resolve = promise_element_function(
         interp,
         "",
         1,
-        captures(interp),
+        smallvec![interp.escape_scoped(promise), flag],
         move |ctx, args, captures| resolve_native_body(ctx, args, captures, &context),
     )?;
+    let first = resolve
+        .as_native_function()
+        .expect("native promise resolver");
     let resolve = interp.scoped_value(scope, resolve);
-    let inputs = captures(interp);
-    let reject = crate::native_function::native_value_with_static_captures_and_roots(
+    let reject = Value::native_function(first.paired_builtin(
         interp.gc_heap_mut(),
-        "",
         1,
-        inputs,
-        &mut |_| {},
         |ctx, args, captures| Ok(reject_native_body(ctx, args, captures)),
-    )?;
+    )?);
     let reject = interp.stamp_native_creation_realm(reject);
     Ok((resolve, interp.scoped_value(scope, reject)))
 }

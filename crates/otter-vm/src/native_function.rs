@@ -27,6 +27,8 @@
 //! - Every body starts with the one C call header. Static entries retain a
 //!   typed function pointer; dynamic entries retain a host-table index. All
 //!   policy mutation updates this header, and captures stay in a traced slab.
+//! - Paired builtins share a read-only capture slab and name, never their
+//!   property bags, call headers, or mutable metadata.
 //! - Public dynamic native constructors require `Send + Sync`
 //!   closures and pass traced JS captures as an explicit slice at
 //!   call time. That keeps embedders from hiding isolate-local
@@ -511,6 +513,12 @@ impl std::fmt::Debug for NativeFunction {
 
 fn no_roots(_: &mut dyn FnMut(*mut RawGc)) {}
 
+struct NativeFields {
+    name: JsString,
+    captures: crate::value_slab::ValueSlabHandle,
+    properties: JsObject,
+}
+
 impl NativeFunction {
     /// Traced family head of this exact constructor object.
     pub(crate) fn constructor_layouts(
@@ -537,30 +545,74 @@ impl NativeFunction {
         metadata: NativeFunctionMetadata,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        // Until the slab takes ownership, both allocations must forward the
-        // actual pending captures, including non-extensible shape preparation.
-        let mut captures = captures;
+        // Publish pending inputs once. Name and bag allocations now see a
+        // typed slab root, not pointers into a temporary capture vector.
         let scope = otter_gc::HandleScope::new(heap.handle_stack());
-        let (name_root, own_properties) = {
-            let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                external_visit(visitor);
-                for value in &mut captures {
-                    value.trace_value_slot_mut(visitor);
-                }
-            };
-            let name_string = JsString::from_str_with_roots(name, heap, &mut visit)?;
-            let name_root = scope.local(name_string.handle());
-            let properties = if metadata.extensible {
-                crate::object::alloc_dictionary_object_with_roots(heap, &mut visit)?
-            } else {
-                crate::object::alloc_non_extensible_dictionary(heap, &mut visit)?
-            };
-            (name_root, scope.local(properties))
+        let mut captures = captures;
+        let slab = if captures.is_empty() {
+            None
+        } else {
+            Some(scope.local(crate::value_slab::slab_from_values(
+                heap,
+                &mut captures,
+                external_visit,
+            )?))
         };
-        let captures_slab =
-            crate::value_slab::slab_from_values(heap, &mut captures, external_visit)?;
-        let name_string = JsString::from_handle(name_root.get(), heap);
-        let own_properties = own_properties.get();
+        let name = JsString::from_str_with_roots(name, heap, external_visit)?;
+        let name = scope.local(name.handle());
+        let properties = if metadata.extensible {
+            crate::object::alloc_dictionary_object_with_roots(heap, external_visit)?
+        } else {
+            crate::object::alloc_non_extensible_dictionary(heap, external_visit)?
+        };
+        Self::allocate_body(
+            heap,
+            length,
+            call,
+            metadata,
+            NativeFields {
+                name: JsString::from_handle(name.get(), heap),
+                captures: slab.map_or_else(otter_gc::Gc::null, |root| root.get()),
+                properties,
+            },
+            external_visit,
+        )
+    }
+
+    /// Build the second half of a builtin pair. Only the immutable inputs
+    /// are shared; read them after allocating the second property bag.
+    pub(crate) fn paired_builtin(
+        self,
+        heap: &mut otter_gc::GcHeap,
+        length: u8,
+        entry: NativeCapturesFn,
+    ) -> Result<Self, otter_gc::OutOfMemory> {
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let first = scope.local(self.inner);
+        let properties = crate::object::alloc_dictionary_object_with_roots(heap, &mut |_| {})?;
+        let fields = heap.read_payload(first.get(), |body| NativeFields {
+            name: body.name,
+            captures: body.captures,
+            properties,
+        });
+        Self::allocate_body(
+            heap,
+            length,
+            NativeCallStorage::StaticWithCaptures(entry),
+            NativeFunctionMetadata::BUILTIN,
+            fields,
+            &mut |_| {},
+        )
+    }
+
+    fn allocate_body(
+        heap: &mut otter_gc::GcHeap,
+        length: u8,
+        call: NativeCallStorage,
+        metadata: NativeFunctionMetadata,
+        fields: NativeFields,
+        external_visit: &mut RootSlotVisitor<'_>,
+    ) -> Result<Self, otter_gc::OutOfMemory> {
         let call_header = NativeCallHeader::allocate(heap, call, metadata, length);
         // From here the pending body owns all three edges.
         Ok(Self {
@@ -568,11 +620,11 @@ impl NativeFunction {
                 NativeFunctionBody {
                     map: otter_gc::cell_map::TypeMap::NEW,
                     call_header,
-                    name: name_string,
-                    captures: captures_slab,
+                    name: fields.name,
+                    captures: fields.captures,
                     name_property: MetadataProperty::Builtin,
                     length_property: MetadataProperty::Builtin,
-                    own_properties,
+                    own_properties: fields.properties,
                     fixed_instance_prototype: JsObject::null(),
                     prototype_override: None,
                     realm_global: None,

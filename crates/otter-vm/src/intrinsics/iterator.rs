@@ -16,6 +16,8 @@
 //! # Invariants
 //! - Prototype handles share one rooted shape. Each method is published
 //!   before the next allocation. Argument windows are read after reentry.
+//! - Iterator inputs move into the traced pending body. Zip lists and
+//!   toArray results stay in scoped locals until their owner takes over.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-iterator-constructor>
@@ -464,10 +466,10 @@ fn iterator_receiver(
         return Ok(h);
     }
     if let Some(g) = this_value.as_generator() {
-        let mut gen_value = Value::generator(g);
         let state = crate::IteratorState::Generator { handle: g };
         return ctx
-            .alloc_iterator_state(state, &mut [&mut gen_value], &mut [])
+            .interp_mut()
+            .allocate_iterator_body(state)
             .map_err(|error| crate::NativeError::OutOfMemory {
                 name,
                 requested_bytes: error.requested_bytes(),
@@ -492,7 +494,7 @@ fn iterator_receiver(
                 .ordinary_get_value(stack, Some(&exec_ctx), this_value, this_value, &next_key, 0)
                 .map_err(|e| e.into_native(interp, name))
         })?;
-        let mut next_method = match outcome {
+        let next_method = match outcome {
             crate::VmGetOutcome::Value(v) => v,
             crate::VmGetOutcome::InvokeGetter { getter } => {
                 ctx.call(getter, *ctx.this_value(), ValueWindow::from(&[]))?
@@ -504,13 +506,13 @@ fn iterator_receiver(
         // then, and baking it into the iterator state would hand every
         // later step and close a dead object.
         let this_value = *ctx.this_value();
-        let mut this_root = this_value;
         let state = crate::IteratorState::User {
             iterator: this_value,
             next_method: Some(next_method),
         };
         return ctx
-            .alloc_iterator_state(state, &mut [&mut this_root, &mut next_method], &mut [])
+            .interp_mut()
+            .allocate_iterator_body(state)
             .map_err(|error| crate::NativeError::OutOfMemory {
                 name,
                 requested_bytes: error.requested_bytes(),
@@ -577,14 +579,13 @@ fn iterator_receiver_builtin(
         return Ok(h);
     }
     if let Some(g) = this_value.as_generator() {
-        let mut gen_value = Value::generator(g);
         let state = crate::IteratorState::Generator { handle: g };
-        return ctx
-            .alloc_iterator_state(state, &mut [&mut gen_value], &mut [])
-            .map_err(|_| crate::NativeError::TypeError {
+        return ctx.interp_mut().allocate_iterator_body(state).map_err(|_| {
+            crate::NativeError::TypeError {
                 name,
                 reason: "iterator allocation failed".to_string(),
-            });
+            }
+        });
     }
     Err(crate::NativeError::TypeError {
         name,
@@ -627,8 +628,7 @@ fn iterator_proto_map(
     }
     let source = iterator_receiver(ctx, "Iterator.prototype.map")?;
     // GetIteratorDirect can run a user `next` getter; re-read the callback.
-    let mut mapper = rooted_arg(args, 0);
-    let mut source_value = Value::iterator(source);
+    let mapper = rooted_arg(args, 0);
     let state = crate::IteratorState::Map {
         source,
         mapper,
@@ -636,7 +636,8 @@ fn iterator_proto_map(
         counter: 0,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value, &mut mapper], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.map",
             reason: "iterator allocation failed".to_string(),
@@ -655,8 +656,7 @@ fn iterator_proto_filter(
     }
     let source = iterator_receiver(ctx, "Iterator.prototype.filter")?;
     // GetIteratorDirect can run a user `next` getter; re-read the callback.
-    let mut predicate = rooted_arg(args, 0);
-    let mut source_value = Value::iterator(source);
+    let predicate = rooted_arg(args, 0);
     let state = crate::IteratorState::Filter {
         source,
         predicate,
@@ -664,7 +664,8 @@ fn iterator_proto_filter(
         counter: 0,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value, &mut predicate], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.filter",
             reason: "iterator allocation failed".to_string(),
@@ -683,14 +684,14 @@ fn iterator_proto_take(
         Err(err) => return Err(close_receiver_on_validation_failure(ctx, this_value, err)),
     };
     let source = iterator_receiver(ctx, "Iterator.prototype.take")?;
-    let mut source_value = Value::iterator(source);
     let state = crate::IteratorState::Take {
         source,
         remaining: n,
         running: false,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.take",
             reason: "iterator allocation failed".to_string(),
@@ -709,14 +710,14 @@ fn iterator_proto_drop(
         Err(err) => return Err(close_receiver_on_validation_failure(ctx, this_value, err)),
     };
     let source = iterator_receiver(ctx, "Iterator.prototype.drop")?;
-    let mut source_value = Value::iterator(source);
     let state = crate::IteratorState::Drop {
         source,
         to_drop: n,
         running: false,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.drop",
             reason: "iterator allocation failed".to_string(),
@@ -735,8 +736,7 @@ fn iterator_proto_flat_map(
     }
     let source = iterator_receiver(ctx, "Iterator.prototype.flatMap")?;
     // GetIteratorDirect can run a user `next` getter; re-read the callback.
-    let mut mapper = rooted_arg(args, 0);
-    let mut source_value = Value::iterator(source);
+    let mapper = rooted_arg(args, 0);
     let state = crate::IteratorState::FlatMap {
         source,
         mapper,
@@ -745,7 +745,8 @@ fn iterator_proto_flat_map(
         counter: 0,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value, &mut mapper], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.flatMap",
             reason: "iterator allocation failed".to_string(),
@@ -796,10 +797,12 @@ fn iterator_span_size_arg(
 /// rooted across the allocation.
 fn iterator_span_buffer(
     ctx: &mut crate::NativeCtx<'_>,
-    source_value: &mut Value,
+    source: crate::IteratorHandle,
     name: &'static str,
 ) -> Result<crate::array::JsArray, crate::NativeError> {
-    ctx.array_from_elements_with_roots(std::iter::empty::<Value>(), &mut [source_value], &mut [])
+    let scope = otter_gc::HandleScope::new(ctx.heap().handle_stack());
+    scope.local(source);
+    ctx.array_from_elements(std::iter::empty::<Value>())
         .map_err(|_| crate::NativeError::TypeError {
             name,
             reason: "buffer allocation failed".to_string(),
@@ -822,9 +825,7 @@ fn iterator_proto_chunks(
         Err(err) => return Err(close_receiver_on_validation_failure(ctx, this_value, err)),
     };
     let source = iterator_receiver(ctx, "Iterator.prototype.chunks")?;
-    let mut source_value = Value::iterator(source);
-    let buffer = iterator_span_buffer(ctx, &mut source_value, "Iterator.prototype.chunks")?;
-    let mut buffer_value = Value::array(buffer);
+    let buffer = iterator_span_buffer(ctx, source, "Iterator.prototype.chunks")?;
     let state = crate::IteratorState::Chunks {
         source,
         buffer,
@@ -832,7 +833,8 @@ fn iterator_proto_chunks(
         running: false,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value, &mut buffer_value], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.chunks",
             reason: "iterator allocation failed".to_string(),
@@ -886,9 +888,7 @@ fn iterator_proto_windows(
         }
     };
     let source = iterator_receiver(ctx, "Iterator.prototype.windows")?;
-    let mut source_value = Value::iterator(source);
-    let buffer = iterator_span_buffer(ctx, &mut source_value, "Iterator.prototype.windows")?;
-    let mut buffer_value = Value::array(buffer);
+    let buffer = iterator_span_buffer(ctx, source, "Iterator.prototype.windows")?;
     let state = crate::IteratorState::Windows {
         source,
         buffer,
@@ -897,7 +897,8 @@ fn iterator_proto_windows(
         running: false,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut source_value, &mut buffer_value], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.prototype.windows",
             reason: "iterator allocation failed".to_string(),
@@ -992,26 +993,25 @@ fn iterator_proto_to_array(
                 name: "Iterator.prototype.toArray",
                 reason: "missing execution context".to_string(),
             })?;
-    let mut collected: Vec<Value> = Vec::new();
-    loop {
-        let next = ctx
-            .cx
-            .with_parts(|interp, stack| interp.iterator_next_full(&exec_ctx, stack, &handle));
-        let (v, done) =
-            next.map_err(|e| e.into_native(ctx.cx.interp, "Iterator.prototype.toArray"))?;
-        if done {
-            break;
+    ctx.scope(|mut scope| {
+        let iterator = scope.value(Value::iterator(handle));
+        let mut collected = smallvec::SmallVec::<[_; 16]>::new();
+        loop {
+            let handle = scope.raw(iterator).as_iterator().expect("rooted iterator");
+            let (value, done) = scope.with_turn_parts(|interp, stack| {
+                interp
+                    .iterator_next_full(&exec_ctx, stack, &handle)
+                    .map_err(|error| error.into_native(interp, "Iterator.prototype.toArray"))
+            })?;
+            if done {
+                break;
+            }
+            // The next step can call JS and move any previously yielded value.
+            collected.push(scope.value(value));
         }
-        collected.push(v);
-    }
-    let mut iter_value = Value::iterator(handle);
-    let arr = ctx
-        .array_from_elements_with_roots(collected, &mut [&mut iter_value], &mut [])
-        .map_err(|_| crate::NativeError::TypeError {
-            name: "Iterator.prototype.toArray",
-            reason: "array allocation failed".to_string(),
-        })?;
-    Ok(Value::array(arr))
+        let array = scope.array_from(&collected)?;
+        Ok(scope.raw(array))
+    })
 }
 
 fn iterator_proto_for_each(
@@ -1961,12 +1961,11 @@ fn iterator_concat_native(
         .collect();
     ctx.cx.interp.pop_iteration_anchors_to(base);
     let sources = ctx
-        .array_from_elements_with_roots(pairs, &mut [], &mut [])
+        .array_from_elements(pairs)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.concat",
             reason: "source list allocation failed".to_string(),
         })?;
-    let mut sources_value = Value::array(sources);
     let state = crate::IteratorState::Concat {
         sources,
         inner: None,
@@ -1974,7 +1973,8 @@ fn iterator_concat_native(
         running: false,
     };
     let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut sources_value], &mut [])
+        .interp_mut()
+        .allocate_iterator_body(state)
         .map_err(|_| crate::NativeError::TypeError {
             name: "Iterator.concat",
             reason: "iterator allocation failed".to_string(),
@@ -2229,26 +2229,23 @@ fn zip_iterator_direct(
                 .ordinary_get_value(stack, Some(exec_ctx), iterator, iterator, &next_key, 0)
                 .map_err(|e| e.into_native(interp, name))
         })?;
-        let mut next_method = match outcome {
+        let next_method = match outcome {
             crate::VmGetOutcome::Value(v) => v,
             crate::VmGetOutcome::InvokeGetter { getter } => {
                 let iterator = zip_value(ctx, iterator_slot);
                 ctx.call(getter, iterator, ValueWindow::from(&[]))?
             }
         };
-        let mut iterator = zip_value(ctx, iterator_slot);
-        ctx.alloc_iterator_state(
-            crate::IteratorState::User {
+        let iterator = zip_value(ctx, iterator_slot);
+        ctx.interp_mut()
+            .allocate_iterator_body(crate::IteratorState::User {
                 iterator,
                 next_method: Some(next_method),
-            },
-            &mut [&mut iterator, &mut next_method],
-            &mut [],
-        )
-        .map_err(|_| crate::NativeError::TypeError {
-            name,
-            reason: "iterator allocation failed".to_string(),
-        })
+            })
+            .map_err(|_| crate::NativeError::TypeError {
+                name,
+                reason: "iterator allocation failed".to_string(),
+            })
     })(ctx);
     zip_anchor_pop(ctx, iterator_slot);
     result
@@ -2303,75 +2300,31 @@ fn zip_new_state(
     keyed: bool,
     name: &'static str,
 ) -> Result<crate::IteratorHandle, crate::NativeError> {
-    let oom = |_| crate::NativeError::TypeError {
-        name,
-        reason: "iterator allocation failed".to_string(),
-    };
-    let iters = ctx
-        .array_from_elements_with_roots(std::iter::empty::<Value>(), &mut [], &mut [])
-        .map_err(oom)?;
-    let mut iters_value = Value::array(iters);
-    let padding = ctx
-        .array_from_elements_with_roots(
-            std::iter::empty::<Value>(),
-            &mut [&mut iters_value],
-            &mut [],
-        )
-        .map_err(oom)?;
-    let mut padding_value = Value::array(padding);
-    let keys = ctx
-        .array_from_elements_with_roots(
-            std::iter::empty::<Value>(),
-            &mut [&mut iters_value, &mut padding_value],
-            &mut [],
-        )
-        .map_err(oom)?;
-    let mut keys_value = Value::array(keys);
-    let results = ctx
-        .array_from_elements_with_roots(
-            std::iter::empty::<Value>(),
-            &mut [&mut iters_value, &mut padding_value, &mut keys_value],
-            &mut [],
-        )
-        .map_err(oom)?;
-    let mut results_value = Value::array(results);
-    // Each allocation above can relocate the arrays built before it;
-    // only the rooted `Value` locals were rewritten.
-    let stale = || crate::NativeError::TypeError {
-        name,
-        reason: "iterator allocation failed".to_string(),
-    };
-    let state = crate::IteratorState::Zip {
-        iters: iters_value.as_array().ok_or_else(stale)?,
-        padding: padding_value.as_array().ok_or_else(stale)?,
-        keys: keys_value.as_array().ok_or_else(stale)?,
-        results: results_value.as_array().ok_or_else(stale)?,
-        mode,
-        keyed,
-        running: false,
-        started: false,
-    };
-    let handle = ctx
-        .alloc_iterator_state(
-            state,
-            &mut [
-                &mut iters_value,
-                &mut padding_value,
-                &mut keys_value,
-                &mut results_value,
-            ],
-            &mut [],
-        )
-        .map_err(oom)?;
-    // The body was copied in before the allocation settled; re-point it
-    // at the lists through the roots the collector actually rewrote.
-    ctx.with_turn_parts(|interp, _| {
-        interp.zip_relink_lists(
-            handle,
-            [iters_value, padding_value, keys_value, results_value],
-        );
-    });
-    Ok(handle)
+    ctx.scope(|mut scope| {
+        let iters = scope.array(0)?;
+        let padding = scope.array(0)?;
+        let keys = scope.array(0)?;
+        let results = scope.array(0)?;
+        let array = |local| scope.raw(local).as_array().expect("rooted zip list");
+        let state = crate::IteratorState::Zip {
+            iters: array(iters),
+            padding: array(padding),
+            keys: array(keys),
+            results: array(results),
+            mode,
+            keyed,
+            running: false,
+            started: false,
+        };
+        scope
+            .context()
+            .interp_mut()
+            .allocate_iterator_body(state)
+            .map_err(|_| crate::NativeError::TypeError {
+                name,
+                reason: "iterator allocation failed".to_string(),
+            })
+    })
 }
 
 /// Append one value to a list of the helper being built.
@@ -2943,8 +2896,8 @@ fn iterator_from_native(
         Err(e) => return finish(ctx, iter_slot, Err(e)),
     };
     // `@@hasInstance` can run user code — re-read both anchors.
-    let mut iter_value = ctx.cx.interp.iteration_anchor(iter_slot);
-    let mut next_method = ctx.cx.interp.iteration_anchor(next_slot);
+    let iter_value = ctx.cx.interp.iteration_anchor(iter_slot);
+    let next_method = ctx.cx.interp.iteration_anchor(next_slot);
     if is_iterator_instance {
         return finish(ctx, iter_slot, Ok(iter_value));
     }
@@ -2952,12 +2905,13 @@ fn iterator_from_native(
         iterator: iter_value,
         next_method: Some(next_method),
     };
-    let handle = ctx
-        .alloc_iterator_state(state, &mut [&mut iter_value, &mut next_method], &mut [])
-        .map_err(|_| crate::NativeError::TypeError {
-            name: "Iterator.from",
-            reason: "iterator allocation failed".to_string(),
-        });
+    let handle =
+        ctx.interp_mut()
+            .allocate_iterator_body(state)
+            .map_err(|_| crate::NativeError::TypeError {
+                name: "Iterator.from",
+                reason: "iterator allocation failed".to_string(),
+            });
     finish(ctx, iter_slot, handle.map(Value::iterator))
 }
 

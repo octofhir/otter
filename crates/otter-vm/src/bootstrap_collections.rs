@@ -1029,17 +1029,13 @@ pub(crate) fn set_proto_values(
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let s = receiver_set(ctx, "Set.prototype.values")?;
-    let mut set_value = Value::set(s);
     let iter = ctx
-        .alloc_iterator_state(
-            crate::IteratorState::SetCollection {
-                set: s,
-                index: 0,
-                kind: crate::SetIteratorKind::Value,
-            },
-            &mut [&mut set_value],
-            &mut [],
-        )
+        .interp_mut()
+        .allocate_iterator_body(crate::IteratorState::SetCollection {
+            set: s,
+            index: 0,
+            kind: crate::SetIteratorKind::Value,
+        })
         .map_err(NativeError::from)?;
     Ok(Value::iterator(iter))
 }
@@ -1049,17 +1045,13 @@ fn set_proto_entries(
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let s = receiver_set(ctx, "Set.prototype.entries")?;
-    let mut set_value = Value::set(s);
     let iter = ctx
-        .alloc_iterator_state(
-            crate::IteratorState::SetCollection {
-                set: s,
-                index: 0,
-                kind: crate::SetIteratorKind::Entry,
-            },
-            &mut [&mut set_value],
-            &mut [],
-        )
+        .interp_mut()
+        .allocate_iterator_body(crate::IteratorState::SetCollection {
+            set: s,
+            index: 0,
+            kind: crate::SetIteratorKind::Entry,
+        })
         .map_err(NativeError::from)?;
     Ok(Value::iterator(iter))
 }
@@ -1799,17 +1791,13 @@ fn make_map_iterator(
     m: crate::JsMap,
     kind: MapIterKind,
 ) -> Result<Value, NativeError> {
-    let mut map_value = Value::map(m);
     let iter = ctx
-        .alloc_iterator_state(
-            crate::IteratorState::MapCollection {
-                map: m,
-                index: 0,
-                kind: kind.iterator_kind(),
-            },
-            &mut [&mut map_value],
-            &mut [],
-        )
+        .interp_mut()
+        .allocate_iterator_body(crate::IteratorState::MapCollection {
+            map: m,
+            index: 0,
+            kind: kind.iterator_kind(),
+        })
         .map_err(NativeError::from)?;
     Ok(Value::iterator(iter))
 }

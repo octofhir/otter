@@ -1600,7 +1600,7 @@ impl Interpreter {
         kind: &str,
         roots: &mut [&mut [Value]],
     ) -> Result<Value, VmError> {
-        let mut o = if receiver.is_object_type() {
+        let o = if receiver.is_object_type() {
             receiver
         } else {
             self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)?
@@ -1663,7 +1663,7 @@ impl Interpreter {
                 }
             }
         };
-        self.alloc_runtime_rooted_iterator_state(state, &mut [&mut o], roots)
+        self.alloc_runtime_iterator(state)
             .map(Value::iterator)
             .map_err(|_| self.err_type(("iterator allocation failed".to_string()).into()))
     }

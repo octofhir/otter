@@ -915,9 +915,9 @@ fn live_typed_array_iterator(
         index: 0,
         kind,
     };
-    let mut root = *ctx.this_value();
     Ok(Value::iterator(
-        ctx.alloc_iterator_state(state, &mut [&mut root], &mut [])
+        ctx.interp_mut()
+            .allocate_iterator_body(state)
             .map_err(native_oom)?,
     ))
 }

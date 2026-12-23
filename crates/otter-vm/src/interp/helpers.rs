@@ -411,7 +411,8 @@ pub(crate) fn string_proto_iterator(
         };
         let iterator = scope
             .context()
-            .alloc_iterator_state(state, &mut [], &mut [])
+            .interp_mut()
+            .allocate_iterator_body(state)
             .map_err(|_| NativeError::TypeError {
                 name: NAME,
                 reason: "out of memory".to_string(),
@@ -484,11 +485,9 @@ pub(crate) fn array_iterator_factory_call(
         index: 0,
         origin: BuiltinIteratorOrigin::Array,
     };
-    Ok(Value::iterator(ctx.alloc_iterator_state(
-        state,
-        &mut [],
-        &mut [],
-    )?))
+    Ok(Value::iterator(
+        ctx.interp_mut().allocate_iterator_body(state)?,
+    ))
 }
 
 /// Generator resume entry per ECMA-262 §27.5.3.

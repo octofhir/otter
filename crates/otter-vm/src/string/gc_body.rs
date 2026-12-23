@@ -772,43 +772,33 @@ fn alloc_pair_body(
     first: JsStringHandle,
     second: PairSecond,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
-    let mut first = first;
-    let mut second_handle = match second {
-        PairSecond::Handle(handle) => handle,
-        PairSecond::Word(_) => JsStringHandle::null(),
-    };
-    let first_slot: *mut JsStringHandle = &mut first;
-    let second_slot: *mut JsStringHandle = &mut second_handle;
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visitor(first_slot.cast::<RawGc>());
-        visitor(second_slot.cast::<RawGc>());
-        external_visit(visitor);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let first = scope.local(first);
+    let second = match second {
+        PairSecond::Handle(handle) => PairSecond::Handle(scope.local(handle)),
+        PairSecond::Word(start) => PairSecond::Word(start),
     };
     heap.alloc_trailing_at_site_with_roots_initialized(
         body,
         PAIR_BYTES,
         placement,
-        &mut visit,
+        &mut |_| {},
         |body| {
-            // SAFETY: the slots live on this frame; a collection during the
-            // allocation rewrote them, and none runs between there and here.
-            let (first, second_handle) = unsafe { (*first_slot, *second_slot) };
-            let second = match second {
-                PairSecond::Handle(_) => second_handle.offset(),
-                PairSecond::Word(word) => word,
+            let word = match second {
+                PairSecond::Handle(right) => right.get().offset(),
+                PairSecond::Word(start) => start,
             };
-            body.init_pair(first, second);
+            body.init_pair(first.get(), word);
         },
     )
 }
 
 /// The second word of a pair body.
 #[derive(Clone, Copy)]
-enum PairSecond {
+enum PairSecond<T = JsStringHandle> {
     /// A cons's right child, rooted like the first.
-    Handle(JsStringHandle),
+    Handle(T),
     /// A slice's start.
     Word(u32),
 }
@@ -847,7 +837,6 @@ pub fn concat_string_bodies(
     left: JsStringHandle,
     right: JsStringHandle,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, StringConcatError> {
     let (left_len, left_depth) = heap.read_payload(left, |b| (b.len, b.depth()));
     let (right_len, right_depth) = heap.read_payload(right, |b| (b.len, b.depth()));
@@ -907,9 +896,9 @@ pub fn concat_string_bodies(
                 for (dst, &unit) in bytes.iter_mut().zip(units[..n].iter()) {
                     *dst = unit as u8;
                 }
-                alloc_latin1_string_body_at(heap, &bytes[..n], placement, external_visit)?
+                alloc_latin1_string_body_at(heap, &bytes[..n], placement, &mut |_| {})?
             } else {
-                alloc_flat_string_body_at(heap, &units[..n], placement, external_visit)?
+                alloc_flat_string_body_at(heap, &units[..n], placement, &mut |_| {})?
             });
         }
     }
@@ -931,7 +920,6 @@ pub fn concat_string_bodies(
             new_len,
             &packet[..right_len as usize],
             placement,
-            external_visit,
         )?
     {
         return Ok(result);
@@ -946,27 +934,27 @@ pub fn concat_string_bodies(
         };
         if extra_depth == 0
             && extra_len <= if prefix { left_len } else { right_len }
-            && let Some(result) =
-                extend_saturated_rope(heap, root, extra, prefix, placement, external_visit)?
+            && let Some(result) = extend_saturated_rope(heap, root, extra, prefix, placement)?
         {
             return Ok(result);
         }
     }
 
-    let (mut left, mut right) = (left, right);
+    // Compacting one side can move the other. The ordinary join opens
+    // only the pair allocator's scope; flat copies need no roots at all.
     let mut compact = |operand, depth, other: &mut JsStringHandle| {
         if depth < MAX_ROPE_DEPTH {
             return Ok((operand, depth));
         }
-        compact_deep_rope(heap, operand, placement, &mut |visitor| {
-            visitor(std::ptr::from_mut(other).cast::<RawGc>());
-            external_visit(visitor);
-        })
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let sibling = scope.local(*other);
+        let compacted = compact_deep_rope(heap, operand, placement)?;
+        *other = sibling.get();
+        Ok::<_, otter_gc::OutOfMemory>(compacted)
     };
-    let (compacted, left_depth) = compact(left, left_depth, &mut right)?;
-    left = compacted;
-    let (compacted, right_depth) = compact(right, right_depth, &mut left)?;
-    right = compacted;
+    let mut right = right;
+    let (mut left, left_depth) = compact(left, left_depth, &mut right)?;
+    let (right, right_depth) = compact(right, right_depth, &mut left)?;
 
     let final_depth = left_depth.max(right_depth).saturating_add(1);
 
@@ -976,7 +964,6 @@ pub fn concat_string_bodies(
         left,
         PairSecond::Handle(right),
         placement,
-        external_visit,
     )?)
 }
 
@@ -986,7 +973,6 @@ pub(crate) fn append_latin1_span(
     heap: &mut GcHeap,
     left: JsStringHandle,
     packet: &[u8],
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, StringConcatError> {
     assert!(packet.len() <= usize::from(LATIN1_TAIL_CAPACITY));
     if packet.is_empty() {
@@ -1006,7 +992,7 @@ pub(crate) fn append_latin1_span(
             heap,
             packet,
             placement,
-            external_visit,
+            &mut |_| {},
         )?);
     }
     if new_len as usize <= SHORT_CONCAT_LATIN1 {
@@ -1020,31 +1006,15 @@ pub(crate) fn append_latin1_span(
                 heap,
                 &bytes[..new_len as usize],
                 placement,
-                external_visit,
+                &mut |_| {},
             )?);
         }
     }
-    if let Some(result) = latin1_tail::append(
-        heap,
-        left,
-        depth,
-        new_len,
-        packet,
-        placement,
-        external_visit,
-    )? {
+    if let Some(result) = latin1_tail::append(heap, left, depth, new_len, packet, placement)? {
         return Ok(result);
     }
-    let (prefix, depth) = compact_deep_rope(heap, left, placement, external_visit)?;
-    let result = latin1_tail::append(
-        heap,
-        prefix,
-        depth,
-        new_len,
-        packet,
-        placement,
-        external_visit,
-    )?;
+    let (prefix, depth) = compact_deep_rope(heap, left, placement)?;
+    let result = latin1_tail::append(heap, prefix, depth, new_len, packet, placement)?;
     Ok(result.expect("compaction leaves room for a Latin-1 tail"))
 }
 
@@ -1064,16 +1034,15 @@ pub(crate) use rope_materialize::{copy_string, copy_to_utf16, fits_latin1};
 /// Surfaces [`otter_gc::OutOfMemory`] verbatim.
 pub fn slice_string_body(
     heap: &mut GcHeap,
-    mut string: JsStringHandle,
+    string: JsStringHandle,
     start: u32,
     length: u32,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     let total = heap.read_payload(string, |b| b.len);
     let start = start.min(total);
     let length = length.min(total.saturating_sub(start));
     if length == 0 {
-        return alloc_flat_string_body_with_roots(heap, &[], external_visit);
+        return alloc_flat_string_body_with_roots(heap, &[], &mut |_| {});
     }
     // Inspect the source variant once; for Sliced / Cons we may
     // need to allocate, so we collect the inputs first and avoid
@@ -1098,18 +1067,19 @@ pub fn slice_string_body(
         JsStringBodyRepr::Cons { .. } => SliceSource::Cons,
     });
     match src {
-        SliceSource::Flat => slice_view(heap, string, start, length, external_visit),
+        SliceSource::Flat => slice_view(heap, string, start, length),
         // Compose into a single view over the original parent; never
         // produce Sliced(Sliced(...)).
         SliceSource::SlicedCollapse { parent, abs_start } => {
-            slice_view(heap, parent, abs_start, length, external_visit)
+            slice_view(heap, parent, abs_start, length)
         }
         SliceSource::Cons => {
             // Avoid flattening the whole rope for small substrings. Parsers
             // commonly slice thousands of short fields out of one large
             // concatenated input string; materialising the full source for
             // each field turns that workload into quadratic heap pressure.
-            rope_materialize::materialize(heap, &mut string, start, length, external_visit)
+            let scope = otter_gc::HandleScope::new(heap.handle_stack());
+            rope_materialize::materialize(heap, &scope.local(string), start, length)
         }
     }
 }
@@ -1321,7 +1291,6 @@ fn slice_view(
     parent: JsStringHandle,
     start: u32,
     length: u32,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     let mut latin1 = [0u8; SHORT_CONCAT_LATIN1];
     let mut wide = [0u16; SHORT_CONCAT_FLAT];
@@ -1342,17 +1311,14 @@ fn slice_view(
         (built, body.kind == STRING_REPR_SEQ_LATIN1)
     });
     match built {
-        Some((true, len)) => {
-            alloc_latin1_string_body_with_roots(heap, &latin1[..len], external_visit)
-        }
-        Some((false, len)) => alloc_flat_string_body_with_roots(heap, &wide[..len], external_visit),
+        Some((true, len)) => alloc_latin1_string_body_with_roots(heap, &latin1[..len], &mut |_| {}),
+        Some((false, len)) => alloc_flat_string_body_with_roots(heap, &wide[..len], &mut |_| {}),
         None => alloc_pair_body(
             heap,
             JsStringBody::pair(JsStringBody::slice_kind(parent_is_latin1), length, 0),
             parent,
             PairSecond::Word(start),
             otter_gc::SitePlacement::Young(0),
-            external_visit,
         ),
     }
 }
@@ -1364,8 +1330,7 @@ fn slice_view(
 /// Surfaces [`otter_gc::OutOfMemory`] verbatim.
 pub fn flatten_string_body(
     heap: &mut GcHeap,
-    mut string: JsStringHandle,
-    external_visit: &mut RootSlotVisitor<'_>,
+    string: JsStringHandle,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // Fast path — already flat.
     let (length, is_flat) = heap.read_payload(string, |body| {
@@ -1380,7 +1345,8 @@ pub fn flatten_string_body(
     if is_flat {
         return Ok(string);
     }
-    rope_materialize::materialize(heap, &mut string, 0, length, external_visit)
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    rope_materialize::materialize(heap, &scope.local(string), 0, length)
 }
 
 /// Flatten a cons rope / slice view **in place**: materialize its contents once
@@ -1398,7 +1364,6 @@ pub fn flatten_string_body(
 pub fn flatten_in_place(
     heap: &mut GcHeap,
     string: JsStringHandle,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // "Already flat" means the units can be read contiguously, which a slice
     // over a sequential parent can. Testing the variant instead would call a
@@ -1410,15 +1375,17 @@ pub fn flatten_in_place(
     }
     // Keep `string` rooted: allocating the flattened body can scavenge, and
     // the handle we are about to rewrite must be the forwarded one.
-    let mut rooted = string;
-    let length = heap.read_payload(rooted, |body| body.len);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let rooted = scope.local(string);
+    let length = heap.read_payload(string, |body| body.len);
     // A sequential body sizes its storage at allocation, so the rope cannot
     // become one in place. Allocate the flat string and turn the rope node
     // into a view over it: same length, same hash, same identity, the same
     // two trailing words, and every later access takes the flat fast path
     // through one hop. The content is unchanged, so a hash computed earlier
     // stays exact.
-    let flat = rope_materialize::materialize(heap, &mut rooted, 0, length, external_visit)?;
+    let flat = rope_materialize::materialize(heap, &rooted, 0, length)?;
+    let rooted = rooted.get();
     let latin1 = heap.read_payload(flat, |body| body.kind == STRING_REPR_SEQ_LATIN1);
     heap.with_payload_relayout(rooted, |b| b.become_slice_of(flat, latin1));
     heap.record_write(rooted, &flat);
@@ -2171,81 +2138,68 @@ mod tests {
     fn rooted_string_representations_survive_a_minor_collection() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut inline_wide = JsStringHandle::null();
-        let mut sequential_wide = JsStringHandle::null();
-        let mut inline_latin1 = JsStringHandle::null();
-        let mut sequential_latin1 = JsStringHandle::null();
-        let mut cons_left = JsStringHandle::null();
-        let mut cons_right = JsStringHandle::null();
-        let mut cons = JsStringHandle::null();
-        let mut sliced = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: every slot precedes the scope and remains stationary until
-        // after the explicit scavenge and all representation checks.
-        unsafe {
-            for slot in [
-                &mut inline_wide,
-                &mut sequential_wide,
-                &mut inline_latin1,
-                &mut sequential_latin1,
-                &mut cons_left,
-                &mut cons_right,
-                &mut cons,
-                &mut sliced,
-            ] {
-                scope.add_raw_slot((slot as *mut JsStringHandle).cast::<RawGc>());
-            }
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
 
-        inline_wide = alloc_flat_string_body_with_roots(&mut heap, &[0x1234], &mut roots)
-            .expect("inline wide");
+        let inline_wide = scope.local(
+            alloc_flat_string_body_with_roots(&mut heap, &[0x1234], &mut roots)
+                .expect("inline wide"),
+        );
         let wide_units = vec![0x2345; SHORT_CONCAT_FLAT + 1];
-        sequential_wide = alloc_flat_string_body_with_roots(&mut heap, &wide_units, &mut roots)
-            .expect("sequential wide");
-        inline_latin1 = alloc_latin1_string_body_with_roots(&mut heap, b"latin1", &mut roots)
-            .expect("inline latin1");
+        let sequential_wide = scope.local(
+            alloc_flat_string_body_with_roots(&mut heap, &wide_units, &mut roots)
+                .expect("sequential wide"),
+        );
+        let inline_latin1 = scope.local(
+            alloc_latin1_string_body_with_roots(&mut heap, b"latin1", &mut roots)
+                .expect("inline latin1"),
+        );
         let latin1_bytes = vec![b'x'; SHORT_CONCAT_LATIN1 + 1];
-        sequential_latin1 =
+        let sequential_latin1 = scope.local(
             alloc_latin1_string_body_with_roots(&mut heap, &latin1_bytes, &mut roots)
-                .expect("sequential latin1");
-        cons_left = alloc_latin1_string_body_with_roots(&mut heap, b"abcdefghijklmnop", &mut roots)
-            .expect("cons left");
-        cons_right =
+                .expect("sequential latin1"),
+        );
+        let cons_left = scope.local(
+            alloc_latin1_string_body_with_roots(&mut heap, b"abcdefghijklmnop", &mut roots)
+                .expect("cons left"),
+        );
+        let cons_right = scope.local(
             alloc_latin1_string_body_with_roots(&mut heap, b"qrstuvwxyz012345", &mut roots)
-                .expect("cons right");
-        cons = concat_string_bodies(
-            &mut heap,
-            cons_left,
-            cons_right,
-            otter_gc::SitePlacement::Young(0),
-            &mut roots,
-        )
-        .expect("cons");
-        sliced =
-            slice_string_body(&mut heap, sequential_latin1, 5, 10, &mut roots).expect("sliced");
+                .expect("cons right"),
+        );
+        let cons = scope.local(
+            concat_string_bodies(
+                &mut heap,
+                cons_left.get(),
+                cons_right.get(),
+                otter_gc::SitePlacement::Young(0),
+            )
+            .expect("cons"),
+        );
+        let sliced = scope
+            .local(slice_string_body(&mut heap, sequential_latin1.get(), 5, 10).expect("sliced"));
 
         heap.collect_minor_with_roots(&mut roots)
             .expect("explicit minor collection");
 
-        assert_eq!(to_utf16_vec(&heap, inline_wide), vec![0x1234]);
-        assert_eq!(to_utf16_vec(&heap, sequential_wide), wide_units);
+        assert_eq!(to_utf16_vec(&heap, inline_wide.get()), vec![0x1234]);
+        assert_eq!(to_utf16_vec(&heap, sequential_wide.get()), wide_units);
         assert_eq!(
-            with_latin1(&heap, inline_latin1, |v| v.to_vec()),
+            with_latin1(&heap, inline_latin1.get(), |v| v.to_vec()),
             Some(b"latin1".to_vec())
         );
         assert_eq!(
-            with_latin1(&heap, sequential_latin1, |v| v.to_vec()),
+            with_latin1(&heap, sequential_latin1.get(), |v| v.to_vec()),
             Some(latin1_bytes)
         );
         assert_eq!(
-            to_utf16_vec(&heap, cons),
+            to_utf16_vec(&heap, cons.get()),
             b"abcdefghijklmnopqrstuvwxyz012345"
                 .iter()
                 .map(|&byte| u16::from(byte))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            with_latin1(&heap, sliced, |v| v.to_vec()),
+            with_latin1(&heap, sliced.get(), |v| v.to_vec()),
             Some(vec![b'x'; 10])
         );
     }
@@ -2264,14 +2218,8 @@ mod tests {
         let wide = alloc_flat_string_body_with_roots(&mut heap, &[0x100; 6], &mut roots).unwrap();
         assert_eq!(size(&heap, wide), 40);
         let left = alloc_latin1_string_body_with_roots(&mut heap, &[b'a'; 30], &mut roots).unwrap();
-        let cons = concat_string_bodies(
-            &mut heap,
-            left,
-            left,
-            otter_gc::SitePlacement::Young(0),
-            &mut roots,
-        )
-        .unwrap();
+        let cons =
+            concat_string_bodies(&mut heap, left, left, otter_gc::SitePlacement::Young(0)).unwrap();
         assert_eq!(size(&heap, cons), 40, "header, fixed part, two child words");
         heap.read_payload(cons, |b| {
             assert!(matches!(b.repr(), JsStringBodyRepr::Cons { depth: 1, .. }));
@@ -2312,27 +2260,19 @@ mod tests {
         // long enough that the concatenation stays an unflattened `Cons` rope.
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut left = JsStringHandle::null();
-        let mut right = JsStringHandle::null();
-        let mut cons = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all three slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut left as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut right as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut cons as *mut JsStringHandle).cast::<RawGc>());
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
         let left_units: Vec<u16> = std::iter::repeat_n(b'a' as u16, 16).collect();
         let right_units: Vec<u16> = std::iter::repeat_n(b'b' as u16, 16).collect();
-        left = alloc_flat_string_body_with_roots(&mut heap, &left_units, &mut roots).expect("left");
-        right =
+        let left = scope.local(
+            alloc_flat_string_body_with_roots(&mut heap, &left_units, &mut roots).expect("left"),
+        );
+        let right =
             alloc_flat_string_body_with_roots(&mut heap, &right_units, &mut roots).expect("right");
-        cons = concat_string_bodies(
+        let cons = concat_string_bodies(
             &mut heap,
-            left,
+            left.get(),
             right,
             otter_gc::SitePlacement::Young(0),
-            &mut roots,
         )
         .expect("cons");
         heap.read_payload(cons, |b| {
@@ -2348,20 +2288,12 @@ mod tests {
     fn sliced_view_round_trips() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut flat = JsStringHandle::null();
-        let mut view = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut flat as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut view as *mut JsStringHandle).cast::<RawGc>());
-        }
         let units: Vec<u16> = b"hello world, hello sliced view of a wide parent"
             .iter()
             .map(|&b| b as u16)
             .collect();
-        flat = alloc_flat_string_body_with_roots(&mut heap, &units, &mut roots).expect("flat");
-        view = slice_string_body(&mut heap, flat, 6, 20, &mut roots).expect("slice");
+        let flat = alloc_flat_string_body_with_roots(&mut heap, &units, &mut roots).expect("flat");
+        let view = slice_string_body(&mut heap, flat, 6, 20).expect("slice");
         heap.read_payload(view, |b| {
             assert_eq!(b.len(), 20);
             assert!(matches!(b.repr(), JsStringBodyRepr::Sliced { .. }));
@@ -2387,18 +2319,13 @@ mod tests {
     fn latin1_slice_is_a_width_preserving_view() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut parent = JsStringHandle::null();
-        let mut view = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut parent as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut view as *mut JsStringHandle).cast::<RawGc>());
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
         let bytes = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        parent = alloc_latin1_string_body_with_roots(&mut heap, bytes, &mut roots)
-            .expect("latin1 parent");
-        view = slice_string_body(&mut heap, parent, 10, 30, &mut roots).expect("slice");
+        let parent = scope.local(
+            alloc_latin1_string_body_with_roots(&mut heap, bytes, &mut roots)
+                .expect("latin1 parent"),
+        );
+        let view = slice_string_body(&mut heap, parent.get(), 10, 30).expect("slice");
         let expected = &bytes[10..40];
         heap.read_payload(view, |body| {
             assert_eq!(body.len(), 30);
@@ -2408,7 +2335,7 @@ mod tests {
                 JsStringBodyRepr::Sliced {
                     parent: actual,
                     start: 10
-                } if actual == parent
+                } if actual == parent.get()
             ));
         });
         assert_eq!(
@@ -2431,19 +2358,13 @@ mod tests {
     fn short_slice_is_an_inline_copy() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut parent = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: the slot precedes the scope and remains stationary.
-        unsafe {
-            scope.add_raw_slot((&mut parent as *mut JsStringHandle).cast::<RawGc>());
-        }
-        parent = alloc_latin1_string_body_with_roots(
+        let parent = alloc_latin1_string_body_with_roots(
             &mut heap,
             b"0123456789abcdefghijklmnopqrstuvwxyz",
             &mut roots,
         )
         .expect("latin1 parent");
-        let short = slice_string_body(&mut heap, parent, 10, 5, &mut roots).expect("slice");
+        let short = slice_string_body(&mut heap, parent, 10, 5).expect("slice");
         heap.read_payload(short, |body| {
             assert!(matches!(body.repr(), JsStringBodyRepr::SeqLatin1));
         });
@@ -2461,28 +2382,21 @@ mod tests {
     fn slicing_a_latin1_slice_collapses_to_its_original_parent() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut parent = JsStringHandle::null();
-        let mut outer = JsStringHandle::null();
-        let mut inner = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all three slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut parent as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut outer as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut inner as *mut JsStringHandle).cast::<RawGc>());
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
         let bytes = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        parent = alloc_latin1_string_body_with_roots(&mut heap, bytes, &mut roots)
-            .expect("latin1 parent");
-        outer = slice_string_body(&mut heap, parent, 10, 50, &mut roots).expect("outer");
-        inner = slice_string_body(&mut heap, outer, 5, 30, &mut roots).expect("inner");
+        let parent = scope.local(
+            alloc_latin1_string_body_with_roots(&mut heap, bytes, &mut roots)
+                .expect("latin1 parent"),
+        );
+        let outer = slice_string_body(&mut heap, parent.get(), 10, 50).expect("outer");
+        let inner = slice_string_body(&mut heap, outer, 5, 30).expect("inner");
         heap.read_payload(inner, |body| {
             assert!(matches!(
                 body.repr(),
                 JsStringBodyRepr::Sliced {
                     parent: actual,
                     start: 15
-                } if actual == parent
+                } if actual == parent.get()
             ));
         });
         assert_eq!(
@@ -2499,32 +2413,21 @@ mod tests {
     fn flatten_realises_cons_into_flat() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut left = JsStringHandle::null();
-        let mut right = JsStringHandle::null();
-        let mut cons = JsStringHandle::null();
-        let mut flat = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut left as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut right as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut cons as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut flat as *mut JsStringHandle).cast::<RawGc>());
-        }
-        left =
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let left = scope.local(
             alloc_flat_string_body_with_roots(&mut heap, &[b'a' as u16, b'b' as u16], &mut roots)
-                .expect("left");
-        right = alloc_flat_string_body_with_roots(&mut heap, &[b'c' as u16], &mut roots)
+                .expect("left"),
+        );
+        let right = alloc_flat_string_body_with_roots(&mut heap, &[b'c' as u16], &mut roots)
             .expect("right");
-        cons = concat_string_bodies(
+        let cons = concat_string_bodies(
             &mut heap,
-            left,
+            left.get(),
             right,
             otter_gc::SitePlacement::Young(0),
-            &mut roots,
         )
         .expect("cons");
-        flat = flatten_string_body(&mut heap, cons, &mut roots).expect("flat");
+        let flat = flatten_string_body(&mut heap, cons).expect("flat");
         heap.read_payload(flat, |b| {
             assert!(matches!(b.repr(), JsStringBodyRepr::SeqFlat));
             assert_eq!(b.len(), 3);
@@ -2535,21 +2438,16 @@ mod tests {
     fn equals_string_bodies_short_circuits() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = empty_roots;
-        let mut a = JsStringHandle::null();
-        let mut b = JsStringHandle::null();
-        let mut c = JsStringHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all slots precede the scope and remain stationary.
-        unsafe {
-            scope.add_raw_slot((&mut a as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut b as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut c as *mut JsStringHandle).cast::<RawGc>());
-        }
-        a = alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 3], &mut roots).expect("a");
-        b = alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 3], &mut roots).expect("b");
-        c = alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 4], &mut roots).expect("c");
-        assert!(equals_string_bodies(&heap, a, a));
-        assert!(equals_string_bodies(&heap, a, b));
-        assert!(!equals_string_bodies(&heap, a, c));
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = scope.local(
+            alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 3], &mut roots).expect("a"),
+        );
+        let b = scope.local(
+            alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 3], &mut roots).expect("b"),
+        );
+        let c = alloc_flat_string_body_with_roots(&mut heap, &[1, 2, 4], &mut roots).expect("c");
+        assert!(equals_string_bodies(&heap, a.get(), a.get()));
+        assert!(equals_string_bodies(&heap, a.get(), b.get()));
+        assert!(!equals_string_bodies(&heap, a.get(), c));
     }
 }

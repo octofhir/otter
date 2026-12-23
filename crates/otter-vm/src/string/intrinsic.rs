@@ -21,6 +21,8 @@
 //! - <https://tc39.es/ecma262/#sec-string-constructor>
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-string-prototype-object>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::js_surface::JsSurfaceError;
 use crate::object::{self, JsObject};
@@ -52,22 +54,21 @@ fn pin_string_data_and_aliases(
     let descriptor = ctor
         .own_property_descriptor(heap, "prototype")
         .map_err(JsSurfaceError::from)?;
-    let mut prototype = match descriptor.and_then(|d| match d.kind {
+    let prototype = match descriptor.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,
     }) {
         Some(p) => p,
         None => return Ok(()),
     };
-    use crate::rooting::RootScopeExt;
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the prototype slot precedes this scope and is not moved until
-    // after all allocating state/descriptor owners return.
-    unsafe { roots.add_object(&mut prototype) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let receiver = scope.local(prototype);
     let empty_str = crate::string::JsString::from_str("", heap)?;
+    let mut prototype = receiver.get();
     crate::object::set_string_data(&mut prototype, heap, empty_str)?;
 
     for (alias, original) in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {
+        let mut prototype = receiver.get();
         if let Some(function) = object::get(prototype, heap, original)
             && !object::define_own_property_in_place(
                 &mut prototype,

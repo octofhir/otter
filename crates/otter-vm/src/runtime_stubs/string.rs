@@ -134,7 +134,6 @@ fn array_span(
                 &mut vm.gc_heap,
                 prefix,
                 &bytes[..units.len()],
-                &mut |_| {},
             ) {
                 Ok(string) => NativeResultPair::success(Value::string_gc(string)),
                 Err(crate::string::StringConcatError::StringTooLong { .. }) => {

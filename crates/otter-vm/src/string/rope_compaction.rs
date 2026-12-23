@@ -19,8 +19,8 @@
 
 use super::{
     CodeUnits, FlatContent, GcHeap, JsStringBody, JsStringBodyRepr, JsStringHandle, MAX_ROPE_DEPTH,
-    PairSecond, RawGc, RootSlotVisitor, STRING_REPR_CONS, alloc_latin1_string_body_at,
-    alloc_pair_body, flat_content, flat_content_range, visit_leaf_chunks,
+    PairSecond, STRING_REPR_CONS, alloc_latin1_string_body_at, alloc_pair_body, flat_content,
+    flat_content_range, visit_leaf_chunks,
 };
 
 enum Piece {
@@ -30,8 +30,8 @@ enum Piece {
     Runs(u32),
 }
 
-struct Run {
-    source: JsStringHandle,
+struct Run<'s> {
+    source: otter_gc::Local<'s, JsStringBody>,
     start: u32,
     len: u32,
 }
@@ -44,17 +44,14 @@ pub(super) fn extend_saturated_rope(
     extra: JsStringHandle,
     prefix: bool,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<Option<JsStringHandle>, otter_gc::OutOfMemory> {
     if keeps_prefix(heap, root) != prefix {
         return Ok(None);
     }
-    if let Some(result) = extend_latin1_fringe(heap, root, extra, prefix, placement, external_visit)
-    {
+    if let Some(result) = extend_latin1_fringe(heap, root, extra, prefix, placement) {
         return result.map(Some);
     }
-    compact_fringe(heap, root, prefix, Some(extra), placement, external_visit)
-        .map(|(result, _)| Some(result))
+    compact_fringe(heap, root, prefix, Some(extra), placement).map(|(result, _)| Some(result))
 }
 
 /// Collect a sequential Latin-1 fringe into one temporary byte buffer. The
@@ -65,7 +62,6 @@ fn extend_latin1_fringe(
     extra: JsStringHandle,
     prefix: bool,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Option<Result<JsStringHandle, otter_gc::OutOfMemory>> {
     let mut storage = [0u8; 1024];
     let mut len = 0;
@@ -120,15 +116,11 @@ fn extend_latin1_fringe(
         anchor = next;
     };
     let start = if prefix { storage.len() - len } else { 0 };
-    let chunk = alloc_latin1_string_body_at(
-        heap,
-        &storage[start..start + len],
-        placement,
-        &mut |visitor| {
-            visitor(std::ptr::from_mut(&mut anchor).cast::<RawGc>());
-            external_visit(visitor);
-        },
-    );
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let retained = scope.local(anchor);
+    let chunk =
+        alloc_latin1_string_body_at(heap, &storage[start..start + len], placement, &mut |_| {});
+    let anchor = retained.get();
     let total = root_len + extra_len as u32;
     Some(chunk.and_then(|chunk| {
         let (left, right) = if prefix {
@@ -142,7 +134,6 @@ fn extend_latin1_fringe(
             left,
             PairSecond::Handle(right),
             placement,
-            external_visit,
         )
     }))
 }
@@ -151,16 +142,8 @@ pub(super) fn compact_deep_rope(
     heap: &mut GcHeap,
     root: JsStringHandle,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(JsStringHandle, u8), otter_gc::OutOfMemory> {
-    compact_fringe(
-        heap,
-        root,
-        keeps_prefix(heap, root),
-        None,
-        placement,
-        external_visit,
-    )
+    compact_fringe(heap, root, keeps_prefix(heap, root), None, placement)
 }
 
 fn keeps_prefix(heap: &GcHeap, root: JsStringHandle) -> bool {
@@ -184,7 +167,6 @@ fn compact_fringe(
     keep_prefix: bool,
     extra: Option<JsStringHandle>,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(JsStringHandle, u8), otter_gc::OutOfMemory> {
     let piece = |handle: JsStringHandle, visible: u8| {
         heap.read_payload(handle, |body| {
@@ -251,6 +233,8 @@ fn compact_fringe(
     }
     let len = if keep_anchor { fringe } else { total };
 
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let retained = keep_anchor.then(|| scope.local(anchor));
     let mut runs = smallvec::SmallVec::<[Run; 8]>::new();
     let mut latin1 = true;
     for part in &mut parts {
@@ -265,7 +249,7 @@ fn compact_fringe(
                         latin1 &= units.iter().all(|&unit| unit <= 0xff);
                     }
                     runs.push(Run {
-                        source,
+                        source: scope.local(source),
                         start,
                         len: chunk.len() as u32,
                     });
@@ -275,31 +259,15 @@ fn compact_fringe(
             Piece::Runs(_) => unreachable!("a fringe is prepared once"),
         }
     }
-    // Only the range owners and anchor remain GC handles. The piece array
-    // contains scalar units/lengths and is borrowed by the initializer instead
-    // of moved into a large inline SmallVec iterator.
-    let run_slots = runs.as_mut_ptr();
-    let run_count = runs.len();
-    let anchor_slot = std::ptr::from_mut(&mut anchor);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        if keep_anchor {
-            visitor(anchor_slot.cast::<RawGc>());
-        }
-        for index in 0..run_count {
-            // SAFETY: the run plan stays at this address throughout allocation.
-            let run = unsafe { &mut *run_slots.add(index) };
-            visitor(std::ptr::from_mut(&mut run.source).cast::<RawGc>());
-        }
-        external_visit(visitor);
-    };
+    // Runs hold indices, so the plan can move or spill without invalidating roots.
     let chunk = heap.alloc_trailing_at_site_with_roots_initialized(
         JsStringBody::seq(latin1, len),
         JsStringBody::trailing_bytes(latin1, len as usize),
         placement,
-        &mut visit,
+        &mut |_| {},
         |body| {
             let mut at = 0usize;
-            let mut run_index = 0usize;
+            let mut pending = runs.iter();
             for part in &parts {
                 match *part {
                     Piece::Unit(unit) => {
@@ -313,10 +281,8 @@ fn compact_fringe(
                     Piece::Runs(length) => {
                         let end = at + length as usize;
                         while at < end {
-                            // SAFETY: allocation has rewritten each run owner;
-                            // nothing here collects or mutates the stable plan.
-                            let run = unsafe { &*run_slots.add(run_index) };
-                            otter_gc::read_payload(run.source, |source| {
+                            let run = pending.next().expect("planned leaf range");
+                            otter_gc::read_payload(run.source.get(), |source| {
                                 let (data, wide) =
                                     match flat_content_range(source, run.start, run.len)
                                         .expect("planned sequential range")
@@ -329,7 +295,6 @@ fn compact_fringe(
                                 unsafe { body.write_units_at(at, data, wide, run.len as usize) };
                             });
                             at += run.len as usize;
-                            run_index += 1;
                         }
                         debug_assert_eq!(at, end);
                     }
@@ -337,12 +302,13 @@ fn compact_fringe(
                 }
             }
             debug_assert_eq!(at, len as usize);
-            debug_assert_eq!(run_index, run_count);
+            debug_assert!(pending.next().is_none());
         },
     )?;
-    if !keep_anchor {
+    let Some(anchor) = retained else {
         return Ok((chunk, 0));
-    }
+    };
+    let anchor = anchor.get();
     let (left, right) = if keep_prefix {
         (anchor, chunk)
     } else {
@@ -355,7 +321,6 @@ fn compact_fringe(
         left,
         PairSecond::Handle(right),
         placement,
-        external_visit,
     )?;
     Ok((result, depth))
 }

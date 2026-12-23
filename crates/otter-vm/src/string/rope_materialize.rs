@@ -15,8 +15,7 @@
 //! - `super::flatten_in_place` publishes the result to existing aliases.
 
 use super::{
-    FlatContent, GcHeap, JsStringBody, JsStringBodyRepr, JsStringHandle, RawGc, RootSlotVisitor,
-    flat_content_range,
+    FlatContent, GcHeap, JsStringBody, JsStringBodyRepr, JsStringHandle, flat_content_range,
 };
 
 #[derive(Clone, Copy)]
@@ -77,35 +76,29 @@ fn visit_ranges(mut range: Range, visit: &mut impl FnMut(u32, FlatContent<'_>) -
     }
 }
 
-/// Fill the final cell from `source`, updating that caller-owned handle if
-/// collection moves it. Range coordinates are already clamped by the caller.
+/// Fill the final cell from a scoped source reloaded after allocation. Range coordinates are already clamped by the caller.
 pub(super) fn materialize(
     heap: &mut GcHeap,
-    source: &mut JsStringHandle,
+    source: &otter_gc::Local<'_, JsStringBody>,
     start: u32,
     len: u32,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     let range = Range {
-        root: *source,
+        root: source.get(),
         start,
         len,
         at: 0,
     };
     let latin1 = fits_latin1_range(range);
-    let source_slot = std::cell::Cell::from_mut(source);
     heap.alloc_trailing_at_site_with_roots_initialized(
         JsStringBody::seq(latin1, len),
         JsStringBody::trailing_bytes(latin1, len as usize),
         otter_gc::SitePlacement::Young(0),
-        &mut |visitor| {
-            visitor(source_slot.as_ptr().cast::<RawGc>());
-            external_visit(visitor);
-        },
+        &mut |_| {},
         |body| {
             // Reload the cell after any collecting allocation.
             let range = Range {
-                root: source_slot.get(),
+                root: source.get(),
                 ..range
             };
             // SAFETY: the new body reserves this exact range and encoding.

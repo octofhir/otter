@@ -1,8 +1,7 @@
 //! GC-backed JavaScript string handle.
 //!
-//! The public [`JsString`] is a 16-byte `Copy` value pairing a 4-byte [`JsStringHandle`]
-//! (`Gc<JsStringBody>`) with a `u32` cached length and a `u32`
-//! truncated FNV-1a hash. All payload data — flat WTF-16, Latin-1,
+//! The public [`JsString`] pairs a [`JsStringHandle`] with a cached UTF-16
+//! length. Hashes live on the body. All payload data — flat WTF-16, Latin-1,
 //! cons-rope, sliced views — lives on the GC heap inside
 //! [`JsStringBody`]; tracing reaches every body through the handle
 //! stored on the wrapper.
@@ -482,22 +481,7 @@ impl JsString {
         if left.is_empty() {
             return Ok(right);
         }
-        let mut left_handle = left.handle;
-        let mut right_handle = right.handle;
-        let mut scope = otter_gc::RootScope::new(heap);
-        // SAFETY: both handle slots precede the scope and remain stationary
-        // through every flatten/allocation the rope builder may perform.
-        unsafe {
-            scope.add_raw_slot(
-                (&mut left_handle as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>(),
-            );
-            scope.add_raw_slot(
-                (&mut right_handle as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>(),
-            );
-        }
-        let mut roots = no_extra_roots;
-        let handle =
-            gc_body::concat_string_bodies(heap, left_handle, right_handle, placement, &mut roots)?;
+        let handle = gc_body::concat_string_bodies(heap, left.handle, right.handle, placement)?;
         let cached_len = heap.read_payload(handle, |b| b.len);
         Ok(Self { handle, cached_len })
     }
@@ -521,15 +505,7 @@ impl JsString {
                 return Ok(shared);
             }
         }
-        let mut source = self.handle;
-        let mut scope = otter_gc::RootScope::new(heap);
-        // SAFETY: `source` precedes the scope and remains stationary through
-        // the slice allocation.
-        unsafe {
-            scope.add_raw_slot((&mut source as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>());
-        }
-        let mut roots = no_extra_roots;
-        let handle = gc_body::slice_string_body(heap, source, start, length, &mut roots)?;
+        let handle = gc_body::slice_string_body(heap, self.handle, start, length)?;
         let cached_len = heap.read_payload(handle, |b| b.len);
         Ok(Self { handle, cached_len })
     }
@@ -540,15 +516,7 @@ impl JsString {
     /// # Errors
     /// Surfaces [`OutOfMemory`] verbatim.
     pub fn flatten(self, heap: &mut GcHeap) -> Result<Self, OutOfMemory> {
-        let mut source = self.handle;
-        let mut scope = otter_gc::RootScope::new(heap);
-        // SAFETY: `source` precedes the scope and remains stationary through
-        // the flatten allocation.
-        unsafe {
-            scope.add_raw_slot((&mut source as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>());
-        }
-        let mut roots = no_extra_roots;
-        let handle = gc_body::flatten_string_body(heap, source, &mut roots)?;
+        let handle = gc_body::flatten_string_body(heap, self.handle)?;
         Ok(Self {
             handle,
             cached_len: self.cached_len,
@@ -569,7 +537,7 @@ impl JsString {
     /// # Errors
     /// Surfaces [`OutOfMemory`] verbatim.
     pub fn flatten_in_place(self, heap: &mut GcHeap) -> Result<Self, OutOfMemory> {
-        let handle = gc_body::flatten_in_place(heap, self.handle, &mut no_extra_roots)?;
+        let handle = gc_body::flatten_in_place(heap, self.handle)?;
         Ok(Self { handle, ..self })
     }
 
@@ -917,16 +885,9 @@ impl std::error::Error for Interrupted {}
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #![forbid(unsafe_code)]
 
-    unsafe fn root_string(scope: &mut otter_gc::RootScope, string: &mut JsString) {
-        // SAFETY: callers keep `string` stationary until `scope` drops.
-        unsafe {
-            scope.add_raw_slot(
-                (&mut string.handle as *mut JsStringHandle).cast::<otter_gc::raw::RawGc>(),
-            );
-        }
-    }
+    use super::*;
 
     fn h() -> GcHeap {
         GcHeap::new().expect("gc heap")
@@ -1004,11 +965,11 @@ mod tests {
     #[test]
     fn latin1_equals_flat_for_ascii() {
         let mut heap = h();
-        let mut thin = JsString::from_latin1(b"hello", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `thin` remains stationary through the second allocation.
-        unsafe { root_string(&mut roots, &mut thin) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let thin = JsString::from_latin1(b"hello", &mut heap).unwrap();
+        let thin = scope.local(thin.handle());
         let flat = JsString::from_str("hello", &mut heap).unwrap();
+        let thin = JsString::from_handle(thin.get(), &heap);
         assert!(thin.equals(flat, &heap));
         assert!(flat.equals(thin, &heap));
     }
@@ -1025,14 +986,14 @@ mod tests {
     #[test]
     fn equality_on_flat() {
         let mut heap = h();
-        let mut a = JsString::from_str("abc", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: every registered string remains stationary.
-        unsafe { root_string(&mut roots, &mut a) };
-        let mut b = JsString::from_str("abc", &mut heap).unwrap();
-        // SAFETY: `b` remains stationary through the next allocation.
-        unsafe { root_string(&mut roots, &mut b) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = JsString::from_str("abc", &mut heap).unwrap();
+        let a = scope.local(a.handle());
+        let b = JsString::from_str("abc", &mut heap).unwrap();
+        let b = scope.local(b.handle());
         let c = JsString::from_str("abd", &mut heap).unwrap();
+        let a = JsString::from_handle(a.get(), &heap);
+        let b = JsString::from_handle(b.get(), &heap);
         assert!(a.equals(b, &heap));
         assert!(!a.equals(c, &heap));
     }
@@ -1043,11 +1004,11 @@ mod tests {
         // place; a `Cons` node is built only past it, so the operands here are
         // deliberately long enough to exceed it.
         let mut heap = h();
-        let mut a = JsString::from_str("aaaaaaaaaaaaaaaa", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `a` remains stationary through the second allocation.
-        unsafe { root_string(&mut roots, &mut a) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = JsString::from_str("aaaaaaaaaaaaaaaa", &mut heap).unwrap();
+        let a = scope.local(a.handle());
         let b = JsString::from_str("bbbbbbbbbbbbbbbb", &mut heap).unwrap();
+        let a = JsString::from_handle(a.get(), &heap);
         let ab = JsString::concat(a, b, &mut heap).unwrap();
         assert_eq!(ab.len(), 32);
         assert_eq!(
@@ -1063,10 +1024,6 @@ mod tests {
     fn concat_rejects_the_32nd_doubling_before_allocation() {
         let mut heap = h();
         let mut rope = JsString::from_str("a", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `rope` remains stationary and is updated in place by every
-        // loop assignment.
-        unsafe { root_string(&mut roots, &mut rope) };
         for _ in 0..31 {
             rope = JsString::concat(rope, rope, &mut heap).unwrap();
         }
@@ -1087,10 +1044,11 @@ mod tests {
             "length overflow must fail before allocating a rope node"
         );
 
-        let mut reusable_left = JsString::from_str("still", &mut heap).unwrap();
-        // SAFETY: the left operand remains stationary through right allocation.
-        unsafe { root_string(&mut roots, &mut reusable_left) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let reusable_left = JsString::from_str("still", &mut heap).unwrap();
+        let reusable_left = scope.local(reusable_left.handle());
         let reusable_right = JsString::from_str("-usable", &mut heap).unwrap();
+        let reusable_left = JsString::from_handle(reusable_left.get(), &heap);
         let reusable = JsString::concat(reusable_left, reusable_right, &mut heap).unwrap();
         assert_eq!(reusable.to_lossy_string(&heap), "still-usable");
     }
@@ -1099,14 +1057,12 @@ mod tests {
     fn concat_loop_is_linear() {
         // Build s += "abcd" 1000 times. Each step is O(1) cons work.
         let mut heap = h();
+        let piece = JsString::from_str("abcd", &mut heap).unwrap();
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let piece = scope.local(piece.handle());
         let mut s = JsString::empty(&mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: both loop operands remain stationary while the scope lives.
-        unsafe { root_string(&mut roots, &mut s) };
-        let mut piece = JsString::from_str("abcd", &mut heap).unwrap();
-        // SAFETY: `piece` remains stationary while the scope lives.
-        unsafe { root_string(&mut roots, &mut piece) };
         for _ in 0..1_000 {
+            let piece = JsString::from_handle(piece.get(), &heap);
             s = JsString::concat(s, piece, &mut heap).unwrap();
         }
         assert_eq!(s.len(), 4_000);
@@ -1122,10 +1078,7 @@ mod tests {
         // A range longer than an inline body stays a view.
         let mut units = vec![0x0100];
         units.extend(b"abcdefghijklmnopqrst".iter().map(|&b| u16::from(b)));
-        let mut s = JsString::from_utf16_units(&units, &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `s` remains stationary through slice allocation.
-        unsafe { root_string(&mut roots, &mut s) };
+        let s = JsString::from_utf16_units(&units, &mut heap).unwrap();
         let sliced = s.slice(1, 20, &mut heap).unwrap();
         assert_eq!(sliced.len(), 20);
         assert_eq!(sliced.to_lossy_string(&heap), "abcdefghijklmnopqrst");
@@ -1137,14 +1090,12 @@ mod tests {
     #[test]
     fn slice_of_cons_flattens() {
         let mut heap = h();
-        let mut a = JsString::from_str("ab", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: registered strings remain stationary.
-        unsafe { root_string(&mut roots, &mut a) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = JsString::from_str("ab", &mut heap).unwrap();
+        let a = scope.local(a.handle());
         let b = JsString::from_str("cd", &mut heap).unwrap();
-        let mut cons = JsString::concat(a, b, &mut heap).unwrap();
-        // SAFETY: `cons` remains stationary through slice allocation.
-        unsafe { root_string(&mut roots, &mut cons) };
+        let a = JsString::from_handle(a.get(), &heap);
+        let cons = JsString::concat(a, b, &mut heap).unwrap();
         let sliced = cons.slice(1, 2, &mut heap).unwrap();
         assert_eq!(sliced.to_lossy_string(&heap), "bc");
     }
@@ -1152,11 +1103,11 @@ mod tests {
     #[test]
     fn char_code_at_walks_rope() {
         let mut heap = h();
-        let mut a = JsString::from_str("ab", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `a` remains stationary through the second allocation.
-        unsafe { root_string(&mut roots, &mut a) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = JsString::from_str("ab", &mut heap).unwrap();
+        let a = scope.local(a.handle());
         let b = JsString::from_str("cd", &mut heap).unwrap();
+        let a = JsString::from_handle(a.get(), &heap);
         let cons = JsString::concat(a, b, &mut heap).unwrap();
         assert_eq!(cons.char_code_at(0, &heap), Some(b'a' as u16));
         assert_eq!(cons.char_code_at(2, &heap), Some(b'c' as u16));
@@ -1177,15 +1128,12 @@ mod tests {
     #[test]
     fn flatten_is_iterative_on_deep_rope() {
         let mut heap = h();
-        let mut leaf = JsString::from_str("ab", &mut heap).unwrap();
+        let leaf = JsString::from_str("ab", &mut heap).unwrap();
         let mut acc = leaf;
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: both slots remain stationary and `acc` is updated in place.
-        unsafe {
-            root_string(&mut roots, &mut leaf);
-            root_string(&mut roots, &mut acc);
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let leaf = scope.local(leaf.handle());
         for _ in 0..(MAX_ROPE_DEPTH * 2) {
+            let leaf = JsString::from_handle(leaf.get(), &heap);
             acc = JsString::concat(acc, leaf, &mut heap).unwrap();
         }
         let len = acc.len();
@@ -1196,39 +1144,38 @@ mod tests {
     #[test]
     fn joining_two_saturated_ropes_preserves_the_depth_bound() {
         let mut heap = h();
-        let mut leaf =
-            JsString::from_str("longer than the short concat cutoff", &mut heap).unwrap();
+        let leaf = JsString::from_str("longer than the short concat cutoff", &mut heap).unwrap();
         let mut chain = leaf;
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: these named slots remain stationary until the scope drops.
-        unsafe {
-            root_string(&mut roots, &mut leaf);
-            root_string(&mut roots, &mut chain);
-        }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let leaf = scope.local(leaf.handle());
         for _ in 0..MAX_ROPE_DEPTH {
+            let leaf = JsString::from_handle(leaf.get(), &heap);
             chain = JsString::concat(chain, leaf, &mut heap).unwrap();
         }
         let depth = |heap: &GcHeap, text: JsString| {
             heap.read_payload(text.handle(), |body| usize::from(body.depth()))
         };
         assert_eq!(depth(&heap, chain), MAX_ROPE_DEPTH);
+        let expected = chain.to_utf16_vec(&heap);
+        let alias = scope.local(chain.handle());
+        let before = heap.gc_stats().minor_slot_updates;
+        heap.set_gc_stress(1, false);
         let joined = JsString::concat(chain, chain, &mut heap).unwrap();
+        assert!(heap.gc_stats().minor_slot_updates > before);
+        let chain = JsString::from_handle(alias.get(), &heap);
+        assert_eq!(chain.to_utf16_vec(&heap), expected);
         assert!(depth(&heap, joined) <= MAX_ROPE_DEPTH);
-        assert_eq!(
-            joined.to_utf16_vec(&heap),
-            chain.to_utf16_vec(&heap).repeat(2)
-        );
+        assert_eq!(joined.to_utf16_vec(&heap), expected.repeat(2));
     }
 
     #[test]
     fn empty_concat_is_identity() {
         let mut heap = h();
-        let mut a = JsString::from_str("abc", &mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: `a` remains stationary through empty-string allocation and
-        // both identity checks.
-        unsafe { root_string(&mut roots, &mut a) };
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let a = JsString::from_str("abc", &mut heap).unwrap();
+        let a = scope.local(a.handle());
         let empty = JsString::empty(&mut heap).unwrap();
+        let a = JsString::from_handle(a.get(), &heap);
         let r1 = JsString::concat(a, empty, &mut heap).unwrap();
         let r2 = JsString::concat(empty, a, &mut heap).unwrap();
         assert_eq!(r1.to_lossy_string(&heap), "abc");

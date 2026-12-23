@@ -16,7 +16,7 @@
 
 use super::{
     GcHeap, JsStringBody, JsStringBodyRepr, JsStringHandle, LATIN1_TAIL_CAPACITY, MAX_ROPE_DEPTH,
-    PairSecond, RawGc, RootSlotVisitor, STRING_REPR_BUFFERED, alloc_pair_body,
+    PairSecond, STRING_REPR_BUFFERED, alloc_pair_body,
 };
 
 pub(super) fn append(
@@ -26,7 +26,6 @@ pub(super) fn append(
     length: u32,
     suffix: &[u8],
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<Option<JsStringHandle>, otter_gc::OutOfMemory> {
     let capacity = LATIN1_TAIL_CAPACITY;
     debug_assert!((1..=usize::from(capacity)).contains(&suffix.len()));
@@ -48,14 +47,7 @@ pub(super) fn append(
     {
         body.tail_len = right_prefix + count;
         if heap.read_payload(right, |body| body.tail_len) == right_prefix {
-            let result = alloc_pair_body(
-                heap,
-                body,
-                left,
-                PairSecond::Handle(right),
-                placement,
-                external_visit,
-            )?;
+            let result = alloc_pair_body(heap, body, left, PairSecond::Handle(right), placement)?;
             let (_, tail) = heap.read_payload(result, JsStringBody::pair_words);
             heap.with_payload_relayout(tail, |body| {
                 // SAFETY: this range fits the reserved tail and begins at
@@ -91,23 +83,21 @@ pub(super) fn append(
     body.tail_len = written;
     let mut slab = JsStringBody::seq(true, u32::from(capacity));
     slab.tail_len = written;
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let prefix = scope.local(prefix);
     let tail = heap.alloc_trailing_at_site_with_roots_initialized(
         slab,
         bytes.len(),
         placement,
-        &mut |visitor| {
-            visitor(std::ptr::from_mut(&mut prefix).cast::<RawGc>());
-            external_visit(visitor);
-        },
+        &mut |_| {},
         |body| body.init_seq_latin1(&bytes),
     )?;
     alloc_pair_body(
         heap,
         body,
-        prefix,
+        prefix.get(),
         PairSecond::Handle(tail),
         placement,
-        external_visit,
     )
     .map(Some)
 }

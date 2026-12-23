@@ -36,6 +36,8 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-string-prototype-object>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use smallvec::SmallVec;
 
@@ -3253,57 +3255,36 @@ string_prototype_methods!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rooting::RootScopeExt;
-    use crate::{Interpreter, NativeCallInfo};
+    use crate::Interpreter;
+    use crate::activation_stack::ActivationStack;
+    use crate::runtime_cx::NativeCallRoots;
 
     /// Drive a builtin string method with a string receiver. Argument inputs
     /// can be either decimal-integer strings (turned into
     /// `Value::Number`) or quoted forms — the helper auto-detects
     /// to keep the existing test cases readable.
     fn call(method: &str, recv: &str, args: &[&str]) -> String {
-        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut recv_v = Value::undefined();
-        let mut arg_vs: Vec<Value> = Vec::with_capacity(args.len());
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary through
-        // argument construction and native invocation.
-        unsafe {
-            roots.add_value(&mut recv_v);
-            roots.add_value_vec(&mut arg_vs);
-        }
-        recv_v = Value::string(JsString::from_str(recv, interp.gc_heap_mut()).unwrap());
-        for input in args {
-            arg_vs.push(match input.parse::<i32>() {
-                Ok(n) => Value::number(NumberValue::from_i32(n)),
-                Err(_) => Value::string(JsString::from_str(input, interp.gc_heap_mut()).unwrap()),
-            });
-        }
-        let impl_fn = intrinsic_impl(method).unwrap();
-        let result =
-            NativeCtx::with_host_context(&mut interp, NativeCallInfo::call(recv_v), None, |ctx| {
-                impl_fn(ctx, &recv_v, ValueWindow::from(&arg_vs)).unwrap()
-            });
-        result.display_string(interp.gc_heap())
+        let args: Vec<_> = args
+            .iter()
+            .map(|&s| s.parse().map_or(A::S(s), A::N))
+            .collect();
+        call_s(method, recv, &args)
     }
 
     fn invoke_raw(
         method: &str,
-        receiver: &Value,
-        args: ValueWindow<'_>,
+        receiver: Value,
+        args: &mut [Value],
         interp: &mut Interpreter,
     ) -> Result<Value, NativeError> {
         let impl_fn = intrinsic_impl(method).unwrap();
-        let mut receiver_root = *receiver;
-        let mut args_root = args.to_vec();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary through
-        // the complete native invocation.
-        unsafe {
-            roots.add_value(&mut receiver_root);
-            roots.add_value_vec(&mut args_root);
-        }
-        NativeCtx::with_host_context(interp, NativeCallInfo::call(receiver_root), None, |ctx| {
-            impl_fn(ctx, &receiver_root, ValueWindow::from(&args_root))
+        let roots = NativeCallRoots::new(receiver, args);
+        let mut stack = ActivationStack::new();
+        interp.with_call_roots(&roots, |vm| {
+            vm.with_runtime_turn(&mut stack, |turn| {
+                let mut ctx = NativeCtx::from_runtime_turn(turn, roots.info(), None);
+                impl_fn(&mut ctx, &roots.receiver(), roots.window())
+            })
         })
     }
 
@@ -3353,51 +3334,48 @@ mod tests {
     #[test]
     fn bad_receiver_rejects() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let err = invoke_raw(
-            "length",
-            &Value::undefined(),
-            ValueWindow::from(&[]),
-            &mut interp,
-        )
-        .unwrap_err();
+        let err = invoke_raw("length", Value::undefined(), &mut [], &mut interp).unwrap_err();
         assert!(matches!(err, NativeError::TypeError { .. }));
     }
 
     /// Argument shorthand for [`call_v`].
-    enum A {
+    enum A<'a> {
         N(i32),
-        S(&'static str),
+        S(&'a str),
     }
 
     /// Drive an intrinsic with explicitly-typed arguments. Returns
     /// the raw [`Value`] so the caller can inspect non-string
     /// outputs (booleans, numbers, arrays).
-    fn call_v(method: &str, recv: &str, args: &[A]) -> Value {
+    fn call_v(method: &str, recv: &str, args: &[A<'_>]) -> Value {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         call_v_with_interp(method, recv, args, &mut interp)
     }
 
-    fn call_v_with_interp(method: &str, recv: &str, args: &[A], interp: &mut Interpreter) -> Value {
-        let mut recv_v = Value::undefined();
-        let mut arg_vs: Vec<Value> = Vec::with_capacity(args.len());
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary through
-        // argument construction and invocation.
-        unsafe {
-            roots.add_value(&mut recv_v);
-            roots.add_value_vec(&mut arg_vs);
-        }
-        recv_v = Value::string(JsString::from_str(recv, interp.gc_heap_mut()).unwrap());
-        for arg in args {
-            arg_vs.push(match arg {
-                A::N(n) => Value::number(NumberValue::from_i32(*n)),
-                A::S(s) => Value::string(JsString::from_str(s, interp.gc_heap_mut()).unwrap()),
-            });
-        }
-        invoke_raw(method, &recv_v, ValueWindow::from(&arg_vs), interp).unwrap()
+    fn call_v_with_interp(
+        method: &str,
+        recv: &str,
+        args: &[A<'_>],
+        interp: &mut Interpreter,
+    ) -> Value {
+        interp.with_handle_scope(|vm, scope| {
+            let recv = vm.scoped_string(scope, recv).unwrap();
+            let locals: Vec<_> = args
+                .iter()
+                .map(|arg| match arg {
+                    A::N(n) => vm.scoped_value(scope, Value::number_i32(*n)),
+                    A::S(s) => vm.scoped_string(scope, s).unwrap(),
+                })
+                .collect();
+            let mut values: Vec<_> = locals
+                .into_iter()
+                .map(|arg| vm.escape_scoped(arg))
+                .collect();
+            invoke_raw(method, vm.escape_scoped(recv), &mut values, vm).unwrap()
+        })
     }
 
-    fn call_s(method: &str, recv: &str, args: &[A]) -> String {
+    fn call_s(method: &str, recv: &str, args: &[A<'_>]) -> String {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         call_v_with_interp(method, recv, args, &mut interp).display_string(interp.gc_heap())
     }
@@ -3434,8 +3412,8 @@ mod tests {
         let recv = Value::string(JsString::from_str("a", interp.gc_heap_mut()).unwrap());
         let result = invoke_raw(
             "concat",
-            &recv,
-            ValueWindow::from(&[Value::number(NumberValue::from_i32(3))]),
+            recv,
+            &mut [Value::number(NumberValue::from_i32(3))],
             &mut interp,
         )
         .unwrap();
@@ -3458,8 +3436,8 @@ mod tests {
         let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
         let err = invoke_raw(
             "repeat",
-            &recv,
-            ValueWindow::from(&[Value::number(NumberValue::from_i32(-1))]),
+            recv,
+            &mut [Value::number(NumberValue::from_i32(-1))],
             &mut interp,
         )
         .unwrap_err();
@@ -3525,8 +3503,8 @@ mod tests {
         let recv = Value::string(JsString::from_utf16_units(&units, interp.gc_heap_mut()).unwrap());
         let r = invoke_raw(
             "codePointAt",
-            &recv,
-            ValueWindow::from(&[Value::number(NumberValue::from_i32(0))]),
+            recv,
+            &mut [Value::number(NumberValue::from_i32(0))],
             &mut interp,
         )
         .unwrap();
@@ -3534,8 +3512,8 @@ mod tests {
         // Index 1 is the trailing surrogate alone.
         let r2 = invoke_raw(
             "codePointAt",
-            &recv,
-            ValueWindow::from(&[Value::number(NumberValue::from_i32(1))]),
+            recv,
+            &mut [Value::number(NumberValue::from_i32(1))],
             &mut interp,
         )
         .unwrap();
@@ -3551,7 +3529,7 @@ mod tests {
         let units: [u16; 3] = [0x00C9, b'a' as u16, b'b' as u16]; // 'É' + "ab"
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let recv = Value::string(JsString::from_utf16_units(&units, interp.gc_heap_mut()).unwrap());
-        let r = invoke_raw("toLowerCase", &recv, ValueWindow::from(&[]), &mut interp).unwrap();
+        let r = invoke_raw("toLowerCase", recv, &mut [], &mut interp).unwrap();
         let Some(s) = r.as_string(interp.gc_heap()) else {
             panic!("expected string");
         };
@@ -3716,7 +3694,7 @@ mod tests {
         // "abc".split() === ["abc"]
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let recv = Value::string(JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
-        let r = invoke_raw("split", &recv, ValueWindow::from(&[]), &mut interp).unwrap();
+        let r = invoke_raw("split", recv, &mut [], &mut interp).unwrap();
         let Some(a) = r.as_array() else {
             panic!("expected array");
         };

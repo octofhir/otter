@@ -186,7 +186,7 @@ impl FrameChainFixture {
     pub(crate) fn push(&mut self, frame: impl Into<FrameFixture>) {
         let mut frame = frame.into();
         frame.caller = self.context.native_frame as u64;
-        frame.depth = self.view.len() as u32 + 1;
+        frame.depth.set(self.view.len() as u32 + 1);
         self.context.native_frame = &mut *frame.frame;
         self.view.clear_completion();
         self.frames.push(frame);

@@ -319,7 +319,7 @@ impl Interpreter {
             });
         }
         frame.caller = caller as u64;
-        frame.depth = depth;
+        frame.depth.set(depth);
         self.set_jit_innermost_native_frame(std::ptr::from_mut(frame));
         Ok(())
     }
@@ -352,7 +352,7 @@ impl Interpreter {
         // SAFETY: as in `jit_push_native_frame`.
         unsafe { crate::ActiveFrameMut::from_ptr(frame) }.map_err(|_| VmError::InvalidOperand)?;
         let caller = self.jit_innermost_native_frame();
-        frame.depth = 0;
+        frame.depth.set(0);
         frame.caller = caller as u64;
         Ok(self.jit_context.replace(context))
     }

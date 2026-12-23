@@ -203,7 +203,7 @@ fn owned_frame(registers: &mut [Value]) -> abi::Frame {
         Value::function(9),
         Value::UNDEFINED,
     );
-    frame.depth = 7;
+    frame.depth.set(7);
     frame
 }
 
@@ -330,7 +330,7 @@ fn tier_returns_restore_both_interpreter_root_words() {
         frame.caller_return_pc = CANARY;
         frame.call_site = 93;
         frame.machine_roots = previous_roots.as_ptr() as u64;
-        let previous_words = (frame.depth, frame.call_site, frame.machine_roots);
+        let previous_words = (frame.depth.get(), frame.call_site, frame.machine_roots);
         let frame_pointer = std::ptr::from_mut(&mut frame);
         let mut observation = Observation::default();
         let mut thread = VmThread::empty();
@@ -365,7 +365,7 @@ fn tier_returns_restore_both_interpreter_root_words() {
             "body sees the same canonical anchor"
         );
         assert_eq!(
-            (frame.depth, frame.call_site, frame.machine_roots),
+            (frame.depth.get(), frame.call_site, frame.machine_roots),
             previous_words
         );
         assert_eq!(observation.calls, 1);

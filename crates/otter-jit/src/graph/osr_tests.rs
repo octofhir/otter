@@ -88,7 +88,7 @@ fn native_osr_consumes_live_loop_values_and_restores_the_prior_interpreter_roots
     );
     frame.machine_roots = prior_roots.as_mut_ptr() as u64;
     frame.call_site = 11;
-    let prior_depth = frame.depth;
+    let prior_depth = frame.depth.get();
     let prior_call_site = frame.call_site;
     let prior_root_base = frame.machine_roots;
     let interrupt = 0u8;
@@ -125,7 +125,7 @@ fn native_osr_consumes_live_loop_values_and_restores_the_prior_interpreter_roots
     );
     assert_eq!(frame.header.flags.bits() & NativeFrameFlags::OSR_ENTRY, 0);
     assert_eq!(frame.machine_roots, prior_root_base);
-    assert_eq!(frame.depth, prior_depth);
+    assert_eq!(frame.depth.get(), prior_depth);
     assert_eq!(frame.call_site, prior_call_site);
     assert_eq!(prior_roots, [int(-199)]);
     assert_eq!(ctx.native_frame, std::ptr::addr_of_mut!(frame));

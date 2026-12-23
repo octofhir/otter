@@ -337,7 +337,7 @@ pub struct Frame {
     /// one included, or zero while not yet computed. Generated entries set
     /// it at admission. Other entries use [`Frame::logical_depth`]. Both
     /// check the JavaScript depth limit independently of native stack space.
-    pub depth: u32,
+    pub depth: Cell<u32>,
     /// Root recipe of an active collecting C helper, or [`super::NO_SAFEPOINT`].
     /// Suspended JS calls resolve their actual child/request return address
     /// instead. A retained Template window recipe never overrides the current
@@ -450,7 +450,7 @@ impl Frame {
             arguments_object: Cell::new(crate::object::JsObject::null()),
             actuals: std::ptr::null_mut(),
             caller: 0,
-            depth: 0,
+            depth: Cell::new(0),
             call_site: super::NO_SAFEPOINT,
             machine_roots: 0,
             return_destination: u32::MAX,
@@ -487,15 +487,16 @@ impl Frame {
     ///
     /// # Safety
     /// `frame` and its whole caller chain must be live published records
-    /// exclusively owned by the stopped mutator.
+    /// with stable caller links and frame kinds throughout the walk.
     #[must_use]
     #[inline]
-    pub unsafe fn logical_depth(frame: *mut Frame) -> u32 {
-        let Some(record) = (unsafe { frame.as_mut() }) else {
+    pub unsafe fn logical_depth(frame: *const Frame) -> u32 {
+        let Some(record) = (unsafe { frame.as_ref() }) else {
             return 0;
         };
-        if record.depth != 0 {
-            return record.depth;
+        let cached = record.depth.get();
+        if cached != 0 {
+            return cached;
         }
         // A freshly linked record sits on a caller that already knows its
         // depth: one step derives and caches it.
@@ -503,12 +504,12 @@ impl Frame {
         let known = if caller.is_null() {
             Some(0)
         } else {
-            Some(unsafe { (*caller).depth }).filter(|depth| *depth != 0)
+            Some(unsafe { (*caller).depth.get() }).filter(|depth| *depth != 0)
         };
         if let Some(known) = known {
             let depth = known + u32::from(record.header.kind != NativeFrameKind::Host);
             if depth != 0 {
-                record.depth = depth;
+                record.depth.set(depth);
             }
             return depth;
         }
@@ -517,24 +518,26 @@ impl Frame {
 
     #[cold]
     #[inline(never)]
-    unsafe fn derive_logical_depth(frame: *mut Frame) -> u32 {
-        let mut pending = smallvec::SmallVec::<[*mut Frame; 32]>::new();
+    unsafe fn derive_logical_depth(frame: *const Frame) -> u32 {
+        let mut pending = smallvec::SmallVec::<[&Frame; 32]>::new();
         let mut current = frame;
         let mut depth = 0;
-        while !current.is_null() {
-            let known = unsafe { (*current).depth };
+        // SAFETY: logical_depth requires a live, stable chain. Shared frame
+        // views may coexist; only the cache cell changes during this walk.
+        while let Some(record) = unsafe { current.as_ref() } {
+            let known = record.depth.get();
             if known != 0 {
                 depth = known;
                 break;
             }
-            pending.push(current);
-            current = unsafe { (*current).caller_frame() };
+            pending.push(record);
+            current = record.caller_frame();
         }
         for record in pending.into_iter().rev() {
-            if unsafe { (*record).header.kind } != NativeFrameKind::Host {
+            if record.header.kind != NativeFrameKind::Host {
                 depth += 1;
             }
-            unsafe { (*record).depth = depth };
+            record.depth.set(depth);
         }
         depth
     }

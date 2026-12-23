@@ -347,7 +347,7 @@ fn run_case(
         // resolution; the body observes the exact hardware entry contract.
         parent.code_object_id = 73;
     }
-    parent.depth = case.caller_depth.unwrap_or(0);
+    parent.depth.set(case.caller_depth.unwrap_or(0));
     parent.set_incoming_arguments(parent_actuals.as_mut_ptr(), parent_actuals.len() as u32);
     parent.set_return_register(Some(2));
     let frame = if case.caller_depth.is_some() {

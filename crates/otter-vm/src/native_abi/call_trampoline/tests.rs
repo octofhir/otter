@@ -562,6 +562,26 @@ fn request_control_bits_leave_the_generation_and_persistent_flags_intact() {
 }
 
 #[test]
+fn shared_frame_views_cache_depth_across_host_entries() {
+    let mut registers = [Value::UNDEFINED; 3];
+    let [outer, mut host, mut inner] = registers.each_mut().map(|slot| {
+        Frame::new(
+            VmFrameHeader::interpreter(7, 1),
+            std::ptr::from_mut(slot) as u64,
+            Value::function(7),
+            Value::UNDEFINED,
+        )
+    });
+    host.header.kind = NativeFrameKind::Host;
+    host.caller = std::ptr::from_ref(&outer) as u64;
+    inner.caller = std::ptr::from_ref(&host) as u64;
+    let views = [&outer, &host, &inner];
+    // SAFETY: all three records and their windows stay live and linked.
+    assert_eq!(unsafe { Frame::logical_depth(views[2]) }, 2);
+    assert_eq!(views.map(|record| record.depth.get()), [1, 1, 2]);
+}
+
+#[test]
 fn resumption_uses_the_published_frame_at_the_depth_limit() {
     let mut registers = [Value::number_i32(17)];
     let mut frame = Frame::new(
@@ -570,7 +590,7 @@ fn resumption_uses_the_published_frame_at_the_depth_limit() {
         Value::function(7),
         Value::UNDEFINED,
     );
-    frame.depth = 1;
+    frame.depth.set(1);
     let pointer = std::ptr::from_mut(&mut frame);
     let mut harness = TierHarness {
         active: 0,
@@ -595,7 +615,7 @@ fn resumption_uses_the_published_frame_at_the_depth_limit() {
     assert_eq!(ctx.native_frame, pointer);
     assert_eq!(frame.register_base(), registers.as_mut_ptr() as u64);
     assert_eq!(registers[0], Value::number_i32(17));
-    assert_eq!(frame.depth, 1);
+    assert_eq!(frame.depth.get(), 1);
     assert_eq!(harness.entries, 3);
     assert_eq!(harness.active, 0);
     assert!(error.is_none());
@@ -615,7 +635,7 @@ fn tail_call_from_a_resumed_record_returns_the_request_to_its_owner() {
         Value::function(7),
         Value::UNDEFINED,
     );
-    frame.depth = 1;
+    frame.depth.set(1);
     let pointer = std::ptr::from_mut(&mut frame);
     let mut harness = Harness {
         tail_arguments: registers,
@@ -677,7 +697,7 @@ fn super_origin_moves_before_entry_and_is_cleared_on_stack_admission_failure() {
         Value::function(3),
         Value::hole(),
     );
-    source.depth = 1;
+    source.depth.set(1);
     source.set_derived_constructor();
     let source_address = std::ptr::from_mut(&mut source);
     ctx.native_frame = source_address;

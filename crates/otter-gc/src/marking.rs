@@ -19,7 +19,7 @@
 //! stores; old cells allocated during the cycle are born black. A visit
 //! claims its cell black before reading it, so a store no barrier saw finds
 //! it black and re-grays it for the final pause. A body type that did not opt
-//! in to concurrent visits ([`crate::Traceable::CONCURRENT_MARKING`]) is set
+//! in to concurrent visits ([`crate::SafeTraceable::CONCURRENT_MARKING`]) is set
 //! aside, still gray, for the final pause, which also re-scans the roots and
 //! drains everything left.
 //!
@@ -641,8 +641,8 @@ unsafe fn mark_one(
             return 0;
         };
         let base = cage_base();
-        let mut visitor = |slot: *mut RawGc| {
-            let raw = (*slot).0;
+        let visitor = |edge: RawGc| {
+            let raw = edge.0;
             if raw == 0 {
                 return;
             }
@@ -651,7 +651,7 @@ unsafe fn mark_one(
                 local.push(child);
             }
         };
-        trace_table.trace(header, &mut visitor);
+        trace_table.edges(header, visitor);
         if first { account_live(header) } else { 0 }
     }
 }

@@ -1046,6 +1046,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             let mut visitor = |ptr| {
                 RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
             };
+            let mut visitor = crate::trace::body_tracer(&mut visitor);
             match kind {
                 TraceKind::Full => table.trace(header, &mut visitor),
                 TraceKind::Remembered => table.trace_remembered(header, &mut visitor),
@@ -1257,7 +1258,7 @@ mod tests {
     use crate::header::{GcHeader, HEADER_SIZE};
     use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, PAGE_SIZE, Page, SpaceKind, align_up};
     use crate::space::{NewSpace, OldSpace};
-    use crate::trace::{SlotVisitor, TraceTable, Traceable};
+    use crate::trace::{BodyTracer, SafeTraceable, TraceTable};
 
     #[derive(Debug)]
     struct SelfRelativeSlot {
@@ -1265,20 +1266,18 @@ mod tests {
         child: RawGc,
     }
 
-    impl Traceable for SelfRelativeSlot {
+    impl SafeTraceable for SelfRelativeSlot {
         const TYPE_TAG: u8 = 0xD1;
 
-        unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
-            unsafe {
-                let child_slot = std::ptr::addr_of_mut!((*this).child);
-                (*this).cached_slot = child_slot;
-                if !(*child_slot).is_null() {
-                    visitor(child_slot);
-                }
+        fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+            self.cached_slot = std::ptr::from_mut(&mut self.child);
+            if !self.child.is_null() {
+                // SAFETY: the test stores only a live child offset here.
+                unsafe { visitor.compressed(&mut self.child) };
             }
         }
 
-        unsafe fn trace_remembered_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {
+        fn trace_remembered_slots_safe(&mut self, _: &mut BodyTracer<'_>) {
             panic!("newly copied or promoted bodies require the full trace callback");
         }
     }

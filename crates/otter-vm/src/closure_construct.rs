@@ -47,7 +47,7 @@ use crate::{
 };
 use otter_gc::BodyTracer;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ClosureRareBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ClosureRareBody`].
 pub const CLOSURE_RARE_BODY_TYPE_TAG: u8 = 0x30;
 
 /// Handle to a closure's out-of-line record.

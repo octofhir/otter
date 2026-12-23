@@ -16,7 +16,7 @@ use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 use std::sync::atomic::Ordering;
 
 impl GcHeap {
@@ -35,7 +35,7 @@ impl GcHeap {
     /// - [`OutOfMemory::CageExhausted`] — cage cannot satisfy
     ///   a fresh page request.
     #[inline]
-    pub fn alloc_old<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+    pub fn alloc_old<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
         self.alloc_old_with_roots_inner(value, true, 0, TrailingInit::Zeroed, &mut empty, |_| {})
     }
@@ -50,7 +50,7 @@ impl GcHeap {
     ///
     /// Same as [`Self::alloc_old`].
     #[inline]
-    pub fn alloc_old_with_roots<T: Traceable>(
+    pub fn alloc_old_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         external_visit: &mut RootSlotVisitor<'_>,
@@ -65,7 +65,7 @@ impl GcHeap {
     ///
     /// Same as [`Self::alloc_old`].
     #[inline]
-    pub fn alloc_old_trailing_with_roots<T: Traceable>(
+    pub fn alloc_old_trailing_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -93,7 +93,7 @@ impl GcHeap {
     ///
     /// [`OutOfMemory::CageExhausted`] if no in-cage page can satisfy the
     /// allocation.
-    pub fn alloc_old_trailing_no_collect<T: Traceable>(
+    pub fn alloc_old_trailing_no_collect<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -132,7 +132,10 @@ impl GcHeap {
     /// [`OutOfMemory::CageExhausted`] if no in-cage page can satisfy
     /// the allocation.
     #[inline]
-    pub fn alloc_old_diagnostic<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+    pub fn alloc_old_diagnostic<T: SafeTraceable>(
+        &mut self,
+        value: T,
+    ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_old_diagnostic_trailing(value, 0)
     }
 
@@ -143,7 +146,7 @@ impl GcHeap {
     ///
     /// As [`Self::alloc_old_diagnostic`].
     #[inline]
-    pub fn alloc_old_diagnostic_trailing<T: Traceable>(
+    pub fn alloc_old_diagnostic_trailing<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -174,7 +177,7 @@ impl GcHeap {
     }
 
     #[inline]
-    pub(super) fn alloc_old_with_roots_inner<T: Traceable>(
+    pub(super) fn alloc_old_with_roots_inner<T: SafeTraceable>(
         &mut self,
         mut value: T,
         enforce_cap: bool,
@@ -200,18 +203,10 @@ impl GcHeap {
             aligned <= u32::MAX as usize,
             "object size exceeds u32 limit"
         );
-        let pending_value = std::ptr::addr_of_mut!(value);
         let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            // SAFETY: `pending_value` points at the stack-owned payload that
-            // will be copied into old-space after any cap-triggered full GC.
-            // The pending form is traced, not the in-heap one: `extra_bytes`
-            // of trailing storage do not exist yet, and a body that walks a
-            // trailing array through a stored count would run off the payload
-            // and into this frame's stack.
-            unsafe {
-                T::trace_pending_slots(pending_value, visitor);
-            }
+            // The payload is still on the stack. Its tail does not exist.
+            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
         };
         if enforce_cap && self.max_heap_bytes != 0 {
             self.account_or_collect_with_roots(aligned as u64, &mut allocation_roots)?;
@@ -249,13 +244,10 @@ impl GcHeap {
             // `header_ptr`, never of the slot.
             let marking = &mut self.marking;
             let remembered = &mut self.remembered_parents;
-            T::trace_slots(payload_ptr, &mut |slot| {
-                // SAFETY (inherited from the enclosing block): `slot`
-                // points into the just-written payload's reachable
-                // storage; `header_ptr` is the freshly initialised
-                // parent header.
-                crate::barrier::write_barrier(header_ptr, *slot, marking, remembered);
-            });
+            crate::trace::observe_edges(
+                |tracer| (*payload_ptr).trace_slots_safe(tracer),
+                |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
+            );
         }
         if is_marking {
             // The concurrent marker may reach the cell once a store publishes
@@ -283,7 +275,7 @@ impl GcHeap {
     /// # Errors
     ///
     /// Same as [`Self::alloc_old_with_roots`].
-    pub fn alloc_variable_with_roots<T: Traceable>(
+    pub fn alloc_variable_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -311,7 +303,7 @@ impl GcHeap {
     /// # Errors
     ///
     /// Same as [`Self::alloc_variable_with_roots`].
-    pub fn alloc_variable_with_roots_initialized<T: Traceable>(
+    pub fn alloc_variable_with_roots_initialized<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,

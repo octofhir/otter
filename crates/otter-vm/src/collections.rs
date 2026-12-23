@@ -46,21 +46,21 @@ use otter_gc::BodyTracer;
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`MapBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`MapBody`].
 pub const MAP_BODY_TYPE_TAG: u8 = 0x13;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SetBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SetBody`].
 pub const SET_BODY_TYPE_TAG: u8 = 0x14;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`WeakMapBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`WeakMapBody`].
 pub const WEAK_MAP_BODY_TYPE_TAG: u8 = 0x15;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`WeakSetBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`WeakSetBody`].
 pub const WEAK_SET_BODY_TYPE_TAG: u8 = 0x16;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a `Map`'s entry table.
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for a `Map`'s entry table.
 pub const MAP_TABLE_BODY_TYPE_TAG: u8 = 0x34;
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a `Set`'s entry table.
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for a `Set`'s entry table.
 pub const SET_TABLE_BODY_TYPE_TAG: u8 = 0x35;
 
 pub mod table;

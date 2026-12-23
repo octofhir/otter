@@ -27,7 +27,7 @@
 use crate::Value;
 use otter_macros::Pelt;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ProxyBodyGc`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ProxyBodyGc`].
 pub const PROXY_BODY_TYPE_TAG: u8 = 0x29;
 
 /// GC body for [`crate::Value::Proxy`].
@@ -70,7 +70,7 @@ impl ProxyBodyGc {
     }
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`PrivateSlotsBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`PrivateSlotsBody`].
 pub const PRIVATE_SLOTS_BODY_TYPE_TAG: u8 = 0x36;
 
 /// Handle to a proxy's [[PrivateElements]] storage.

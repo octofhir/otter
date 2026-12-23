@@ -113,7 +113,7 @@ use crate::oom::OutOfMemory;
 use crate::scavenger::ScavengeStats;
 use crate::space::{LargeObjectSpace, NewSpace, OldSpace};
 use crate::stats::GcStats;
-use crate::trace::{TraceTable, Traceable};
+use crate::trace::{SafeTraceable, TraceTable};
 
 #[path = "heap/accounting.rs"]
 mod accounting;
@@ -702,7 +702,7 @@ impl GcHeap {
 /// no heap state is read, so a thread reading the heap while no collection
 /// runs reads what the heap would.
 #[inline]
-pub fn read_payload<T: Traceable, R>(handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
+pub fn read_payload<T: SafeTraceable, R>(handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
     debug_assert!(!handle.is_null(), "read_payload on null handle");
     debug_assert_handle_live::<T>(handle, "read_payload");
     // SAFETY: handle was issued by `alloc` / `alloc_old`; the payload lives

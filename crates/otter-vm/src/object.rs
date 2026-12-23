@@ -509,7 +509,7 @@ struct AccessorPair {
     setter: Option<Value>,
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`AccessorCellBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`AccessorCellBody`].
 ///
 /// Next free tag after `EVAL_EXTENSION_BODY_TYPE_TAG = 0x2E`; distinct from every
 /// other GC body so the `type_tag → trace` table dispatch stays unambiguous.
@@ -819,7 +819,7 @@ pub(crate) struct AtomPropertyLookup {
 
 // ---------- JsObject ------------------------------------------------------
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ObjectBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ObjectBody`].
 ///
 /// Distinct from `UPVALUE_CELL_TYPE_TAG = 0x10` (task 76).
 pub const OBJECT_BODY_TYPE_TAG: u8 = 0x11;
@@ -1030,7 +1030,7 @@ pub(crate) const fn object_cell_bytes(capacity: usize) -> usize {
 /// objects stay small. Every field here is absent on a plain `{}` / class
 /// instance; presence implies a wrapper object, host object, callable/
 /// constructor builtin, Date, Error, raw-JSON, or arguments exotic.
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ExoticSlots`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ExoticSlots`].
 pub const EXOTIC_SLOTS_TYPE_TAG: u8 = 0x37;
 
 /// Handle to an object's rare/exotic sidecar.
@@ -1291,7 +1291,7 @@ fn exotic_body_of(handle: ExoticHandle) -> Option<*mut ExoticSlots> {
     })
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ErrorStackBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ErrorStackBody`].
 pub const ERROR_STACK_BODY_TYPE_TAG: u8 = 0x3e;
 
 /// Handle to an error object's captured stack frames.
@@ -1429,7 +1429,7 @@ pub use shape_body::SHAPE_SYMBOL_KEYS_BYTE;
 pub const EXOTIC_SLOTS_SYMBOL_PROPS_BYTE: u32 =
     (otter_gc::header::HEADER_SIZE + std::mem::offset_of!(ExoticSlots, symbol_props)) as u32;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SlotMetaBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SlotMetaBody`].
 pub const SLOT_META_BODY_TYPE_TAG: u8 = 0x3c;
 
 /// Handle to an object's materialized per-slot metadata table.
@@ -2470,7 +2470,7 @@ impl ObjectBody {
         }
         // The exotic sidecar is its own GC body: trace the handle so a
         // moving collection rewrites it, and let the sidecar trace its own
-        // slots through its `Traceable` impl.
+        // slots through its `SafeTraceable` impl.
         if !self.exotic.is_null() {
             v.handle(&mut self.exotic.handle);
         }

@@ -114,7 +114,7 @@ impl TemporalKind {
     }
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`TemporalBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`TemporalBody`].
 pub const TEMPORAL_BODY_TYPE_TAG: u8 = 0x27;
 
 /// GC body holding a Temporal value's [`TemporalPayload`].

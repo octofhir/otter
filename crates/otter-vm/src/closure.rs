@@ -20,7 +20,7 @@
 //! - [`JsClosure`] — 8-byte handle plus cached function id.
 //! - [`alloc_closure`] / [`alloc_closure_with_roots`] — allocators.
 //! - [`JS_CLOSURE_BODY_TYPE_TAG`] — reserved
-//!   [`otter_gc::Traceable::TYPE_TAG`].
+//!   [`otter_gc::SafeTraceable::TYPE_TAG`].
 //!
 //! # Invariants
 //!
@@ -65,7 +65,7 @@ use otter_gc::OutOfMemory;
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`JsClosureBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`JsClosureBody`].
 pub const JS_CLOSURE_BODY_TYPE_TAG: u8 = 0x23;
 
 /// [`ClosureCallHeader::flags`] bit: `bound_this` is semantically present.

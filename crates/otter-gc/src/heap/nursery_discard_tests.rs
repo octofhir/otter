@@ -20,7 +20,7 @@ use crate::compressed::cage_base;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::page::PAGE_SIZE;
 use crate::test_support::OpaqueLeaf;
-use crate::trace::{SlotVisitor, Traceable};
+use crate::trace::{BodyTracer, SafeTraceable};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,9 +29,9 @@ struct DropProbe {
     marker: u64,
 }
 
-impl Traceable for DropProbe {
+impl SafeTraceable for DropProbe {
     const TYPE_TAG: u8 = 0xe9;
-    unsafe fn trace_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 impl Drop for DropProbe {

@@ -205,9 +205,9 @@ struct ExternalHolder {
     _token: otter_gc::ExternalMemory,
 }
 
-impl otter_gc::trace::Traceable for ExternalHolder {
+impl otter_gc::trace::SafeTraceable for ExternalHolder {
     const TYPE_TAG: u8 = 0x42;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut otter_gc::trace::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 const HOLDER_BYTES: u64 = 4 * 1024 * 1024;

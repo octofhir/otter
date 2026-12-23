@@ -55,7 +55,7 @@ use crate::heap::GcHeap;
 /// One type tag's contribution to the audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EscapeRow {
-    /// `Traceable::TYPE_TAG` of the offending bodies.
+    /// `SafeTraceable::TYPE_TAG` of the offending bodies.
     pub type_tag: u8,
     /// Rust type name registered under the tag, or `"?"`.
     pub type_name: &'static str,
@@ -178,13 +178,16 @@ unsafe fn out_of_cage_slots(
     out.clear();
     // SAFETY: delegated to the caller's contract.
     unsafe {
-        trace(header, &mut |slot: *mut RawGc| {
-            *slots_seen += 1;
-            let addr = slot as usize;
-            if addr < cage_lo || addr >= cage_hi {
-                out.push(addr);
-            }
-        });
+        trace(
+            header,
+            &mut crate::trace::body_tracer(&mut |slot: *mut RawGc| {
+                *slots_seen += 1;
+                let addr = slot as usize;
+                if addr < cage_lo || addr >= cage_hi {
+                    out.push(addr);
+                }
+            }),
+        );
     }
 }
 
@@ -336,13 +339,7 @@ mod tests {
         let mut heap = GcHeap::new().expect("heap");
         const LEN: usize = 32;
         let leaf = heap.alloc(OpaqueLeaf { payload: 5 }).expect("leaf");
-        let vector: Gc<OpaqueVector> = heap
-            .alloc_variable_with_roots(
-                OpaqueVector::new(LEN),
-                OpaqueVector::trailing_bytes(LEN),
-                &mut |_| {},
-            )
-            .expect("vector");
+        let vector: Gc<OpaqueVector> = OpaqueVector::allocate_old(&mut heap, LEN).expect("vector");
         for index in 0..LEN {
             heap.with_payload(vector, |v| {
                 v.set(index, leaf.raw());
@@ -368,7 +365,7 @@ mod tests {
         let row = audit
             .rows
             .iter()
-            .find(|r| r.type_tag == <EscapingBody as crate::trace::Traceable>::TYPE_TAG)
+            .find(|r| r.type_tag == <EscapingBody as crate::trace::SafeTraceable>::TYPE_TAG)
             .expect("row for the escaping body");
         assert_eq!(row.escaping_objects, 1);
         assert_eq!(row.escaping_slots, 2);

@@ -125,9 +125,7 @@ mod tests {
         const BYTES: usize = 8 << 20;
         let len = BYTES / size_of::<crate::compressed::RawGc>();
         let mut source = GcHeap::new().unwrap();
-        let vector = source
-            .alloc_variable_with_roots(OpaqueVector::new(len), BYTES, &mut |_| {})
-            .unwrap();
+        let vector = OpaqueVector::allocate_old(&mut source, len).unwrap();
         let mut samples = [0_u128; 31];
         for sample in &mut samples {
             let start = std::time::Instant::now();

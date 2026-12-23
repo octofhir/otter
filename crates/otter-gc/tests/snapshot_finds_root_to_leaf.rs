@@ -7,8 +7,7 @@
 //! - GC architecture plan §7 ("Leak diagnosis"), §1.2 NF6.
 //! - Task 74 — GC stats, heap snapshot, retained-size walker.
 
-use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeader, GcHeap, HandleScope};
 
 #[derive(Debug)]
@@ -16,13 +15,10 @@ struct Node {
     next: Gc<Node>,
 }
 
-impl Traceable for Node {
+impl SafeTraceable for Node {
     const TYPE_TAG: u8 = 0x41;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).next) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.next);
     }
 }
 

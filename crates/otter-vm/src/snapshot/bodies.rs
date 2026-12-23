@@ -20,7 +20,7 @@ use crate::constructor_layout::{ConstructorFamilies, ConstructorLayoutBody};
 use crate::native_function::NativeFunctionBody;
 use crate::object::{ShapeBody, ShapeId, shape_interner::ShapeInterner};
 use crate::weak_refs::{FinalizationRegistryBody, WeakRefBody};
-use otter_gc::{Gc, GcHeap, ImageError, Relocation, Traceable, raw::RawGc};
+use otter_gc::{Gc, GcHeap, ImageError, Relocation, SafeTraceable, raw::RawGc};
 
 // Also the startup image list order. In-process restores skip the entire
 // native list because their executable addresses have not moved.
@@ -143,7 +143,7 @@ impl BodyIndex {
             .sum()
     }
 
-    fn offsets<T: Traceable>(&self) -> &[RawGc] {
+    fn offsets<T: SafeTraceable>(&self) -> &[RawGc] {
         &self.offsets[TAGS
             .iter()
             .position(|&tag| tag == T::TYPE_TAG)
@@ -157,7 +157,7 @@ impl BodyIndex {
         slide: isize,
         children: &std::sync::Arc<ShapeChildren>,
     ) -> Result<ConstructorFamilies, ImageError> {
-        fn handle<T: Traceable>(
+        fn handle<T: SafeTraceable>(
             heap: &GcHeap,
             relocation: &Relocation,
             raw: RawGc,

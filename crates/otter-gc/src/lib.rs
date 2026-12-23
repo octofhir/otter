@@ -14,7 +14,7 @@
 //! - [`header`] — 8-byte `GcHeader`.
 //! - [`page`] — 256 KiB pages, card table.
 //! - [`space`] — `NewSpace`, `OldSpace`, `LargeObjectSpace`.
-//! - [`trace`] — `TraceTable`, `Traceable` trait.
+//! - [`trace`] — `TraceTable`, `SafeTraceable` trait.
 //! - [`store`] — safe write-barrier child enumeration for VM stores.
 //! - [`marking`] — tri-color worklist.
 //! - [`scavenger`] — parallel copying young-generation scavenger.
@@ -40,7 +40,7 @@
 //! - [`observation`] — bounded owned records of synchronous collection service.
 //! - [`snapshot`] — Rust-side heap snapshot + retained-size walker.
 //! - [`census`] — per-space, per-type-tag heap census.
-//! - [`test_support`] — public Traceable helpers for downstream
+//! - [`test_support`] — public SafeTraceable helpers for downstream
 //!   tests that keep `forbid(unsafe_code)`.
 //! - [`devtools_snapshot`] — Chrome `.heapsnapshot` writer.
 //!
@@ -143,7 +143,7 @@ pub use self_contained::{EscapeRow, SelfContainmentAudit};
 pub use snapshot::{HeapSnapshot, SnapshotObject};
 pub use stats::{GcStats, TYPE_TAG_COUNT, TypeStats};
 pub use store::{GcEdge, GcStore};
-pub use trace::{BodyTracer, SafeFinalize, SafeTraceable, Traceable};
+pub use trace::{BodyTracer, SafeFinalize, SafeTraceable};
 
 /// Raw collector backend types used by audited VM adapter layers.
 ///
@@ -156,7 +156,7 @@ pub mod raw {
     pub use crate::heap::RootSlotVisitor;
     pub use crate::image_cage::rebase_image_address;
     pub use crate::trace::{
-        ConcurrentSlotVisitor, SlotVisitor, TraceFn, TraceTable, body_tracer, load_concurrent_slot,
+        ConcurrentSlotVisitor, SlotVisitor, TraceTable, body_tracer, load_concurrent_slot,
     };
 }
 

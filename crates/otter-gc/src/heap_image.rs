@@ -757,7 +757,7 @@ impl GcHeap {
                     .trace_table()
                     .get((*header).type_tag())
                     .expect("registered image body");
-                trace(header, &mut |_| {});
+                trace(header, &mut crate::trace::body_tracer(&mut |_| {}));
             }
         }
 
@@ -1179,13 +1179,8 @@ mod self_contained_tests {
         for payload in 0..LEN as u64 {
             leaves.push(source.alloc(OpaqueLeaf { payload }).expect("leaf"));
         }
-        let vector: Gc<OpaqueVector> = source
-            .alloc_variable_with_roots(
-                OpaqueVector::new(LEN),
-                OpaqueVector::trailing_bytes(LEN),
-                &mut |_| {},
-            )
-            .expect("vector");
+        let vector: Gc<OpaqueVector> =
+            OpaqueVector::allocate_old(&mut source, LEN).expect("vector");
         for (index, leaf) in leaves.iter().enumerate() {
             source.with_payload(vector, |v| {
                 v.set(index, leaf.raw());
@@ -1231,13 +1226,7 @@ mod self_contained_tests {
     fn trailing_storage_starts_zeroed() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         let mut heap = GcHeap::new().expect("heap");
-        let vector: Gc<OpaqueVector> = heap
-            .alloc_variable_with_roots(
-                OpaqueVector::new(16),
-                OpaqueVector::trailing_bytes(16),
-                &mut |_| {},
-            )
-            .expect("vector");
+        let vector: Gc<OpaqueVector> = OpaqueVector::allocate_old(&mut heap, 16).expect("vector");
         for index in 0..16 {
             assert!(heap.read_payload(vector, |v| v.get(index)).is_null());
         }

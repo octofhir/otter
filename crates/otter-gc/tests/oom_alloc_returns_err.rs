@@ -9,7 +9,9 @@
 //!   ergonomics; OOM is a host-level signal, not a spec
 //!   algorithm).
 
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, OutOfMemory};
 
 /// 4 KiB payload — comfortably above the 1 KiB cap below and
@@ -19,9 +21,9 @@ struct Big {
     _payload: [u8; 4 * 1024],
 }
 
-impl Traceable for Big {
+impl SafeTraceable for Big {
     const TYPE_TAG: u8 = 0x30;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

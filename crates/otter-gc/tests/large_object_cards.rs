@@ -8,20 +8,17 @@
 use std::sync::Arc;
 
 use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap};
 
 struct Small {
     child: Gc<Small>,
 }
 
-impl Traceable for Small {
+impl SafeTraceable for Small {
     const TYPE_TAG: u8 = 0x62;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).child) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.child);
     }
 }
 
@@ -36,13 +33,10 @@ struct Big {
 
 const BALLAST_BYTES: usize = 192 * 1024;
 
-impl Traceable for Big {
+impl SafeTraceable for Big {
     const TYPE_TAG: u8 = 0x63;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).child) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.child);
     }
 }
 

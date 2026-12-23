@@ -2,17 +2,19 @@
 //!
 //! Target: ≤ 10 ns per `GcHeap::alloc<Cell>`.
 
+#![forbid(unsafe_code)]
+
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, init_cage_with_size};
 
 struct Cell {
     _payload: u64,
 }
 
-impl Traceable for Cell {
+impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xF0;
-    unsafe fn trace_slots(_: *mut Self, _: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 fn bench(c: &mut Criterion) {

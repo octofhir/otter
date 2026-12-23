@@ -20,7 +20,7 @@ use super::{PropertyDescriptor, SlotData, SlotKind};
 use crate::symbol::JsSymbol;
 use otter_gc::{BodyTracer, GcHeap, heap::RootSlotVisitor, raw::RawGc};
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SymbolPropsBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SymbolPropsBody`].
 pub(crate) const SYMBOL_PROPS_BODY_TYPE_TAG: u8 = 0x3b;
 
 /// Handle to the ordinary-object symbol descriptor table.

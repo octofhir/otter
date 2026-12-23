@@ -38,7 +38,7 @@ use crate::microtask::{Microtask, MicrotaskKind};
 use otter_gc::BodyTracer;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`PurePromiseBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`PurePromiseBody`].
 pub const PURE_PROMISE_BODY_TYPE_TAG: u8 = 0x19;
 
 /// One of three terminal states. Once `Fulfilled` or `Rejected`,

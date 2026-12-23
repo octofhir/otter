@@ -1,13 +1,13 @@
 //! Promotion: an object surviving one scavenge moves to old gen
 //! on the next.
 
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, HandleScope};
 
 struct Tag(#[allow(dead_code)] u64);
-impl Traceable for Tag {
+impl SafeTraceable for Tag {
     const TYPE_TAG: u8 = 0x50;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

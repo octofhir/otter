@@ -27,7 +27,7 @@ use otter_gc::BodyTracer;
 
 use super::array_buffer::JsArrayBuffer;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`DataViewBodyGc`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`DataViewBodyGc`].
 pub const DATA_VIEW_BODY_TYPE_TAG: u8 = 0x2a;
 
 /// GC body for `Value::DataView` per ECMA-262 §25.3.

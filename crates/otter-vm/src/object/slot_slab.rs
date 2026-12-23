@@ -38,7 +38,7 @@ use otter_gc::BodyTracer;
 use super::{FieldLayout, FieldLocation};
 use crate::Value;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SlotSlabBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SlotSlabBody`].
 pub const SLOT_SLAB_BODY_TYPE_TAG: u8 = 0x31;
 
 /// Handle to an object's out-of-line property slab.

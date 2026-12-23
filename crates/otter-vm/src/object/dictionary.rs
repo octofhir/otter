@@ -38,7 +38,7 @@ pub(crate) fn dictionary_has_enumerable_string_keys(object: JsObject, heap: &GcH
     })
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for `DictKeysBody`.
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for `DictKeysBody`.
 pub const DICT_KEYS_BODY_TYPE_TAG: u8 = 0x3d;
 
 pub(super) type DictKeysHandle = Gc<DictKeysBody>;

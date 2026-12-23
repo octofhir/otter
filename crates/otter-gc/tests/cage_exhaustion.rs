@@ -4,7 +4,9 @@
 //!
 //! See task 72 — pointer-compression invariants (NF9).
 
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, OutOfMemory, init_cage_with_size};
 
 const SMALL_CAGE: usize = 16 * 1024 * 1024; // 64 pages
@@ -19,9 +21,9 @@ struct Big {
     _length: u64,
 }
 
-impl Traceable for Big {
+impl SafeTraceable for Big {
     const TYPE_TAG: u8 = 0x20;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

@@ -11,7 +11,7 @@
 //! - [`BigIntHandle`] — 4-byte `Gc<BigIntBody>` handle, `Copy`.
 //! - [`alloc_digits`] — allocate a zeroed body with room for its digits.
 //! - [`BIG_INT_BODY_TYPE_TAG`] — reserved
-//!   [`otter_gc::Traceable::TYPE_TAG`].
+//!   [`otter_gc::SafeTraceable::TYPE_TAG`].
 //!
 //! # Invariants
 //!
@@ -31,7 +31,7 @@ use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
 use otter_gc::heap::RootSlotVisitor;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`BigIntBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`BigIntBody`].
 pub const BIG_INT_BODY_TYPE_TAG: u8 = 0x25;
 
 /// GC-allocated payload backing every `Value::BigInt`; the digits follow it.

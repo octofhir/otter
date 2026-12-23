@@ -380,7 +380,7 @@ impl GcHeap {
             unsafe {
                 page.for_each_object(|h, _| {
                     if (*h).type_tag() != crate::header::FREE_TAG {
-                        trace_table.trace(h, &mut |slot| marking.shade_target(*slot));
+                        trace_table.edges(h, |edge| marking.shade_target(edge));
                     }
                 });
             }

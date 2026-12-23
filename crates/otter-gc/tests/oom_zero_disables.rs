@@ -7,7 +7,9 @@
 //!
 //! - GC architecture plan §1.2 NF3.
 
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, init_cage_with_size};
 
 /// 200 KiB trailing payload — > LARGE_OBJECT_THRESHOLD so each Big
@@ -21,9 +23,9 @@ struct Big {
 
 const PAYLOAD_BYTES: usize = 200 * 1024;
 
-impl Traceable for Big {
+impl SafeTraceable for Big {
     const TYPE_TAG: u8 = 0x32;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

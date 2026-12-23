@@ -102,7 +102,7 @@ fn upvalue_cell_root_survives_force_gc() {
     use crate::{
         UPVALUE_CELL_TYPE_TAG, UpvalueCellBody, Value, alloc_upvalue, read_upvalue, store_upvalue,
     };
-    use otter_gc::Traceable;
+    use otter_gc::SafeTraceable;
 
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     // Allocate a fresh upvalue cell carrying a primitive payload. The cell is
@@ -138,7 +138,7 @@ fn upvalue_cell_root_survives_force_gc() {
         after,
         baseline,
         "upvalue cell should be reclaimed once unrooted (UpvalueCellBody TYPE_TAG = {})",
-        <UpvalueCellBody as Traceable>::TYPE_TAG
+        <UpvalueCellBody as SafeTraceable>::TYPE_TAG
     );
 }
 

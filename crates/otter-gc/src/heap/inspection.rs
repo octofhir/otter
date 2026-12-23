@@ -15,7 +15,7 @@ use super::GcHeap;
 use crate::compressed::{Gc, RawGc};
 use crate::header::GcHeader;
 use crate::page::{PAGE_HEADER_SIZE, page_base_from_offset};
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 impl GcHeap {
     /// Type tag for a raw heap object.
@@ -29,14 +29,16 @@ impl GcHeap {
         Some(unsafe { (*raw.as_header_ptr()).type_tag() })
     }
 
-    /// Type-check and cast a raw heap object to `Gc<T>`.
+    /// Check the registered Rust type as well as the tag. A different
+    /// type can declare the same tag without being registered here.
+    /// The caller still supplies a live offset belonging to this heap.
     #[doc(hidden)]
     #[must_use]
-    pub fn cast_raw_if_type<T: Traceable>(&self, raw: RawGc) -> Option<Gc<T>> {
-        if self.raw_type_tag(raw)? != T::TYPE_TAG {
+    pub fn cast_raw_if_type<T: SafeTraceable>(&self, raw: RawGc) -> Option<Gc<T>> {
+        if !self.trace_table.registered_as::<T>() || self.raw_type_tag(raw)? != T::TYPE_TAG {
             return None;
         }
-        // SAFETY: the runtime type tag matches `T`.
+        // SAFETY: this live object has the tag registered for exactly T.
         Some(unsafe { raw.cast::<T>() })
     }
 
@@ -124,10 +126,10 @@ impl GcHeap {
     ///
     /// `header` is a valid live header registered in the trace
     /// table.
-    pub unsafe fn trace_one(&self, header: *mut GcHeader, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) unsafe fn trace_one(&self, header: *mut GcHeader, visitor: impl FnMut(RawGc)) {
         // SAFETY: per docstring.
         unsafe {
-            self.trace_table.trace(header, visitor);
+            self.trace_table.edges(header, visitor);
         }
     }
 

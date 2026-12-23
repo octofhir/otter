@@ -139,7 +139,7 @@ impl HeapSnapshot {
     }
 
     /// Total live bytes grouped by `type_tag`. Returns a fixed
-    /// 256-entry array indexed by [`crate::trace::Traceable::TYPE_TAG`].
+    /// 256-entry array indexed by [`crate::trace::SafeTraceable::TYPE_TAG`].
     #[must_use]
     pub fn group_by_type(&self) -> [usize; 256] {
         let mut out = [0usize; 256];
@@ -178,7 +178,7 @@ impl GcHeap {
     /// # Safety contract (internal STW)
     ///
     /// Construction reads every live header and traces each
-    /// object once via [`Self::trace_one`]; both routines
+    /// object once by copying its outgoing edges. Both routines
     /// require an STW pause. The single-mutator GC model means
     /// holding `&self` while no allocator path runs is
     /// sufficient.
@@ -212,8 +212,7 @@ impl GcHeap {
             // (otherwise the object would not have been
             // traceable — alloc<T> registers `T` lazily).
             unsafe {
-                self.trace_one(header_ptr, &mut |slot: *mut RawGc| {
-                    let child = *slot;
+                self.trace_one(header_ptr, |child| {
                     if child.is_null() {
                         return;
                     }

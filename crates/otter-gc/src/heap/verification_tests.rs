@@ -113,21 +113,21 @@ struct SharedPair {
     pair: RawGc,
 }
 
-impl Traceable for SharedPair {
+impl SafeTraceable for SharedPair {
     const TYPE_TAG: u8 = 0xef;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut crate::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut crate::BodyTracer<'_>) {
         // SAFETY: the body owns a live pair handle. Visit it first so a moving
         // collector updates it before the out-of-line slot is reached.
         unsafe {
-            visitor(&raw mut (*this).pair);
-            let body = (*this)
+            visitor.compressed(&mut self.pair);
+            let body = self
                 .pair
                 .as_header_ptr()
                 .cast::<u8>()
                 .add(std::mem::size_of::<GcHeader>())
                 .cast::<OpaquePair>();
-            visitor(&raw mut (*body).first);
+            visitor.compressed(&mut (*body).first);
         }
     }
 }
@@ -172,15 +172,13 @@ struct CountedReference {
     traces: usize,
 }
 
-impl Traceable for CountedReference {
+impl SafeTraceable for CountedReference {
     const TYPE_TAG: u8 = 0xee;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut crate::raw::SlotVisitor<'_>) {
-        // SAFETY: the verifier owns this initialized test body during its pause.
-        unsafe {
-            (*this).traces += 1;
-            visitor(&raw mut (*this).child);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut crate::BodyTracer<'_>) {
+        self.traces += 1;
+        // SAFETY: this test field is a nullable compressed edge.
+        unsafe { visitor.compressed(&mut self.child) };
     }
 }
 

@@ -129,7 +129,7 @@ the streaming trace:
   a compact debug repr of the live `Value`.
 - `Runtime::heap_snapshot_summary()` returns a
   `HeapSnapshotSummary` — total live objects, total bytes, and one
-  bucket per non-empty `Traceable::TYPE_TAG`. `render_text()` emits
+  bucket per non-empty `SafeTraceable::TYPE_TAG`. `render_text()` emits
   a deterministic table for diagnostic dumps.
 - `Runtime::write_chrome_heap_snapshot(&mut writer)` streams a
   Chrome DevTools `.heapsnapshot` JSON document. The output loads

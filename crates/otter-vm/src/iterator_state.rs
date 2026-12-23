@@ -39,7 +39,7 @@ use crate::binary::typed_array::JsTypedArray;
 use crate::collections::{JsMap, JsSet};
 use crate::string::JsString;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`IteratorState`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`IteratorState`].
 ///
 /// Previously shared `0x1c` with
 /// [`crate::BOUND_FUNCTION_BODY_TYPE_TAG`]. The collision is fatal

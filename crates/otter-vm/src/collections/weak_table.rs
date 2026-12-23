@@ -48,10 +48,10 @@ use otter_gc::BodyTracer;
 use super::WeakCollectionKey;
 use crate::Value;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a WeakMap's table.
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for a WeakMap's table.
 pub const WEAK_MAP_TABLE_BODY_TYPE_TAG: u8 = 0x39;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a WeakSet's table.
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for a WeakSet's table.
 pub const WEAK_SET_TABLE_BODY_TYPE_TAG: u8 = 0x3a;
 
 /// End of a collision chain, and the value of an unused bucket.

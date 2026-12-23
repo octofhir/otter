@@ -168,7 +168,7 @@ pub(crate) fn engine_flags_from_bits(bits: u8) -> otter_regex::Flags {
     }
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`RegExpPatternBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`RegExpPatternBody`].
 pub const REGEXP_PATTERN_TYPE_TAG: u8 = 0x32;
 
 /// GC handle to a compiled pattern's cell.
@@ -297,7 +297,7 @@ pub(crate) fn finish_execution<T>(
         })
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`JsRegExpBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`JsRegExpBody`].
 pub const REGEXP_BODY_TYPE_TAG: u8 = 0x1e;
 
 /// [`JsRegExpBody::jit_guard_flags`] bit: an expando bag exists.

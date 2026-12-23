@@ -21,7 +21,7 @@ fn heap() -> GcHeap {
     heap
 }
 
-fn at_site<T: Traceable>(heap: &mut GcHeap, value: T, placement: SitePlacement) -> Gc<T> {
+fn at_site<T: SafeTraceable>(heap: &mut GcHeap, value: T, placement: SitePlacement) -> Gc<T> {
     heap.alloc_trailing_at_site_with_roots_initialized(value, 0, placement, &mut |_| {}, |_| {})
         .expect("site allocation")
 }

@@ -2,17 +2,19 @@
 //!
 //! Target: ≤ 50 ms wall.
 
+#![forbid(unsafe_code)]
+
 use criterion::{Criterion, criterion_group, criterion_main};
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, HandleScope, init_cage_with_size};
 
 struct Block {
     _payload: [u8; 1024], // 1 KiB
 }
 
-impl Traceable for Block {
+impl SafeTraceable for Block {
     const TYPE_TAG: u8 = 0xF3;
-    unsafe fn trace_slots(_: *mut Self, _: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 fn bench(c: &mut Criterion) {

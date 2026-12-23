@@ -90,7 +90,7 @@ use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ArrayBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ArrayBody`].
 ///
 /// Distinct from global-lexical cells (`0x10`) and objects (`0x11`).
 pub const ARRAY_BODY_TYPE_TAG: u8 = 0x12;
@@ -462,7 +462,7 @@ pub(crate) const DENSE_ELEMENT_KIND_PACKED_DOUBLE: u32 = DenseElementKind::Packe
 pub(crate) const DENSE_ELEMENT_KIND_HOLEY_INT32: u32 = DenseElementKind::HoleyInt32 as u32;
 pub(crate) const DENSE_ELEMENT_KIND_HOLEY_DOUBLE: u32 = DenseElementKind::HoleyDouble as u32;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ArrayExoticSlots`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ArrayExoticSlots`].
 pub const ARRAY_EXOTIC_SLOTS_TYPE_TAG: u8 = 0x38;
 
 /// Handle to an array's rare/exotic sidecar.
@@ -906,8 +906,9 @@ fn try_place_numeric_array(
         return None;
     }
     let table = heap.trace_table();
-    table.get(ARRAY_BODY_TYPE_TAG)?;
-    table.get(elements::ELEMENT_SLAB_BODY_TYPE_TAG)?;
+    if !table.registered_as::<ArrayBody>() || !table.registered_as::<elements::ElementSlabBody>() {
+        return None;
+    }
     let mut carve = heap.carve(bytes + GcHeap::cell_bytes::<ArrayBody>(0))?;
     let slab = heap.place(
         &mut carve,

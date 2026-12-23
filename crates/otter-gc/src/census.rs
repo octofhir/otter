@@ -47,12 +47,12 @@ use std::fmt::Write as _;
 use crate::heap::GcHeap;
 pub use crate::heap::walk::LivePayload;
 use crate::page::SpaceKind;
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 /// One type tag's contribution to a space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TagRow {
-    /// `Traceable::TYPE_TAG` of the counted bodies.
+    /// `SafeTraceable::TYPE_TAG` of the counted bodies.
     pub type_tag: u8,
     /// Rust type name registered under the tag, or `"?"` when the
     /// tag has no registration (only possible for a body allocated
@@ -239,7 +239,7 @@ impl GcHeap {
     /// this heap.
     pub fn for_each_live_payload<T, F>(&self, mut visit: F)
     where
-        T: Traceable,
+        T: SafeTraceable,
         F: FnMut(SpaceKind, &T),
     {
         if self.trace_table().registered_as::<T>() {

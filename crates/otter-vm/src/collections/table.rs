@@ -52,7 +52,7 @@ pub trait TableEntry: Sized + Clone + 'static {
     /// Whether this record still belongs to the collection.
     fn live_entry(&self) -> bool;
 
-    /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for a table of these.
+    /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for a table of these.
     const TABLE_TYPE_TAG: u8;
 
     /// Visit every GC reference this entry holds.

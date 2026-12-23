@@ -1,26 +1,24 @@
 //! Trace table: register two type tags, allocate one of each,
 //! verify a full GC traces correctly via the registered fns.
 
-use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, HandleScope};
 
-struct Leaf(#[allow(dead_code)] u64);
-impl Traceable for Leaf {
+struct Leaf(u64);
+impl SafeTraceable for Leaf {
     const TYPE_TAG: u8 = 0x90;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 struct Node {
     next: Gc<Leaf>,
 }
-impl Traceable for Node {
+impl SafeTraceable for Node {
     const TYPE_TAG: u8 = 0x91;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).next) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.next);
     }
 }
 
@@ -31,7 +29,7 @@ fn full_gc_walks_through_registered_trace_fns() {
     heap.register_traceable::<Node>();
 
     let scope = HandleScope::new(heap.handle_stack());
-    let leaf = heap.alloc(Leaf(0)).unwrap();
+    let leaf = heap.alloc(Leaf(0xCAFE)).unwrap();
     let node = heap.alloc(Node { next: leaf }).unwrap();
     let root = scope.local(node);
     // Promote both to old gen so the full mark phase walks
@@ -40,17 +38,28 @@ fn full_gc_walks_through_registered_trace_fns() {
     heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
     heap.collect_full(&mut |_| {}).expect("full GC");
     // Both still reachable: leaf via node.next, node via root.
-    let n_after = root.get();
-    let leaf_after = unsafe {
-        let payload = (n_after.as_header_ptr() as *mut u8)
-            .add(std::mem::size_of::<otter_gc::GcHeader>()) as *mut Node;
-        (*payload).next
-    };
-    assert!(!leaf_after.is_null());
-    let leaf_header = leaf_after.as_header_ptr();
+    let child = heap.read_payload(root.get(), |node| node.next);
+    assert_eq!(heap.raw_type_tag(child.raw()), Some(Leaf::TYPE_TAG));
+    assert_eq!(heap.read_payload(child, |leaf| leaf.0), 0xCAFE);
+}
+
+#[test]
+fn raw_cast_rejects_an_unregistered_type_with_the_same_tag() {
+    struct OtherLeaf {
+        _words: [u64; 4],
+    }
+    impl SafeTraceable for OtherLeaf {
+        const TYPE_TAG: u8 = Leaf::TYPE_TAG;
+        fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
+    }
+
+    let mut heap = GcHeap::new().unwrap();
+    let leaf = heap.alloc(Leaf(7)).unwrap();
+    assert!(heap.trace_table().registered_as::<Leaf>());
+    assert!(!heap.trace_table().registered_as::<OtherLeaf>());
+    assert!(heap.cast_raw_if_type::<OtherLeaf>(leaf.raw()).is_none());
     assert_eq!(
-        unsafe { (*leaf_header).type_tag() },
-        Leaf::TYPE_TAG,
-        "wrong tag at traced leaf"
+        heap.cast_raw_if_type::<Leaf>(leaf.raw()).unwrap().offset(),
+        leaf.offset()
     );
 }

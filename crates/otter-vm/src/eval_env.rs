@@ -36,7 +36,7 @@ use otter_macros::Pelt;
 
 use crate::Value;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`EvalExtensionBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`EvalExtensionBody`].
 pub const EVAL_EXTENSION_BODY_TYPE_TAG: u8 = 0x2E;
 
 /// GC body of one scope's eval extension.

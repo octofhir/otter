@@ -22,7 +22,7 @@ use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, align_up};
 use crate::page::{PAGE_SIZE, Page};
 use crate::test_support::{OpaqueLeaf, OpaquePair};
-use crate::trace::{SlotVisitor, Traceable};
+use crate::trace::{BodyTracer, SafeTraceable};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -34,9 +34,9 @@ struct DeadCell {
     words: [u64; 8190],
 }
 
-impl Traceable for DeadCell {
+impl SafeTraceable for DeadCell {
     const TYPE_TAG: u8 = 0xe8;
-    unsafe fn trace_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 impl Drop for DeadCell {

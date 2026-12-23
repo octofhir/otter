@@ -36,7 +36,7 @@ use crate::number::NumberValue;
 use crate::object::{self, JsObject};
 use crate::{Interpreter, Value, VmError};
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`BoundFunctionBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`BoundFunctionBody`].
 pub const BOUND_FUNCTION_BODY_TYPE_TAG: u8 = 0x1c;
 
 /// GC-allocated storage for `Value::BoundFunction`. Constructed by

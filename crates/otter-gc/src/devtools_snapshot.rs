@@ -24,7 +24,6 @@
 
 use std::io::{self, BufWriter, Write};
 
-use crate::compressed::RawGc;
 use crate::heap::GcHeap;
 
 /// Maximum scratch bytes retained for the live-object offset index.
@@ -186,8 +185,8 @@ fn object_edge_count(
     // SAFETY: `header` came from the live-object index and its registered trace
     // callback is invoked under the same STW-equivalent heap borrow.
     unsafe {
-        heap.trace_one(header, &mut |slot: *mut RawGc| {
-            let child = (*slot).0;
+        heap.trace_one(header, |edge| {
+            let child = edge.0;
             if child != 0 && offsets.binary_search(&child).is_ok() {
                 let Some(next) = count.checked_add(1) else {
                     overflowed = true;
@@ -215,11 +214,11 @@ fn write_edges<W: Write>(out: &mut W, heap: &GcHeap, offsets: &[u32]) -> io::Res
         // SAFETY: same live-header and STW-equivalent contract as
         // [`object_edge_count`]. The callback writes only to the host sink.
         unsafe {
-            heap.trace_one(header, &mut |slot: *mut RawGc| {
+            heap.trace_one(header, |edge| {
                 if write_error.is_some() {
                     return;
                 }
-                let child = (*slot).0;
+                let child = edge.0;
                 if child == 0 {
                     return;
                 }

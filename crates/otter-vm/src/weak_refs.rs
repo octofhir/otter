@@ -48,10 +48,10 @@ use crate::object::{OBJECT_BODY_TYPE_TAG, ObjectBody};
 use otter_gc::BodyTracer;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`WeakRefBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`WeakRefBody`].
 pub const WEAK_REF_BODY_TYPE_TAG: u8 = 0x17;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for
 /// [`FinalizationRegistryBody`].
 pub const FINALIZATION_REGISTRY_BODY_TYPE_TAG: u8 = 0x18;
 

@@ -18,7 +18,7 @@ use crate::header::GcHeader;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 impl GcHeap {
     /// Allocate a `T` on the GC heap.
@@ -36,7 +36,7 @@ impl GcHeap {
     /// - [`OutOfMemory::CageExhausted`] — the cage cannot satisfy
     ///   a fresh page request.
     #[inline]
-    pub fn alloc<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+    pub fn alloc<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
         self.alloc_with_roots(value, &mut empty)
     }
@@ -44,7 +44,7 @@ impl GcHeap {
     /// Write a young cell carved from the linear allocation buffer at
     /// `address` and return its handle.
     #[inline(always)]
-    pub(super) fn publish_lab_cell<T: Traceable>(
+    pub(super) fn publish_lab_cell<T: SafeTraceable>(
         &mut self,
         address: usize,
         aligned: usize,
@@ -88,7 +88,7 @@ impl GcHeap {
     /// scavenge, old-space overflow, or large-object handling returns `None` so
     /// the caller can enter the normal rooted allocation path.
     #[inline]
-    pub fn try_alloc_no_collect<T: Traceable>(&mut self, value: T) -> Option<Gc<T>> {
+    pub fn try_alloc_no_collect<T: SafeTraceable>(&mut self, value: T) -> Option<Gc<T>> {
         self.try_alloc_no_collect_or_return(value).ok()
     }
 
@@ -100,7 +100,10 @@ impl GcHeap {
     /// the compiled-code fast boundary, and then hand the same body to
     /// [`Self::alloc_with_roots`] if any guard requires the normal rooted path.
     #[inline]
-    pub fn try_alloc_no_collect_or_return<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, T> {
+    pub fn try_alloc_no_collect_or_return<T: SafeTraceable>(
+        &mut self,
+        value: T,
+    ) -> Result<Gc<T>, T> {
         self.try_alloc_trailing_no_collect_or_return(value, 0, |_| {})
     }
 
@@ -108,7 +111,7 @@ impl GcHeap {
     /// `extra_bytes` of zeroed trailing storage, which `initialize` fills in
     /// the final cell before the handle is returned.
     #[inline]
-    pub fn try_alloc_trailing_no_collect_or_return<T: Traceable>(
+    pub fn try_alloc_trailing_no_collect_or_return<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -121,7 +124,7 @@ impl GcHeap {
     /// writes every one of the `extra_bytes`: the trailing storage is not
     /// zeroed first, only the cell's alignment padding after it.
     #[inline]
-    pub fn try_alloc_filled_trailing_no_collect_or_return<T: Traceable>(
+    pub fn try_alloc_filled_trailing_no_collect_or_return<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -135,7 +138,7 @@ impl GcHeap {
         )
     }
 
-    pub(super) fn try_alloc_trailing_no_collect_as<T: Traceable>(
+    pub(super) fn try_alloc_trailing_no_collect_as<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -195,7 +198,7 @@ impl GcHeap {
     ///
     /// Same as [`Self::alloc`].
     #[inline]
-    pub fn alloc_with_roots<T: Traceable>(
+    pub fn alloc_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         external_visit: &mut RootSlotVisitor<'_>,
@@ -218,7 +221,7 @@ impl GcHeap {
     ///
     /// Same as [`Self::alloc`].
     #[inline]
-    pub fn alloc_trailing_with_roots<T: Traceable>(
+    pub fn alloc_trailing_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -252,7 +255,7 @@ impl GcHeap {
     ///
     /// Same as [`Self::alloc`].
     #[inline]
-    pub fn alloc_trailing_with_roots_initialized<T: Traceable>(
+    pub fn alloc_trailing_with_roots_initialized<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -269,7 +272,7 @@ impl GcHeap {
     }
 
     #[inline]
-    pub(super) fn alloc_trailing_with_roots_inner<T: Traceable>(
+    pub(super) fn alloc_trailing_with_roots_inner<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -329,7 +332,7 @@ impl GcHeap {
     /// per-object placements (marking, heap-cap limit, nursery overflow,
     /// large bodies).
     #[inline(never)]
-    pub(super) fn alloc_trailing_slow<T: Traceable>(
+    pub(super) fn alloc_trailing_slow<T: SafeTraceable>(
         &mut self,
         mut value: T,
         aligned: usize,
@@ -348,17 +351,10 @@ impl GcHeap {
                 initialize,
             );
         }
-        let pending_value = std::ptr::addr_of_mut!(value);
         let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            // SAFETY: `pending_value` points at the still-unpublished
-            // allocation payload on this stack frame. During the STW
-            // collection triggered by this allocation, tracing may rewrite any
-            // GC slots embedded in that payload before it is copied into the
-            // freshly carved heap cell below.
-            unsafe {
-                T::trace_pending_slots(pending_value, visitor);
-            }
+            // The payload is still on the stack. Its tail does not exist.
+            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
         };
 
         // GC-stress ("gc-zeal"): force a collection so any unrooted
@@ -546,9 +542,10 @@ impl GcHeap {
             if placed_in_old || (is_marking && tail == TrailingInit::Unzeroed) {
                 let marking = &mut self.marking;
                 let remembered = &mut self.remembered_parents;
-                T::trace_slots(payload_ptr, &mut |slot| {
-                    crate::barrier::write_barrier(header_ptr, *slot, marking, remembered);
-                });
+                crate::trace::observe_edges(
+                    |tracer| (*payload_ptr).trace_slots_safe(tracer),
+                    |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
+                );
                 if is_marking {
                     // As in `alloc_old_with_roots_inner`: the header is
                     // visible before any store can publish the cell.

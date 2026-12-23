@@ -30,7 +30,7 @@ use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 /// Bytes one old-space buffer refill asks for beyond the requesting cell.
 pub const OLD_LAB_BYTES: usize = 32 * 1024;
@@ -64,7 +64,7 @@ impl GcHeap {
     /// # Errors
     ///
     /// Same as [`Self::alloc`].
-    pub fn alloc_trailing_at_site_with_roots_initialized<T: Traceable>(
+    pub fn alloc_trailing_at_site_with_roots_initialized<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -95,7 +95,7 @@ impl GcHeap {
     ///
     /// # Errors
     /// Same as [`Self::alloc`].
-    pub unsafe fn alloc_unzeroed_trailing_at_site_with_roots<T: Traceable>(
+    pub unsafe fn alloc_unzeroed_trailing_at_site_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -113,7 +113,7 @@ impl GcHeap {
         )
     }
 
-    fn alloc_trailing_at_site<T: Traceable>(
+    fn alloc_trailing_at_site<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
@@ -150,7 +150,7 @@ impl GcHeap {
         }
     }
 
-    fn alloc_tenured_trailing<T: Traceable>(
+    fn alloc_tenured_trailing<T: SafeTraceable>(
         &mut self,
         mut value: T,
         extra_bytes: usize,
@@ -175,12 +175,10 @@ impl GcHeap {
                 initialize,
             ));
         }
-        let pending_value = std::ptr::addr_of_mut!(value);
         let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            // SAFETY: `pending_value` is the unpublished payload on this
-            // frame; a collection may rewrite its slots before the copy.
-            unsafe { T::trace_pending_slots(pending_value, visitor) };
+            // The payload is still on the stack. Its tail does not exist.
+            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
         };
         // Old growth answers to the old-generation limit, a large body's
         // page included.
@@ -207,7 +205,7 @@ impl GcHeap {
     }
 
     /// Write an old cell carved from the old buffer at `address`.
-    fn publish_old_lab_cell<T: Traceable>(
+    fn publish_old_lab_cell<T: SafeTraceable>(
         &mut self,
         address: usize,
         aligned: usize,
@@ -239,9 +237,10 @@ impl GcHeap {
             }
             let marking = &mut self.marking;
             let remembered = &mut self.remembered_parents;
-            T::trace_slots(payload_ptr, &mut |slot| {
-                crate::barrier::write_barrier(header_ptr, *slot, marking, remembered);
-            });
+            crate::trace::observe_edges(
+                |tracer| (*payload_ptr).trace_slots_safe(tracer),
+                |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
+            );
             if marking_birth {
                 // The concurrent marker may reach the cell once a store
                 // publishes it: its initialized header must be visible first.

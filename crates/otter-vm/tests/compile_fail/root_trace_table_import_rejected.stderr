@@ -3,14 +3,3 @@ error[E0425]: cannot find type `TraceTable` in crate `otter_gc`
   |
 2 |     let _table: Option<otter_gc::TraceTable> = None;
   |                                  ^^^^^^^^^^ not found in `otter_gc`
-  |
-note: similarly named trait `Traceable` defined here
- --> $WORKSPACE/crates/otter-gc/src/trace.rs
-  |
-  | pub trait Traceable: 'static {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-help: a trait with a similar name exists
-  |
-2 -     let _table: Option<otter_gc::TraceTable> = None;
-2 +     let _table: Option<otter_gc::Traceable> = None;
-  |

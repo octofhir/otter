@@ -16,7 +16,7 @@ use super::*;
 use crate::compressed::RawGc;
 use crate::header::GcHeader;
 use crate::test_support::OpaqueLeaf;
-use crate::trace::{SlotVisitor, Traceable};
+use crate::trace::{BodyTracer, SafeTraceable};
 
 const MIB: u64 = 1024 * 1024;
 const CELL_BYTES: usize = 8 * 1024;
@@ -26,12 +26,12 @@ struct ChainCell {
     marker: u64,
 }
 
-impl Traceable for ChainCell {
+impl SafeTraceable for ChainCell {
     const TYPE_TAG: u8 = 0xec;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
-        // SAFETY: the collector supplies an initialized ChainCell body.
-        unsafe { visitor(std::ptr::addr_of_mut!((*this).next)) };
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        // SAFETY: this test field is a nullable compressed edge.
+        unsafe { visitor.compressed(&mut self.next) };
     }
 }
 

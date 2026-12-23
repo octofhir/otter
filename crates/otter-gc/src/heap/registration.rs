@@ -15,7 +15,7 @@ use super::{GcHeap, PostMarkProcessor};
 use crate::compressed::{Gc, RawGc};
 use crate::external_refs::ExternalRefTable;
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
-use crate::trace::{TraceTable, Traceable};
+use crate::trace::{SafeTraceable, TraceTable};
 
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -53,20 +53,20 @@ impl SharedLayouts {
 }
 
 impl GcHeap {
-    /// Register a [`Traceable`] type so allocations of `T` can be
+    /// Register a [`SafeTraceable`] type so allocations of `T` can be
     /// traced during marking and scavenging.
-    pub fn register_traceable<T: Traceable>(&mut self) {
+    pub fn register_traceable<T: SafeTraceable>(&mut self) {
         Arc::make_mut(&mut self.trace_table).register::<T>();
     }
 
-    /// Register a [`SafeFinalize`] body so the sweeper calls
+    /// Register a [`crate::SafeFinalize`] body so the sweeper calls
     /// `finalize_safe` on dead instances before their storage is
     /// reclaimed. Also registers the payload type.
-    pub fn register_finalize<T: Traceable + crate::trace::SafeFinalize>(&mut self) {
+    pub fn register_finalize<T: crate::trace::SafeFinalize>(&mut self) {
         // A new hook can apply to bodies already present at restore.
         if self
             .trace_table
-            .get_finalize(<T as Traceable>::TYPE_TAG)
+            .get_finalize(<T as SafeTraceable>::TYPE_TAG)
             .is_none()
         {
             self.restored_disposal = None;
@@ -214,13 +214,13 @@ impl GcHeap {
 
     /// Register a [`crate::trace::ReleaseHostRefs`] body so the sweep
     /// releases its host-ref slots when it dies. Also registers the payload type.
-    pub fn register_host_release<T: Traceable + crate::trace::ReleaseHostRefs>(&mut self) {
+    pub fn register_host_release<T: crate::trace::ReleaseHostRefs>(&mut self) {
         Arc::make_mut(&mut self.trace_table).register_host_release::<T>();
     }
 
     /// Register the restore-time foreign-ownership sever hook. See
     /// [`crate::trace::SeverRestoredPayload`].
-    pub fn register_sever_restored<T: Traceable + crate::trace::SeverRestoredPayload>(&mut self) {
+    pub fn register_sever_restored<T: crate::trace::SeverRestoredPayload>(&mut self) {
         Arc::make_mut(&mut self.trace_table).register_sever_restored::<T>();
     }
 

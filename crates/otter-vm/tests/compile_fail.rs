@@ -42,7 +42,7 @@ fn compile_fail_pelt_derive_invariants() {
     // The fixtures below establish two load-bearing properties of
     // `#[derive(Pelt)]`:
     //   1. Missing `#[pelt(tag = …)]` is a compile error — two bodies
-    //      cannot silently share the same `Traceable::TYPE_TAG` slot.
+    //      cannot silently share the same `SafeTraceable::TYPE_TAG` slot.
     //   2. A field whose type does not implement
     //      `otter_vm::pelt::PeltField` fails at the field's span —
     //      authors must either add the impl or annotate the field

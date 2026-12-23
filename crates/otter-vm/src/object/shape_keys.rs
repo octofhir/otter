@@ -54,7 +54,7 @@ use crate::property_atom::AtomId;
 
 use super::descriptor::PropertyFlags;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ShapeKeysBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ShapeKeysBody`].
 pub const SHAPE_KEYS_BODY_TYPE_TAG: u8 = 0x41;
 
 /// Handle to a lineage's key table.

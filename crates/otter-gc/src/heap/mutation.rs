@@ -16,7 +16,7 @@ use super::{GcHeap, read_payload};
 use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::store::GcStore;
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 impl GcHeap {
     /// Read-only access to the payload of a heap-allocated
@@ -28,7 +28,7 @@ impl GcHeap {
     /// Panics in debug builds if `handle.is_null()`.
     /// Diagnostic: read the header type tag behind a handle without
     /// touching the payload. `None` for null handles.
-    pub fn debug_header_tag<T: Traceable>(&self, handle: Gc<T>) -> Option<u8> {
+    pub fn debug_header_tag<T: SafeTraceable>(&self, handle: Gc<T>) -> Option<u8> {
         if handle.is_null() {
             return None;
         }
@@ -38,7 +38,7 @@ impl GcHeap {
 
     /// Immutable access to the payload of a heap-allocated value.
     #[inline]
-    pub fn read_payload<T: Traceable, R>(&self, handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
+    pub fn read_payload<T: SafeTraceable, R>(&self, handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
         read_payload(handle, f)
     }
 
@@ -53,7 +53,7 @@ impl GcHeap {
     ///
     /// Panics in debug builds if `handle.is_null()`.
     #[inline]
-    pub fn with_payload<T: Traceable, R>(
+    pub fn with_payload<T: SafeTraceable, R>(
         &mut self,
         handle: Gc<T>,
         f: impl FnOnce(&mut T) -> R,
@@ -78,10 +78,10 @@ impl GcHeap {
 
     /// [`Self::with_payload`] for a change that rewrites which words of the
     /// body hold pointers, on a type that declared
-    /// [`Traceable::LAYOUT_LOCKED`]: while marking runs, an old cell's layout
+    /// [`SafeTraceable::LAYOUT_LOCKED`]: while marking runs, an old cell's layout
     /// lock is held around it, so the concurrent marker never reads a body
     /// half rewritten.
-    pub fn with_payload_relayout<T: Traceable, R>(
+    pub fn with_payload_relayout<T: SafeTraceable, R>(
         &mut self,
         handle: Gc<T>,
         f: impl FnOnce(&mut T) -> R,

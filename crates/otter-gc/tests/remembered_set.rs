@@ -13,20 +13,17 @@
 //! refreshed slab base.
 
 use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, HandleScope};
 
 struct Box1 {
     child: Gc<Box1>,
 }
 
-impl Traceable for Box1 {
+impl SafeTraceable for Box1 {
     const TYPE_TAG: u8 = 0x60;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).child) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.child);
     }
 }
 
@@ -36,13 +33,10 @@ struct BoxedSlot {
     child: Box<Gc<Box1>>,
 }
 
-impl Traceable for BoxedSlot {
+impl SafeTraceable for BoxedSlot {
     const TYPE_TAG: u8 = 0x61;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = (&mut *(*this).child) as *mut Gc<Box1> as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.child);
     }
 }
 

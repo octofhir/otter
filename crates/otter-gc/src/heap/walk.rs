@@ -15,7 +15,7 @@ use super::GcHeap;
 use crate::compressed::{Gc, RawGc, cage_base_addr};
 use crate::header::{FREE_TAG, GcHeader};
 use crate::page::{Page, SpaceKind};
-use crate::trace::{TraceTable, Traceable};
+use crate::trace::{SafeTraceable, TraceTable};
 
 pub(crate) struct SpaceView<'h> {
     pages: &'h [Page],
@@ -93,7 +93,7 @@ impl<'h> LivePayload<'h> {
 
     /// The body's typed handle, when it is a `T`.
     #[must_use]
-    pub fn handle<T: Traceable>(self) -> Option<Gc<T>> {
+    pub fn handle<T: SafeTraceable>(self) -> Option<Gc<T>> {
         if self.type_tag() != T::TYPE_TAG || !self.table.registered_as::<T>() {
             return None;
         }
@@ -103,7 +103,7 @@ impl<'h> LivePayload<'h> {
 
     /// Borrow the body only if its registered Rust type is exactly `T`.
     #[must_use]
-    pub fn downcast<T: Traceable>(self) -> Option<&'h T> {
+    pub fn downcast<T: SafeTraceable>(self) -> Option<&'h T> {
         self.handle::<T>()?;
         // SAFETY: the walk supplies the initialized payload following this
         // header. The registration proves its type for the visitor's borrow.

@@ -28,7 +28,7 @@ use otter_macros::Pelt;
 
 use crate::Value;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`UpvalueCellBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`UpvalueCellBody`].
 pub const UPVALUE_CELL_TYPE_TAG: u8 = 0x10;
 
 /// GC-allocated payload backing every [`UpvalueCell`] handle.

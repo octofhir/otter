@@ -48,11 +48,11 @@ fn allocate_shared_id() -> u64 {
     NEXT_SHARED_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for
 /// [`LocalArrayBufferBodyGc`].
 pub const LOCAL_ARRAY_BUFFER_BODY_TYPE_TAG: u8 = 0x2c;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for
 /// [`SharedArrayBufferBodyGc`].
 pub const SHARED_ARRAY_BUFFER_BODY_TYPE_TAG: u8 = 0x2d;
 

@@ -56,7 +56,7 @@ use otter_macros::Pelt;
 
 use crate::string::JsString;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SymbolBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SymbolBody`].
 pub const SYMBOL_BODY_TYPE_TAG: u8 = 0x26;
 
 /// 4-byte compressed GC handle to a [`SymbolBody`]. `Copy`. Packs

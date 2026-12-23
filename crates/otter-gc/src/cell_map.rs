@@ -32,7 +32,7 @@
 //! # See also
 //!
 //! - [`crate::header`] — the 8-byte header the map word follows.
-//! - [`crate::trace::Traceable::MAP_WORD`] — the per-type declaration.
+//! - [`crate::trace::SafeTraceable::MAP_WORD`] — the per-type declaration.
 
 use crate::header::HEADER_SIZE;
 
@@ -147,12 +147,12 @@ impl MapWord {
 }
 
 /// Debug check that a freshly initialized body keeps its type's
-/// [`crate::trace::Traceable::MAP_WORD`] declaration.
+/// [`crate::trace::SafeTraceable::MAP_WORD`] declaration.
 ///
 /// # Safety
 /// `payload` must address a fully initialized `T` inside a heap cell.
 #[inline]
-pub(crate) unsafe fn debug_check_map_word<T: crate::trace::Traceable>(payload: *const T) {
+pub(crate) unsafe fn debug_check_map_word<T: crate::trace::SafeTraceable>(payload: *const T) {
     if cfg!(debug_assertions) && !matches!(T::MAP_WORD, MapWord::Internal) {
         // SAFETY: caller contract; a declaring body is at least one word.
         let word = unsafe { payload.cast::<u32>().read() };

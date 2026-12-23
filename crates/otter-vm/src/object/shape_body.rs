@@ -84,7 +84,7 @@ use crate::string::JsStringHandle;
 use super::descriptor::PropertyFlags;
 use super::{LookupFact, ShapeId, ShapeState, next_shape_id};
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ShapeBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ShapeBody`].
 ///
 /// `0x12` is already used by `ArrayBody` in this branch, so shapes use a fresh
 /// tag in the active VM payload range.

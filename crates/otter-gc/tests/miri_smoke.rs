@@ -3,20 +3,18 @@
 //! small to keep miri runtime bounded; the full set of
 //! integration tests exercises the rest under miri too.
 
-use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, HandleScope};
 
 struct Cell {
     next: Gc<Cell>,
 }
-impl Traceable for Cell {
+impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xB0;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).next) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.next);
     }
 }
 

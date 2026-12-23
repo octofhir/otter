@@ -5,20 +5,22 @@
 //! See task 72 — gates: every allocation lands inside the cage
 //! and the offset round-trips identity.
 
+#![forbid(unsafe_code)]
+
 use std::mem::size_of;
 
 use otter_gc::compressed::cage_base_addr;
 use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, cage_size};
 
 struct Bytes32 {
     data: [u8; 32],
 }
 
-impl Traceable for Bytes32 {
+impl SafeTraceable for Bytes32 {
     const TYPE_TAG: u8 = 0x10;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

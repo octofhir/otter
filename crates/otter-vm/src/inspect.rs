@@ -458,7 +458,7 @@ pub(crate) fn build_shape_transition_snapshot(
 /// One bucket of the heap snapshot type-count summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeapTypeBucket {
-    /// `Traceable::TYPE_TAG` value. Bytecode bodies define their
+    /// `SafeTraceable::TYPE_TAG` value. Bytecode bodies define their
     /// own constants — see the `*_BODY_TYPE_TAG` table in the VM
     /// crate.
     pub type_tag: u8,

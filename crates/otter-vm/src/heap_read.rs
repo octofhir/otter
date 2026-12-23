@@ -29,7 +29,7 @@ use crate::object::shape_interner::WeakShapeTables;
 /// What reading heap bodies needs.
 pub(crate) trait HeapRead {
     /// Read the payload of the live cell `handle`.
-    fn read_payload<T: otter_gc::Traceable, R>(
+    fn read_payload<T: otter_gc::SafeTraceable, R>(
         &self,
         handle: otter_gc::Gc<T>,
         f: impl FnOnce(&T) -> R,
@@ -49,7 +49,7 @@ pub(crate) trait HeapRead {
 
 impl HeapRead for otter_gc::GcHeap {
     #[inline]
-    fn read_payload<T: otter_gc::Traceable, R>(
+    fn read_payload<T: otter_gc::SafeTraceable, R>(
         &self,
         handle: otter_gc::Gc<T>,
         f: impl FnOnce(&T) -> R,
@@ -102,7 +102,7 @@ impl HeapView {
 
 impl HeapRead for HeapView {
     #[inline]
-    fn read_payload<T: otter_gc::Traceable, R>(
+    fn read_payload<T: otter_gc::SafeTraceable, R>(
         &self,
         handle: otter_gc::Gc<T>,
         f: impl FnOnce(&T) -> R,

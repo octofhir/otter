@@ -149,14 +149,21 @@ and only then touch JS values.
 
 ## Trace Ergonomics
 
+All body registrations use `SafeTraceable`. The table checks the Rust type
+as well as its tag. Use `registered_as::<T>()` to test a layout before batch
+allocation; a tag alone does not establish a payload type.
+
 Use `#[derive(Pelt)]` for ordinary VM bodies. Manual implementations of
 `SafeTraceable::trace_slots_safe` take `&mut self` and `&mut BodyTracer<'_>`.
 Pass each strong handle as `visitor.handle(&mut self.child)`. The tracer
 skips nulls and can rewrite the field before returning. Passing a copy
 loses that update. For a tagged `Value` use `PeltField::pelt_trace`.
 
-Pending, remembered and image walks use the same field API. A pending
-body must not access trailing storage that has not been allocated yet.
+Marking, snapshot inspection and allocation barriers consume target copies.
+Evacuation and image relocation can update the lent field synchronously.
+The allocator visits its pending payload by mutable borrow before moving
+it into the heap. Override `trace_pending_slots_safe` for variable layouts:
+visit all fixed strong fields but never read trailing storage before it exists.
 Only layout code that proves the representation of a packed edge may use
 the unsafe compressed-word operation.
 

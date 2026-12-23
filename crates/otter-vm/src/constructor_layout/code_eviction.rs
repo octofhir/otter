@@ -18,7 +18,7 @@
 //! - `crate::interp::exec` invokes this only after successful code eviction.
 
 use super::ConstructorLayout;
-use otter_gc::{Gc, GcHeap, Traceable};
+use otter_gc::{Gc, GcHeap, SafeTraceable};
 
 /// Function-id ranges of the chunks one reclamation pass evicted, sorted.
 #[derive(Debug, Default)]
@@ -78,7 +78,7 @@ fn prune_chain(
 }
 
 /// The handle of a live `T` body the heap walk handed out.
-fn handle_of<T: Traceable>(body: &T) -> Gc<T> {
+fn handle_of<T: SafeTraceable>(body: &T) -> Gc<T> {
     let header = std::ptr::from_ref(body) as usize - otter_gc::header::HEADER_SIZE;
     let offset = (header - otter_gc::cage_base() as usize) as u32;
     // SAFETY: the typed heap walk proved this live T cell. No GC occurs

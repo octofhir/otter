@@ -15,7 +15,7 @@
 use super::GcHeap;
 use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 #[path = "verification_index.rs"]
 mod verification_index;
 
@@ -34,7 +34,7 @@ mod verification_index;
 /// Compiled out entirely in release builds. Type-tag mismatch is left to the
 /// existing per-payload asserts; this only checks liveness.
 #[inline]
-pub(super) fn debug_assert_handle_live<T: Traceable>(handle: Gc<T>, context: &str) {
+pub(super) fn debug_assert_handle_live<T: SafeTraceable>(handle: Gc<T>, context: &str) {
     if cfg!(debug_assertions) && !handle.is_null() {
         // SAFETY: header read only (no payload touch); single mutator, STW GC.
         unsafe {
@@ -123,14 +123,18 @@ impl GcHeap {
                         return;
                     }
                     let traced = young || (*h).is_remembered();
-                    trace_table.trace(h, &mut |slot| {
-                        if traced {
-                            covered.insert(slot as usize);
-                        }
-                        if (*slot).0 != 0 {
-                            holder.insert((*slot).0, (h as usize - cage_base() as usize) as u32);
-                        }
-                    });
+                    trace_table.trace(
+                        h,
+                        &mut crate::trace::body_tracer(&mut |slot| {
+                            if traced {
+                                covered.insert(slot as usize);
+                            }
+                            if (*slot).0 != 0 {
+                                holder
+                                    .insert((*slot).0, (h as usize - cage_base() as usize) as u32);
+                            }
+                        }),
+                    );
                 });
             }
         }
@@ -148,7 +152,7 @@ impl GcHeap {
                     // slots are covered by another trace. Still trace every
                     // body: out-of-line storage coverage remains exhaustive.
                     let owner = holder.get(offset);
-                    trace_table.trace(h, &mut |slot| {
+                    trace_table.trace(h, &mut crate::trace::body_tracer(&mut |slot| {
                         let raw = (*slot).0;
                         // An unreferenced cell is garbage the next full
                         // collection reclaims. Filter it before probing slot
@@ -186,7 +190,7 @@ impl GcHeap {
                                 eprintln!("{}", std::backtrace::Backtrace::force_capture());
                             }
                         }
-                    });
+                    }));
                 });
             }
         }
@@ -204,8 +208,8 @@ impl GcHeap {
                     if (*h).type_tag() == crate::header::FREE_TAG || !(*h).is_marked() {
                         return;
                     }
-                    trace_table.trace(h, &mut |slot| {
-                        let raw = (*slot).0;
+                    trace_table.edges(h, |edge| {
+                        let raw = edge.0;
                         if raw == 0 {
                             return;
                         }

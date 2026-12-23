@@ -44,7 +44,7 @@ use otter_gc::BodyTracer;
 
 use crate::Value;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ValueSlabBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ValueSlabBody`].
 pub const VALUE_SLAB_BODY_TYPE_TAG: u8 = 0x33;
 
 /// Handle to an array's dense element storage.

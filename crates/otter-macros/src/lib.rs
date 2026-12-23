@@ -384,7 +384,7 @@ pub fn lodge(input: TokenStream) -> TokenStream {
 /// One field-level call per non-`#[pelt(skip)]` field; missing
 /// `PeltField` impls surface at the field's span. The struct must
 /// carry a `#[pelt(tag = <CONST>)]` attribute that names the
-/// `Traceable::TYPE_TAG` constant — by convention the same
+/// `SafeTraceable::TYPE_TAG` constant — by convention the same
 /// per-body `<NAME>_TYPE_TAG` const the hand-written installers
 /// already declare.
 ///

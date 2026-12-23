@@ -3,20 +3,17 @@
 //! Target: ≤ 30 ns per iteration.
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, init_cage_with_size};
 
 struct Pair {
     next: Gc<Pair>,
 }
 
-impl Traceable for Pair {
+impl SafeTraceable for Pair {
     const TYPE_TAG: u8 = 0xF1;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            v(std::ptr::addr_of_mut!((*this).next) as *mut RawGc);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.next);
     }
 }
 

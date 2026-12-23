@@ -54,7 +54,7 @@ use otter_gc::raw::RawGc;
 
 /// Check the relocated body type before publishing a restored
 /// root. A valid relocation alone does not establish the type of the slot.
-fn relocate_root<T: otter_gc::Traceable>(
+fn relocate_root<T: otter_gc::SafeTraceable>(
     heap: &otter_gc::GcHeap,
     relocation: &otter_gc::Relocation,
     captured: RawGc,

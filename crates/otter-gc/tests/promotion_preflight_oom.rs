@@ -12,19 +12,20 @@
 //! - `space::OldSpace::reserve_promotion_pages` for the existing-tail capacity proof.
 
 use otter_gc::header::HEADER_SIZE;
-use otter_gc::raw::{RawGc, SlotVisitor, TraceTable};
+use otter_gc::raw::{RawGc, TraceTable};
 use otter_gc::scavenger::scavenge;
 use otter_gc::space::{NewSpace, OldSpace, align_alloc_size};
 use otter_gc::{
-    GcHeader, OutOfMemory, PAGE_SIZE, Traceable, cage_base, cage_stats, init_cage_with_size,
+    BodyTracer, GcHeader, OutOfMemory, PAGE_SIZE, SafeTraceable, cage_base, cage_stats,
+    init_cage_with_size,
 };
 
 struct Cell(#[allow(dead_code)] u64);
 
-impl Traceable for Cell {
+impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xE5;
 
-    unsafe fn trace_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 unsafe fn initialize_cell(offset: u32, young: bool, aligned: usize) {

@@ -73,7 +73,7 @@ pub struct GcStats {
     /// Live byte count after the most recent GC reconciliation
     /// (sum of object sizes).
     pub live_bytes: usize,
-    /// Per-`type_tag` rows; index by [`crate::trace::Traceable::TYPE_TAG`].
+    /// Per-`type_tag` rows; index by [`crate::trace::SafeTraceable::TYPE_TAG`].
     pub by_type: [TypeStats; TYPE_TAG_COUNT],
     /// Total GC-cell bytes allocated since heap creation.
     pub alloc_bytes_total: u64,

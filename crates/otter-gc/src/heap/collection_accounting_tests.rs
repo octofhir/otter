@@ -27,12 +27,12 @@ struct Backing {
     child: RawGc,
 }
 
-impl Traceable for Backing {
+impl SafeTraceable for Backing {
     const TYPE_TAG: u8 = 0xeb;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut crate::trace::SlotVisitor<'_>) {
-        // SAFETY: the collector supplies this registered live/pending body.
-        unsafe { visitor(std::ptr::addr_of_mut!((*this).child)) };
+    fn trace_slots_safe(&mut self, visitor: &mut crate::BodyTracer<'_>) {
+        // SAFETY: this test field is a nullable compressed edge.
+        unsafe { visitor.compressed(&mut self.child) };
     }
 }
 

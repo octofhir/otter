@@ -2,8 +2,10 @@
 //! outside the heap's handle/global tables can expose them to
 //! allocation-triggered collection.
 
+#![forbid(unsafe_code)]
+
 use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap};
 
 struct Block {
@@ -19,25 +21,23 @@ struct Holder {
     _payload: [u8; 3 * 1024],
 }
 
-impl Traceable for Block {
+impl SafeTraceable for Block {
     const TYPE_TAG: u8 = 0x35;
 
-    unsafe fn trace_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
-impl Traceable for Leaf {
+impl SafeTraceable for Leaf {
     const TYPE_TAG: u8 = 0x36;
 
-    unsafe fn trace_slots(_this: *mut Self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
-impl Traceable for Holder {
+impl SafeTraceable for Holder {
     const TYPE_TAG: u8 = 0x37;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
-        unsafe {
-            visitor(std::ptr::addr_of_mut!((*this).child) as *mut RawGc);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.child);
     }
 }
 

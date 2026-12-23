@@ -363,7 +363,7 @@ fn value_to_biguint64(value: &Value, heap: &otter_gc::GcHeap) -> u64 {
     }
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`TypedArrayBodyGc`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`TypedArrayBodyGc`].
 pub const TYPED_ARRAY_BODY_TYPE_TAG: u8 = 0x2b;
 
 /// GC body for `Value::TypedArray` per ECMA-262 §23.2.

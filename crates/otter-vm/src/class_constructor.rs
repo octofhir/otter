@@ -29,7 +29,7 @@ use otter_macros::Pelt;
 use crate::Value;
 use crate::object::JsObject;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ClassConstructorBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ClassConstructorBody`].
 pub const CLASS_CONSTRUCTOR_BODY_TYPE_TAG: u8 = 0x1f;
 
 /// GC-allocated payload backing every [`Value::ClassConstructor`].

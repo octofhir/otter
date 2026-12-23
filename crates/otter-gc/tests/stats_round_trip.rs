@@ -8,7 +8,9 @@
 //!
 //! - `otter_gc::stats` — what the rows count and when they reconcile.
 
-use otter_gc::trace::{SlotVisitor, Traceable};
+#![forbid(unsafe_code)]
+
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{GcHeap, HandleScope};
 
 #[derive(Debug)]
@@ -16,9 +18,9 @@ struct Cell {
     _value: u64,
 }
 
-impl Traceable for Cell {
+impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0x40;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 #[test]

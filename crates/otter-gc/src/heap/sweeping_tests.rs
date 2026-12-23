@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::compressed::RawGc;
 use crate::observation::GcPauseTrigger;
-use crate::trace::{SlotVisitor, Traceable};
+use crate::trace::{BodyTracer, SafeTraceable};
 use crate::{FullGcGoal, GcHeap};
 
 struct Cell {
@@ -20,12 +20,12 @@ struct Cell {
     _witness: Option<Arc<()>>,
 }
 
-impl Traceable for Cell {
+impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xed;
 
-    unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
-        // SAFETY: the collector supplies an initialized Cell body.
-        unsafe { visitor(std::ptr::addr_of_mut!((*this).next)) };
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        // SAFETY: this test field is a nullable compressed edge.
+        unsafe { visitor.compressed(&mut self.next) };
     }
 }
 

@@ -19,7 +19,7 @@ use crate::lab::LinearAllocationArea;
 use crate::observation::GcPauseTrigger;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, align_up};
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 impl GcHeap {
     /// Whether ordinary allocations are being routed to old-space.
@@ -89,7 +89,7 @@ impl GcHeap {
     /// finish without panicking or reentering. No external borrow of the
     /// payload or pointer into its mutable tail may stay live across the call.
     #[doc(hidden)]
-    pub unsafe fn try_extend_young_lab_tail<T: Traceable>(
+    pub unsafe fn try_extend_young_lab_tail<T: SafeTraceable>(
         &mut self,
         cell: Gc<T>,
         trailing_bytes: usize,
@@ -291,7 +291,7 @@ impl GcHeap {
     /// # Panics
     /// When the cell does not fit the carve.
     #[inline(always)]
-    pub fn place<T: Traceable>(
+    pub fn place<T: SafeTraceable>(
         &mut self,
         carve: &mut CellCarve,
         value: T,
@@ -344,7 +344,7 @@ impl GcHeap {
     /// allocation buffer: the unit [`Self::ensure_machine_allocation_with_roots`]
     /// admits, so a group of cells reserved together is the sum of these.
     #[must_use]
-    pub const fn cell_bytes<T: Traceable>(extra_bytes: usize) -> usize {
+    pub const fn cell_bytes<T: SafeTraceable>(extra_bytes: usize) -> usize {
         align_up(
             std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes,
             CELL_SIZE,

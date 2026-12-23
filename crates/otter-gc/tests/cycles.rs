@@ -3,8 +3,7 @@
 //!
 //! Synthetic `Cons { car: u32, cdr: Gc<Cons> }`.
 
-use otter_gc::raw::RawGc;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, HandleScope};
 
 #[derive(Debug)]
@@ -13,13 +12,10 @@ struct Cons {
     cdr: Gc<Cons>,
 }
 
-impl Traceable for Cons {
+impl SafeTraceable for Cons {
     const TYPE_TAG: u8 = 0x30;
-    unsafe fn trace_slots(this: *mut Self, v: &mut SlotVisitor<'_>) {
-        unsafe {
-            let slot = std::ptr::addr_of_mut!((*this).cdr) as *mut RawGc;
-            v(slot);
-        }
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.cdr);
     }
 }
 

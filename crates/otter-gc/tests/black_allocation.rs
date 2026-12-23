@@ -2,21 +2,24 @@
 //! the cycle never marks them, and old cells are born black, since nothing
 //! visits them; their allocator barriers the edges they start with.
 
-use otter_gc::trace::{ConcurrentSlotVisitor, SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, ConcurrentSlotVisitor, SafeTraceable};
 use otter_gc::{GcHeap, MarkColor};
 
 struct Tag(#[allow(dead_code)] u64);
-impl Traceable for Tag {
+impl SafeTraceable for Tag {
     const TYPE_TAG: u8 = 0x70;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 }
 
 struct ConcurrentTag(#[allow(dead_code)] u64);
-impl Traceable for ConcurrentTag {
+impl SafeTraceable for ConcurrentTag {
     const TYPE_TAG: u8 = 0x71;
     const CONCURRENT_MARKING: bool = true;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
-    unsafe fn trace_concurrent(_this: *const Self, _v: &mut ConcurrentSlotVisitor<'_>) -> bool {
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
+    unsafe fn trace_concurrent_snapshot(
+        _this: *const Self,
+        _v: &mut ConcurrentSlotVisitor<'_>,
+    ) -> bool {
         true
     }
 }

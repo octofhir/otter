@@ -460,7 +460,7 @@ impl IntlKind {
     }
 }
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`IntlBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`IntlBody`].
 pub const INTL_BODY_TYPE_TAG: u8 = 0x28;
 
 /// GC body holding an Intl value's [`IntlPayload`].

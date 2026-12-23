@@ -63,7 +63,7 @@ use otter_gc::heap::RootSlotVisitor;
 use crate::Value;
 use crate::eval_env::EvalExtensionHandle;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ContextBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ContextBody`].
 pub const CONTEXT_BODY_TYPE_TAG: u8 = 0x21;
 
 /// GC body of one scope's context. The slot array follows the fixed fields in

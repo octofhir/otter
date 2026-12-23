@@ -59,7 +59,7 @@ use crate::{NativeCtx, Value};
 use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::RawGc;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for
 /// [`NativeFunctionBody`].
 pub const NATIVE_FUNCTION_BODY_TYPE_TAG: u8 = 0x1d;
 

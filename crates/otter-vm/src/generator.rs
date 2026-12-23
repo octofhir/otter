@@ -33,10 +33,10 @@ use otter_gc::BodyTracer;
 use otter_gc::raw::RawGc;
 use std::collections::VecDeque;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`GeneratorBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`GeneratorBody`].
 pub const GENERATOR_BODY_TYPE_TAG: u8 = 0x1a;
 
-/// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ParkedFrameBody`].
+/// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ParkedFrameBody`].
 pub const PARKED_FRAME_BODY_TYPE_TAG: u8 = 0x1b;
 
 /// Cheap-to-clone generator handle.

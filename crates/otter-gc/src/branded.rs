@@ -35,7 +35,7 @@ use crate::compressed::{Gc, RawGc};
 use crate::handle::GlobalHandle;
 use crate::heap::GcHeap;
 use crate::oom::OutOfMemory;
-use crate::trace::Traceable;
+use crate::trace::SafeTraceable;
 
 type InvariantBrand<'iso> = PhantomData<fn(&'iso ()) -> &'iso ()>;
 
@@ -85,7 +85,7 @@ impl<'iso> GcSession<'iso, '_> {
     /// # Errors
     /// Returns [`OutOfMemory`] when the heap cap or cage refuses the
     /// allocation.
-    pub fn alloc<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+    pub fn alloc<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         self.heap.alloc(value)
     }
 
@@ -94,7 +94,7 @@ impl<'iso> GcSession<'iso, '_> {
     /// # Errors
     /// Returns [`OutOfMemory`] when the heap cap or cage refuses the
     /// allocation.
-    pub fn alloc_old<T: Traceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+    pub fn alloc_old<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         self.heap.alloc_old(value)
     }
 

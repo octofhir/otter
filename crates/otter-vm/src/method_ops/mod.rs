@@ -193,13 +193,13 @@ fn read_method_call_values(
 ) -> Result<(Value, SmallVec<[Value; 8]>), VmError> {
     let frame = &stack[top_idx];
     let receiver_register = operands.register(1).ok_or(VmError::InvalidOperand)?;
-    let receiver = *read_register(frame, receiver_register)?;
+    let receiver = read_register(frame, receiver_register)?;
     let mut arguments = SmallVec::with_capacity(argc);
     for index in 0..argc {
         let register = operands
             .register(4 + index)
             .ok_or(VmError::InvalidOperand)?;
-        arguments.push(*read_register(frame, register)?);
+        arguments.push(read_register(frame, register)?);
     }
     Ok((receiver, arguments))
 }
@@ -627,7 +627,7 @@ impl Interpreter {
         // for every resolution branch below. Re-read the live handle from its
         // register once, here, before any of them run.
         let recv_value =
-            *read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
         if recv_value.is_set() && bootstrap_collections::is_set_method_name(name) {
             let method = self
                 .get_method_value_for_call(context, stack, recv_value, method_key)?
@@ -1257,12 +1257,12 @@ impl Interpreter {
         // scavenge then relocates the receiver, leaving the cached `recv_value`
         // pointing at a moved-from object whose prototype walk misses the method.
         let recv_value =
-            *read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
         if let Some(method) =
             self.get_method_value_for_call(context, stack, recv_value, method_key)?
         {
             let recv_value =
-                *read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
             if !self.is_callable_runtime(&method) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
@@ -1813,7 +1813,7 @@ impl Interpreter {
         value_bits: u64,
     ) -> Result<(), CommittedValueError> {
         let recv =
-            *read_register(&stack[frame_index], recv_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[frame_index], recv_reg).map_err(CommittedValueError::Fatal)?;
         let value = Value::from_bits(value_bits);
         let result = self.dispatch_array_builtin_rooted(
             stack,

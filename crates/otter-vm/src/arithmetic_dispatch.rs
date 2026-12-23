@@ -477,7 +477,7 @@ impl Interpreter {
         imm: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
+        let lval = crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
@@ -512,7 +512,7 @@ impl Interpreter {
         bigint_op: BigIntBinop,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
+        let lval = crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
@@ -546,7 +546,7 @@ impl Interpreter {
         imm: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
+        let lval = crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
@@ -576,7 +576,7 @@ impl Interpreter {
         negate: bool,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), VmError> {
-        let lval = *crate::interp::helpers::read_register(frame, lhs)?;
+        let lval = crate::interp::helpers::read_register(frame, lhs)?;
         let rhs = Value::number_i32(imm);
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, rhs);
@@ -868,7 +868,7 @@ impl Interpreter {
         src: u16,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(value, value);
         }
@@ -884,7 +884,7 @@ impl Interpreter {
         dst: u16,
         src: u16,
     ) -> Result<(), CommittedValueError> {
-        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
         let result = self.bitwise_not_value(activation.stack(), context, value)?;
         commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
@@ -901,7 +901,7 @@ impl Interpreter {
         delta: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(value, Value::number_i32(delta));
         }
@@ -1217,8 +1217,8 @@ fn binop_values(
     lhs: u16,
     rhs: u16,
 ) -> Result<(u16, Value, Value), VmError> {
-    let l = *crate::interp::helpers::read_register(frame, lhs)?;
-    let r = *crate::interp::helpers::read_register(frame, rhs)?;
+    let l = crate::interp::helpers::read_register(frame, lhs)?;
+    let r = crate::interp::helpers::read_register(frame, rhs)?;
     Ok((dst, l, r))
 }
 

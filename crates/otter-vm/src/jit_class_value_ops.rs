@@ -77,7 +77,7 @@ impl Interpreter {
         dst: u16,
         src: u16,
     ) -> Result<(), VmError> {
-        let value = *read_register(&stack[frame_index], src)?;
+        let value = read_register(&stack[frame_index], src)?;
         let is_eval = value.as_native_function().is_some_and(|native| {
             native.is_static_fn(&self.gc_heap, crate::intrinsics::number::global_eval)
         });

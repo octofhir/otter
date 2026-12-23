@@ -228,7 +228,7 @@ impl Interpreter {
         parent_reg: Option<u16>,
     ) -> Result<(), VmError> {
         let frame = &stack[frame_idx];
-        let ctor = *read_register(frame, ctor_reg)?;
+        let ctor = read_register(frame, ctor_reg)?;
         if !self.is_callable_runtime(&ctor) {
             return Err(VmError::NotCallable);
         }
@@ -253,7 +253,7 @@ impl Interpreter {
         // relocating both objects. The bare locals read before that allocation
         // are stale, and walking a stale object's shape here is a
         // use-after-move (the reclaimed shape cell is reused as another type).
-        let ctor = *read_register(&stack[frame_idx], ctor_reg)?;
+        let ctor = read_register(&stack[frame_idx], ctor_reg)?;
         let statics = read_register(&stack[frame_idx], statics_reg)?
             .as_object()
             .ok_or(VmError::TypeMismatch)?;
@@ -274,7 +274,7 @@ impl Interpreter {
         // [[GetPrototypeOf]]; the statics object's own prototype
         // keeps the parallel walk-able static-inheritance chain.
         if let Some(parent_reg) = parent_reg {
-            let parent = *read_register(&stack[frame_idx], parent_reg)?;
+            let parent = read_register(&stack[frame_idx], parent_reg)?;
             // §15.7.14 step 6.c — `extends null` keeps
             // constructorParent = %Function.prototype% (slot stays
             // `undefined`); only a real parent class value lands.
@@ -379,17 +379,16 @@ impl Interpreter {
             _ => return Err(CommittedValueError::Fatal(VmError::InvalidOperand)),
         };
         let target =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         if !self.is_callable_runtime(&target) {
             return Err(CommittedValueError::JavaScript(VmError::NotCallable));
         }
         let bound_this =
-            *read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
         let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
         for i in 0..argc {
             let r = register_operand(operands.get(4 + i)).map_err(CommittedValueError::Fatal)?;
-            bound_args
-                .push(*read_register(&stack[top_idx], r).map_err(CommittedValueError::Fatal)?);
+            bound_args.push(read_register(&stack[top_idx], r).map_err(CommittedValueError::Fatal)?);
         }
         if let Some(metadata) = target.as_closure(&self.gc_heap).and_then(|closure| {
             function_metadata::intrinsic_closure_bind_metadata(
@@ -461,7 +460,7 @@ impl Interpreter {
             .filter(|state| state.pc == pc && state.dst == dst)
             .cloned()?;
         let produced = match read_register(&stack[top_idx], dst) {
-            Ok(value) => *value,
+            Ok(value) => value,
             Err(err) => return Some(Err(CommittedValueError::Fatal(err))),
         };
         Some(match state.stage {
@@ -708,7 +707,7 @@ impl Interpreter {
         arg_regs: &[u16],
     ) -> Result<(), CommittedValueError> {
         let target =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         if !self.is_callable_runtime(&target) {
             return Err(CommittedValueError::JavaScript(VmError::NotCallable));
         }
@@ -732,12 +731,11 @@ impl Interpreter {
             )
         }) {
             let bound_this =
-                *read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
             let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_regs.len());
             for &reg in arg_regs {
-                bound_args.push(
-                    *read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?,
-                );
+                bound_args
+                    .push(read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?);
             }
             let result = self.finish_bind_function_with(
                 stack,
@@ -756,14 +754,14 @@ impl Interpreter {
         // getter runs `this = target`; the frame source registers stay live
         // roots, so re-read the target after every reentrant call.
         let target =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         let target_length = match self
             .callable_bind_metadata_get(context, &target, "length")
             .map_err(CommittedValueError::JavaScript)?
         {
             BindMetadataGet::Value(value) => value,
             BindMetadataGet::Getter(getter) => {
-                let receiver = *read_register(&stack[top_idx], callee_reg)
+                let receiver = read_register(&stack[top_idx], callee_reg)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_callable_sync_rooted(
                     stack,
@@ -781,14 +779,14 @@ impl Interpreter {
         let length_anchor = self.push_iteration_anchor(target_length) - 1;
 
         let target =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         let target_name = match self
             .callable_bind_metadata_get(context, &target, "name")
             .map_err(CommittedValueError::JavaScript)?
         {
             BindMetadataGet::Value(value) => value,
             BindMetadataGet::Getter(getter) => {
-                let receiver = *read_register(&stack[top_idx], callee_reg)
+                let receiver = read_register(&stack[top_idx], callee_reg)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_callable_sync_rooted(
                     stack,
@@ -806,13 +804,13 @@ impl Interpreter {
         let target_name = self.iteration_anchor(name_anchor);
         let target_length = self.iteration_anchor(length_anchor);
         let target =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         let bound_this =
-            *read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
         let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_regs.len());
         for &reg in arg_regs {
             bound_args
-                .push(*read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?);
+                .push(read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?);
         }
         let result = self.finish_bind_function(
             stack,

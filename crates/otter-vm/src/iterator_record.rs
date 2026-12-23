@@ -59,7 +59,7 @@ impl RecordCursor {
 
     /// The mode of the record at `record` in `frame`.
     pub(crate) fn read(frame: &crate::Frame, record: u16) -> Result<Self, VmError> {
-        Ok(Self::of(*read_register(frame, record + 1)?))
+        Ok(Self::of(read_register(frame, record + 1)?))
     }
 }
 
@@ -85,7 +85,7 @@ impl Interpreter {
         record: u16,
         source: u16,
     ) -> Result<bool, VmError> {
-        let value = *read_register(&stack[frame_index], source)?;
+        let value = read_register(&stack[frame_index], source)?;
         if !value.is_array() {
             return Ok(false);
         }
@@ -95,7 +95,7 @@ impl Interpreter {
         }
         // Proving the chain may allocate; the source register kept the array.
         let frame = &mut stack[frame_index];
-        let array = *read_register(frame, source)?;
+        let array = read_register(frame, source)?;
         write_register(frame, record, array)?;
         write_register(frame, record + 1, Value::number_i32(0))?;
         Ok(true)
@@ -183,7 +183,7 @@ impl Interpreter {
         self.materialize_array_record(stack, frame_index, record, index)
             .map_err(CommittedValueError::JavaScript)?;
         let iterator =
-            *read_register(&stack[frame_index], record).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[frame_index], record).map_err(CommittedValueError::Fatal)?;
         self.iterator_close_op(context, stack, frame_index, iterator, throw_completion)
     }
 
@@ -208,7 +208,7 @@ impl Interpreter {
             );
         }
         let iterator =
-            *read_register(&stack[frame_index], record).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[frame_index], record).map_err(CommittedValueError::Fatal)?;
         self.iterator_close_op(context, stack, frame_index, iterator, throw_completion)
     }
 
@@ -221,7 +221,7 @@ impl Interpreter {
         record: u16,
         index: u32,
     ) -> Result<(), VmError> {
-        let source = *read_register(&stack[frame_index], record)?;
+        let source = read_register(&stack[frame_index], record)?;
         let array = source.as_array().ok_or(VmError::InvalidOperand)?;
         let iterator = self.alloc_stack_iterator(
             stack,

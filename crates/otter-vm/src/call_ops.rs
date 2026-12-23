@@ -442,7 +442,7 @@ impl Interpreter {
                 operands.const_index(2)?,
             ),
         };
-        let callee = *read_register(activation.frame(), callee_reg)?;
+        let callee = read_register(activation.frame(), callee_reg)?;
         activation.stage_call(callee, dst, operands, argc as usize)?;
         activation.frame_mut().advance_pc()?;
         Ok(())
@@ -558,7 +558,7 @@ impl Interpreter {
         let callee_reg = operands.register(1)?;
         let argc = operands.const_index(2)? as usize;
         let top_idx = stack.len() - 1;
-        let callee = *read_register(&stack[top_idx], callee_reg)?;
+        let callee = read_register(&stack[top_idx], callee_reg)?;
         let args = BytecodeArgumentWindow::from_operands(&stack[top_idx], operands, 3, argc)
             .to_smallvec8()?;
         stack[top_idx].advance_pc()?;
@@ -589,7 +589,7 @@ impl Interpreter {
         let callee_reg = operands.register(1)?;
         let argc = operands.const_index(2)? as usize;
         let top_idx = stack.len() - 1;
-        let callee = *read_register(&stack[top_idx], callee_reg)?;
+        let callee = read_register(&stack[top_idx], callee_reg)?;
         let new_target = Self::super_new_target(&stack[top_idx], callee);
         let args = BytecodeArgumentWindow::from_operands(&stack[top_idx], operands, 3, argc)
             .to_smallvec8()?;
@@ -621,8 +621,8 @@ impl Interpreter {
         let callee_reg = register_operand(operands.get(1))?;
         let args_reg = register_operand(operands.get(2))?;
         let top_idx = stack.len() - 1;
-        let callee = *read_register(&stack[top_idx], callee_reg)?;
-        let args = self.spread_call_arguments(*read_register(&stack[top_idx], args_reg)?)?;
+        let callee = read_register(&stack[top_idx], callee_reg)?;
+        let args = self.spread_call_arguments(read_register(&stack[top_idx], args_reg)?)?;
         stack[top_idx].advance_pc()?;
         self.stage_construct(stack, callee, callee, args, dst);
         Ok(())
@@ -637,9 +637,9 @@ impl Interpreter {
         let callee_reg = register_operand(operands.get(1))?;
         let args_reg = register_operand(operands.get(2))?;
         let top_idx = stack.len() - 1;
-        let callee = *read_register(&stack[top_idx], callee_reg)?;
+        let callee = read_register(&stack[top_idx], callee_reg)?;
         let new_target = Self::super_new_target(&stack[top_idx], callee);
-        let args = self.spread_call_arguments(*read_register(&stack[top_idx], args_reg)?)?;
+        let args = self.spread_call_arguments(read_register(&stack[top_idx], args_reg)?)?;
         stack[top_idx].advance_pc()?;
         let origin = std::ptr::from_mut(&mut stack[top_idx]) as u64;
         self.stage_construct(stack, callee, new_target, args, dst);
@@ -665,8 +665,8 @@ impl Interpreter {
         // SAFETY: the caller's record is trampoline-owned, live for this whole
         // instruction, and outside the stack view the staging below mutates.
         let caller = unsafe { &mut *caller };
-        let callee = *read_register(caller, callee_reg)?;
-        let this_value = *read_register(caller, this_reg)?;
+        let callee = read_register(caller, callee_reg)?;
+        let this_value = read_register(caller, this_reg)?;
         let array = read_register(caller, args_reg)?
             .as_array()
             .ok_or(VmError::TypeMismatch)?;
@@ -698,8 +698,8 @@ impl Interpreter {
         // SAFETY: the caller's record is trampoline-owned, live for this whole
         // instruction, and outside the stack view the staging below mutates.
         let caller = unsafe { &mut *caller };
-        let callee = *read_register(caller, callee_reg)?;
-        let this_value = *read_register(caller, this_reg)?;
+        let callee = read_register(caller, callee_reg)?;
+        let this_value = read_register(caller, this_reg)?;
         let window = BytecodeArgumentWindow::from_operands(caller, operands, 4, argc);
         if self.stage_forwarding_intrinsic(stack, callee, this_value, &window, dst)? {
             caller.advance_pc()?;
@@ -1126,9 +1126,9 @@ impl Interpreter {
             .map_err(CommittedValueError::Fatal)?;
         let top_idx = stack.len() - 1;
         let method =
-            *read_register(&stack[top_idx], method_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], method_reg).map_err(CommittedValueError::Fatal)?;
         let callee =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         if crate::method_ops::is_function_prototype_intrinsic_value(
             method,
             &self.gc_heap,
@@ -1156,9 +1156,9 @@ impl Interpreter {
                 forwarded
             };
             let callee =
-                *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
             let this_value =
-                *read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
@@ -1172,11 +1172,11 @@ impl Interpreter {
         // Materialization can move a getter-produced method and both operands.
         // Their register slots retain the committed lookup without replaying it.
         let method =
-            *read_register(&stack[top_idx], method_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], method_reg).map_err(CommittedValueError::Fatal)?;
         let callee =
-            *read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
         let this_value =
-            *read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
         stack[top_idx]
             .advance_pc()
             .map_err(CommittedValueError::Fatal)?;

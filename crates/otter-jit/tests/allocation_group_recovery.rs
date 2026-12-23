@@ -427,13 +427,11 @@ impl StepTracer for Tracer {
         }
         // No VM allocation or reentry: only copied scalar observations escape.
         let first = event
-            .register_window
-            .get(3)
+            .register(3)
             .map_or(Value::undefined().to_bits(), |v| v.to_bits());
-        let aliases = event.register_window.first() == event.register_window.get(1);
+        let aliases = event.register(0) == event.register(1);
         let child = event
-            .register_window
-            .first()
+            .register(0)
             .map_or(Value::undefined().to_bits(), |v| v.to_bits());
         self.ticks.lock().unwrap().push(Tick {
             pc: event.byte_pc,

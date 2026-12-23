@@ -327,7 +327,7 @@ impl Interpreter {
     ) -> Result<(), CommittedValueError> {
         let frame = &stack[frame_index];
         let function_id = frame.function_id;
-        let value = *crate::read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
+        let value = crate::read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
         self.define_global_var_value(context, stack, function_id, name_idx, value)?;
         stack[frame_index]
             .advance_pc()
@@ -460,7 +460,7 @@ impl Interpreter {
         value_reg: u16,
         deletable: bool,
     ) -> Result<(), VmError> {
-        let value = *crate::read_register(frame, value_reg)?;
+        let value = crate::read_register(frame, value_reg)?;
         self.define_global_function_value(context, frame.function_id, name_idx, value, deletable)?;
         frame.advance_pc()?;
         Ok(())
@@ -673,7 +673,7 @@ impl Interpreter {
         value_reg: u16,
         name_idx: u32,
     ) -> Result<(), VmError> {
-        let value = *crate::read_register(frame, value_reg)?;
+        let value = crate::read_register(frame, value_reg)?;
         self.init_global_lex_value(context, frame.function_id, name_idx, value)?;
         frame.advance_pc()?;
         Ok(())
@@ -826,8 +826,8 @@ impl Interpreter {
         name_idx: u32,
         strict: bool,
     ) -> Result<(), CommittedValueError> {
-        let value = *crate::read_register(&stack[top_idx], value_reg)
-            .map_err(CommittedValueError::Fatal)?;
+        let value =
+            crate::read_register(&stack[top_idx], value_reg).map_err(CommittedValueError::Fatal)?;
         let function_id = stack[top_idx].function_id;
         self.store_global_binding_value(context, stack, function_id, value, name_idx, strict)?;
         stack[top_idx]

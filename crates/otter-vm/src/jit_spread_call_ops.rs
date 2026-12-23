@@ -635,7 +635,7 @@ impl Interpreter {
                 .map(|index| view.incoming_argument(index))
                 .collect::<Result<_, _>>()?;
             let mapped_entries = Self::mapped_arguments(function, elements.len(), |reg| {
-                frame.registers.get(usize::from(reg)).copied()
+                frame.registers.get(usize::from(reg))
             });
             (
                 elements,
@@ -861,8 +861,8 @@ impl Interpreter {
         this_reg: u16,
         args_reg: u16,
     ) -> Result<(), VmError> {
-        let callee = *read_register(&stack[frame_index], callee_reg)?;
-        let this_value = *read_register(&stack[frame_index], this_reg)?;
+        let callee = read_register(&stack[frame_index], callee_reg)?;
+        let this_value = read_register(&stack[frame_index], this_reg)?;
         let args = self.spread_arguments(stack, frame_index, args_reg)?;
         let result =
             self.run_callable_sync_rooted(stack, Some(context), &callee, this_value, args)?;
@@ -883,7 +883,7 @@ impl Interpreter {
         args_reg: u16,
         super_construct: bool,
     ) -> Result<(), VmError> {
-        let callee = *read_register(&stack[frame_index], callee_reg)?;
+        let callee = read_register(&stack[frame_index], callee_reg)?;
         if !is_constructor_runtime(&callee, context, &self.gc_heap) {
             return Err(VmError::NotCallable);
         }

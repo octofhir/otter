@@ -119,7 +119,7 @@ impl Interpreter {
         dst: u16,
         src: u16,
     ) -> Result<(), CommittedValueError> {
-        let input = *read_register(&stack[frame_index], src).map_err(CommittedValueError::Fatal)?;
+        let input = read_register(&stack[frame_index], src).map_err(CommittedValueError::Fatal)?;
         let value = self.coerce_to_number(stack, context, &input)?;
         let frame = &mut stack[frame_index];
         write_register(frame, dst, Value::number(value)).map_err(CommittedValueError::Fatal)?;
@@ -188,7 +188,7 @@ impl Interpreter {
             .cloned();
         if let Some(state) = resume {
             let produced =
-                *read_register(&stack[top_idx], dst).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], dst).map_err(CommittedValueError::Fatal)?;
             if abstract_ops::is_primitive(&produced) {
                 if let Some(cold) = self.frame_cold_mut(&mut stack[top_idx]) {
                     cold.pending_to_primitive = None;
@@ -218,7 +218,7 @@ impl Interpreter {
         }
 
         // 2. Fresh entry — primitive fast path.
-        let recv = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+        let recv = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
         if abstract_ops::is_primitive(&recv) {
             write_register(&mut stack[top_idx], dst, recv).map_err(CommittedValueError::Fatal)?;
             stack[top_idx]

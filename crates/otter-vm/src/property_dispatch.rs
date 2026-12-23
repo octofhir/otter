@@ -237,7 +237,7 @@ impl Interpreter {
         strict: bool,
     ) -> Result<(), VmError> {
         let name = key.name();
-        let receiver = *read_register(frame, obj_reg)?;
+        let receiver = read_register(frame, obj_reg)?;
         let removed = if let Some(o) = receiver.as_object() {
             // §10.4.6.10 [[Delete]] — a Module Namespace Exotic Object
             // refuses to delete an exported string name (strict module
@@ -412,7 +412,7 @@ impl Interpreter {
         strict: bool,
     ) -> Result<(), CommittedValueError> {
         let mut idx =
-            *read_register(&stack[top_idx], idx_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], idx_reg).map_err(CommittedValueError::Fatal)?;
         if idx.as_symbol(&self.gc_heap).is_none()
             && idx.as_string(&self.gc_heap).is_none()
             && idx.as_number().is_none()
@@ -434,7 +434,7 @@ impl Interpreter {
             };
         }
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let frame = &mut stack[top_idx];
         let removed = if let Some(obj) = receiver.as_object() {
             // §10.4.6.10 [[Delete]] — a Module Namespace Exotic Object

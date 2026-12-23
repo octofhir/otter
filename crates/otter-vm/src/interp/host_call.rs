@@ -89,14 +89,11 @@ impl HostTurn<'_> {
         self.frame()
             .registers
             .get(index)
-            .copied()
             .unwrap_or(Value::UNDEFINED)
     }
 
     fn set_register(&mut self, index: usize, value: Value) {
-        if let Some(slot) = self.frame_mut().registers.get_mut(index) {
-            *slot = value;
-        }
+        let _ = self.frame_mut().registers.set(index, value);
     }
 
     fn actuals_ptr(&self) -> *const Value {

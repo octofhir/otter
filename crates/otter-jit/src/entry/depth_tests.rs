@@ -91,16 +91,19 @@ extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64, _arg2: 
         observation.body_pending_caller = (*ctx).pending_call.caller;
         observation.body_pending_return_pc = (*ctx).pending_call.caller_return_pc;
         observation.body_depth = abi::Frame::logical_depth(frame);
-        observation.body_registers = frame.registers.iter().copied().collect();
-        observation.body_actuals =
-            std::slice::from_raw_parts(frame.actuals, frame.argument_count as usize).to_vec();
-        let Some(slot) = usize::try_from(dst)
-            .ok()
-            .and_then(|dst| frame.registers.get_mut(dst))
-        else {
+        let mut active = otter_vm::ActiveFrameMut::from_frame(frame);
+        observation.body_registers = (0..active.register_count())
+            .map(|index| active.read(index as u16).expect("published register"))
+            .collect();
+        observation.body_actuals = (0..active.incoming_argument_count())
+            .map(|index| active.incoming_argument(index).expect("published argument"))
+            .collect();
+        let Ok(dst) = u16::try_from(dst) else {
             return abi::NativeResultStatus::Fatal as u64;
         };
-        *slot = BODY_VALUE;
+        if active.write(dst, BODY_VALUE).is_err() {
+            return abi::NativeResultStatus::Fatal as u64;
+        }
     }
     abi::NativeResultStatus::Success as u64
 }

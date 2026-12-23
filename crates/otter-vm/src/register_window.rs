@@ -5,9 +5,10 @@
 //! - Field offsets shared by both generated backends.
 //!
 //! # Invariants
-//! The descriptor is neither copyable nor clonable: two descriptors must
-//! not grant mutable slices over the same slots. An empty prefix may have
-//! a null base and never enters a raw slice constructor.
+//! Registers are live cells. No access returns a reference to a tagged
+//! value or an exclusive slice: argument spans can overlap the window,
+//! and a collecting operation can update it. An empty prefix may have a
+//! null base and never enters a raw slice constructor.
 //! The common trampoline owns storage on the native stack. A descriptor never
 //! owns, reallocates, or releases its slots. Generated entries may publish only their initialized formals.
 //! Interpreter recovery initializes the remaining suffix before extending the
@@ -18,6 +19,7 @@
 //! - [`crate::active_frame`]
 
 use crate::Value;
+use std::cell::Cell;
 
 /// C-layout descriptor for one contiguous tagged register window.
 #[repr(C, align(8))]
@@ -54,30 +56,40 @@ impl RegisterWindow {
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
-}
 
-impl std::ops::Deref for RegisterWindow {
-    type Target = [Value];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
+    /// Borrow the initialized prefix without claiming exclusive ownership.
+    #[inline(always)]
+    pub(crate) fn cells(&self) -> &[Cell<Value>] {
         if self.is_empty() {
             return &[];
         }
-        // SAFETY: the native trampoline retains the initialized extent for
-        // the complete activation lifetime.
-        unsafe { std::slice::from_raw_parts(self.base, self.len()) }
+        // SAFETY: the published window owns initialized Value words for
+        // this borrow. Cell is transparent and all accesses are thread-local.
+        unsafe { std::slice::from_raw_parts(self.base.cast::<Cell<Value>>(), self.len()) }
     }
-}
 
-impl std::ops::DerefMut for RegisterWindow {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        if self.is_empty() {
-            return &mut [];
+    /// Read one register. Reload it after any operation that can collect.
+    #[inline(always)]
+    pub(crate) fn get(&self, index: usize) -> Option<Value> {
+        self.cells().get(index).map(Cell::get)
+    }
+
+    /// Store one checked register without lending a mutable value reference.
+    #[inline(always)]
+    pub(crate) fn set(&mut self, index: usize, value: Value) -> Option<()> {
+        self.cells().get(index)?.set(value);
+        Some(())
+    }
+
+    pub(crate) fn values(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
+        self.cells().iter().map(Cell::get)
+    }
+
+    pub(crate) fn copy_from_slice(&mut self, values: &[Value]) {
+        assert_eq!(self.len(), values.len());
+        for (slot, &value) in self.cells().iter().zip(values) {
+            slot.set(value);
         }
-        // SAFETY: Frame owns exclusive mutable access to its attached window.
-        unsafe { std::slice::from_raw_parts_mut(self.base, self.len()) }
     }
 }
 

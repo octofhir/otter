@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn empty_frame_has_no_register_storage() {
-        static_assertions::assert_not_impl_any!(RegisterWindow: Clone, Copy);
+        static_assertions::assert_not_impl_any!(RegisterWindow: Clone, Copy, std::ops::Deref, std::ops::DerefMut);
         let mut frame = Frame::new(
             VmFrameHeader::interpreter(7, 0),
             0,
@@ -847,8 +847,8 @@ mod tests {
             Value::undefined(),
         );
         assert_eq!(frame.register_base(), 0);
-        assert_eq!(frame.registers.first(), None);
-        assert_eq!(frame.registers.first_mut(), None);
+        assert_eq!(frame.registers.get(0), None);
+        assert_eq!(frame.registers.set(0, Value::UNDEFINED), None);
     }
 
     #[test]

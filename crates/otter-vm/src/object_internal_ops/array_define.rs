@@ -529,8 +529,8 @@ mod tests {
             let mut frame = interp
                 .test_frame_for_function(context.function(context.function_base()).unwrap())
                 .unwrap();
-            frame.registers[0] = Value::object(prototype);
-            frame.registers[1] = Value::string(source);
+            frame.registers.set(0, Value::object(prototype)).unwrap();
+            frame.registers.set(1, Value::string(source)).unwrap();
             let mut stack = crate::test_support::FrameChainFixture::new();
             stack.push(frame);
             assert!(
@@ -538,7 +538,7 @@ mod tests {
                     .drive_store_property(&mut stack, &context, operands.as_slice(), false)
                     .unwrap()
             );
-            let prototype = stack[0].registers[0];
+            let prototype = stack[0].registers.get(0).unwrap();
             assert_eq!(interp.exact_array_length(prototype), Some(3));
             assert_eq!(
                 crate::object::get(prototype.as_object().unwrap(), &interp.gc_heap, "length")
@@ -549,7 +549,10 @@ mod tests {
                 3.0
             );
             assert_eq!(
-                stack[0].registers[1]
+                stack[0]
+                    .registers
+                    .get(1)
+                    .unwrap()
                     .as_string(&interp.gc_heap)
                     .unwrap()
                     .to_lossy_string(&interp.gc_heap),

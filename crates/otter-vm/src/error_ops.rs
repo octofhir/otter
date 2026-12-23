@@ -67,7 +67,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
         let frame = &stack[top_idx];
-        let value = *read_register(frame, msg_reg).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(frame, msg_reg).map_err(CommittedValueError::Fatal)?;
         let function_id = stack[top_idx].function_id;
         let value = self.new_error_value(context, stack, function_id, kind, value)?;
         let frame = &mut stack[top_idx];

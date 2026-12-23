@@ -254,9 +254,12 @@ impl Interpreter {
                         .param_count;
                     let parameters = stack[top]
                         .registers
+                        .cells()
                         .get(..usize::from(count))
                         .ok_or(VmError::InvalidOperand)?
-                        .to_vec();
+                        .iter()
+                        .map(std::cell::Cell::get)
+                        .collect::<Vec<_>>();
                     let parameters_widened = self.widen_exited_parameters(fid, exit, &parameters);
                     self.note_jit_optimized_bail(
                         context,

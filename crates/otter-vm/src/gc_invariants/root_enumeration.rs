@@ -737,7 +737,7 @@ fn parked_frame_keeps_alive() {
     };
     let mut frame = interp.test_frame_for_function(&function).expect("frame");
     let object = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
-    frame.registers[0] = Value::object(object);
+    frame.registers.set(0, Value::object(object)).unwrap();
 
     let frame = interp.park_active_frame(&frame);
     let parked = crate::generator::alloc_parked_frame(interp.gc_heap_mut(), frame, None)

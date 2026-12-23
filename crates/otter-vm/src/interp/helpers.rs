@@ -336,7 +336,7 @@ pub(crate) fn require_callable(arg: Option<&Value>) -> Result<Value, VmError> {
     }
 }
 
-pub(crate) fn read_register(frame: &Frame, idx: u16) -> Result<&Value, VmError> {
+pub(crate) fn read_register(frame: &Frame, idx: u16) -> Result<Value, VmError> {
     frame
         .registers
         .get(idx as usize)
@@ -344,7 +344,10 @@ pub(crate) fn read_register(frame: &Frame, idx: u16) -> Result<&Value, VmError> 
 }
 
 pub(crate) fn write_register(frame: &mut Frame, idx: u16, value: Value) -> Result<(), VmError> {
-    crate::ActiveFrameMut::from_frame(frame).write(idx, value)
+    frame
+        .registers
+        .set(usize::from(idx), value)
+        .ok_or(VmError::InvalidOperand)
 }
 
 /// Build the native callable that `arr[Symbol.iterator]` evaluates

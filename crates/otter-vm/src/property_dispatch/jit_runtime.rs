@@ -731,9 +731,9 @@ impl Interpreter {
             .get(top_idx)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        let target = *read_register(frame, obj_reg).map_err(CommittedValueError::Fatal)?;
-        let key_value = *read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
-        let value = *read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
+        let target = read_register(frame, obj_reg).map_err(CommittedValueError::Fatal)?;
+        let key_value = read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
         self.define_data_property_values(stack, context, target, key_value, value)
     }
 

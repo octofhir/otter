@@ -926,7 +926,7 @@ fn bytecode_function_prototype_preserves_the_shared_caller_frame() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::function(1);
+    frame.registers.set(0, Value::function(1)).unwrap();
     stack.push(frame);
 
     let target = Value::function(1);
@@ -952,7 +952,8 @@ fn bytecode_function_prototype_preserves_the_shared_caller_frame() {
         "nested property lookup preserves caller depth"
     );
     assert_eq!(
-        stack[0].registers[0], target,
+        stack[0].registers.get(0).unwrap(),
+        target,
         "nested property lookup preserves the caller register window"
     );
 
@@ -1038,8 +1039,8 @@ fn bytecode_instanceof_function_prototype_uses_stack_roots() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[1] = Value::object(lhs);
-    frame.registers[2] = Value::function(0);
+    frame.registers.set(1, Value::object(lhs)).unwrap();
+    frame.registers.set(2, Value::function(0)).unwrap();
     stack.push(frame);
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
     let result = interp
@@ -1159,7 +1160,7 @@ fn get_iterator_map_snapshot_uses_old_iterator_state_allocation_with_frame_roots
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::map(map);
+    frame.registers.set(0, Value::map(map)).unwrap();
     stack.push(frame);
 
     let before = interp.gc_heap_mut().stats().old_allocated_bytes;
@@ -1173,8 +1174,8 @@ fn get_iterator_map_snapshot_uses_old_iterator_state_allocation_with_frame_roots
     interp
         .run_iterator_next_regs(&mut stack[0], 2, 3, 1)
         .unwrap();
-    assert_eq!(stack[0].registers[3], Value::boolean(false));
-    let Some(pair) = (stack[0].registers[2]).as_array() else {
+    assert_eq!(stack[0].registers.get(3).unwrap(), Value::boolean(false));
+    let Some(pair) = (stack[0].registers.get(2).unwrap()).as_array() else {
         panic!("Map iterator should yield entry arrays");
     };
     let values = crate::array::with_elements(pair, interp.gc_heap(), |elements| elements.to_vec());
@@ -1201,7 +1202,7 @@ fn get_iterator_user_resume_uses_old_iterator_state_allocation_with_frame_roots(
     frame.pc = 0;
     interp.frame_ensure_cold(&mut frame).pending_get_iterator =
         Some(PendingGetIterator { pc: 0, dst: 1 });
-    frame.registers[1] = Value::object(iterator_obj);
+    frame.registers.set(1, Value::object(iterator_obj)).unwrap();
     stack.push(frame);
     let context = interp
         .link_module(module, crate::source_registry::SourceRegistry::default())
@@ -1218,7 +1219,7 @@ fn get_iterator_user_resume_uses_old_iterator_state_allocation_with_frame_roots(
         after > before,
         "GetIterator resume should allocate user iterator state in non-moving old space"
     );
-    assert!(stack[0].registers[1].is_iterator());
+    assert!(stack[0].registers.get(1).unwrap().is_iterator());
     assert!(
         interp
             .frame_cold(&stack[0])
@@ -1265,8 +1266,8 @@ fn array_callback_map_uses_stack_rooted_result_allocation() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::array(source);
-    frame.registers[1] = mapper;
+    frame.registers.set(0, Value::array(source)).unwrap();
+    frame.registers.set(1, mapper).unwrap();
     stack.push(frame);
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
 
@@ -1291,7 +1292,7 @@ fn array_callback_map_uses_stack_rooted_result_allocation() {
         after > before,
         "Array.prototype.map should allocate its result through stack roots"
     );
-    let Some(result) = (stack[0].registers[2]).as_array() else {
+    let Some(result) = (stack[0].registers.get(2).unwrap()).as_array() else {
         panic!("map should return an array");
     };
     assert_eq!(
@@ -1327,7 +1328,7 @@ fn call_method_on_nullish_receiver_reports_type_error() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::undefined();
+    frame.registers.set(0, Value::undefined()).unwrap();
     stack.push(frame);
 
     let err = {
@@ -1384,7 +1385,7 @@ fn call_method_on_missing_primitive_method_reports_not_callable() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::number_i32(1);
+    frame.registers.set(0, Value::number_i32(1)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -1452,7 +1453,7 @@ fn call_method_string_prototype_non_callable_shadows_builtin() {
         let mut frame = interp
             .test_frame_for_function(&module.functions[0])
             .unwrap();
-        frame.registers[0] = interp.escape_scoped(recv);
+        frame.registers.set(0, interp.escape_scoped(recv)).unwrap();
         stack.push(frame);
 
         let err = {
@@ -1490,7 +1491,7 @@ fn call_method_string_char_code_at_builtin_fast_path() {
             )
         });
 
-        assert_eq!(stack[0].registers[2], Value::number_i32(98));
+        assert_eq!(stack[0].registers.get(2).unwrap(), Value::number_i32(98));
     })
 }
 
@@ -1527,7 +1528,7 @@ fn call_method_string_char_code_at_callable_shadow_falls_back() {
 
         let stack = call_char_code_at(interp, recv).expect("charCodeAt shadow should resolve");
 
-        assert_eq!(stack[0].registers[2], Value::number_i32(777));
+        assert_eq!(stack[0].registers.get(2).unwrap(), Value::number_i32(777));
     })
 }
 
@@ -1605,8 +1606,8 @@ fn call_char_code_at(
                 .is_some(),
             "rooted receiver survives frame allocation"
         );
-        frame.registers[0] = interp.escape_scoped(recv);
-        frame.registers[1] = Value::number_i32(1);
+        frame.registers.set(0, interp.escape_scoped(recv)).unwrap();
+        frame.registers.set(1, Value::number_i32(1)).unwrap();
         stack.push(frame);
         with_test_runtime_turn(interp, &mut stack, |interp, stack| {
             let staged = interp.do_call_method_value(
@@ -1668,7 +1669,7 @@ fn call_method_number_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::number_i32(7);
+    frame.registers.set(0, Value::number_i32(7)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -1699,7 +1700,10 @@ fn call_method_number_to_string_builtin_fast_path() {
     let stack = call_number_to_string(&mut interp, Value::number_i32(42), None)
         .expect("Number.prototype.toString should resolve");
 
-    let result = stack[0].registers[2]
+    let result = stack[0]
+        .registers
+        .get(2)
+        .unwrap()
         .as_string(interp.gc_heap_mut())
         .expect("string result")
         .to_lossy_string(interp.gc_heap());
@@ -1740,7 +1744,7 @@ fn call_method_number_to_string_callable_shadow_falls_back() {
         let stack = call_number_to_string(interp, Value::number_i32(42), None)
             .expect("Number.prototype.toString shadow should resolve");
 
-        assert_eq!(stack[0].registers[2], Value::number_i32(777));
+        assert_eq!(stack[0].registers.get(2).unwrap(), Value::number_i32(777));
     })
 }
 
@@ -1755,7 +1759,10 @@ fn call_method_number_to_string_non_decimal_radix_falls_back() {
     )
     .expect("Number.prototype.toString radix should resolve");
 
-    let result = stack[0].registers[2]
+    let result = stack[0]
+        .registers
+        .get(2)
+        .unwrap()
         .as_string(interp.gc_heap_mut())
         .expect("string result")
         .to_lossy_string(interp.gc_heap());
@@ -1791,10 +1798,10 @@ fn call_number_to_string(
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = recv;
+    frame.registers.set(0, recv).unwrap();
     let has_arg = arg.is_some();
     if let Some(arg) = arg {
-        frame.registers[1] = arg;
+        frame.registers.set(1, arg).unwrap();
     }
     stack.push(frame);
     let operands = if !has_arg {
@@ -1862,7 +1869,7 @@ fn call_method_boolean_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::boolean(true);
+    frame.registers.set(0, Value::boolean(true)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -1930,7 +1937,7 @@ fn call_method_bigint_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::big_int(bigint);
+    frame.registers.set(0, Value::big_int(bigint)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -1997,7 +2004,7 @@ fn call_method_symbol_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::symbol(symbol);
+    frame.registers.set(0, Value::symbol(symbol)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2068,7 +2075,7 @@ fn call_method_weak_ref_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::weak_ref(weak_ref);
+    frame.registers.set(0, Value::weak_ref(weak_ref)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2142,7 +2149,10 @@ fn call_method_finalization_registry_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::finalization_registry(registry);
+    frame
+        .registers
+        .set(0, Value::finalization_registry(registry))
+        .unwrap();
     stack.push(frame);
 
     let err = {
@@ -2206,7 +2216,7 @@ fn call_method_promise_expando_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::promise(promise);
+    frame.registers.set(0, Value::promise(promise)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2273,7 +2283,7 @@ fn call_method_promise_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::promise(promise);
+    frame.registers.set(0, Value::promise(promise)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2332,7 +2342,7 @@ fn call_method_array_own_non_callable_shadows_builtin() {
         let mut frame = interp
             .test_frame_for_function(&module.functions[0])
             .unwrap();
-        frame.registers[0] = interp.escape_scoped(array);
+        frame.registers.set(0, interp.escape_scoped(array)).unwrap();
         stack.push(frame);
         let staged = interp.do_call_method_value(
             &mut stack,
@@ -2395,7 +2405,7 @@ fn call_method_regexp_own_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::regexp(regexp);
+    frame.registers.set(0, Value::regexp(regexp)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2463,7 +2473,7 @@ fn call_method_regexp_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::regexp(regexp);
+    frame.registers.set(0, Value::regexp(regexp)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2536,7 +2546,7 @@ fn call_method_date_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::object(date);
+    frame.registers.set(0, Value::object(date)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2609,7 +2619,7 @@ fn call_method_date_setter_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::object(date);
+    frame.registers.set(0, Value::object(date)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -2684,7 +2694,10 @@ fn call_method_typed_array_own_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::typed_array(typed_array);
+    frame
+        .registers
+        .set(0, Value::typed_array(typed_array))
+        .unwrap();
     stack.push(frame);
 
     let err = {
@@ -2761,7 +2774,10 @@ fn call_method_typed_array_callback_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::typed_array(typed_array);
+    frame
+        .registers
+        .set(0, Value::typed_array(typed_array))
+        .unwrap();
     stack.push(frame);
 
     let err = {
@@ -2838,7 +2854,10 @@ fn call_method_typed_array_slice_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::typed_array(typed_array);
+    frame
+        .registers
+        .set(0, Value::typed_array(typed_array))
+        .unwrap();
     stack.push(frame);
 
     let err = {
@@ -2909,12 +2928,13 @@ fn call_method_iterator_prototype_non_callable_shadows_helper() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::array(source);
+    frame.registers.set(0, Value::array(source)).unwrap();
     stack.push(frame);
     interp
         .run_get_iterator_regs(&mut stack, 0, 1, 0)
         .expect("array iterator");
-    stack[0].registers[0] = stack[0].registers[1];
+    let source = stack[0].registers.get(1).unwrap();
+    stack[0].registers.set(0, source).unwrap();
 
     let err = {
         let staged = interp.do_call_method_value(
@@ -2980,7 +3000,7 @@ fn call_method_map_prototype_non_callable_shadows_builtin_for_each() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::map(map);
+    frame.registers.set(0, Value::map(map)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3047,7 +3067,7 @@ fn call_method_set_prototype_non_callable_shadows_builtin_for_each() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::set(set);
+    frame.registers.set(0, Value::set(set)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3114,7 +3134,7 @@ fn call_method_map_prototype_non_callable_shadows_map_method() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::map(map);
+    frame.registers.set(0, Value::map(map)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3181,7 +3201,7 @@ fn call_method_set_prototype_non_callable_shadows_set_add() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::set(set);
+    frame.registers.set(0, Value::set(set)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3248,7 +3268,7 @@ fn call_method_weak_map_prototype_non_callable_shadows_weak_map_method() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::weak_map(weak_map);
+    frame.registers.set(0, Value::weak_map(weak_map)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3315,7 +3335,7 @@ fn call_method_weak_set_prototype_non_callable_shadows_weak_set_method() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::weak_set(weak_set);
+    frame.registers.set(0, Value::weak_set(weak_set)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3384,7 +3404,7 @@ fn call_method_array_buffer_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::array_buffer(buffer);
+    frame.registers.set(0, Value::array_buffer(buffer)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3455,7 +3475,7 @@ fn call_method_data_view_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::data_view(view);
+    frame.registers.set(0, Value::data_view(view)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3522,7 +3542,7 @@ fn call_method_set_prototype_non_callable_shadows_es_set_method() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::set(set);
+    frame.registers.set(0, Value::set(set)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3573,7 +3593,7 @@ fn call_method_function_own_non_callable_shadows_call() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::function(0);
+    frame.registers.set(0, Value::function(0)).unwrap();
     stack.push(frame);
     let function_value = Value::function(0);
     assert!(
@@ -3638,7 +3658,7 @@ fn call_method_function_own_non_callable_shadows_object_method() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::function(0);
+    frame.registers.set(0, Value::function(0)).unwrap();
     stack.push(frame);
     let function_value = Value::function(0);
     assert!(
@@ -3709,7 +3729,7 @@ fn call_method_null_proto_object_missing_object_method_is_not_callable() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::object(obj);
+    frame.registers.set(0, Value::object(obj)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3780,7 +3800,7 @@ fn call_method_native_function_object_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = native;
+    frame.registers.set(0, native).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3846,7 +3866,7 @@ fn call_method_primitive_object_prototype_non_callable_shadows_builtin() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = Value::number_i32(1);
+    frame.registers.set(0, Value::number_i32(1)).unwrap();
     stack.push(frame);
 
     let err = {
@@ -3935,9 +3955,15 @@ fn call_method_string_wrapper_replace_own_non_callable_shadows_builtin() {
         let mut frame = interp
             .test_frame_for_function(&module.functions[0])
             .unwrap();
-        frame.registers[0] = interp.iteration_anchor(obj_anchor);
-        frame.registers[1] = interp.escape_scoped(search);
-        frame.registers[2] = interp.escape_scoped(repl);
+        frame
+            .registers
+            .set(0, interp.iteration_anchor(obj_anchor))
+            .unwrap();
+        frame
+            .registers
+            .set(1, interp.escape_scoped(search))
+            .unwrap();
+        frame.registers.set(2, interp.escape_scoped(repl)).unwrap();
         stack.push(frame);
 
         let err = {
@@ -4108,7 +4134,7 @@ fn new_collection_map_uses_root_aware_allocation_with_frame_roots() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[1] = Value::array(seed);
+    frame.registers.set(1, Value::array(seed)).unwrap();
     stack.push(frame);
 
     let before_alloc = interp.gc_heap_mut().stats().new_allocated_bytes;
@@ -4127,7 +4153,7 @@ fn new_collection_map_uses_root_aware_allocation_with_frame_roots() {
         after_reserved > before_reserved,
         "NewCollection Map should grow backing storage through the root-aware path"
     );
-    let Some(map) = (stack[0].registers[0]).as_map() else {
+    let Some(map) = (stack[0].registers.get(0).unwrap()).as_map() else {
         panic!("NewCollection Map should write a Map");
     };
     assert_eq!(
@@ -4465,7 +4491,7 @@ fn async_generator_method_uses_stack_rooted_capability_allocation() {
     let mut stack: crate::test_support::FrameChainFixture =
         crate::test_support::FrameChainFixture::new();
     let mut frame = interp.test_frame_for_function(&main).unwrap();
-    frame.registers[0] = Value::generator(generator);
+    frame.registers.set(0, Value::generator(generator)).unwrap();
     stack.push(frame);
 
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
@@ -4491,7 +4517,7 @@ fn async_generator_method_uses_stack_rooted_capability_allocation() {
         after > before,
         "async generator method should allocate its pending capability through stack roots"
     );
-    assert!(stack[0].registers[0].is_promise());
+    assert!(stack[0].registers.get(0).unwrap().is_promise());
 }
 
 #[test]
@@ -4699,7 +4725,7 @@ fn promise_new_uses_stack_rooted_capability_allocation() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[1] = executor_value;
+    frame.registers.set(1, executor_value).unwrap();
     stack.push(frame);
     let operands = vec![
         Operand::Register(0),
@@ -4718,7 +4744,7 @@ fn promise_new_uses_stack_rooted_capability_allocation() {
         after > before,
         "PromiseNew should allocate its promise/capability through stack-rooted young allocation"
     );
-    assert!(stack[0].registers[0].is_promise());
+    assert!(stack[0].registers.get(0).unwrap().is_promise());
 }
 
 #[test]
@@ -4736,8 +4762,11 @@ fn dynamic_import_rejection_uses_stack_rooted_promise_allocation() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[1] = Value::number(NumberValue::Smi(12));
-    frame.registers[2] = Value::undefined();
+    frame
+        .registers
+        .set(1, Value::number(NumberValue::Smi(12)))
+        .unwrap();
+    frame.registers.set(2, Value::undefined()).unwrap();
     stack.push(frame);
     let operands = vec![
         Operand::Register(0),
@@ -4755,7 +4784,7 @@ fn dynamic_import_rejection_uses_stack_rooted_promise_allocation() {
         after > before,
         "dynamic import rejection should allocate the TypeError and promise body through stack roots"
     );
-    let Some(promise) = (stack[0].registers[0]).as_promise() else {
+    let Some(promise) = (stack[0].registers.get(0).unwrap()).as_promise() else {
         panic!("expected promise");
     };
     let crate::promise::PromiseState::Rejected(reason_value) = promise.state(interp.gc_heap())
@@ -5283,18 +5312,33 @@ fn bytecode_array_push_uses_root_aware_growth_with_frame_roots() {
             )?;
             let array = interp.scoped_value(scope, value);
             let sentinel = interp.scoped_object(scope)?;
-            frame.registers[0] = interp.escape_scoped(array);
-            frame.registers[1] = interp.escape_scoped(child);
+            frame.registers.set(0, interp.escape_scoped(array)).unwrap();
+            frame.registers.set(1, interp.escape_scoped(child)).unwrap();
             // This object is absent from the array and the pending push. Only
             // the published frame can keep it live during the slab allocation.
-            frame.registers[2] = interp.escape_scoped(sentinel);
-            let array = frame.registers[0].as_array().unwrap();
+            frame
+                .registers
+                .set(2, interp.escape_scoped(sentinel))
+                .unwrap();
+            let array = frame.registers.get(0).unwrap().as_array().unwrap();
             let slab = interp.gc_heap().read_payload(array, |body| body.slab);
             assert!(unsafe { (*slab.as_header_ptr()).is_young() });
             Ok::<_, VmError>((
                 array.offset(),
-                frame.registers[1].as_object().unwrap().offset(),
-                frame.registers[2].as_object().unwrap().offset(),
+                frame
+                    .registers
+                    .get(1)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .offset(),
+                frame
+                    .registers
+                    .get(2)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .offset(),
                 slab.offset(),
             ))
         })
@@ -5321,23 +5365,41 @@ fn bytecode_array_push_uses_root_aware_growth_with_frame_roots() {
     });
     let frame = stack.pop().expect("retained fixture windows");
     let array = result.as_array().expect("grown array result");
-    assert_eq!(result, frame.registers[0]);
+    assert_eq!(result, frame.registers.get(0).unwrap());
     assert_ne!(array.offset(), old_array, "growth evacuated the owner");
-    assert_ne!(frame.registers[1].as_object().unwrap().offset(), old_child);
     assert_ne!(
-        frame.registers[2].as_object().unwrap().offset(),
+        frame
+            .registers
+            .get(1)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .offset(),
+        old_child
+    );
+    assert_ne!(
+        frame
+            .registers
+            .get(2)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .offset(),
         old_sentinel
     );
-    assert_ne!(frame.registers[1], frame.registers[2]);
+    assert_ne!(
+        frame.registers.get(1).unwrap(),
+        frame.registers.get(2).unwrap()
+    );
     let values = crate::array::with_elements(array, interp.gc_heap(), |elements| elements.to_vec());
     assert_eq!(
         values,
         vec![
-            frame.registers[1],
+            frame.registers.get(1).unwrap(),
             Value::number_i32(2),
             Value::number_i32(3),
             Value::number_i32(4),
-            frame.registers[1],
+            frame.registers.get(1).unwrap(),
         ]
     );
     interp.gc_heap().read_payload(array, |body| {
@@ -5347,7 +5409,10 @@ fn bytecode_array_push_uses_root_aware_growth_with_frame_roots() {
     });
     // Reading the unrelated object's body also detects a stale frame-only root.
     assert_ne!(
-        crate::object::shape_id(frame.registers[2].as_object().unwrap(), interp.gc_heap()),
+        crate::object::shape_id(
+            frame.registers.get(2).unwrap().as_object().unwrap(),
+            interp.gc_heap()
+        ),
         crate::object::ShapeId::UNASSIGNED
     );
 }
@@ -5399,19 +5464,34 @@ fn bytecode_store_element_uses_root_aware_growth_with_frame_roots() {
             )?;
             let array = interp.scoped_value(scope, value);
             let sentinel = interp.scoped_object(scope)?;
-            frame.registers[0] = interp.escape_scoped(array);
-            frame.registers[1] = Value::number_i32(4);
-            frame.registers[2] = interp.escape_scoped(child);
+            frame.registers.set(0, interp.escape_scoped(array)).unwrap();
+            frame.registers.set(1, Value::number_i32(4)).unwrap();
+            frame.registers.set(2, interp.escape_scoped(child)).unwrap();
             // The growth operation never receives this object's word. Its
             // sole owner is the collector's published frame-root provider.
-            frame.registers[3] = interp.escape_scoped(sentinel);
-            let array = frame.registers[0].as_array().unwrap();
+            frame
+                .registers
+                .set(3, interp.escape_scoped(sentinel))
+                .unwrap();
+            let array = frame.registers.get(0).unwrap().as_array().unwrap();
             let slab = interp.gc_heap().read_payload(array, |body| body.slab);
             assert!(unsafe { (*slab.as_header_ptr()).is_young() });
             Ok::<_, VmError>((
                 array.offset(),
-                frame.registers[2].as_object().unwrap().offset(),
-                frame.registers[3].as_object().unwrap().offset(),
+                frame
+                    .registers
+                    .get(2)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .offset(),
+                frame
+                    .registers
+                    .get(3)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .offset(),
                 slab.offset(),
             ))
         })
@@ -5438,23 +5518,41 @@ fn bytecode_store_element_uses_root_aware_growth_with_frame_roots() {
     });
     let frame = stack.pop().expect("retained fixture windows");
     let array = result.as_array().expect("grown array result");
-    assert_eq!(result, frame.registers[0]);
+    assert_eq!(result, frame.registers.get(0).unwrap());
     assert_ne!(array.offset(), old_array, "growth evacuated the owner");
-    assert_ne!(frame.registers[2].as_object().unwrap().offset(), old_child);
     assert_ne!(
-        frame.registers[3].as_object().unwrap().offset(),
+        frame
+            .registers
+            .get(2)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .offset(),
+        old_child
+    );
+    assert_ne!(
+        frame
+            .registers
+            .get(3)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .offset(),
         old_sentinel
     );
-    assert_ne!(frame.registers[2], frame.registers[3]);
+    assert_ne!(
+        frame.registers.get(2).unwrap(),
+        frame.registers.get(3).unwrap()
+    );
     let values = crate::array::with_elements(array, interp.gc_heap(), |elements| elements.to_vec());
     assert_eq!(
         values,
         vec![
-            frame.registers[2],
+            frame.registers.get(2).unwrap(),
             Value::number_i32(2),
             Value::number_i32(3),
             Value::number_i32(4),
-            frame.registers[2],
+            frame.registers.get(2).unwrap(),
         ]
     );
     interp.gc_heap().read_payload(array, |body| {
@@ -5463,7 +5561,10 @@ fn bytecode_store_element_uses_root_aware_growth_with_frame_roots() {
         assert!(unsafe { (*body.slab.as_header_ptr()).is_young() });
     });
     assert_ne!(
-        crate::object::shape_id(frame.registers[3].as_object().unwrap(), interp.gc_heap()),
+        crate::object::shape_id(
+            frame.registers.get(3).unwrap().as_object().unwrap(),
+            interp.gc_heap()
+        ),
         crate::object::ShapeId::UNASSIGNED
     );
 }
@@ -5692,7 +5793,7 @@ fn unwind_throw_lands_in_catch_handler() {
         )
         .unwrap();
     assert_eq!(stack[0].pc, 2);
-    assert_eq!(stack[0].registers[1], Value::boolean(true));
+    assert_eq!(stack[0].registers.get(1).unwrap(), Value::boolean(true));
 }
 
 #[test]
@@ -5751,7 +5852,7 @@ fn native_call_context_receives_method_receiver() {
     })
     .unwrap();
 
-    assert_eq!(stack[0].registers[0], receiver);
+    assert_eq!(stack[0].registers.get(0).unwrap(), receiver);
 }
 
 #[test]
@@ -5787,7 +5888,7 @@ fn native_construct_context_walks_the_live_caller_stack() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .expect("caller frame");
-    frame.registers[0] = callee;
+    frame.registers.set(0, callee).unwrap();
     stack.push(frame);
     let context = interp
         .link_module(module, crate::source_registry::SourceRegistry::default())
@@ -5806,7 +5907,10 @@ fn native_construct_context_walks_the_live_caller_stack() {
     })
     .expect("native construct");
 
-    let receiver = stack[0].registers[1]
+    let receiver = stack[0]
+        .registers
+        .get(1)
+        .unwrap()
         .as_object()
         .expect("constructor returns its receiver");
     assert_eq!(
@@ -5841,9 +5945,15 @@ fn direct_native_call_uses_contiguous_argument_window() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = callee;
-    frame.registers[1] = Value::number(NumberValue::Smi(8));
-    frame.registers[2] = Value::number(NumberValue::Smi(13));
+    frame.registers.set(0, callee).unwrap();
+    frame
+        .registers
+        .set(1, Value::number(NumberValue::Smi(8)))
+        .unwrap();
+    frame
+        .registers
+        .set(2, Value::number(NumberValue::Smi(13)))
+        .unwrap();
     stack.push(frame);
     let context = interp
         .link_module(
@@ -5867,7 +5977,10 @@ fn direct_native_call_uses_contiguous_argument_window() {
     })
     .unwrap();
 
-    assert_eq!(stack[0].registers[3], Value::number(NumberValue::Smi(21)));
+    assert_eq!(
+        stack[0].registers.get(3).unwrap(),
+        Value::number(NumberValue::Smi(21))
+    );
 }
 
 #[test]
@@ -5906,9 +6019,15 @@ fn proxy_call_argv_array_uses_young_allocation_with_frame_roots() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[0] = proxy;
-    frame.registers[1] = Value::number(NumberValue::Smi(7));
-    frame.registers[2] = Value::number(NumberValue::Smi(11));
+    frame.registers.set(0, proxy).unwrap();
+    frame
+        .registers
+        .set(1, Value::number(NumberValue::Smi(7)))
+        .unwrap();
+    frame
+        .registers
+        .set(2, Value::number(NumberValue::Smi(11)))
+        .unwrap();
     stack.push(frame);
     let context = interp
         .link_module(
@@ -5934,7 +6053,7 @@ fn proxy_call_argv_array_uses_young_allocation_with_frame_roots() {
     .unwrap();
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
 
-    let Some(argv) = (stack[0].registers[3]).as_array() else {
+    let Some(argv) = (stack[0].registers.get(3).unwrap()).as_array() else {
         panic!("expected proxy apply argv array");
     };
     let elements = array::with_elements(argv, interp.gc_heap(), |elements| elements.to_vec());
@@ -6016,7 +6135,7 @@ fn proxy_construct_argv_array_uses_young_allocation_with_frame_roots() {
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();
-    frame.registers[1] = proxy;
+    frame.registers.set(1, proxy).unwrap();
     stack.push(frame);
     let context = interp
         .link_module(
@@ -6040,7 +6159,7 @@ fn proxy_construct_argv_array_uses_young_allocation_with_frame_roots() {
     .unwrap();
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
 
-    assert!(stack[0].registers[0].is_proxy());
+    assert!(stack[0].registers.get(0).unwrap().is_proxy());
     assert!(
         after > before,
         "proxy construct argv array should allocate in young space"
@@ -6395,7 +6514,7 @@ fn arrow_closure_overrides_call_site_this() {
         crate::test_support::complete_staged_call(interp, stack, &context)
     })
     .unwrap();
-    assert_eq!(stack[0].registers[0], Value::string(bound));
+    assert_eq!(stack[0].registers.get(0).unwrap(), Value::string(bound));
 }
 
 #[test]

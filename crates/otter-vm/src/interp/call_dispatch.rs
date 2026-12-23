@@ -284,10 +284,12 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
                     // SAFETY: the published record and its register window
                     // are live for this whole entry.
                     let registers = unsafe { &mut (*frame).registers };
-                    let Some(slot) = registers.get_mut(destination as usize) else {
+                    if registers
+                        .set(destination as usize, completion.payload_value())
+                        .is_none()
+                    {
                         return NativeResultPair::fatal_internal();
-                    };
-                    *slot = completion.payload_value();
+                    }
                 }
                 if advance_on_resume {
                     let header = unsafe { &mut (*frame).header };

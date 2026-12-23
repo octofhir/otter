@@ -27,7 +27,7 @@ impl Interpreter {
         top_idx: usize,
         src: u16,
     ) -> Result<(), VmError> {
-        let value = *read_register(&stack[top_idx], src)?;
+        let value = read_register(&stack[top_idx], src)?;
         self.bind_this_value(stack, top_idx, value)?;
         stack[top_idx].advance_pc()
     }
@@ -67,7 +67,7 @@ impl Interpreter {
         kind: u32,
         reg: u16,
     ) -> Result<(), VmError> {
-        let value = *read_register(&stack[top_idx], reg)?;
+        let value = read_register(&stack[top_idx], reg)?;
         match kind {
             0 => {
                 if !value.is_null() && !abstract_ops::is_constructor(&value, context, &self.gc_heap)
@@ -125,8 +125,8 @@ impl Interpreter {
         key_reg: u16,
         prefix_idx: u32,
     ) -> Result<(), VmError> {
-        let callee = *read_register(&stack[top_idx], fn_reg)?;
-        let key_value = *read_register(&stack[top_idx], key_reg)?;
+        let callee = read_register(&stack[top_idx], fn_reg)?;
+        let key_value = read_register(&stack[top_idx], key_reg)?;
         let prefix = context
             .property_atom_for_function(stack[top_idx].function_id, prefix_idx)
             .map(|atom| atom.name().to_string())

@@ -44,7 +44,7 @@ impl Interpreter {
     ) -> Result<(), CommittedValueError> {
         let name = key.name();
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let value = self.load_property_value(context, stack, receiver, name)?;
         let frame = &mut stack[top_idx];
         write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
@@ -69,7 +69,7 @@ impl Interpreter {
         slot: Option<crate::feedback::PropertyFeedbackSlot<'_>>,
     ) -> Result<(), CommittedValueError> {
         let receiver =
-            *read_register(&stack[frame_index], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[frame_index], obj_reg).map_err(CommittedValueError::Fatal)?;
         if !receiver.is_object_type() {
             return Err(CommittedValueError::JavaScript(
                 crate::VmError::TypeMismatch,
@@ -770,11 +770,11 @@ impl Interpreter {
     ) -> Result<(), CommittedValueError> {
         let name = key.name();
         let frame = &stack[top_idx];
-        let value = *read_register(frame, src).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(frame, src).map_err(CommittedValueError::Fatal)?;
         // §15.7.1 — Op::StorePropertyStrict: class heritage / computed
         // keys are strict code even inside a sloppy function's frame.
         let strict = force_strict || context.function_is_strict(frame.function_id);
-        let receiver = *read_register(frame, obj_reg).map_err(CommittedValueError::Fatal)?;
+        let receiver = read_register(frame, obj_reg).map_err(CommittedValueError::Fatal)?;
         if receiver.is_array()
             || receiver
                 .as_object()
@@ -796,7 +796,7 @@ impl Interpreter {
                 .map_err(CommittedValueError::Fatal)?
                 .as_object()
                 .unwrap_or(o);
-            let value = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
             if !self
                 .ordinary_set_data_property(o, name, value)
                 .map_err(CommittedValueError::JavaScript)?
@@ -913,7 +913,7 @@ impl Interpreter {
                             .map_err(CommittedValueError::JavaScript)?;
                         // The expando ensure allocates; the stored value is
                         // re-read from its traced register slot.
-                        let value = *read_register(&stack[top_idx], src)
+                        let value = read_register(&stack[top_idx], src)
                             .map_err(CommittedValueError::Fatal)?;
                         self.ordinary_set_data_property(bag, name, value)
                             .map_err(CommittedValueError::JavaScript)?;
@@ -923,7 +923,7 @@ impl Interpreter {
                     let bag = regexp_ensure_expando(self, &r, &receiver)
                         .map_err(CommittedValueError::JavaScript)?;
                     let value =
-                        *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+                        read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
                     if !self
                         .ordinary_set_data_property(bag, name, value)
                         .map_err(CommittedValueError::JavaScript)?
@@ -958,7 +958,7 @@ impl Interpreter {
             // Answering `name` may allocate its string and collect: the
             // register is the closure's root.
             let receiver =
-                *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
             let owner = receiver.as_closure(&self.gc_heap);
 
             // §10.2.5 — the implicit `prototype` is an own data property from
@@ -968,7 +968,7 @@ impl Interpreter {
             {
                 if writable {
                     let value =
-                        *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+                        read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
                     self.store_function_prototype(stack, owner, fid, value)
                         .map_err(CommittedValueError::JavaScript)?;
                 } else {
@@ -1400,9 +1400,9 @@ impl Interpreter {
         if let Some(target) = target {
             // Branches above may have allocated (lazy expando bags); the
             // stored value is re-read from its traced register slot.
-            let value = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
             let receiver =
-                *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
             let vm_key = VmPropertyKey::OwnedString(name.to_owned());
             if !self.ordinary_set_data_value(
                 stack,

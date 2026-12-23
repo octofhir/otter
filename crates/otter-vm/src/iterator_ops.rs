@@ -168,7 +168,7 @@ impl Interpreter {
         dst: u16,
         src: u16,
     ) -> Result<(), VmError> {
-        let value = *read_register(&stack[top_idx], src)?;
+        let value = read_register(&stack[top_idx], src)?;
         let record = self
             .unobservable_iterator_record(stack, value, false)?
             .ok_or(VmError::TypeMismatch)?;
@@ -187,7 +187,7 @@ impl Interpreter {
         src: u16,
     ) -> Result<(), CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
-            let value = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
             let value_root = interp.scoped_value(scope, value);
             if let Some(handle) = value.as_generator()
                 && handle.is_async(&interp.gc_heap)
@@ -442,7 +442,7 @@ impl Interpreter {
             {
                 return Ok(());
             }
-            let value = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
             let value_root = interp.scoped_value(scope, value);
             let primordial = interp.frame_iterates_primordially(context, stack, top_idx);
             if let Some(record) = interp
@@ -2886,13 +2886,13 @@ impl Interpreter {
         array_reg: u16,
         iterable_reg: u16,
     ) -> Result<(), CommittedValueError> {
-        let iterable = *read_register(&stack[frame_index], iterable_reg)
-            .map_err(CommittedValueError::Fatal)?;
+        let iterable =
+            read_register(&stack[frame_index], iterable_reg).map_err(CommittedValueError::Fatal)?;
         let operands = |stack: &ActivationStack| -> Result<(Value, Value), CommittedValueError> {
             let frame = &stack[frame_index];
             Ok((
-                *read_register(frame, array_reg).map_err(CommittedValueError::Fatal)?,
-                *read_register(frame, iterable_reg).map_err(CommittedValueError::Fatal)?,
+                read_register(frame, array_reg).map_err(CommittedValueError::Fatal)?,
+                read_register(frame, iterable_reg).map_err(CommittedValueError::Fatal)?,
             ))
         };
         // A proven plain dense array copies straight across. Proving may
@@ -3930,7 +3930,7 @@ impl Interpreter {
                 .cloned();
             if let Some(_state) = resume {
                 let produced =
-                    *read_register(&stack[top_idx], dst).map_err(CommittedValueError::Fatal)?;
+                    read_register(&stack[top_idx], dst).map_err(CommittedValueError::Fatal)?;
                 // §7.4.3 step 2 — `[@@iterator]()` must return an
                 // Object; GetIteratorDirect then reads `next` once. Both
                 // are owned by the shared wrap helper. A failure here must
@@ -3969,7 +3969,7 @@ impl Interpreter {
                     .map_err(CommittedValueError::Fatal)?;
                 return Ok(());
             }
-            let value = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
             let value_root = interp.scoped_value(scope, value);
             let primordial = interp.frame_iterates_primordially(context, stack, top_idx);
             if let Some(record) = interp
@@ -4046,7 +4046,7 @@ impl Interpreter {
             .filter(|s| s.pc == pc && s.value_dst == value_dst && s.done_dst == done_dst)
             .cloned();
         if let Some(state) = resume {
-            let result = *read_register(&stack[top_idx], state.result_reg)
+            let result = read_register(&stack[top_idx], state.result_reg)
                 .map_err(CommittedValueError::Fatal)?;
             // §7.4.5 step 3 — the result record must be Type Object,
             // which includes Proxy and other exotic shapes, not just
@@ -4091,7 +4091,7 @@ impl Interpreter {
 
         // 2 + 3. Fresh entry. Inspect the iterator's inner state.
         let iter_value =
-            *read_register(&stack[top_idx], iter_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], iter_reg).map_err(CommittedValueError::Fatal)?;
         let Some(iter_rc_handle) = iter_value.as_iterator() else {
             return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
         };

@@ -267,6 +267,12 @@ one cell at a time, never an exclusive slice. The safepoint recipe selects
 initialized spill homes. Marking reads copies. Forwarding writes only
 changed root words, preserving immediate values bit for bit.
 
+A `RegisterWindow` never yields a slice of `Value` or a reference to
+an individual value. Reads and bytecode argument access return copies.
+Reload after a safepoint. The dispatch loop operates on cells, and a
+step tracer can read copies through `StepEvent::register` or iterate
+with `StepEvent::registers` without allocating a snapshot per instruction.
+
 Runtime and realm state still have internal word maps. `root_words`
 confines their raw access to a closed set of owners. The marker never
 receives their addresses.

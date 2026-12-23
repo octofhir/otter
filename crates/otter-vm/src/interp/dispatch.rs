@@ -144,7 +144,7 @@ impl Interpreter {
                 .ok_or(VmError::MissingReturn)?,
             op: function.op(instr),
             operands: function.operand_view(instr),
-            register_window: &stack[top_idx].registers,
+            registers: stack[top_idx].registers.cells(),
         };
         if let Some(tracer) = self.tracer.as_deref_mut() {
             tracer.on_step(&event);
@@ -371,8 +371,7 @@ impl Interpreter {
                     }
                 }
                 let word = |index: usize| instruction.inline_word(index);
-                let window: &mut [Value] = &mut run.activation.frame_mut().registers;
-                let registers = std::cell::Cell::from_mut(window).as_slice_of_cells();
+                let registers = run.activation.frame().registers.cells();
                 let read = |register: u32| registers[register as usize].get();
                 let write = |register: u32, value: Value| registers[register as usize].set(value);
                 // Take the branch at operand 0: a back edge polls for

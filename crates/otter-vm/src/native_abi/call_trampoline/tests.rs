@@ -70,13 +70,13 @@ extern "C" fn arity_entry(ctx: *mut JitCtx) -> NativeResultPair {
             actual as usize,
         )
     };
-    for (index, value) in frame.registers.iter().enumerate() {
+    for (index, value) in frame.registers.values().enumerate() {
         let expected = if index < parameter_count && index < actual as usize {
             Value::number_i32(index as i32 + 11)
         } else {
             Value::UNDEFINED
         };
-        assert_eq!(*value, expected);
+        assert_eq!(value, expected);
     }
     for (index, value) in window.iter().enumerate() {
         assert_eq!(*value, Value::number_i32(index as i32 + 11));
@@ -147,23 +147,28 @@ extern "C" fn recursive_entry(ctx: *mut JitCtx) -> NativeResultPair {
     if pc == 1 {
         assert_eq!(ctx.completion_destination, 2);
         // Home the child's payload before collection; no frame borrow spans it.
-        unsafe { (&mut (*frame).registers)[2] = ctx.completion.payload_value() };
+        unsafe {
+            (*frame)
+                .registers
+                .set(2, ctx.completion.payload_value())
+                .unwrap()
+        };
         if !unsafe { (*harness).vm }.is_null() {
             collect_and_check_roots(harness, frame);
         }
-        let value = unsafe { (&(*frame).registers)[2] };
+        let value = unsafe { (*frame).registers.get(2).unwrap() };
         return match ctx.completion.validate(NativeResultDomain::Execution) {
             Some(NativeResultStatus::Success) => NativeResultPair::success(value),
             Some(NativeResultStatus::Throw) => NativeResultPair::throw_value(value),
             _ => NativeResultPair::fatal_internal(),
         };
     }
-    let remaining = unsafe { (&(*frame).registers)[0].as_i32().unwrap() };
+    let remaining = unsafe { (*frame).registers.get(0).unwrap().as_i32().unwrap() };
     if remaining == 0 {
         if !unsafe { (*harness).vm }.is_null() {
             collect_and_check_roots(harness, frame);
         }
-        let value = unsafe { (&(*frame).registers)[1] };
+        let value = unsafe { (*frame).registers.get(1).unwrap() };
         return if unsafe { (*harness).throws } {
             NativeResultPair::throw_value(value)
         } else {
@@ -172,7 +177,10 @@ extern "C" fn recursive_entry(ctx: *mut JitCtx) -> NativeResultPair {
     }
     unsafe {
         (*frame).header.pc = 1;
-        (&mut (*frame).registers)[0] = Value::number_i32(remaining - 1);
+        (*frame)
+            .registers
+            .set(0, Value::number_i32(remaining - 1))
+            .unwrap();
     }
     let args = unsafe { std::slice::from_raw_parts((*frame).registers.as_mut_ptr(), 2) };
     ctx.pending_call = request(recursive_entry, args, 3, 2);
@@ -199,10 +207,10 @@ fn collect_and_check_roots(harness: *mut Harness, frame: *mut Frame) {
         if frame.registers.len() == 3 {
             let actuals =
                 unsafe { std::slice::from_raw_parts(frame.registers.as_mut_ptr().add(3), 2) };
-            assert_eq!(frame.registers[1], actuals[1]);
+            assert_eq!(frame.registers.get(1).unwrap(), actuals[1]);
             assert_eq!(frame.this_value(), actuals[1]);
             assert_eq!(frame.new_target(), actuals[1]);
-            assert!(frame.registers[1].as_object().is_some());
+            assert!(frame.registers.get(1).unwrap().as_object().is_some());
         }
         cursor = frame.caller_frame();
     }
@@ -339,7 +347,7 @@ extern "C" fn restored_entry(ctx: *mut JitCtx) -> NativeResultPair {
     let ctx = unsafe { &mut *ctx };
     let frame = unsafe { &*ctx.native_frame };
     assert_eq!(
-        &*frame.registers,
+        frame.registers.values().collect::<Vec<_>>(),
         &[
             Value::number_i32(31),
             Value::UNDEFINED,
@@ -398,9 +406,9 @@ extern "C" fn tail_entry(ctx: *mut JitCtx) -> NativeResultPair {
             .flags
             .contains(super::super::NativeFrameFlags::TAIL_CALL)
     );
-    let remaining = frame.registers[0].as_i32().unwrap();
+    let remaining = frame.registers.get(0).unwrap().as_i32().unwrap();
     if remaining == 0 {
-        return NativeResultPair::success(frame.registers[1]);
+        return NativeResultPair::success(frame.registers.get(1).unwrap());
     }
     unsafe {
         (*harness).tail_arguments[0] = Value::number_i32(remaining - 1);

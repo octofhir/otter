@@ -592,11 +592,10 @@ impl Interpreter {
                 let frame = stack.last_mut().expect("frame present");
                 if let Some(handler) = frame_handler(context, frame, site)? {
                     frame.pc = handler.target;
-                    let slot = frame
+                    frame
                         .registers
-                        .get_mut(usize::from(handler.exception))
+                        .set(usize::from(handler.exception), vm.escape_scoped(thrown))
                         .ok_or(VmError::InvalidOperand)?;
-                    *slot = vm.escape_scoped(thrown);
                     vm.clear_throw_provenance();
                     return Ok(());
                 }
@@ -760,13 +759,13 @@ mod tests {
 
         let mut caller = interp.test_frame_for_function(&function(1)).unwrap();
         caller.pc = 19;
-        caller.registers[0] = Value::number_i32(7);
+        caller.registers.set(0, Value::number_i32(7)).unwrap();
         stack.push(caller);
         let floor = stack.floor();
 
         let mut nested = interp.test_frame_for_function(&function(2)).unwrap();
-        nested.registers[0] = Value::number_i32(11);
-        nested.registers[1] = Value::number_i32(13);
+        nested.registers.set(0, Value::number_i32(11)).unwrap();
+        nested.registers.set(1, Value::number_i32(13)).unwrap();
         stack.push(nested);
 
         let thrown = Value::number_i32(41);
@@ -778,7 +777,12 @@ mod tests {
         assert_eq!(stack.len(), floor.depth());
         assert_eq!(stack.last().expect("caller retained").pc, 19);
         assert_eq!(
-            stack.last().expect("caller retained").registers[0],
+            stack
+                .last()
+                .expect("caller retained")
+                .registers
+                .get(0)
+                .unwrap(),
             Value::number_i32(7)
         );
 

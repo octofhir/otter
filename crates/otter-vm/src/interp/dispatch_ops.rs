@@ -71,7 +71,6 @@ impl Interpreter {
             .frame()
             .registers
             .get(src as usize)
-            .cloned()
             .ok_or_else(|| VmError::InvalidOperand)?;
         if let Some(popped) =
             self.complete_activation(&mut run.activation, depth, floor, value, None)?
@@ -111,8 +110,8 @@ impl Interpreter {
         let coord = otter_bytecode::ContextCoord::from_imm32(instr.imm(2))
             .ok_or(VmError::InvalidOperand)?;
         let frame = run.activation.frame();
-        let value = *read_register(frame, value_reg)?;
-        let ctx = *read_register(frame, ctx_reg)?;
+        let value = read_register(frame, value_reg)?;
+        let ctx = read_register(frame, ctx_reg)?;
         let derived_this = self.derived_this_slot_value(ctx, coord)?;
         if let Some(popped) =
             self.pop_frame_above(run.activation.stack(), floor, value, Some(derived_this))?
@@ -147,7 +146,7 @@ impl Interpreter {
                 let register = |index| {
                     register_operand(function.operand(instr, index))
                         .ok()
-                        .and_then(|r| frame.registers.get(r as usize).copied())
+                        .and_then(|r| frame.registers.get(r as usize))
                 };
                 self.function_prototype_call_target(register(1)?, register(2)?)
             })
@@ -160,7 +159,6 @@ impl Interpreter {
                         .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
-                        .copied()
                 })
                 .and_then(|callee| self.native_call_target(callee))
         } else {
@@ -204,13 +202,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| self.native_call_target(callee))
             })
             .flatten();
@@ -253,7 +245,7 @@ impl Interpreter {
                 let operand = |index| {
                     function
                         .register(instr, index)
-                        .and_then(|register| frame.registers.get(register as usize).copied())
+                        .and_then(|register| frame.registers.get(register as usize))
                 };
                 let method = operand(1)?;
                 let callee = if crate::method_ops::is_function_prototype_intrinsic_value(
@@ -321,7 +313,7 @@ impl Interpreter {
                 run.activation
                     .stack()
                     .get(top_idx)
-                    .and_then(|f| f.registers.get(r as usize).copied())
+                    .and_then(|f| f.registers.get(r as usize))
             });
         let mut receiver = receiver_value.filter(|_| capture);
         let name_idx = const_operand(function.operand(instr, 2)).ok();
@@ -431,13 +423,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| self.native_call_target(callee))
             })
             .flatten();
@@ -468,13 +454,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| self.native_construct_target(callee))
             })
             .flatten();
@@ -489,7 +469,6 @@ impl Interpreter {
                         .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
-                        .copied()
                 })
                 .and_then(|value| {
                     value
@@ -546,13 +525,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| {
                         callee
                             .as_native_function()
@@ -568,7 +541,6 @@ impl Interpreter {
                         .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
-                        .copied()
                 })
                 .and_then(|value| {
                     value
@@ -622,13 +594,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| {
                         callee
                             .as_native_function()
@@ -640,7 +606,6 @@ impl Interpreter {
             register_operand(function.operand(instr, 1))
                 .ok()
                 .and_then(|register| run.activation.frame().registers.get(register as usize))
-                .copied()
                 .and_then(|value| {
                     value
                         .as_function()
@@ -694,13 +659,7 @@ impl Interpreter {
             .then(|| {
                 function
                     .register(instr, 1)
-                    .and_then(|register| {
-                        run.activation
-                            .frame()
-                            .registers
-                            .get(register as usize)
-                            .copied()
-                    })
+                    .and_then(|register| run.activation.frame().registers.get(register as usize))
                     .and_then(|callee| {
                         callee
                             .as_native_function()
@@ -712,7 +671,6 @@ impl Interpreter {
             register_operand(function.operand(instr, 1))
                 .ok()
                 .and_then(|register| run.activation.frame().registers.get(register as usize))
-                .copied()
                 .and_then(|value| {
                     value
                         .as_function()
@@ -781,7 +739,6 @@ impl Interpreter {
             .frame()
             .registers
             .get(src as usize)
-            .cloned()
             .ok_or_else(|| VmError::InvalidOperand)?;
         // The unwind owns throw-site provenance: it captures
         // frames only when this throw leaves the region.
@@ -814,7 +771,7 @@ impl Interpreter {
         let floor: ActivationFloor = run.floor;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let awaited = *read_register(run.activation.frame(), src)?;
+        let awaited = read_register(run.activation.frame(), src)?;
         // A suspended async activation completes with its result
         // promise, rooted across the await's allocations.
         let result = self
@@ -862,7 +819,7 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let (kind_dst, value_dst, src) = instr.reg3();
-        let yielded = *read_register(run.activation.frame(), src)?;
+        let yielded = read_register(run.activation.frame(), src)?;
         let owner = self
             .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
@@ -916,7 +873,7 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let (kind_dst, value_dst, src) = instr.reg3();
-        let yielded = *read_register(run.activation.frame(), src)?;
+        let yielded = read_register(run.activation.frame(), src)?;
         let owner = self
             .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
@@ -1052,7 +1009,7 @@ impl Interpreter {
         // resume path — where `src` stays non-primitive — intact.
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let recv = *read_register(run.activation.frame(), src)?;
+        let recv = read_register(run.activation.frame(), src)?;
         if recv.is_primitive() {
             write_register(run.activation.frame_mut(), dst, recv)?;
             run.activation.frame_mut().advance_pc()?;
@@ -1138,7 +1095,7 @@ impl Interpreter {
         let cursor = crate::iterator_record::RecordCursor::read(run.activation.frame(), iter_reg)?;
         if cursor != crate::iterator_record::RecordCursor::Generic {
             if let crate::iterator_record::RecordCursor::Fast(_) = cursor {
-                let array = *read_register(run.activation.frame(), iter_reg)?;
+                let array = read_register(run.activation.frame(), iter_reg)?;
                 if let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
                 {
                     feedback.record_element_family(self.element_family_of(array));
@@ -1162,7 +1119,7 @@ impl Interpreter {
             frame.advance_pc()?;
             return Ok(OpStep::Activation);
         }
-        let iterator = *read_register(run.activation.frame(), iter_reg)?;
+        let iterator = read_register(run.activation.frame(), iter_reg)?;
         let operands = function.operand_view(instr);
         match self.drive_iterator_next(run.activation.stack(), context, operands) {
             Ok(true) => return Ok(OpStep::Activation),
@@ -1251,7 +1208,7 @@ impl Interpreter {
         let result_reg = instr.reg(0);
         let called_reg = instr.reg(1);
         let iter_reg = instr.reg(2);
-        let iterator = *read_register(run.activation.frame(), iter_reg)?;
+        let iterator = read_register(run.activation.frame(), iter_reg)?;
         // §7.4.11 steps 3-5: an iterator without a `return`
         // is already closed, and the caller skips the await.
         let outcome =
@@ -1285,7 +1242,7 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let value_reg = instr.reg(0);
-        let value = *read_register(run.activation.frame(), value_reg)?;
+        let value = read_register(run.activation.frame(), value_reg)?;
         // §7.4.11 step 8 — the awaited `return` result is an
         // Object or the close is a TypeError.
         if !value.is_object() && !value.is_proxy() {
@@ -1362,7 +1319,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)?;
         slot.record_attempt();
         let frame = run.activation.frame_mut();
-        let receiver = *read_register(frame, obj_reg)?;
+        let receiver = read_register(frame, obj_reg)?;
         slot.record_length_receiver(key.name(), receiver);
         let hit = receiver
             .as_object()
@@ -1370,7 +1327,10 @@ impl Interpreter {
         let handled = match hit {
             Some(crate::property_ic::LoadHit::Value(value)) => {
                 slot.record_hit();
-                frame.registers[usize::from(dst)] = value;
+                frame
+                    .registers
+                    .set(usize::from(dst), value)
+                    .ok_or(VmError::InvalidOperand)?;
                 frame.advance_pc_fast();
                 return Ok(OpStep::Dispatch);
             }
@@ -1430,7 +1390,7 @@ impl Interpreter {
             read_register(frame, recv_reg),
             read_register(frame, key_reg),
         ) {
-            (Ok(&recv), Ok(&key)) => (recv, key),
+            (Ok(recv), Ok(key)) => (recv, key),
             (Err(error), _) | (_, Err(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
@@ -1488,7 +1448,7 @@ impl Interpreter {
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?
             .name();
-        let home = *read_register(run.activation.frame(), home_reg)?;
+        let home = read_register(run.activation.frame(), home_reg)?;
         (match self.run_load_super_property(
             context,
             run.activation.stack(),
@@ -1516,8 +1476,8 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let top_idx: usize = run.top_idx;
         let (dst, home_reg, key_reg) = instr.reg3();
-        let home = *read_register(run.activation.frame(), home_reg)?;
-        let key_raw = *read_register(run.activation.frame(), key_reg)?;
+        let home = read_register(run.activation.frame(), home_reg)?;
+        let key_raw = read_register(run.activation.frame(), key_reg)?;
         (match self.run_load_super_property(
             context,
             run.activation.stack(),
@@ -1551,8 +1511,8 @@ impl Interpreter {
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?
             .name();
-        let home = *read_register(run.activation.frame(), home_reg)?;
-        let value = *read_register(run.activation.frame(), value_reg)?;
+        let home = read_register(run.activation.frame(), home_reg)?;
+        let value = read_register(run.activation.frame(), value_reg)?;
         let strict = context.function_is_strict(run.activation.frame().function_id);
         (match self.run_store_super_property(
             context,
@@ -1582,9 +1542,9 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let top_idx: usize = run.top_idx;
         let (home_reg, key_reg, value_reg) = instr.reg3();
-        let home = *read_register(run.activation.frame(), home_reg)?;
-        let key_raw = *read_register(run.activation.frame(), key_reg)?;
-        let value = *read_register(run.activation.frame(), value_reg)?;
+        let home = read_register(run.activation.frame(), home_reg)?;
+        let key_raw = read_register(run.activation.frame(), key_reg)?;
+        let value = read_register(run.activation.frame(), value_reg)?;
         let strict = context.function_is_strict(run.activation.frame().function_id);
         (match self.run_store_super_property(
             context,
@@ -1712,9 +1672,9 @@ impl Interpreter {
         let (recv_reg, idx_reg, src_reg) = instr.reg3();
         let read_operands = |frame: &Frame| -> Result<_, VmError> {
             Ok((
-                *read_register(frame, recv_reg)?,
-                *read_register(frame, idx_reg)?,
-                *read_register(frame, src_reg)?,
+                read_register(frame, recv_reg)?,
+                read_register(frame, idx_reg)?,
+                read_register(frame, src_reg)?,
             ))
         };
         let function_id = run.function_id;
@@ -1781,8 +1741,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let (dst, lhs, rhs) = instr.reg3();
-        let lhs = *read_register(run.activation.frame(), lhs)?;
-        let rhs = *read_register(run.activation.frame(), rhs)?;
+        let lhs = read_register(run.activation.frame(), lhs)?;
+        let rhs = read_register(run.activation.frame(), rhs)?;
         let result = match self.object_protocol_value(
             run.activation.stack(),
             context,
@@ -1813,8 +1773,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let (dst, lhs, rhs) = instr.reg3();
-        let lhs = *read_register(run.activation.frame(), lhs)?;
-        let rhs = *read_register(run.activation.frame(), rhs)?;
+        let lhs = read_register(run.activation.frame(), lhs)?;
+        let rhs = read_register(run.activation.frame(), rhs)?;
         let result = match self.object_protocol_value(
             run.activation.stack(),
             context,
@@ -1864,7 +1824,7 @@ impl Interpreter {
         // §28.3 MOP funnel; trigger deferred-namespace
         // evaluation here (named delete is never symbol-like
         // unless the key is "then").
-        let receiver = *read_register(run.activation.frame(), obj_reg)?;
+        let receiver = read_register(run.activation.frame(), obj_reg)?;
         if receiver
             .as_object()
             .is_some_and(|o| crate::object::deferred_namespace_target(o, &self.gc_heap).is_some())
@@ -1909,12 +1869,12 @@ impl Interpreter {
         }
         let (dst, obj_reg, idx_reg) = instr.reg3();
         let strict = context.function_is_strict(run.activation.frame().function_id);
-        let receiver = *read_register(run.activation.frame(), obj_reg)?;
+        let receiver = read_register(run.activation.frame(), obj_reg)?;
         if receiver
             .as_object()
             .is_some_and(|o| crate::object::deferred_namespace_target(o, &self.gc_heap).is_some())
         {
-            let key_val = *read_register(run.activation.frame(), idx_reg)?;
+            let key_val = read_register(run.activation.frame(), idx_reg)?;
             let symbol_like = key_val.as_symbol(&self.gc_heap).is_some()
                 || key_val
                     .as_string(&self.gc_heap)
@@ -1963,7 +1923,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.object_protocol_value(
             run.activation.stack(),
             context,
@@ -1993,8 +1953,8 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let obj_reg = instr.reg(0);
         let proto_reg = instr.reg(1);
-        let object = *read_register(run.activation.frame(), obj_reg)?;
-        let prototype = *read_register(run.activation.frame(), proto_reg)?;
+        let object = read_register(run.activation.frame(), obj_reg)?;
+        let prototype = read_register(run.activation.frame(), proto_reg)?;
         match self.object_protocol_value(
             run.activation.stack(),
             context,
@@ -2042,7 +2002,7 @@ impl Interpreter {
         let op = run.function.op(instr);
         let dst = instr.reg(0);
         let key = (op == Op::LoadArgumentsElement)
-            .then(|| read_register(run.activation.frame(), instr.reg(1)).copied())
+            .then(|| read_register(run.activation.frame(), instr.reg(1)))
             .transpose()?;
         let value = match self.read_frame_arguments(context, run.activation.stack(), top_idx, key) {
             Ok(value) => value,
@@ -2117,7 +2077,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
             run.activation.stack(),
             context,
@@ -2193,7 +2153,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
             run.activation.stack(),
             context,
@@ -2455,7 +2415,7 @@ impl Interpreter {
         let frame = run.activation.frame_mut();
         let value = self.load_context_slot_value(
             context,
-            *read_register(frame, ctx)?,
+            read_register(frame, ctx)?,
             coord,
             op == Op::LoadContextSlotChecked,
         )?;
@@ -2476,7 +2436,7 @@ impl Interpreter {
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
         let frame = run.activation.frame_mut();
-        let (value, target) = (*read_register(frame, src)?, *read_register(frame, ctx)?);
+        let (value, target) = (read_register(frame, src)?, read_register(frame, ctx)?);
         self.store_context_slot_value(
             context,
             target,
@@ -2498,7 +2458,7 @@ impl Interpreter {
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
         let frame = run.activation.frame_mut();
-        let (value, target) = (*read_register(frame, src)?, *read_register(frame, ctx)?);
+        let (value, target) = (read_register(frame, src)?, read_register(frame, ctx)?);
         self.bind_this_context_slot_value(target, coord, value)?;
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -2708,7 +2668,7 @@ impl Interpreter {
         let value = self.load_lookup_slot_value(
             context,
             function_id,
-            *read_register(frame, ctx)?,
+            read_register(frame, ctx)?,
             name_idx,
             coord,
         )?;
@@ -2735,10 +2695,7 @@ impl Interpreter {
         let coord = function.imm32(instr, 3).ok_or(VmError::InvalidOperand)?;
         let fallback = function.imm32(instr, 4).ok_or(VmError::InvalidOperand)?;
         let frame = run.activation.frame();
-        let (value, target) = (
-            *read_register(frame, value_reg)?,
-            *read_register(frame, ctx)?,
-        );
+        let (value, target) = (read_register(frame, value_reg)?, read_register(frame, ctx)?);
         self.store_lookup_slot_value(
             context,
             function_id,
@@ -2763,7 +2720,7 @@ impl Interpreter {
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(run.activation.frame(), ctx)?;
+        let target = read_register(run.activation.frame(), ctx)?;
         let value = self.delete_lookup_slot_value(context, function_id, target, name_idx, depth)?;
         let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
@@ -2783,7 +2740,7 @@ impl Interpreter {
         let op = run.function.op(instr);
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(run.activation.frame(), ctx)?;
+        let target = read_register(run.activation.frame(), ctx)?;
         let missing = if op == Op::LoadLookupGlobal {
             otter_bytecode::opcode_schema::BindingMissing::Throw
         } else {
@@ -2822,10 +2779,7 @@ impl Interpreter {
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
         let frame = run.activation.frame();
-        let (value, target) = (
-            *read_register(frame, value_reg)?,
-            *read_register(frame, ctx)?,
-        );
+        let (value, target) = (read_register(frame, value_reg)?, read_register(frame, ctx)?);
         (match self.store_lookup_global_value(
             context,
             run.activation.stack(),
@@ -2856,7 +2810,7 @@ impl Interpreter {
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(run.activation.frame(), ctx)?;
+        let target = read_register(run.activation.frame(), ctx)?;
         let value =
             self.delete_lookup_global_value(context, function_id, target, name_idx, depth)?;
         let frame = run.activation.frame_mut();
@@ -2881,7 +2835,7 @@ impl Interpreter {
         let reference = self.resolve_lookup_ref_value(
             context,
             function_id,
-            *read_register(frame, ctx)?,
+            read_register(frame, ctx)?,
             name_idx,
             target_imm,
         )?;
@@ -2903,8 +2857,8 @@ impl Interpreter {
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
         let frame = run.activation.frame();
         let (value, reference) = (
-            *read_register(frame, value_reg)?,
-            *read_register(frame, reference_reg)?,
+            read_register(frame, value_reg)?,
+            read_register(frame, reference_reg)?,
         );
         (match self.store_ref_value(
             context,
@@ -2937,7 +2891,7 @@ impl Interpreter {
         let function_id: u32 = run.function_id;
         let ctx = instr.reg(0);
         let (name_idx, var_depth) = (instr.const_word(1), instr.imm(2));
-        let target = *read_register(run.activation.frame(), ctx)?;
+        let target = read_register(run.activation.frame(), ctx)?;
         self.declare_eval_var_value(context, function_id, target, name_idx, var_depth)?;
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -2955,10 +2909,7 @@ impl Interpreter {
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, var_depth) = (instr.const_word(2), instr.imm(3));
         let frame = run.activation.frame();
-        let (value, target) = (
-            *read_register(frame, value_reg)?,
-            *read_register(frame, ctx)?,
-        );
+        let (value, target) = (read_register(frame, value_reg)?, read_register(frame, ctx)?);
         self.store_var_scope_value(context, function_id, target, name_idx, var_depth, value)?;
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -3201,7 +3152,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let value = *read_register(run.activation.frame(), src)?;
+        let value = read_register(run.activation.frame(), src)?;
         let result = if value.is_number() {
             value
         } else {
@@ -3233,7 +3184,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
             run.activation.stack(),
             context,
@@ -3266,7 +3217,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
             run.activation.stack(),
             context,
@@ -4412,8 +4363,8 @@ impl Interpreter {
                 });
             }
             Op::SameValue => {
-                let lhs = *read_register(run.activation.frame(), lhs)?;
-                let rhs = *read_register(run.activation.frame(), rhs)?;
+                let lhs = read_register(run.activation.frame(), lhs)?;
+                let rhs = read_register(run.activation.frame(), rhs)?;
                 let result = match self.scalar_value(
                     run.activation.stack(),
                     context,
@@ -4449,7 +4400,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(run.activation.frame(), src)?;
+        let source = read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
             run.activation.stack(),
             context,

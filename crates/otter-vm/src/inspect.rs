@@ -44,6 +44,8 @@
 //! - [`HeapSnapshotSummary`] — fixed-size census-derived live-object totals;
 //!   summaries never build the retained-size edge graph.
 
+#![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -72,11 +74,19 @@ pub struct StepEvent<'a> {
     pub op: Op,
     /// Operands in declaration order.
     pub operands: OperandView<'a>,
-    /// Register window of the active frame. Embedders that want
-    /// frame/register inspection from inside a tracer hook should
-    /// read this slice directly — it is the same backing storage the
-    /// dispatch loop sees.
-    pub register_window: &'a [Value],
+    pub(crate) registers: &'a [std::cell::Cell<Value>],
+}
+
+impl StepEvent<'_> {
+    /// Read one published register without exposing its mutable home.
+    pub fn register(&self, index: usize) -> Option<Value> {
+        self.registers.get(index).map(std::cell::Cell::get)
+    }
+
+    /// Iterate over the current values without copying the window into a buffer.
+    pub fn registers(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
+        self.registers.iter().map(std::cell::Cell::get)
+    }
 }
 
 /// VM dispatch observer.
@@ -363,15 +373,15 @@ impl FrameSnapshot {
     /// `undefined` register slots appear in the output.
     #[must_use]
     pub fn from_step_event(event: &StepEvent<'_>, include_undefined: bool) -> Self {
-        let mut registers = Vec::with_capacity(event.register_window.len());
-        for (idx, value) in event.register_window.iter().enumerate() {
+        let mut registers = Vec::with_capacity(event.registers().len());
+        for (idx, value) in event.registers().enumerate() {
             if !include_undefined && value.is_undefined() {
                 continue;
             }
             let index = u16::try_from(idx).unwrap_or(u16::MAX);
             registers.push(RegisterSnapshot {
                 index,
-                debug: format_value_debug(*value),
+                debug: format_value_debug(value),
             });
         }
         Self {
@@ -379,7 +389,7 @@ impl FrameSnapshot {
             function_id: event.function_id,
             function_name: event.function_name.to_string(),
             byte_pc: event.byte_pc,
-            register_count: event.register_window.len(),
+            register_count: event.registers().len(),
             registers,
         }
     }
@@ -580,7 +590,7 @@ mod tests {
             Operand::Register(0),
             Operand::Register(1),
         ];
-        let registers: [Value; 0] = [];
+        let registers = [std::cell::Cell::new(Value::number_i32(1))];
         let event = StepEvent {
             frame_depth: 1,
             function_id: 0,
@@ -588,8 +598,14 @@ mod tests {
             byte_pc: 12,
             op: Op::Add,
             operands: (&operands).into(),
-            register_window: &registers,
+            registers: &registers,
         };
+        let first = event.register(0).expect("register");
+        assert!(event.register(1).is_none());
+        registers[0].set(Value::number_i32(2));
+        assert_eq!(first, Value::number_i32(1));
+        assert_eq!(event.register(0), Some(Value::number_i32(2)));
+        assert_eq!(event.registers().next(), event.register(0));
         let mut out = String::new();
         format_event(&mut out, &event);
         assert_eq!(out, "frame=1 fn=<main> pc=000012 op=ADD  r2 r0 r1");
@@ -601,7 +617,7 @@ mod tests {
         {
             let mut tracer = WriterTracer::new(&mut buf);
             let operands = [Operand::Register(0), Operand::Imm32(7)];
-            let registers: [Value; 0] = [];
+            let registers = [];
             let event = StepEvent {
                 frame_depth: 1,
                 function_id: 0,
@@ -609,7 +625,7 @@ mod tests {
                 byte_pc: 0,
                 op: Op::LoadInt32,
                 operands: (&operands).into(),
-                register_window: &registers,
+                registers: &registers,
             };
             tracer.on_step(&event);
             tracer.on_step(&event);

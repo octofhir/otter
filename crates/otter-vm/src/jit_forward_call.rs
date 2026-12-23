@@ -113,7 +113,10 @@ impl Interpreter {
                     .iter()
                     .position(|frame| {
                         frame.function_id == source.function_id()
-                            && frame.registers.as_ptr() == source.register_base_ptr()
+                            && std::ptr::eq(
+                                frame.registers.as_mut_ptr(),
+                                source.register_base_ptr(),
+                            )
                     })
                     .ok_or(VmError::InvalidOperand)
                     .map_err(CommittedValueError::Fatal)?;
@@ -123,20 +126,20 @@ impl Interpreter {
                 let mut word = base + 3;
                 for (_, storage) in function.forwarded_argument_bindings() {
                     if let ArgumentBindingStorage::Register { reg } = storage {
-                        *stack[index]
+                        stack[index]
                             .registers
-                            .get_mut(usize::from(reg))
+                            .set(usize::from(reg), self.iteration_anchor(word))
                             .ok_or(VmError::InvalidOperand)
-                            .map_err(CommittedValueError::Fatal)? = self.iteration_anchor(word);
+                            .map_err(CommittedValueError::Fatal)?;
                         word += 1;
                     }
                 }
                 if let Some(register) = function.forwarded_formals_context() {
-                    *stack[index]
+                    stack[index]
                         .registers
-                        .get_mut(usize::from(register))
+                        .set(usize::from(register), self.iteration_anchor(word))
                         .ok_or(VmError::InvalidOperand)
-                        .map_err(CommittedValueError::Fatal)? = self.iteration_anchor(word);
+                        .map_err(CommittedValueError::Fatal)?;
                 }
                 let object = self
                     .materialize_frame_arguments_object(context, stack, index)

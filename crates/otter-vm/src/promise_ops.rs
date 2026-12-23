@@ -40,7 +40,7 @@ impl Interpreter {
         dst: u16,
         src: u16,
     ) -> Result<(), VmError> {
-        let value = *read_register(&stack[top_idx], src)?;
+        let value = read_register(&stack[top_idx], src)?;
         let promise = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
             .fulfilled_stack_rooted(self, stack, value)?;
         write_register(&mut stack[top_idx], dst, Value::promise(promise))?;
@@ -58,14 +58,14 @@ impl Interpreter {
         let executor_reg = register_operand(operands.get(1))?;
         let scratch_dst = register_operand(operands.get(2))?;
         let top_idx = stack.len() - 1;
-        let executor = *read_register(&stack[top_idx], executor_reg)?;
+        let executor = read_register(&stack[top_idx], executor_reg)?;
         if !self.is_callable_runtime(&executor) {
             return Err(VmError::NotCallable);
         }
         let capability = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
             .capability_on_stack(self, stack)?;
         // The destination may alias the source. Reload before committing it.
-        let executor = *read_register(&stack[top_idx], executor_reg)?;
+        let executor = read_register(&stack[top_idx], executor_reg)?;
         write_register(&mut stack[top_idx], dst, capability.promise)?;
         stack[top_idx].advance_pc()?;
         let mut args: SmallVec<[Value; 8]> = SmallVec::new();
@@ -134,7 +134,7 @@ fn collect_variadic_args(
     let mut args: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
     for i in 0..argc {
         let r = register_operand(operands.get(args_start + i))?;
-        args.push(*read_register(frame, r)?);
+        args.push(read_register(frame, r)?);
     }
     Ok(args)
 }

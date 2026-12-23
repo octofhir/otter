@@ -70,7 +70,7 @@ impl Interpreter {
                     frame.pc = saved_pc;
                     return Ok(());
                 }
-                let iterator = *read_register(&stack[frame_index], iter_reg)
+                let iterator = read_register(&stack[frame_index], iter_reg)
                     .map_err(CommittedValueError::Fatal)?;
                 if iterator.as_iterator().is_none() {
                     return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));

@@ -148,7 +148,7 @@ impl Interpreter {
         let super_property_allowed = flags & 16 != 0;
         let super_call_allowed = flags & 32 != 0;
         let top_idx = stack.len() - 1;
-        let value = *read_register(&stack[top_idx], src_reg)?;
+        let value = read_register(&stack[top_idx], src_reg)?;
         let result = if let Some(s) = value.as_string(&self.gc_heap) {
             let source = crate::eval_source::encode_string(s, &self.gc_heap);
             if is_native_syntax_hint(&source) {
@@ -158,7 +158,7 @@ impl Interpreter {
                 return Ok(());
             }
             let force_strict = context.function_is_strict(stack[top_idx].function_id);
-            let caller_context = *read_register(&stack[top_idx], ctx_reg)?;
+            let caller_context = read_register(&stack[top_idx], ctx_reg)?;
             let caller_chain = self.eval_caller_chain(context, caller_context)?;
             self.run_direct_eval(
                 source,
@@ -229,7 +229,7 @@ impl Interpreter {
         let main = context.exec_main();
         // Linking can collect: the caller context is read back from its
         // traced register only now.
-        let caller_context = *read_register(&stack[top_idx], ctx_reg)?;
+        let caller_context = read_register(&stack[top_idx], ctx_reg)?;
         crate::context_ops::context_operand(caller_context)?;
         let self_value = self.main_self_closure(&context, main.id, caller_context)?;
         let entry_this = stack[top_idx].this_value();
@@ -828,7 +828,7 @@ mod tests {
             .test_frame_for_function(&caller_function)
             .expect("caller register window");
         caller.pc = 19;
-        caller.registers[0] = Value::number_i32(7);
+        caller.registers.set(0, Value::number_i32(7)).unwrap();
         let mut stack = crate::test_support::FrameChainFixture::new();
         stack.push(caller);
 
@@ -868,6 +868,6 @@ mod tests {
         let caller = stack.last().expect("caller retained");
         assert_eq!(caller.function_id, 777);
         assert_eq!(caller.pc, 19);
-        assert_eq!(caller.registers[0], Value::number_i32(7));
+        assert_eq!(caller.registers.get(0).unwrap(), Value::number_i32(7));
     }
 }

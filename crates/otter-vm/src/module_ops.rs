@@ -1339,7 +1339,7 @@ impl Interpreter {
         spec_reg: u16,
     ) -> Result<(), VmError> {
         let function_id = stack[frame_index].function_id;
-        let spec_value = *read_register(&stack[frame_index], spec_reg)?;
+        let spec_value = read_register(&stack[frame_index], spec_reg)?;
         let specifier = spec_value
             .as_string(&self.gc_heap)
             .ok_or(VmError::TypeMismatch)?
@@ -1468,7 +1468,7 @@ impl Interpreter {
         let spec_reg = register_operand(operands.get(1)).map_err(CommittedValueError::Fatal)?;
         let options_reg = register_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
         let spec_value =
-            *read_register(&stack[top_idx], spec_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], spec_reg).map_err(CommittedValueError::Fatal)?;
         // §13.3.10 step 1 / GetActiveScriptOrModule — eval-compiled chunks
         // carry no module URL of their own, so walk the live activations
         // down to the nearest frame whose owning chunk supplies one.
@@ -1503,7 +1503,7 @@ impl Interpreter {
             // Delay host rejection until after their observable evaluation.
             let specifier = specifier.with_utf16(&self.gc_heap, String::from_utf16);
             let options =
-                *read_register(&stack[top_idx], options_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], options_reg).map_err(CommittedValueError::Fatal)?;
             let attr_type = self.evaluate_import_call_options(stack, context, &options)?;
             let specifier = specifier.map_err(|_| {
                 CommittedValueError::JavaScript(

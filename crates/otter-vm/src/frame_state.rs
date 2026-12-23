@@ -345,7 +345,7 @@ impl ParkedFrameState {
             .collect();
         let mut parked = Self::from_inputs(
             frame.header,
-            SmallVec::from_slice(&frame.registers),
+            frame.registers.values().collect(),
             arguments,
             0,
             frame.self_value(),

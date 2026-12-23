@@ -201,7 +201,7 @@ impl Interpreter {
             let frame = &stack[top_idx];
             let dst = register_operand(operands.first()).map_err(CommittedValueError::Fatal)?;
             let src = register_operand(operands.get(1)).map_err(CommittedValueError::Fatal)?;
-            let target = *read_register(frame, src).map_err(CommittedValueError::Fatal)?;
+            let target = read_register(frame, src).map_err(CommittedValueError::Fatal)?;
             (dst, src, target)
         };
         if let Some(keys) = self
@@ -213,7 +213,7 @@ impl Interpreter {
         }
         // Proving the cache declined may have built a prototype's key array
         // and collected: the frame's register holds the moved target.
-        let target = *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+        let target = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
         let keys = self.enumerable_for_in_string_keys_for_value(stack, context, target)?;
         let names = self
             .scoped_key_strings(&keys)
@@ -242,9 +242,9 @@ impl Interpreter {
             let excluded_reg =
                 register_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
             (
-                *read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?,
-                *read_register(frame, src_reg).map_err(CommittedValueError::Fatal)?,
-                *read_register(frame, excluded_reg).map_err(CommittedValueError::Fatal)?,
+                read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?,
+                read_register(frame, src_reg).map_err(CommittedValueError::Fatal)?,
+                read_register(frame, excluded_reg).map_err(CommittedValueError::Fatal)?,
             )
         };
         let excluded: Vec<Value> = match excluded_value.as_array() {
@@ -293,14 +293,14 @@ impl Interpreter {
         src_reg: u16,
     ) -> Result<(), CommittedValueError> {
         let target =
-            *read_register(&stack[frame_index], target_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[frame_index], target_reg).map_err(CommittedValueError::Fatal)?;
         if target.is_object() {
             let existing: std::collections::HashSet<String> = self
                 .enumerable_own_string_keys_for_value(stack, context, target, 0)?
                 .into_iter()
                 .collect();
             let src =
-                *read_register(&stack[frame_index], src_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[frame_index], src_reg).map_err(CommittedValueError::Fatal)?;
             if !src.is_object() {
                 stack[frame_index]
                     .advance_pc()
@@ -375,10 +375,10 @@ impl Interpreter {
             .get(frame_index)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        let target = *read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?;
-        let key_value = *read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
+        let target = read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?;
+        let key_value = read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
         let desc_value =
-            *read_register(frame, descriptor_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(frame, descriptor_reg).map_err(CommittedValueError::Fatal)?;
         self.define_own_property_values(stack, context, target, key_value, desc_value)?;
         stack[frame_index]
             .advance_pc()
@@ -403,9 +403,9 @@ impl Interpreter {
             .get(frame_index)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        let target = *read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?;
-        let key_value = *read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
-        let value = *read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
+        let target = read_register(frame, target_reg).map_err(CommittedValueError::Fatal)?;
+        let key_value = read_register(frame, key_reg).map_err(CommittedValueError::Fatal)?;
+        let value = read_register(frame, value_reg).map_err(CommittedValueError::Fatal)?;
         if !target.is_object_type() {
             return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
         }
@@ -1729,7 +1729,7 @@ fn collect_call_args(
     let mut args: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
     for i in 0..argc {
         let r = register_operand(operands.get(args_start + i))?;
-        args.push(*read_register(frame, r)?);
+        args.push(read_register(frame, r)?);
     }
     Ok(args)
 }

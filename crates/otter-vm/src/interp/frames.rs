@@ -809,7 +809,7 @@ mod tests {
             Value::number_i32(13),
         ]);
         let parked = interp.park_active_frame(&frame);
-        frame.registers.fill(Value::UNDEFINED);
+        frame.registers.copy_from_slice(&[Value::UNDEFINED; 3]);
         assert_eq!(parked.debug_register(1), Some(Value::number_i32(11)));
         let resumed = interp.resume_parked_frame(parked).unwrap();
         assert_eq!(resumed.initial_registers[2], Value::number_i32(13));

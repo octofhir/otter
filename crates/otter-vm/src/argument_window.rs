@@ -20,6 +20,8 @@
 //! - [`crate::call_ops`]
 //! - [`crate::native_abi::Frame`]
 
+#![forbid(unsafe_code)]
+
 use smallvec::SmallVec;
 
 use crate::{CodeBlock, CodeBlockInstruction, Frame, Value, VmError, read_register};
@@ -146,7 +148,8 @@ impl<'frame, 'code> BytecodeArgumentWindow<'frame, 'code> {
         }
     }
 
-    fn get(&self, index: usize) -> Result<&Value, VmError> {
+    /// Read the current argument without borrowing its register across a call.
+    pub(crate) fn value(&self, index: usize) -> Result<Value, VmError> {
         if index >= self.len {
             return Err(VmError::InvalidOperand);
         }
@@ -166,16 +169,11 @@ impl<'frame, 'code> BytecodeArgumentWindow<'frame, 'code> {
         self.len
     }
 
-    /// The window's value at `index`.
-    pub(crate) fn value(&self, index: usize) -> Result<Value, VmError> {
-        self.get(index).copied()
-    }
-
     /// Append the window's values to `out`, in order.
     pub(crate) fn copy_into(&self, out: &mut SmallVec<[Value; 8]>) -> Result<(), VmError> {
         out.reserve(self.len);
         for index in 0..self.len {
-            out.push(*self.get(index)?);
+            out.push(self.value(index)?);
         }
         Ok(())
     }
@@ -183,7 +181,7 @@ impl<'frame, 'code> BytecodeArgumentWindow<'frame, 'code> {
     pub(crate) fn to_smallvec8(&self) -> Result<SmallVec<[Value; 8]>, VmError> {
         let mut args = SmallVec::with_capacity(self.len);
         for index in 0..self.len {
-            args.push(*self.get(index)?);
+            args.push(self.value(index)?);
         }
         Ok(args)
     }

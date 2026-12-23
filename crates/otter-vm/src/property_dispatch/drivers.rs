@@ -53,7 +53,7 @@ impl Interpreter {
             .advance_pc()
             .map_err(CommittedValueError::Fatal)?;
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         self.invoke(stack, context, &getter, receiver, SmallVec::new(), dst)
             .map_err(CommittedValueError::JavaScript)?;
         Ok(true)
@@ -75,7 +75,7 @@ impl Interpreter {
     ) -> Result<bool, CommittedValueError> {
         let top_idx = stack.len() - 1;
         let mut receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let object = receiver.as_object();
         if object.is_none() {
             match self.projected_load(slot, receiver, atomized_key) {
@@ -91,7 +91,7 @@ impl Interpreter {
             }
             // Preparing an exotic lookup start can scavenge its receiver.
             receiver =
-                *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         }
         if let Some(obj) = object {
             slot.record_miss();
@@ -156,7 +156,7 @@ impl Interpreter {
                 VmGetOutcome::InvokeGetter { getter } => {
                     if abstract_ops::is_callable(&getter) {
                         let args: SmallVec<[Value; 8]> = SmallVec::new();
-                        let receiver = *read_register(&stack[top_idx], obj_reg)
+                        let receiver = read_register(&stack[top_idx], obj_reg)
                             .map_err(CommittedValueError::Fatal)?;
                         self.invoke(stack, context, &getter, receiver, args, dst)
                             .map_err(CommittedValueError::JavaScript)?;
@@ -191,7 +191,7 @@ impl Interpreter {
                         let args: SmallVec<[Value; 8]> = SmallVec::new();
                         // The lookup may have run a proxy trap that collected;
                         // the receiver's register is the root.
-                        let receiver = *read_register(&stack[top_idx], obj_reg)
+                        let receiver = read_register(&stack[top_idx], obj_reg)
                             .map_err(CommittedValueError::Fatal)?;
                         self.invoke(stack, context, &getter, receiver, args, dst)
                             .map_err(CommittedValueError::JavaScript)?;
@@ -215,7 +215,7 @@ impl Interpreter {
             // Boxing can move a string, symbol or BigInt receiver. Its source
             // register is the existing root; the copied value is no longer live.
             let receiver =
-                *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+                read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
             let key = VmPropertyKey::atom(atomized_key);
             stack[top_idx]
                 .advance_pc()
@@ -226,7 +226,7 @@ impl Interpreter {
                 VmGetOutcome::InvokeGetter { getter } => {
                     if abstract_ops::is_callable(&getter) {
                         let args: SmallVec<[Value; 8]> = SmallVec::new();
-                        let receiver = *read_register(&stack[top_idx], obj_reg)
+                        let receiver = read_register(&stack[top_idx], obj_reg)
                             .map_err(CommittedValueError::Fatal)?;
                         self.invoke(stack, context, &getter, receiver, args, dst)
                             .map_err(CommittedValueError::JavaScript)?;
@@ -1164,9 +1164,9 @@ impl Interpreter {
             .map_err(CommittedValueError::Fatal)?;
         property_slot.record_attempt();
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let mut value =
-            *read_register(&stack[top_idx], src_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], src_reg).map_err(CommittedValueError::Fatal)?;
         // §15.7.1 — Op::StorePropertyStrict forces strict PutValue
         // failure semantics for class parts lowered into sloppy frames.
         let strict = force_strict || Self::current_frame_is_strict(stack, context);
@@ -1211,7 +1211,7 @@ impl Interpreter {
             // The key string's allocation may have collected; the stored
             // value's register is its root, and the trap and the descriptor
             // reads below run code, so every later use reads it again.
-            value = *read_register(&stack[top_idx], src_reg).map_err(CommittedValueError::Fatal)?;
+            value = read_register(&stack[top_idx], src_reg).map_err(CommittedValueError::Fatal)?;
             let key_vm = VmPropertyKey::atom(atomized_key);
             let trap_args: SmallVec<[Value; 8]> = smallvec::smallvec![
                 proxy.target(&self.gc_heap),
@@ -1244,7 +1244,7 @@ impl Interpreter {
                         &key_vm,
                         0,
                     )?;
-                    let value = *read_register(&stack[top_idx], src_reg)
+                    let value = read_register(&stack[top_idx], src_reg)
                         .map_err(CommittedValueError::Fatal)?;
                     if let Some(desc) = target_desc.as_ref()
                         && !desc.configurable()
@@ -1284,7 +1284,7 @@ impl Interpreter {
                     // through the value-level funnel rather than a
                     // receiver-blind fast path.
                     let target_value = fallthrough_target;
-                    let value = *read_register(&stack[top_idx], src_reg)
+                    let value = read_register(&stack[top_idx], src_reg)
                         .map_err(CommittedValueError::Fatal)?;
                     if !self.ordinary_set_data_value(
                         stack,
@@ -1683,7 +1683,7 @@ impl Interpreter {
             .map_err(CommittedValueError::Fatal)?;
         let top_idx = stack.len() - 1;
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let Some(proxy) = receiver.as_proxy() else {
             return Ok(false);
         };
@@ -1723,11 +1723,11 @@ impl Interpreter {
         let idx_reg = register_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
         let top_idx = stack.len() - 1;
         let receiver =
-            *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         if !receiver.is_proxy() {
             return Ok(false);
         }
-        let idx = *read_register(&stack[top_idx], idx_reg).map_err(CommittedValueError::Fatal)?;
+        let idx = read_register(&stack[top_idx], idx_reg).map_err(CommittedValueError::Fatal)?;
         let key = Self::coerce_vm_property_key(Some(&idx), &self.gc_heap)
             .map_err(CommittedValueError::JavaScript)?;
         stack[top_idx]

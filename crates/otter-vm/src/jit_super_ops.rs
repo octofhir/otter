@@ -54,7 +54,7 @@ impl Interpreter {
                     .ok_or(VmError::InvalidOperand)
                     .map_err(CommittedValueError::Fatal)?;
                 let name = atom.name();
-                let home = *read_register(&stack[frame_index], arg1 as u16)
+                let home = read_register(&stack[frame_index], arg1 as u16)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_load_super_property(
                     context,
@@ -67,9 +67,9 @@ impl Interpreter {
             }
             value if value == Op::LoadSuperElement as u8 => {
                 let dst = arg0 as u16;
-                let home = *read_register(&stack[frame_index], arg1 as u16)
+                let home = read_register(&stack[frame_index], arg1 as u16)
                     .map_err(CommittedValueError::Fatal)?;
-                let key_raw = *read_register(&stack[frame_index], arg2 as u16)
+                let key_raw = read_register(&stack[frame_index], arg2 as u16)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_load_super_property(
                     context,
@@ -86,9 +86,9 @@ impl Interpreter {
                     .ok_or(VmError::InvalidOperand)
                     .map_err(CommittedValueError::Fatal)?;
                 let name = atom.name();
-                let home = *read_register(&stack[frame_index], arg0 as u16)
+                let home = read_register(&stack[frame_index], arg0 as u16)
                     .map_err(CommittedValueError::Fatal)?;
-                let value = *read_register(&stack[frame_index], arg2 as u16)
+                let value = read_register(&stack[frame_index], arg2 as u16)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_store_super_property(
                     context,
@@ -101,11 +101,11 @@ impl Interpreter {
                 )?;
             }
             value if value == Op::SetSuperElement as u8 => {
-                let home = *read_register(&stack[frame_index], arg0 as u16)
+                let home = read_register(&stack[frame_index], arg0 as u16)
                     .map_err(CommittedValueError::Fatal)?;
-                let key_raw = *read_register(&stack[frame_index], arg1 as u16)
+                let key_raw = read_register(&stack[frame_index], arg1 as u16)
                     .map_err(CommittedValueError::Fatal)?;
-                let value = *read_register(&stack[frame_index], arg2 as u16)
+                let value = read_register(&stack[frame_index], arg2 as u16)
                     .map_err(CommittedValueError::Fatal)?;
                 self.run_store_super_property(
                     context,

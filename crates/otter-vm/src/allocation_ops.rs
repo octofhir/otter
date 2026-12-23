@@ -415,7 +415,7 @@ impl Interpreter {
         {
             let frame = &stack[top_idx];
             for index in 0..count {
-                values.push(*read_register(
+                values.push(read_register(
                     frame,
                     register_operand(operands.get(3 + index))?,
                 )?);
@@ -518,7 +518,7 @@ impl Interpreter {
         {
             let frame = &stack[top_idx];
             for &r in source_regs {
-                elements.push(*read_register(frame, r)?);
+                elements.push(read_register(frame, r)?);
             }
         }
         let value =
@@ -786,7 +786,7 @@ impl Interpreter {
         value_reg: u16,
     ) -> Result<(), VmError> {
         let frame = &stack[top_idx];
-        let value = *read_register(frame, value_reg)?;
+        let value = read_register(frame, value_reg)?;
         let array = read_register(frame, arr_reg)?
             .as_array()
             .ok_or(VmError::TypeMismatch)?;
@@ -806,7 +806,7 @@ impl Interpreter {
         target_reg: u16,
     ) -> Result<(), VmError> {
         let frame = &stack[top_idx];
-        let target = *read_register(frame, target_reg)?;
+        let target = read_register(frame, target_reg)?;
         let weak_ref = self.with_allocation_roots(stack, |vm| {
             vm.with_handle_scope(|vm, scope| {
                 let target = vm.scoped_value(scope, target);
@@ -828,7 +828,7 @@ impl Interpreter {
         callback_reg: u16,
     ) -> Result<(), VmError> {
         let frame = &stack[top_idx];
-        let callback = *read_register(frame, callback_reg)?;
+        let callback = read_register(frame, callback_reg)?;
         let registry = self.with_allocation_roots(stack, |vm| {
             let realm_id = vm.reaction_realm(Some(callback), vm.active_realm_id)?;
             let async_context = vm.async_context();

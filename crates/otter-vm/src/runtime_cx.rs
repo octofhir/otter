@@ -669,9 +669,7 @@ impl<'rt> NativeCtx<'rt> {
         &mut self,
         bytes: u64,
     ) -> Result<otter_gc::ExternalMemory, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         self.heap_mut()
             .reserve_external_with_roots(bytes, &mut external_visit)
     }
@@ -783,7 +781,8 @@ impl<'rt> NativeCtx<'rt> {
         &mut self,
         data: T,
     ) -> Result<object::JsObject, otter_gc::OutOfMemory> {
-        self.alloc_host_object_with_roots(data, &mut [], &mut [])
+        let shape_root = self.cx.interp.null_prototype_root();
+        object::alloc_host_object_with_shape_roots(self.heap_mut(), shape_root, data, &mut |_| {})
     }
 
     /// Allocate a host-data object whose payload explicitly traces opaque
@@ -793,9 +792,7 @@ impl<'rt> NativeCtx<'rt> {
         data: T,
     ) -> Result<object::JsObject, otter_gc::OutOfMemory> {
         let shape_root = self.cx.interp.null_prototype_root();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         object::alloc_traced_host_object_with_shape_roots(
             self.heap_mut(),
             shape_root,
@@ -820,25 +817,6 @@ impl<'rt> NativeCtx<'rt> {
             .constructor_prototype_value(constructor_name)
             .ok()
             .filter(|value| value.is_object_type())
-    }
-
-    /// Allocate a host-data object while keeping additional local values alive.
-    pub(crate) fn alloc_host_object_with_roots<T: object::HostObjectData>(
-        &mut self,
-        data: T,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<object::JsObject, otter_gc::OutOfMemory> {
-        let shape_root = self.cx.interp.null_prototype_root();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        object::alloc_host_object_with_shape_roots(
-            self.heap_mut(),
-            shape_root,
-            data,
-            &mut external_visit,
-        )
     }
 
     /// Allocate a captured native function through the native root contract.
@@ -884,9 +862,7 @@ impl<'rt> NativeCtx<'rt> {
             + Sync
             + 'static,
     {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         let value = native_function::native_value_with_captures_and_roots(
             self.heap_mut(),
             name,
@@ -907,9 +883,7 @@ impl<'rt> NativeCtx<'rt> {
         captures: smallvec::SmallVec<[Value; 4]>,
         call: native_function::NativeCapturesFn,
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         let value = native_function::native_value_with_static_captures_and_roots(
             self.heap_mut(),
             name,
@@ -923,17 +897,13 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Allocate a `Map` body through the native root contract.
     pub fn alloc_map(&mut self) -> Result<collections::JsMap, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         collections::alloc_map_with_roots(self.heap_mut(), &mut external_visit)
     }
 
     /// Allocate a `Set` body through the native root contract.
     pub fn alloc_set(&mut self) -> Result<collections::JsSet, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         collections::alloc_set_with_roots(self.heap_mut(), &mut external_visit)
     }
 
@@ -1291,17 +1261,13 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Allocate a `WeakMap` body through the native root contract.
     pub fn alloc_weak_map(&mut self) -> Result<collections::JsWeakMap, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         collections::alloc_weak_map_with_roots(self.heap_mut(), &mut external_visit)
     }
 
     /// Allocate a `WeakSet` body through the native root contract.
     pub fn alloc_weak_set(&mut self) -> Result<collections::JsWeakSet, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [], &mut []);
-        };
+        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
         collections::alloc_weak_set_with_roots(self.heap_mut(), &mut external_visit)
     }
 
@@ -3324,11 +3290,13 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         length: u8,
         call: native_function::NativeFastFn,
     ) -> Result<Local<'scope>, NativeError> {
-        let result = self
-            .ctx
-            .cx
-            .interp
-            .scoped_native_static(self.token, name, length, call);
+        let result = self.ctx.cx.interp.scoped_native_call(
+            self.token,
+            name,
+            length,
+            crate::NativeCall::Static(call),
+            &[],
+        );
         result.map_err(|error| self.vm_error(error, "NativeScope::native_method"))
     }
 
@@ -3344,9 +3312,8 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             .ctx
             .cx
             .interp
-            .native_function_from_call_host_rooted(name, length, call, &mut [], &mut [])
-            .map(|value| self.value(value));
-        result.map_err(|error| self.vm_error(VmError::from(error), "NativeScope::native_call"))
+            .scoped_native_call(self.token, name, length, call, &[]);
+        result.map_err(|error| self.vm_error(error, "NativeScope::native_call"))
     }
 
     /// Allocate a dynamic native callable with rooted JavaScript captures.

@@ -577,13 +577,27 @@ impl JsClosure {
         self.with_rare(heap, |rare| (rare.prototype, rare.prototype_writable))
     }
 
+    /// A plain closure with no property bag or prototype override inherits
+    /// the intrinsic @@hasInstance. Read its current data slot on every probe;
+    /// replacing the prototype never requires invalidating an interpreter cache.
+    #[inline]
+    pub(crate) fn ordinary_instance_prototype(self, heap: &GcHeap) -> Option<Value> {
+        let rare = heap.read_payload(self.handle, |body| {
+            (body.named_lookup() == CLOSURE_LOOKUP_ORDINARY)
+                .then(|| body.rare())
+                .flatten()
+        })?;
+        heap.read_payload(rare, |body| {
+            body.prototype_ordinary.then_some(body.prototype)
+        })
+    }
+
     /// Store the function's `prototype` value into the rare record the caller
     /// already allocated. The value may be younger than the record, so the
     /// edge is barriered. A different value retires every constructor family
     /// of this closure: each was selected for the replaced prototype, so the
     /// head never names a stale family.
     pub(crate) fn set_prototype_value(self, heap: &mut GcHeap, value: Value) {
-        use crate::pelt::PeltField as _;
         let rare = self
             .rare(heap)
             .expect("a prototype value is stored into an allocated rare record");
@@ -599,14 +613,7 @@ impl JsClosure {
             rare.prototype = value;
             rare.prototype_ordinary = value.as_object().is_some();
         });
-        let mut child = value;
-        let mut visit = |slot: *mut RawGc| {
-            // SAFETY: `pelt_trace` hands out pointers into the local copy of
-            // the value; the slot is read to record its edge only.
-            let raw = unsafe { *slot };
-            heap.record_write_edge(rare, raw);
-        };
-        child.pelt_trace(&mut visit);
+        heap.record_write(rare, &value);
     }
 
     /// Whether a generated `instanceof` site's cell ever cached this closure.

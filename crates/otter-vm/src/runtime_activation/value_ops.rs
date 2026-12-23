@@ -1400,10 +1400,8 @@ mod tests {
             )
             .expect("valid bytecode fixture");
         let (prototype, first, second) = vm.with_handle_scope(|vm, scope| {
-            let prototype = Value::object(
-                vm.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-                    .expect("clean terminal prototype"),
-            );
+            let prototype =
+                Value::object(vm.alloc_bare_object().expect("clean terminal prototype"));
             let prototype = vm.scoped_value(scope, prototype);
             let first = vm
                 .allocate_object_literal_value(0)

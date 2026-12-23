@@ -91,7 +91,7 @@ impl Interpreter {
         let reject_slot = self.push_iteration_anchor(capability.reject) - 1;
         let result = (|| -> Result<Value, CommittedValueError> {
             let state_obj = self
-                .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
+                .alloc_bare_object()
                 .map_err(CommittedValueError::JavaScript)?;
             let st = self.push_iteration_anchor(Value::object(state_obj)) - 1;
             let resolve = self.iteration_anchor(resolve_slot);

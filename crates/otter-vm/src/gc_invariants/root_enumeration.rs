@@ -138,9 +138,7 @@ fn context_root_survives_force_gc() {
         &mut |_| {},
     )
     .expect("outer context");
-    let payload = interp
-        .alloc_host_object_with_roots(&mut [], &mut [])
-        .expect("slot payload");
+    let payload = interp.alloc_bare_object().expect("slot payload");
     assert!(context::write_slot(
         interp.gc_heap_mut(),
         outer,

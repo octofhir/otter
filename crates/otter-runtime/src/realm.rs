@@ -316,22 +316,7 @@ impl<'a> RuntimeExtensionContext<'a> {
         length: u8,
         call: RuntimeNativeFastFn,
     ) -> Result<(), OtterError> {
-        let value = self
-            .realm
-            .interp
-            .native_function_static_host_rooted(name, length, call, &mut [], &mut [])
-            .map_err(|oom| OtterError::OutOfMemory {
-                requested_bytes: oom.requested_bytes(),
-                heap_limit_bytes: oom.heap_limit_bytes(),
-            })?;
-        self.realm.interp.set_global(name, value).map_err(|error| {
-            crate::map_vm_error(otter_vm::RunError {
-                error,
-                frames: Vec::new(),
-                detail: None,
-            })
-        })?;
-        Ok(())
+        self.install_native_global_call(name, length, RuntimeNativeCall::Static(call))
     }
 
     /// Install a captured native call target as a realm global.
@@ -341,22 +326,10 @@ impl<'a> RuntimeExtensionContext<'a> {
         length: u8,
         call: RuntimeNativeCall,
     ) -> Result<(), OtterError> {
-        let value = self
-            .realm
+        self.realm
             .interp
-            .native_function_from_call_host_rooted(name, length, call, &mut [], &mut [])
-            .map_err(|oom| OtterError::OutOfMemory {
-                requested_bytes: oom.requested_bytes(),
-                heap_limit_bytes: oom.heap_limit_bytes(),
-            })?;
-        self.realm.interp.set_global(name, value).map_err(|error| {
-            crate::map_vm_error(otter_vm::RunError {
-                error,
-                frames: Vec::new(),
-                detail: None,
-            })
-        })?;
-        Ok(())
+            .install_native_global(name, length, call)
+            .map_err(crate::realm::map_realm_vm_error)
     }
 }
 

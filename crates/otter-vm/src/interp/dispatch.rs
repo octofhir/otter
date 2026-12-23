@@ -601,6 +601,22 @@ impl Interpreter {
                         false,
                         |a, b| Some(a & b)
                     ),
+                    Op::Instanceof => {
+                        // Only an immediate, ordinary prototype hit is pure.
+                        // A miss must publish the PC before any getter or trap.
+                        if let Some(receiver) = read(word(1)).as_object()
+                            && let Some(constructor) = read(word(2)).as_closure(&self.gc_heap)
+                            && let Some(prototype) =
+                                constructor.ordinary_instance_prototype(&self.gc_heap)
+                            && crate::object::has_direct_instance_prototype(
+                                receiver,
+                                &self.gc_heap,
+                                prototype,
+                            )
+                        {
+                            commit!(write(word(0), Value::boolean(true)));
+                        }
+                    }
                     Op::LessThan => {
                         compare!(read(word(1)), read(word(2)), Op::LessThan, |a, b| a < b)
                     }

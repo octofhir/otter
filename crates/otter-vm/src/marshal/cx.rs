@@ -175,18 +175,7 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
         length: u8,
         call: crate::NativeCall,
     ) -> Result<Local<'s>, JsError> {
-        let scope = self.scope;
-        let value = match self.interp().native_function_from_call_host_rooted(
-            name,
-            length,
-            call,
-            &mut [],
-            &mut [],
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(self.vm_err(VmError::from(error))),
-        };
-        Ok(self.interp().scoped_value(scope, value))
+        self.native_call_capturing(name, length, call, &[])
     }
 
     /// [`Self::native_call`] whose body receives `captures`, traced for the
@@ -199,18 +188,9 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
         captures: &[Local<'_>],
     ) -> Result<Local<'s>, JsError> {
         let scope = self.scope;
-        let captures: smallvec::SmallVec<[Value; 4]> = captures
-            .iter()
-            .map(|capture| self.ctx.cx.interp.escape_scoped(*capture))
-            .collect();
-        let value = match self
-            .interp()
-            .native_function_capturing_host_rooted(name, length, call, captures)
-        {
-            Ok(value) => value,
-            Err(error) => return Err(self.vm_err(VmError::from(error))),
-        };
-        Ok(self.interp().scoped_value(scope, value))
+        self.interp()
+            .scoped_native_call(scope, name, length, call, captures)
+            .map_err(|error| self.vm_err(error))
     }
 
     /// Park a `BigInt` immediate built from a signed 64-bit integer. Unlike

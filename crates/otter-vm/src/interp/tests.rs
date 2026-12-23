@@ -4257,9 +4257,7 @@ fn host_rooted_object_and_array_helpers_use_young_allocation() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
 
-    let mut host = interp
-        .alloc_host_object_with_roots(&mut [], &mut [])
-        .expect("host object allocation");
+    let mut host = interp.alloc_bare_object().expect("host object allocation");
     let mut host_root = Value::object(host);
     let elements = [Value::number(NumberValue::from_i32(1))];
     let array = interp

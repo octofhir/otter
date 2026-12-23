@@ -170,9 +170,7 @@ mod tests {
             assert_eq!(matches.get(), 1);
             let provisional = vm.gc_heap.read_payload(layout, ConstructorLayoutBody::root);
             for _ in 0..7 {
-                let receiver = vm
-                    .alloc_runtime_rooted_object_with_shape(provisional, &mut [], &mut [])
-                    .unwrap();
+                let receiver = vm.alloc_shaped_object(provisional).unwrap();
                 let receiver = vm.scoped_value(scope, Value::object(receiver));
                 let mut frame = Frame::new(
                     VmFrameHeader::interpreter(1, 0),
@@ -244,7 +242,7 @@ mod tests {
             );
             for _ in 0..7 {
                 let receiver = vm
-                    .alloc_runtime_rooted_object_with_shape(provisional, &mut [], &mut [])
+                    .alloc_shaped_object(provisional)
                     .unwrap();
                 let receiver = vm.scoped_value(scope, Value::object(receiver));
                 let mut frame = Frame::new(

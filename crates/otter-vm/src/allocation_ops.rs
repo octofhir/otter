@@ -32,8 +32,7 @@
 
 use crate::activation_stack::ActivationStack;
 use crate::{
-    ExecutionContext, Frame, Interpreter, IteratorHandle, IteratorState, NativeCall, NativeFastFn,
-    NativeFunction, Value, VmError,
+    ExecutionContext, Frame, Interpreter, IteratorHandle, IteratorState, Value, VmError,
     operand_decode::{const_operand, register_operand},
     read_register, regexp, write_register,
 };
@@ -78,71 +77,20 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn alloc_runtime_rooted_object_with_roots(
-        &mut self,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, VmError> {
-        let root = self.null_prototype_root();
-        self.alloc_runtime_rooted_object_with_shape(root, value_roots, slice_roots)
+    /// Allocate a null-prototype object in the current realm.
+    pub(crate) fn alloc_bare_object(&mut self) -> Result<crate::JsObject, VmError> {
+        self.alloc_shaped_object(self.null_prototype_root())
     }
 
-    /// An object of `root`'s lineage (whose prototype the root fixes) with
-    /// the inline geometry owned by that exact shape.
-    pub(crate) fn alloc_runtime_rooted_object_with_shape(
+    /// The shape fixes the prototype and the inline geometry. Pending values
+    /// belong to the caller's scope, never to an array of stack addresses.
+    pub(crate) fn alloc_shaped_object(
         &mut self,
         root: crate::object::ShapeHandle,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, VmError> {
+    ) -> Result<crate::JsObject, VmError> {
         self.with_runtime_roots(|vm| {
-            let shape_root = root;
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            crate::object::alloc_object_with_shape_roots(
-                &mut vm.gc_heap,
-                shape_root,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
-        })
-    }
-
-    /// Allocate a host-created object while exposing runtime roots and
-    /// caller-owned pending values.
-    ///
-    /// Runtime integration code uses this instead of borrowing the raw GC heap
-    /// when it creates JS objects outside a VM frame stack.
-    pub fn alloc_host_object_with_roots(
-        &mut self,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, otter_gc::OutOfMemory> {
-        self.with_runtime_roots(|vm| {
-            let shape_root = vm.null_prototype_root();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            crate::object::alloc_object_with_shape_roots(
-                &mut vm.gc_heap,
-                shape_root,
-                &mut external_visit,
-            )
+            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut |_| {})
+                .map_err(VmError::from)
         })
     }
 
@@ -375,125 +323,6 @@ impl Interpreter {
             )?;
             let array = vm.register_array_prototype_override(array)?;
             Ok(array)
-        })
-    }
-
-    /// Allocate a host-created static native function while exposing
-    /// runtime roots and caller-owned pending values.
-    pub fn native_function_static_host_rooted(
-        &mut self,
-        name: &'static str,
-        length: u8,
-        call: NativeFastFn,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<Value, otter_gc::OutOfMemory> {
-        self.with_runtime_roots(|vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let value = Value::native_function(NativeFunction::new_static_with_roots(
-                &mut vm.gc_heap,
-                name,
-                length,
-                call,
-                &mut external_visit,
-            )?);
-            Ok(vm.stamp_native_creation_realm(value))
-        })
-    }
-
-    /// Allocate a host-created native function while exposing runtime
-    /// roots and caller-owned pending values.
-    pub fn native_function_from_call_host_rooted(
-        &mut self,
-        name: &'static str,
-        length: u8,
-        call: NativeCall,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<Value, otter_gc::OutOfMemory> {
-        self.with_runtime_roots(|vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let value = Value::native_function(NativeFunction::from_call_with_roots(
-                &mut vm.gc_heap,
-                name,
-                length,
-                call,
-                &mut external_visit,
-            )?);
-            Ok(vm.stamp_native_creation_realm(value))
-        })
-    }
-
-    /// Allocate a host-created native function whose body receives the traced
-    /// `captures`, while exposing runtime roots.
-    pub fn native_function_capturing_host_rooted(
-        &mut self,
-        name: &'static str,
-        length: u8,
-        call: NativeCall,
-        captures: smallvec::SmallVec<[Value; 4]>,
-    ) -> Result<Value, otter_gc::OutOfMemory> {
-        self.with_runtime_roots(|vm| {
-            let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
-            let value = Value::native_function(NativeFunction::from_call_capturing_with_roots(
-                &mut vm.gc_heap,
-                name,
-                length,
-                call,
-                captures,
-                &mut external_visit,
-            )?);
-            Ok(vm.stamp_native_creation_realm(value))
-        })
-    }
-
-    /// Allocate a host-created native constructor while exposing runtime roots
-    /// and caller-owned pending values.
-    pub fn native_constructor_from_call_host_rooted(
-        &mut self,
-        name: &'static str,
-        length: u8,
-        call: NativeCall,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<Value, otter_gc::OutOfMemory> {
-        self.with_runtime_roots(|vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let value = Value::native_function(NativeFunction::from_constructor_call_with_roots(
-                &mut vm.gc_heap,
-                name,
-                length,
-                call,
-                &mut external_visit,
-            )?);
-            Ok(vm.stamp_native_creation_realm(value))
         })
     }
 

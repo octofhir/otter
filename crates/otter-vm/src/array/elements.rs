@@ -1497,9 +1497,7 @@ mod tests {
             )
             .expect("numeric array");
         let root = interp.persistent_root_insert(Value::array(array));
-        let mut child = interp
-            .alloc_host_object_with_roots(&mut [], &mut [])
-            .expect("child object");
+        let mut child = interp.alloc_bare_object().expect("child object");
         assert!(
             crate::object::define_own_property_in_place(
                 &mut child,

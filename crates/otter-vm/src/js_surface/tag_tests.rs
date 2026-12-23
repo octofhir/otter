@@ -25,9 +25,7 @@ fn string_tag_builder_keeps_receiver_current_at_strides_1_to_16() {
         let mut vm = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         vm.gc_heap.set_gc_stress(0, false);
         vm.with_runtime_roots(|vm| {
-            let object = vm
-                .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-                .unwrap();
+            let object = vm.alloc_bare_object().unwrap();
             let original = object.offset();
             vm.gc_heap.set_gc_stress(stride, false);
             let before = vm.gc_heap.gc_stats().clone();
@@ -73,9 +71,7 @@ fn string_tag_builder_keeps_receiver_current_at_strides_1_to_16() {
 fn string_tag_builder_reports_non_extensible_rejection() {
     let mut vm = crate::Interpreter::new().expect("fixture interpreter bootstrap");
     vm.with_runtime_roots(|vm| {
-        let mut object = vm
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .unwrap();
+        let mut object = vm.alloc_bare_object().unwrap();
         object::prevent_extensions(&mut object, &mut vm.gc_heap).unwrap();
         let mut builder = ObjectBuilder::from_object(&mut vm.gc_heap, object);
         assert!(matches!(

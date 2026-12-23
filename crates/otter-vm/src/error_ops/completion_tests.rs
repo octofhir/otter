@@ -51,17 +51,15 @@ fn synchronous_and_nested_call_construct_preserve_real_materialization_oom() {
                     scope.set(child, "marker", marker).expect("rooted marker");
                     let alias = scope.value(scope.raw(child));
                     let target = if mode == 2 {
-                        scope
-                            .context()
-                            .interp_mut()
-                            .native_constructor_from_call_host_rooted(
+                        Value::native_function(
+                            crate::NativeFunction::from_constructor_call(
+                                scope.context().heap_mut(),
                                 "CompletedConstructor",
                                 1,
                                 NativeCall::Static(oversized_error),
-                                &mut [],
-                                &mut [],
                             )
-                            .expect("actual native constructor")
+                            .expect("actual native constructor"),
+                        )
                     } else {
                         crate::native_function::native_value_static(
                             scope.context().heap_mut(),

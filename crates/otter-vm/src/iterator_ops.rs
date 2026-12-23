@@ -2264,7 +2264,7 @@ impl Interpreter {
                 .iter()
                 .map(|value| interp.scoped_value(scope, *value))
                 .collect::<Vec<_>>();
-            let object = interp.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])?;
+            let object = interp.alloc_bare_object()?;
             let object = interp.scoped_value(scope, Value::object(object));
             for (key, value) in keys.iter().zip(&results) {
                 let key = interp.escape_scoped(*key);

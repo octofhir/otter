@@ -1135,9 +1135,7 @@ fn projected_array_overwrite_uses_bag_field_authority() {
 /// An ordinary object a keyed store loop built past the fast-property soft
 /// limit, which leaves it in dictionary mode.
 fn keyed_dictionary(vm: &mut crate::Interpreter, keys: usize, base: i32) -> object::JsObject {
-    let mut built = vm
-        .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-        .expect("object");
+    let mut built = vm.alloc_bare_object().expect("object");
     for index in 0..keys {
         object::normalize_before_keyed_addition(
             &mut built,

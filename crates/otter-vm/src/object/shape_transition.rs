@@ -593,16 +593,8 @@ mod tests {
             .expect("fixture interpreter bootstrap");
         interp.with_runtime_roots(|interp| {
             let scope = otter_gc::HandleScope::new(interp.gc_heap().handle_stack());
-            let first = scope.local(
-                interp
-                    .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-                    .expect("first receiver"),
-            );
-            let second = scope.local(
-                interp
-                    .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-                    .expect("second receiver"),
-            );
+            let first = scope.local(interp.alloc_bare_object().expect("first receiver"));
+            let second = scope.local(interp.alloc_bare_object().expect("second receiver"));
             let key = super::super::intern_fixture_key(interp.gc_heap_mut(), "x");
             let transition = capture_store_property_transition(
                 first.get(),

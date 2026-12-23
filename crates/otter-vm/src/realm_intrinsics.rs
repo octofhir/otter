@@ -810,7 +810,7 @@ mod tests {
         );
 
         let mut obj = interp
-            .alloc_host_object_with_roots(&mut [], &mut [])
+            .alloc_bare_object()
             .expect("alloc object after scavenge");
         let cached_proto = interp.object_prototype_object_opt().unwrap();
         assert!(

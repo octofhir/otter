@@ -90,15 +90,7 @@ impl Runtime {
         length: u8,
         call: RuntimeNativeFastFn,
     ) -> Result<(), OtterError> {
-        let value = self
-            .interp
-            .native_function_static_host_rooted(name, length, call, &mut [], &mut [])
-            .map_err(|oom| OtterError::OutOfMemory {
-                requested_bytes: oom.requested_bytes(),
-                heap_limit_bytes: oom.heap_limit_bytes(),
-            })?;
-        self.set_global(name, value)?;
-        Ok(())
+        self.install_native_global_call(name, length, RuntimeNativeCall::Static(call))
     }
 
     /// Install a host-defined native function or closure as a global binding.
@@ -118,15 +110,9 @@ impl Runtime {
         length: u8,
         call: RuntimeNativeCall,
     ) -> Result<(), OtterError> {
-        let value = self
-            .interp
-            .native_function_from_call_host_rooted(name, length, call, &mut [], &mut [])
-            .map_err(|oom| OtterError::OutOfMemory {
-                requested_bytes: oom.requested_bytes(),
-                heap_limit_bytes: oom.heap_limit_bytes(),
-            })?;
-        self.set_global(name, value)?;
-        Ok(())
+        self.interp
+            .install_native_global(name, length, call)
+            .map_err(crate::realm::map_realm_vm_error)
     }
 
     pub(crate) fn install_native_constructor_global_call(
@@ -135,15 +121,9 @@ impl Runtime {
         length: u8,
         call: RuntimeNativeCall,
     ) -> Result<(), OtterError> {
-        let value = self
-            .interp
-            .native_constructor_from_call_host_rooted(name, length, call, &mut [], &mut [])
-            .map_err(|oom| OtterError::OutOfMemory {
-                requested_bytes: oom.requested_bytes(),
-                heap_limit_bytes: oom.heap_limit_bytes(),
-            })?;
-        self.set_global(name, value)?;
-        Ok(())
+        self.interp
+            .install_native_constructor_global(name, length, call)
+            .map_err(crate::realm::map_realm_vm_error)
     }
 
     pub(crate) fn dispatch_worker_message_event<F>(

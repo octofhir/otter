@@ -714,26 +714,6 @@ impl NativeFunction {
         )
     }
 
-    /// Build a static native function while exposing caller-owned
-    /// roots across the metadata property-bag and body allocations.
-    pub fn new_static_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        name: &'static str,
-        length: u8,
-        call: NativeFastFn,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Self::allocate_with_roots(
-            heap,
-            name,
-            length,
-            NativeCallStorage::Static(call),
-            SmallVec::new(),
-            NativeFunctionMetadata::BUILTIN,
-            external_visit,
-        )
-    }
-
     /// Build a static native function that has `[[Construct]]`.
     pub fn new_constructor_static(
         heap: &mut otter_gc::GcHeap,
@@ -783,49 +763,16 @@ impl NativeFunction {
         length: u8,
         call: NativeCall,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let mut external_visit = no_roots;
-        Self::allocate_with_roots(
-            heap,
-            name,
-            length,
-            call.into(),
-            SmallVec::new(),
-            NativeFunctionMetadata::BUILTIN,
-            &mut external_visit,
-        )
+        Self::from_call_with_captures(heap, name, length, call, SmallVec::new())
     }
 
-    /// Build a native function from an already-classified call
-    /// target while exposing caller-owned roots across the metadata
-    /// property-bag and body allocations.
-    pub fn from_call_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        name: &'static str,
-        length: u8,
-        call: NativeCall,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Self::allocate_with_roots(
-            heap,
-            name,
-            length,
-            call.into(),
-            SmallVec::new(),
-            NativeFunctionMetadata::BUILTIN,
-            external_visit,
-        )
-    }
-
-    /// Build a native function from an already-classified call target with
-    /// traced JS `captures`, exposing caller-owned roots across metadata
-    /// allocation.
-    pub fn from_call_capturing_with_roots(
+    /// The allocator traces the pending captures until the slab takes ownership.
+    pub(crate) fn from_call_with_captures(
         heap: &mut otter_gc::GcHeap,
         name: &'static str,
         length: u8,
         call: NativeCall,
         captures: SmallVec<[Value; 4]>,
-        external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Self::allocate_with_roots(
             heap,
@@ -834,18 +781,16 @@ impl NativeFunction {
             call.into(),
             captures,
             NativeFunctionMetadata::BUILTIN,
-            external_visit,
+            &mut no_roots,
         )
     }
 
-    /// Build a native constructor from an already-classified call target while
-    /// exposing caller-owned roots across metadata allocation.
-    pub fn from_constructor_call_with_roots(
+    /// Build a host constructor with the ordinary constructor metadata.
+    pub(crate) fn from_constructor_call(
         heap: &mut otter_gc::GcHeap,
         name: &'static str,
         length: u8,
         call: NativeCall,
-        external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Self::allocate_with_roots(
             heap,
@@ -854,7 +799,7 @@ impl NativeFunction {
             call.into(),
             SmallVec::new(),
             NativeFunctionMetadata::CONSTRUCTOR,
-            external_visit,
+            &mut no_roots,
         )
     }
 

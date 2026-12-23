@@ -782,6 +782,36 @@ impl Interpreter {
         &self.global_this
     }
 
+    /// Allocate and publish a callable in this realm without exposing an
+    /// unrooted intermediate value to the host.
+    pub fn install_native_global(
+        &mut self,
+        name: &'static str,
+        length: u8,
+        call: NativeCall,
+    ) -> Result<(), VmError> {
+        self.with_runtime_roots(|vm| {
+            let native = NativeFunction::from_call(&mut vm.gc_heap, name, length, call)?;
+            let value = vm.stamp_native_creation_realm(Value::native_function(native));
+            vm.define_global_data(name, value)
+        })
+    }
+
+    /// Install a native global that also accepts `new`.
+    pub fn install_native_constructor_global(
+        &mut self,
+        name: &'static str,
+        length: u8,
+        call: NativeCall,
+    ) -> Result<(), VmError> {
+        self.with_runtime_roots(|vm| {
+            let native =
+                NativeFunction::from_constructor_call(&mut vm.gc_heap, name, length, call)?;
+            let value = vm.stamp_native_creation_realm(Value::native_function(native));
+            vm.define_global_data(name, value)
+        })
+    }
+
     /// Install `value` as the `name` property on `globalThis` with
     /// the standard `{ writable: true, enumerable: false,
     /// configurable: true }` data-descriptor attributes used by
@@ -789,17 +819,19 @@ impl Interpreter {
     /// embedders that need to inject a runtime-side value into
     /// scripts (e.g. host-bound promises, capability tokens).
     pub fn set_global(&mut self, name: &str, value: Value) -> Result<(), VmError> {
-        self.with_runtime_roots(|vm| {
-            let descriptor = crate::object::PropertyDescriptor::data(value, true, false, true);
-            if !crate::object::define_own_property_in_place(
-                &mut vm.global_this,
-                &mut vm.gc_heap,
-                name,
-                descriptor,
-            )? {
-                return Err(vm.err_type(format!("Cannot define global property {name}").into()));
-            }
-            Ok(())
-        })
+        self.with_runtime_roots(|vm| vm.define_global_data(name, value))
+    }
+
+    fn define_global_data(&mut self, name: &str, value: Value) -> Result<(), VmError> {
+        let descriptor = crate::object::PropertyDescriptor::data(value, true, false, true);
+        if !crate::object::define_own_property_in_place(
+            &mut self.global_this,
+            &mut self.gc_heap,
+            name,
+            descriptor,
+        )? {
+            return Err(self.err_type(format!("Cannot define global property {name}").into()));
+        }
+        Ok(())
     }
 }

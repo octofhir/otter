@@ -4426,6 +4426,19 @@ pub(crate) fn prototype_value_in(
     heap.read_payload(obj, |body| body.prototype().as_value())
 }
 
+/// Pure direct hit for ordinary `instanceof`. Constructor-backed objects
+/// can substitute a realm prototype, so leave those to the full operation.
+#[inline]
+pub(crate) fn has_direct_instance_prototype(
+    obj: JsObject,
+    heap: &otter_gc::GcHeap,
+    target: Value,
+) -> bool {
+    heap.read_payload(obj, |body| {
+        body.constructor_native().is_none() && body.prototype().as_value() == Some(target)
+    })
+}
+
 /// `true` when `obj` has `target` somewhere in its prototype chain.
 /// Used by `instanceof`.
 ///
@@ -7146,9 +7159,7 @@ mod tests {
     #[test]
     fn runtime_object_allocation_installs_shape_root() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let o = interp.alloc_bare_object().expect("object");
 
         assert_eq!(shape(o, interp.gc_heap()), interp.null_prototype_root());
     }
@@ -7189,9 +7200,7 @@ mod tests {
     #[test]
     fn runtime_construction_set_advances_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
 
         interp
             .create_data_property(&mut o, "value", Value::number_i32(1))
@@ -7214,9 +7223,7 @@ mod tests {
     #[test]
     fn runtime_construction_set_preserves_slots_when_fast_shape_overflows() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
 
         for i in 0..MAX_FAST_PROPERTIES {
             let key = format!("p{i}");
@@ -7260,15 +7267,11 @@ mod tests {
     #[test]
     fn keyed_additions_past_the_soft_limit_normalize_only_ordinary_objects() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut other = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("source record");
+        let mut other = interp.alloc_bare_object().expect("source record");
         interp
             .create_data_property(&mut other, "sharedField", Value::boolean(true))
             .expect("source field");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
         let limit =
             shape_body::inline_capacity_of(shape(o, interp.gc_heap())) + KEYED_FAST_PROPERTIES;
         for i in 0..limit {
@@ -7374,9 +7377,7 @@ mod tests {
     #[test]
     fn shape_id_prefers_installed_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
 
         interp
             .create_data_property(&mut o, "x", Value::boolean(true))
@@ -7392,9 +7393,7 @@ mod tests {
     #[test]
     fn own_property_reads_prefer_installed_shape_offsets() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
 
         interp
             .create_data_property(&mut o, "x", Value::boolean(true))
@@ -7436,9 +7435,7 @@ mod tests {
     #[test]
     fn runtime_define_property_advances_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
         let descriptor = PartialPropertyDescriptor {
             value: Some(Value::number_i32(42)),
             writable: Some(true),
@@ -7466,9 +7463,7 @@ mod tests {
     #[test]
     fn runtime_delete_invalidates_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
 
         interp
             .create_data_property(&mut o, "a", Value::boolean(true))
@@ -7492,9 +7487,7 @@ mod tests {
     fn runtime_store_transition_invalidates_shape() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         let key = intern_fixture_key(interp.gc_heap_mut(), "x");
-        let first = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("first object");
+        let first = interp.alloc_bare_object().expect("first object");
 
         let transition = capture_store_property_transition(
             first,
@@ -7510,9 +7503,7 @@ mod tests {
             Some(Value::boolean(true))
         );
 
-        let second = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("second object");
+        let second = interp.alloc_bare_object().expect("second object");
         assert_eq!(
             shape(second, interp.gc_heap()),
             interp.null_prototype_root()
@@ -7542,9 +7533,7 @@ mod tests {
     #[test]
     fn raw_set_invalidates_shape_for_new_property() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
         assert_eq!(shape(o, interp.gc_heap()), interp.null_prototype_root());
 
         assert!(
@@ -7562,9 +7551,7 @@ mod tests {
     #[test]
     fn raw_ordinary_set_invalidates_shape_for_new_property() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
         assert_eq!(shape(o, interp.gc_heap()), interp.null_prototype_root());
 
         assert!(
@@ -7582,9 +7569,7 @@ mod tests {
     #[test]
     fn raw_define_property_invalidates_shape_for_new_property() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let o = interp.alloc_bare_object().expect("object");
         assert_eq!(shape(o, interp.gc_heap()), interp.null_prototype_root());
 
         assert!(
@@ -7607,9 +7592,7 @@ mod tests {
     #[test]
     fn raw_define_property_partial_invalidates_shape_for_new_property() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
-        let mut o = interp
-            .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-            .expect("object");
+        let mut o = interp.alloc_bare_object().expect("object");
         assert_eq!(shape(o, interp.gc_heap()), interp.null_prototype_root());
         let descriptor = PartialPropertyDescriptor {
             value: Some(Value::boolean(true)),

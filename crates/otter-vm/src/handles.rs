@@ -845,7 +845,7 @@ impl Interpreter {
     ) -> Result<Local<'s>, VmError> {
         let object = match self.object_prototype_object_opt() {
             Some(proto) => self.alloc_runtime_rooted_object_with_proto(proto, &mut [], &mut [])?,
-            None => self.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])?,
+            None => self.alloc_bare_object()?,
         };
         Ok(self.scoped_value(scope, Value::object(object)))
     }
@@ -857,7 +857,7 @@ impl Interpreter {
         &mut self,
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
-        let object = self.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])?;
+        let object = self.alloc_bare_object()?;
         Ok(self.scoped_value(scope, Value::object(object)))
     }
 
@@ -1005,28 +1005,29 @@ impl Interpreter {
         self.scoped_value(scope, Value::null())
     }
 
-    /// Allocate a static builtin native function and park it in the current
-    /// scope. Mirrors the object-builder `builtin_method` path: a builtin-tagged
-    /// function backed by the static fast-call `call`. The scope's direct root
-    /// provider keeps the arena live through allocation; the fresh function is
-    /// parked immediately.
-    pub(crate) fn scoped_native_static<'s>(
+    /// Resolve captures once, then park the new callable in the same scope.
+    /// The allocator traces pending captures through metadata and slab allocation.
+    pub(crate) fn scoped_native_call<'s>(
         &mut self,
         scope: &'s HandleScope,
         name: &'static str,
         length: u8,
-        call: crate::native_function::NativeFastFn,
+        call: crate::NativeCall,
+        captures: &[Local<'_>],
     ) -> Result<Local<'s>, VmError> {
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-            let function = crate::native_function::NativeFunction::new_static_with_roots(
+            let captures = captures
+                .iter()
+                .map(|local| vm.escape_scoped(*local))
+                .collect();
+            let native = crate::NativeFunction::from_call_with_captures(
                 &mut vm.gc_heap,
                 name,
                 length,
                 call,
-                &mut external_visit,
+                captures,
             )?;
-            let value = vm.stamp_native_creation_realm(Value::native_function(function));
+            let value = vm.stamp_native_creation_realm(Value::native_function(native));
             Ok(vm.scoped_value(scope, value))
         })
     }
@@ -1187,7 +1188,7 @@ impl Interpreter {
     ) -> Result<Local<'s>, VmError> {
         let object = match self.handle_arena.get(proto.index()).as_object() {
             Some(proto) => self.alloc_runtime_rooted_object_with_proto(proto, &mut [], &mut [])?,
-            None => self.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])?,
+            None => self.alloc_bare_object()?,
         };
         Ok(self.scoped_value(scope, Value::object(object)))
     }

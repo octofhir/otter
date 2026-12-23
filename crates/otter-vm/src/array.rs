@@ -1641,28 +1641,21 @@ pub fn push(
     heap: &mut otter_gc::GcHeap,
     value: Value,
 ) -> Result<usize, otter_gc::OutOfMemory> {
-    push_with_roots(arr, heap, value, 0, &mut |_| {})
+    push_with_reserve(arr, heap, value, 0)
 }
 
-/// Push to the tail while exposing caller-owned roots during any
-/// off-slot dense-storage reservation.
-///
-/// Shared implementation of [`push`] and VM stack-owned mutation sites.
-/// The pending value and the receiver handle are traced along
-/// with the caller-provided roots if reservation-triggered emergency
-/// collection runs before the dense vector grows.
-pub(crate) fn push_with_roots(
+/// Append with a capacity hint. The reservation owns both pending roots;
+/// callers reload their own handles from their scope after the operation.
+pub(crate) fn push_with_reserve(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
     mut value: Value,
     reserve_hint: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<usize, otter_gc::OutOfMemory> {
     let target_len = len(arr, heap).saturating_add(1);
     {
         let kind = dense_kind_for_value(value);
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
             value.trace_value_slot_mut(visitor);
         };
         reserve_dense_capacity(

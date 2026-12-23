@@ -60,7 +60,7 @@ use std::cell::RefCell;
 
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
-use otter_gc::raw::RawGc;
+use otter_gc::GcStore;
 use smallvec::SmallVec;
 
 use crate::{
@@ -171,18 +171,25 @@ impl SyncJsCallRoots {
 }
 
 impl otter_gc::ExtraRootSource for SyncJsCallRoots {
-    fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.current.trace(visitor);
-        if !self.construct_layout.get().is_null() {
-            visitor(self.construct_layout.as_mut_ptr().cast::<RawGc>());
-        }
-        self.receiver.trace(visitor);
-        self.new_target.trace(visitor);
-        self.proxy_target.trace(visitor);
-        self.scratch_0.trace(visitor);
-        self.scratch_1.trace(visitor);
-        for value in self.args.borrow_mut().iter_mut() {
-            value.trace_value_slot_mut(visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        self.current.trace_extra(trace);
+        self.construct_layout.trace_extra(trace);
+        self.receiver.trace_extra(trace);
+        self.new_target.trace_extra(trace);
+        self.proxy_target.trace_extra(trace);
+        self.scratch_0.trace_extra(trace);
+        self.scratch_1.trace_extra(trace);
+        match trace {
+            otter_gc::RootTrace::Mark(visit) => {
+                for value in self.args.borrow().iter() {
+                    value.visit_gc_edges(*visit);
+                }
+            }
+            otter_gc::RootTrace::Relocate(pass) => {
+                for value in self.args.borrow_mut().iter_mut() {
+                    value.relocate_root(pass);
+                }
+            }
         }
     }
 }

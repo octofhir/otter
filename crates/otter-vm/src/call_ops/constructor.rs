@@ -75,13 +75,8 @@ impl Interpreter {
             layout,
             roots,
         )?;
-        let simple_shape = self.jit_simple_constructor_shape(
-            context,
-            function_id,
-            roots.scratch_0.get(),
-            root,
-            roots,
-        )?;
+        let simple_shape =
+            self.jit_simple_constructor_shape(context, function_id, roots.scratch_0.get(), root)?;
         let field_count = simple_shape
             .map_or(0, |(_, fields)| fields)
             .max(reserved_field_count);
@@ -253,7 +248,6 @@ impl Interpreter {
         function_id: u32,
         prototype: Value,
         root: crate::object::ShapeHandle,
-        roots: &SyncJsCallRoots,
     ) -> Result<Option<(crate::object::ShapeHandle, usize)>, VmError> {
         let Ok(owner) = self.owner_of(context, function_id) else {
             return Ok(None);
@@ -291,15 +285,7 @@ impl Interpreter {
             }
         }
         let field_count = init.fields.len();
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            otter_gc::ExtraRootSource::visit_extra_roots(roots, otter_gc::RootSet::All, visitor);
-        };
-        let shape = self.simple_constructor_shape_with_roots(
-            function_id,
-            root,
-            &init,
-            &mut external_visit,
-        )?;
+        let shape = self.simple_constructor_shape(function_id, root, &init)?;
         Ok(Some((shape, field_count)))
     }
 
@@ -320,12 +306,11 @@ impl Interpreter {
 
     /// The final hidden class of a simple constructor's receivers on
     /// `root`'s lineage, cached per constructor and prototype root.
-    fn simple_constructor_shape_with_roots(
+    fn simple_constructor_shape(
         &mut self,
         function_id: u32,
         root: crate::object::ShapeHandle,
         init: &crate::constructor_fast_path::SimpleConstructorInit,
-        external_visit: &mut dyn FnMut(&mut dyn FnMut(*mut RawGc)),
     ) -> Result<crate::object::ShapeHandle, VmError> {
         let root_id = self.shape_runtime.id_for_handle(&self.gc_heap, root);
         if let Some(shape) = self
@@ -356,7 +341,7 @@ impl Interpreter {
                     &*field.name,
                     crate::object::PropertyFlags::data_default(),
                     false,
-                    external_visit,
+                    &mut |_| {},
                 )
                 .map_err(VmError::from)?;
         }
@@ -633,13 +618,6 @@ impl Interpreter {
                 {
                     break 'functions;
                 }
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    otter_gc::ExtraRootSource::visit_extra_roots(
-                        roots,
-                        otter_gc::RootSet::All,
-                        visitor,
-                    );
-                };
                 shape = if let Some(child) = self.shape_runtime.child_if_cached(
                     &self.gc_heap,
                     shape,
@@ -656,7 +634,7 @@ impl Interpreter {
                             &*store.name,
                             crate::object::PropertyFlags::data_default(),
                             false,
-                            &mut external_visit,
+                            &mut |_| {},
                         )
                         .map_err(VmError::from)?
                 };

@@ -4,6 +4,7 @@
 //!
 //! - [`ExtraRootSource`] — root owners, pre-collection observation hooks, and
 //!   weak-reference resolution, and the post-mark table sweep.
+//! - [`RootTrace`] separates read-only marking from typed relocation.
 //! - [`RootSet`] — which roots a collection needs: every root, or only those
 //!   that may name a young cell.
 //! - [`SourceRegistry`] lends each live source for one synchronous callback.
@@ -33,6 +34,35 @@
 
 use crate::compressed::RawGc;
 use crate::heap::GcHeap;
+use crate::{GcEdge, RootRelocator};
+
+/// A single strong-root pass. Marking accepts copies, never slot addresses.
+/// Only a moving collector can supply the relocation capability.
+pub enum RootTrace<'a> {
+    /// Enumerate every strong edge without modifying the owner.
+    Mark(&'a mut dyn FnMut(GcEdge)),
+    /// Update roots that may still point into the nursery.
+    Relocate(RootRelocator<'a>),
+}
+
+impl RootTrace<'_> {
+    /// Trace a compressed handle in collector-writable storage.
+    #[inline]
+    pub fn handle<T: ?Sized>(&mut self, slot: &std::cell::Cell<crate::Gc<T>>) {
+        let mut handle = slot.get();
+        match self {
+            Self::Mark(visit) => {
+                if let Some(edge) = GcEdge::from_gc(handle) {
+                    visit(edge);
+                }
+            }
+            Self::Relocate(pass) => {
+                handle.relocate_root(pass);
+                slot.set(handle);
+            }
+        }
+    }
+}
 
 /// Which roots one collection visits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,8 +103,8 @@ pub trait ExtraRootSource {
     /// are allowed, including through composite registrations.
     fn process_weak(&self, _resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {}
 
-    /// Visit the mutable raw root slots of `roots` owned by this source.
-    fn visit_extra_roots(&self, roots: RootSet, visitor: &mut dyn FnMut(*mut RawGc));
+    /// Report strong edges or update their homes for the current phase.
+    fn trace_extra_roots(&self, trace: &mut RootTrace<'_>);
 }
 
 type SourceVisitor<'a> = dyn FnMut(&dyn ExtraRootSource) + 'a;
@@ -226,10 +256,64 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn typed_source_marks_by_copy_and_relocates_its_own_handle() {
+        use crate::{Gc, test_support::OpaqueLeaf};
+        use std::cell::Cell;
+
+        struct Source {
+            slot: Cell<Gc<OpaqueLeaf>>,
+            marks: Cell<usize>,
+            moves: Cell<usize>,
+        }
+
+        impl ExtraRootSource for Source {
+            fn trace_extra_roots(&self, trace: &mut RootTrace<'_>) {
+                let before = self.slot.get().offset();
+                trace.handle(&self.slot);
+                match trace {
+                    RootTrace::Mark(_) => {
+                        assert_eq!(before, self.slot.get().offset());
+                        self.marks.set(self.marks.get() + 1);
+                    }
+                    RootTrace::Relocate(_) => self.moves.set(self.moves.get() + 1),
+                }
+            }
+        }
+
+        let mut heap = GcHeap::new().unwrap();
+        let young = heap.alloc(OpaqueLeaf { payload: 73 }).unwrap();
+        let before = young.offset();
+        let source = Source {
+            slot: Cell::new(young),
+            marks: Cell::new(0),
+            moves: Cell::new(0),
+        };
+        GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &source,
+            |heap| {
+                heap.collect_minor(crate::heap::EmptyRoots).unwrap();
+                assert_ne!(before, source.slot.get().offset());
+                assert_eq!(source.moves.get(), 1);
+                assert_eq!(source.marks.get(), 0);
+                heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
+                heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
+                heap.sweep_phase();
+                assert!(source.marks.get() > 0);
+                assert_eq!(
+                    heap.read_payload(source.slot.get(), |body| body.payload),
+                    73
+                );
+            },
+        );
+    }
+
     struct EmptySource;
 
     impl ExtraRootSource for EmptySource {
-        fn visit_extra_roots(&self, _roots: RootSet, _visitor: &mut dyn FnMut(*mut RawGc)) {}
+        fn trace_extra_roots(&self, _visitor: &mut RootTrace<'_>) {}
     }
 
     #[test]
@@ -242,7 +326,7 @@ mod tests {
             dead: Cell<RawGc>,
         }
         impl ExtraRootSource for Observations {
-            fn visit_extra_roots(&self, _: RootSet, _: &mut dyn FnMut(*mut RawGc)) {}
+            fn trace_extra_roots(&self, _: &mut RootTrace<'_>) {}
             fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
                 for slot in [&self.live, &self.dead] {
                     slot.set(resolve(slot.get()).unwrap_or(RawGc::NULL));
@@ -251,7 +335,7 @@ mod tests {
         }
         struct Composite<'a>(&'a dyn ExtraRootSource);
         impl ExtraRootSource for Composite<'_> {
-            fn visit_extra_roots(&self, _: RootSet, _: &mut dyn FnMut(*mut RawGc)) {}
+            fn trace_extra_roots(&self, _: &mut RootTrace<'_>) {}
             fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
                 self.0.process_weak(resolve);
             }
@@ -303,7 +387,7 @@ mod tests {
                         .set(heap.read_payload(handle, |body| body.payload));
                 }
             }
-            fn visit_extra_roots(&self, _roots: RootSet, _visitor: &mut dyn FnMut(*mut RawGc)) {
+            fn trace_extra_roots(&self, _visitor: &mut RootTrace<'_>) {
                 assert!(
                     self.pending.get().is_none(),
                     "observations must not enter tracing"
@@ -323,8 +407,8 @@ mod tests {
             fn prepare_collection(&self, heap: &GcHeap) {
                 self.0.prepare_collection(heap);
             }
-            fn visit_extra_roots(&self, roots: RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-                self.0.visit_extra_roots(roots, visitor);
+            fn trace_extra_roots(&self, visitor: &mut RootTrace<'_>) {
+                self.0.trace_extra_roots(visitor);
             }
         }
         let composite = Composite(&source);
@@ -371,7 +455,7 @@ mod tests {
 
         struct Counter(Cell<usize>);
         impl ExtraRootSource for Counter {
-            fn visit_extra_roots(&self, _: RootSet, _: &mut dyn FnMut(*mut RawGc)) {
+            fn trace_extra_roots(&self, _: &mut RootTrace<'_>) {
                 self.0.set(self.0.get() + 1);
             }
         }
@@ -384,7 +468,7 @@ mod tests {
         let duplicate = registry.register(&outer);
         let walk = || {
             registry.for_each_unique(|source| {
-                source.visit_extra_roots(RootSet::All, &mut |_| {});
+                source.trace_extra_roots(&mut RootTrace::Mark(&mut |_| {}));
             })
         };
         walk();
@@ -415,7 +499,7 @@ mod tests {
         struct OtherSource(u8);
 
         impl ExtraRootSource for OtherSource {
-            fn visit_extra_roots(&self, _roots: RootSet, _visitor: &mut dyn FnMut(*mut RawGc)) {
+            fn trace_extra_roots(&self, _visitor: &mut RootTrace<'_>) {
                 let _ = self.0;
             }
         }

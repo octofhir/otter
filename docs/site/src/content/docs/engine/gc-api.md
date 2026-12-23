@@ -217,7 +217,20 @@ or callbacks. Likewise, keep descriptor values and accessors in scoped
 handles until the defining operation finishes. An absent field and a
 present field containing undefined must remain distinct.
 
-The VM's `GcTrace` and `ExtraRootSource` still have raw visitor paths.
+`ExtraRootSource::trace_extra_roots` receives a `RootTrace`. Use
+`trace.handle(&cell)` for a compressed handle in a `Cell`. In the VM,
+`RootCell::trace_extra` handles both tagged values and typed handles.
+Marking reports copied edges. Relocation forwards a copy and writes the
+new handle back to the owner. Never keep a slot address in a visitor.
+
+An allocation stub publishes its spill map and local argument cells for
+the call. Array growth owns the receiver and pending element during
+reservation. JSON parsing keeps source text in Rust storage and traces the
+prototype, enclosing containers and pending fields during dictionary growth.
+
+The engine still has internal word maps in `GcTrace`, runtime state and
+detached activations. `root_words` confines their raw access to a closed
+set of owners. The marker never receives their addresses.
 Do not derive writable slots from shared references. For a pending write,
 lend the actual mutable input to the allocator and use its relocated value
 for both storage and the write barrier. For example, a weak map must reload

@@ -55,14 +55,8 @@ impl Interpreter {
         }
         struct Detached<'a>(&'a ActivationStack);
         impl otter_gc::ExtraRootSource for Detached<'_> {
-            fn visit_extra_roots(
-                &self,
-                _: otter_gc::RootSet,
-                visitor: &mut otter_gc::raw::SlotVisitor<'_>,
-            ) {
-                for frame in self.0.iter() {
-                    frame.trace_frame_slots(visitor);
-                }
+            fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+                crate::root_words::RootWords::Detached(self.0).trace(trace);
             }
         }
         self.with_runtime_roots(|vm| {
@@ -1039,7 +1033,7 @@ impl Interpreter {
             .as_array()
             .ok_or(VmError::TypeMismatch)?;
         self.with_allocation_roots(stack, |vm| {
-            crate::array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut |_| {})
+            crate::array::push(array, &mut vm.gc_heap, value)
         })?;
         let frame = &mut stack[top_idx];
         frame.advance_pc()?;

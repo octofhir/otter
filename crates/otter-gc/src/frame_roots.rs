@@ -34,7 +34,11 @@ pub struct RootRelocator<'a> {
     visit: &'a mut dyn FnMut(&Cell<RawGc>),
 }
 
-impl RootRelocator<'_> {
+impl<'a> RootRelocator<'a> {
+    pub(crate) fn new(visit: &'a mut dyn FnMut(&Cell<RawGc>)) -> Self {
+        Self { visit }
+    }
+
     /// Return the current offset of a classified strong edge. Typed handles
     /// and VM tagged words rebuild their own representations from this copy.
     #[doc(hidden)]
@@ -93,7 +97,7 @@ impl FrameRootProviders {
     }
 
     pub(crate) fn relocate(&self, visit: &mut dyn FnMut(&Cell<RawGc>)) {
-        let mut relocator = RootRelocator { visit };
+        let mut relocator = RootRelocator::new(visit);
         for stack in self.active() {
             stack.relocate(&mut relocator);
         }
@@ -115,13 +119,13 @@ impl FrameRootProviders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ExtraRootSource, GcHeap, RootSet};
+    use crate::{ExtraRootSource, GcHeap, RootTrace};
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct Owner(GcHeap);
     impl ExtraRootSource for Owner {
-        fn visit_extra_roots(&self, _: RootSet, _: &mut dyn FnMut(*mut RawGc)) {}
+        fn trace_extra_roots(&self, _: &mut RootTrace<'_>) {}
     }
 
     #[derive(Default)]

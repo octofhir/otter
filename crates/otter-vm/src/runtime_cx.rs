@@ -268,10 +268,10 @@ impl NativeCallInfo {
 }
 
 impl otter_gc::ExtraRootSource for NativeCallInfo {
-    fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.this_value.trace(visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        self.this_value.trace_extra(trace);
         if let Some(new_target) = &self.new_target {
-            new_target.trace(visitor);
+            new_target.trace_extra(trace);
         }
     }
 }
@@ -308,10 +308,10 @@ impl<'a> NativeCallRoots<'a> {
 }
 
 impl otter_gc::ExtraRootSource for NativeCallRoots<'_> {
-    fn visit_extra_roots(&self, roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        otter_gc::ExtraRootSource::visit_extra_roots(&self.info, roots, visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        self.info.trace_extra_roots(trace);
         for slot in self.args {
-            Value::trace_root_cell(slot, visitor);
+            crate::gc_trace::trace_value_cell(slot, trace);
         }
     }
 }
@@ -1407,7 +1407,7 @@ impl<'rt> NativeCtx<'rt> {
         array: array::JsArray,
         value: Value,
     ) -> Result<usize, otter_gc::OutOfMemory> {
-        array::push_with_roots(array, self.heap_mut(), value, 0, &mut |_| {})
+        array::push(array, self.heap_mut(), value)
     }
 
     /// The interpreter's host service of type `T`, cloned out so the

@@ -64,6 +64,10 @@ impl RootCell<NativeFunction> {
 }
 
 impl<T> RootCell<otter_gc::Gc<T>> {
+    pub(crate) fn trace_extra(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        trace.handle(&self.0);
+    }
+
     pub(crate) fn get_handle(&self) -> Option<otter_gc::Gc<T>> {
         let handle = self.get();
         (!handle.is_null()).then_some(handle)
@@ -82,7 +86,27 @@ impl RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>> {
     }
 }
 
+/// A tagged root has a writable home only during relocation.
+pub(crate) fn trace_value_cell(
+    cell: &std::cell::Cell<crate::Value>,
+    trace: &mut otter_gc::RootTrace<'_>,
+) {
+    use otter_gc::{GcStore, RootTrace};
+    match trace {
+        RootTrace::Mark(visit) => cell.get().visit_gc_edges(*visit),
+        RootTrace::Relocate(pass) => {
+            let mut value = cell.get();
+            value.relocate_root(pass);
+            cell.set(value);
+        }
+    }
+}
+
 impl RootCell<crate::Value> {
+    pub(crate) fn trace_extra(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        trace_value_cell(&self.0, trace);
+    }
+
     pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
         crate::Value::trace_root_cell(&self.0, visitor);
     }

@@ -13,7 +13,7 @@
 //!
 //! # See also
 //! - `super::native_json_error` owns the exhaustive native projection.
-//! - `super::parse::parse_with_roots` owns the canonical pending prototype.
+//! - `super::parse::parse_with_prototype` owns the canonical pending prototype.
 
 use super::*;
 use crate::{Interpreter, NativeCallInfo};
@@ -71,10 +71,11 @@ fn actual_cap_refusals_remain_native_oom_for_parse_raw_and_stringify() {
                         .expect("admit full live cap before observation");
                     let before = scope.context().heap().gc_cycle_counts();
                     let args = [scope.raw(input)];
-                    let result = if let Some(method) = method {
-                        native_json_call(scope.context(), method, ValueWindow::from(&args), None)
-                    } else {
-                        native_raw_json(scope.context(), ValueWindow::from(&args))
+                    let args = ValueWindow::from(&args);
+                    let result = match method {
+                        Some(JsonMethod::Parse) => native_parse(scope.context(), args),
+                        Some(JsonMethod::Stringify) => native_stringify(scope.context(), args),
+                        None => native_raw_json(scope.context(), args),
                     };
                     scope.context().heap_mut().release_bytes(reserve);
                     assert!(scope.context().heap().gc_cycle_counts().1 > before.1);
@@ -131,12 +132,7 @@ fn malformed_source_at_full_cap_remains_syntax_without_an_allocation_pause() {
                     .unwrap();
                 let before = scope.context().heap().gc_cycle_counts();
                 let args = [scope.raw(input)];
-                let result = native_json_call(
-                    scope.context(),
-                    otter_bytecode::method_id::JsonMethod::Parse,
-                    ValueWindow::from(&args),
-                    None,
-                );
+                let result = native_parse(scope.context(), ValueWindow::from(&args));
                 scope.context().heap_mut().release_bytes(reserve);
                 assert_eq!(scope.context().heap().gc_cycle_counts(), before);
                 assert!(
@@ -186,10 +182,9 @@ fn parse_reloads_selected_prototype_and_its_child_after_actual_cap_collection() 
                 .unwrap();
             assert_eq!(scope.context().heap().gc_cycle_counts(), before);
             let prototype_value = scope.raw(prototype);
-            let result = parse::parse_with_roots(
+            let result = parse::parse_with_prototype(
                 "{\"field\":\"fresh parsed payload\",\"__proto__\":7}",
                 scope.context().heap_mut(),
-                &mut |_| {},
                 Some(prototype_value),
             );
             scope.context().heap_mut().release_bytes(reserve);

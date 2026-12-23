@@ -190,13 +190,10 @@ fn reserve_slot_scoped(
     interp: &mut Interpreter,
     values: Local<'_>,
 ) -> Result<usize, NativeError> {
-    let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-    let len = crate::array::push_with_roots(
+    let len = crate::array::push(
         capture_array(interp.escape_scoped(values)),
         interp.gc_heap_mut(),
         Value::hole(),
-        0,
-        &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;
     slots.add_pending();
@@ -212,21 +209,16 @@ fn reserve_keyed_slot_scoped(
     key: Local<'_>,
 ) -> Result<usize, NativeError> {
     let key = interp.escape_scoped(key);
-    let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-    crate::array::push_with_roots(
+    crate::array::push(
         capture_array(interp.escape_scoped(keys)),
         interp.gc_heap_mut(),
         key,
-        0,
-        &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;
-    let len = crate::array::push_with_roots(
+    let len = crate::array::push(
         capture_array(interp.escape_scoped(values)),
         interp.gc_heap_mut(),
         Value::hole(),
-        0,
-        &mut no_extra_roots,
     )
     .map_err(NativeError::from)?;
     slots.add_pending();

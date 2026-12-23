@@ -241,6 +241,7 @@ pub mod regexp_prototype;
 pub(crate) mod regexp_result;
 mod register_window;
 pub mod root_census;
+mod root_words;
 pub mod run_control;
 mod runtime_activation;
 pub mod runtime_cx;
@@ -483,12 +484,8 @@ impl RealmState {
 }
 
 impl otter_gc::ExtraRootSource for RealmState {
-    fn visit_extra_roots(
-        &self,
-        _roots: otter_gc::RootSet,
-        visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    ) {
-        self.trace_roots(visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        crate::root_words::RootWords::RealmState(self).trace(trace);
     }
 }
 
@@ -1673,8 +1670,8 @@ impl otter_gc::ExtraRootSource for Interpreter {
         self.code_space.sweep_property_ics(heap);
         self.compile_shared.constructor_families.sweep_dead(heap);
     }
-    fn visit_extra_roots(&self, roots: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
-        crate::runtime_state::RuntimeState::new(self).trace_roots(roots, visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        crate::root_words::RootWords::Interpreter(self).trace(trace);
     }
 }
 

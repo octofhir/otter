@@ -1872,7 +1872,7 @@ impl Interpreter {
     ) -> Result<(), VmError> {
         self.with_handle_scope(|vm, scope| {
             let _owner = vm.scoped_value(scope, Value::iterator(iter));
-            array::push_with_roots(target, &mut vm.gc_heap, value, 0, &mut |_| {})?;
+            array::push(target, &mut vm.gc_heap, value)?;
             Ok(())
         })
     }

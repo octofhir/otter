@@ -35,6 +35,7 @@
 //! - [`crate::native_abi`]
 //! - [`crate::method_ops`]
 
+use crate::gc_trace::RootCell;
 use crate::native_abi::{
     CodeRegistryView, NO_SAFEPOINT, NativeResultDomain, NativeResultPair, RuntimeStubAllocContext,
     RuntimeStubDescriptor, RuntimeStubId, STUB_ARRAY_CONSTRUCT_ALLOC, STUB_ARRAY_POP_LEAF,
@@ -57,7 +58,6 @@ use crate::native_abi::{
     STUB_TYPEOF_TEST_LEAF, SafepointId, SafepointRecord, validate_stub_descriptor,
 };
 use crate::{Interpreter, Value, collections};
-use std::cell::UnsafeCell;
 
 mod spread;
 
@@ -720,24 +720,24 @@ impl<'a> AllocSafepointFrameRoots<'a> {
 }
 
 impl otter_gc::ExtraRootSource for AllocSafepointFrameRoots<'_> {
-    fn visit_extra_roots(
-        &self,
-        _roots: otter_gc::RootSet,
-        visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    ) {
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         // SAFETY: the constructor's contract keeps the packet's frame and
         // registry published while this source is registered.
         let record = unsafe { alloc_safepoint_record(self.ctx, self.safepoint) }
             .expect("a published allocation safepoint names its compiled record");
         for slot in record.spill_roots.iter() {
             debug_assert!(slot < self.ctx.spill_slot_count);
-            // SAFETY: the compiler names only initialized slots of the spill
-            // window, which callers keep alive and writable while this root
-            // source is registered. A moving collector both traces and
-            // rewrites the pointer in place through the `&mut Value`.
-            let value =
-                unsafe { &mut *(self.ctx.spill_slots.add(usize::from(slot)) as *mut Value) };
-            value.trace_value_slot_mut(visitor);
+            // SAFETY: the published spill area contains initialized, aligned
+            // tagged words and remains writable under this safepoint. Cell and
+            // Value are transparent, and the borrow ends before execution resumes.
+            let value = unsafe {
+                &*self
+                    .ctx
+                    .spill_slots
+                    .add(usize::from(slot))
+                    .cast::<std::cell::Cell<Value>>()
+            };
+            crate::gc_trace::trace_value_cell(value, trace);
         }
     }
 }
@@ -749,45 +749,33 @@ impl otter_gc::ExtraRootSource for AllocSafepointFrameRoots<'_> {
 /// valid if the stub allocates before it reloads from its local ABI variables.
 struct AllocValueStubCallRoots<'a> {
     frame_roots: AllocSafepointFrameRoots<'a>,
-    values: [UnsafeCell<Value>; 3],
+    values: [RootCell<Value>; 3],
 }
 
 impl<'a> AllocValueStubCallRoots<'a> {
     fn new(frame_roots: AllocSafepointFrameRoots<'a>, values: [Value; 3]) -> Self {
         Self {
             frame_roots,
-            values: [
-                UnsafeCell::new(values[0]),
-                UnsafeCell::new(values[1]),
-                UnsafeCell::new(values[2]),
-            ],
+            values: values.map(RootCell::new),
         }
     }
 
     fn value(&self, index: usize) -> Value {
-        // SAFETY: values are only rewritten by the stop-the-world collector
-        // while this root source is synchronously visiting roots.
-        unsafe { *self.values[index].get() }
+        self.values[index].get()
     }
 
     /// Address of rooted argument `index`: a slot the collector rewrites in
     /// place while this root source is registered.
     fn value_slot(&self, index: usize) -> *const Value {
-        self.values[index].get().cast_const()
+        self.values[index].as_mut_ptr().cast_const()
     }
 }
 
 impl otter_gc::ExtraRootSource for AllocValueStubCallRoots<'_> {
-    fn visit_extra_roots(
-        &self,
-        roots: otter_gc::RootSet,
-        visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    ) {
-        self.frame_roots.visit_extra_roots(roots, visitor);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        self.frame_roots.trace_extra_roots(trace);
         for value in &self.values {
-            // SAFETY: `UnsafeCell` makes these stub-local ABI value copies
-            // legitimate mutable root slots for a moving collection.
-            unsafe { (&mut *value.get()).trace_value_slot_mut(visitor) };
+            value.trace_extra(trace);
         }
     }
 }
@@ -4005,16 +3993,12 @@ fn array_push_alloc_inner(
             return NativeResultPair::miss();
         }
         let value = roots.value(1);
-        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            roots.value(0).trace_value_slots(visitor);
-            value.trace_value_slots(visitor);
-        };
         let reserve = if len == 0 && value.is_int32() {
             roots.value(2).as_i32().unwrap_or(0).clamp(0, 32 * 1024) as usize
         } else {
             0
         };
-        match crate::array::push_with_roots(arr, &mut interp.gc_heap, value, reserve, &mut visit) {
+        match crate::array::push_with_reserve(arr, &mut interp.gc_heap, value, reserve) {
             Ok(new_len) => NativeResultPair::success(Value::number(crate::NumberValue::from_f64(
                 new_len as f64,
             ))),
@@ -4398,9 +4382,6 @@ mod tests {
     fn alloc_value_stub_roots_survive_minor_relocation() {
         let mut heap = otter_gc::GcHeap::new().expect("gc heap");
         let frame_value = young_object_value(&mut heap);
-        let arg_value = young_object_value(&mut heap);
-        let frame_before = frame_value.as_raw_gc().expect("frame raw");
-        let arg_before = arg_value.as_raw_gc().expect("arg raw");
 
         let safepoint = SafepointRecord {
             spill_roots: SpillRoots::from_slots([0]),
@@ -4413,13 +4394,29 @@ mod tests {
             .with_spill_area(slots.as_mut_ptr(), slots.len() as u16);
         // SAFETY: `slots` and `safepoints` remain alive while roots are used.
         let frame_roots = unsafe { AllocSafepointFrameRoots::new(&ctx, safepoint.id) }.unwrap();
+        // The second allocation can collect even before the stub receives
+        // its arguments. Publish the caller first, then reload its live home.
+        let arg_value = otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &frame_roots,
+            young_object_value,
+        );
+        let frame_before = Value::from_abi_bits(slots[0])
+            .as_raw_gc()
+            .expect("frame raw");
+        let arg_before = arg_value.as_raw_gc().expect("arg raw");
+        assert_ne!(frame_before, arg_before);
         let roots = AllocValueStubCallRoots::new(
             frame_roots,
             [arg_value, Value::undefined(), Value::undefined()],
         );
-        heap.collect_minor_with_roots(&mut |visitor| {
-            roots.visit_extra_roots(otter_gc::RootSet::All, visitor)
-        })
+        otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &roots,
+            |heap| heap.collect_minor(otter_gc::heap::EmptyRoots),
+        )
         .expect("minor GC");
 
         let frame_after = Value::from_abi_bits(slots[0])
@@ -4428,6 +4425,7 @@ mod tests {
         let arg_after = roots.value(0).as_raw_gc().expect("moved arg raw");
         assert_ne!(frame_after, frame_before);
         assert_ne!(arg_after, arg_before);
+        assert_ne!(frame_after, arg_after);
     }
 
     #[test]
@@ -4804,11 +4802,14 @@ mod tests {
         validate_alloc_safepoint_frame_roots(&ctx, &record).expect("spill root validates");
         let roots = unsafe { AllocSafepointFrameRoots::new(&ctx, record.id) }.expect("publisher");
         let mut visited = 0usize;
-        roots.visit_extra_roots(otter_gc::RootSet::All, &mut |_p| visited += 1);
+        roots.trace_extra_roots(&mut otter_gc::RootTrace::Mark(&mut |_| visited += 1));
         assert_eq!(visited, 1, "the spill-slot pointer is traced exactly once");
-        heap.collect_minor_with_roots(&mut |visitor| {
-            roots.visit_extra_roots(otter_gc::RootSet::All, visitor)
-        })
+        otter_gc::GcHeap::with_extra_roots(
+            &mut heap,
+            |heap| heap,
+            &roots,
+            |heap| heap.collect_minor(otter_gc::heap::EmptyRoots),
+        )
         .expect("real moving collection through the lazy frame's spill map");
         let moved = Value::from_abi_bits(spill[0]);
         assert_ne!(

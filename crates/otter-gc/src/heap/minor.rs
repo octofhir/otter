@@ -13,9 +13,9 @@
 
 use super::{EmptyRoots, GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
-use crate::extra_roots::RootSet;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
+use crate::{RootRelocator, RootTrace};
 use std::time::Instant;
 
 impl GcHeap {
@@ -130,11 +130,6 @@ impl GcHeap {
             globals: &self.global_handles,
             embedder: &self.embedder_roots,
         };
-        let mut combined = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            self.extra_roots
-                .for_each_unique(|source| source.visit_extra_roots(RootSet::Young, visitor));
-        };
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
             self.global_handles.process_weak(resolve);
             self.extra_roots
@@ -155,8 +150,12 @@ impl GcHeap {
                 |visit| {
                     strong.relocate(&mut *visit);
                     self.frame_root_providers.relocate(visit);
+                    self.extra_roots.for_each_unique(|source| {
+                        source
+                            .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));
+                    });
                 },
-                &mut combined,
+                external_visit,
                 self.ephemerons.handles_mut(),
                 &mut self.weak_finalization,
                 &mut process_weak,

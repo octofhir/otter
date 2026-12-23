@@ -13,7 +13,7 @@
 
 use super::{GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
-use crate::extra_roots::RootSet;
+use crate::extra_roots::RootTrace;
 use crate::frame_roots::FrameRoots;
 use crate::handle::{GlobalHandleTable, HandleStack};
 use crate::marking::MarkingState;
@@ -255,8 +255,9 @@ impl GcHeap {
         // SAFETY: external slots follow the same stopped contract.
         let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
         external_visit(&mut shade);
-        self.extra_roots
-            .for_each_unique(|source| source.visit_extra_roots(RootSet::All, &mut shade));
+        self.extra_roots.for_each_unique(|source| {
+            source.trace_extra_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())))
+        });
         self.frame_root_providers.mark(&mut |edge| mark(edge.raw()));
     }
 }

@@ -305,15 +305,22 @@ mod tests {
     }
 
     impl otter_gc::ExtraRootSource for Owners {
-        fn visit_extra_roots(&self, _: otter_gc::RootSet, visitor: &mut dyn FnMut(*mut RawGc)) {
+        fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
             let mut live = self.live.get();
-            for value in &mut live {
-                value.trace_value_slot_mut(visitor);
+            match trace {
+                otter_gc::RootTrace::Mark(visit) => {
+                    for value in &live {
+                        otter_gc::GcStore::visit_gc_edges(value, *visit);
+                    }
+                }
+                otter_gc::RootTrace::Relocate(pass) => {
+                    for value in &mut live {
+                        value.relocate_root(pass);
+                    }
+                    self.live.set(live);
+                }
             }
-            self.live.set(live);
-            for root in &self.roots {
-                root.trace(visitor);
-            }
+            crate::root_words::RootWords::Compiled(&self.roots).trace(trace);
         }
 
         fn process_weak(&self, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc>) {

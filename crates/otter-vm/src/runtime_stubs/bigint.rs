@@ -62,10 +62,10 @@ fn binary(
     let Ok(frame_roots) = (unsafe { AllocSafepointFrameRoots::new(ctx, safepoint) }) else {
         return NativeResultPair::miss();
     };
-    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        otter_gc::ExtraRootSource::visit_extra_roots(&frame_roots, otter_gc::RootSet::All, visitor);
-    };
-    match operator.function()(&mut vm.gc_heap, lhs, rhs, &mut roots) {
+    let result = vm.with_call_roots(&frame_roots, |vm| {
+        operator.function()(&mut vm.gc_heap, lhs, rhs, &mut |_| {})
+    });
+    match result {
         Ok(value) => NativeResultPair::success(Value::big_int(value)),
         Err(OpError::OutOfMemory(_)) => NativeResultPair::out_of_memory(),
         Err(_) => NativeResultPair::miss(),

@@ -43,8 +43,6 @@ mod flat;
 
 use std::borrow::Cow;
 
-use otter_gc::heap::RootSlotVisitor;
-
 use crate::Value;
 use crate::gc_trace::RootCell;
 use crate::number::NumberValue;
@@ -353,30 +351,23 @@ fn decode_json_string(raw: &str) -> String {
 
 /// Strict `JSON.parse` over `text`, with no caller-owned GC roots.
 /// Objects come back with a null prototype. The native entry point supplies
-/// the realm prototype to [`parse_with_roots`] during construction.
+/// the realm prototype to [`parse_with_prototype`] during construction.
 pub fn parse(text: &str, gc_heap: &mut otter_gc::GcHeap) -> Result<Value, ParseError> {
-    let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-    parse_with_roots(text, gc_heap, &mut external_visit, None)
+    parse_with_prototype(text, gc_heap, None)
 }
 
-/// Strict `JSON.parse` with an explicit GC root visitor for caller-owned
-/// runtime/native/frame roots.
+/// Strict JSON parsing with a rooted realm prototype.
 ///
 /// `object_proto`, when `Some`, is installed as the `[[Prototype]]` of every
 /// ordinary object as it is constructed, so the realm `%Object.prototype%` is
 /// in place without a second tree walk over the result (§25.5.1). `None` leaves
 /// freshly parsed objects null-prototype for callers that have no realm handle.
-pub(crate) fn parse_with_roots(
+pub(crate) fn parse_with_prototype(
     text: &str,
     gc_heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
     object_proto: Option<Value>,
 ) -> Result<Value, ParseError> {
     let prototype = RootCell::new(object_proto.unwrap_or_else(Value::null));
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        external_visit(visitor);
-        prototype.trace(visitor);
-    };
     let mut cursor = Cursor {
         text,
         pos: 0,
@@ -384,7 +375,7 @@ pub(crate) fn parse_with_roots(
         last_layout: Default::default(),
     };
     cursor.skip_ws();
-    let value = read_value(&mut cursor, gc_heap, &mut visit, &prototype)?;
+    let value = read_value(&mut cursor, gc_heap, &prototype)?;
     cursor.skip_ws();
     if cursor.pos != text.len() {
         return Err(ParseError::at(cursor.pos, "unexpected trailing content"));
@@ -434,7 +425,6 @@ impl Cursor<'_> {
 fn read_value(
     cursor: &mut Cursor<'_>,
     gc_heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut stack = Vec::new();
@@ -458,21 +448,14 @@ fn read_value(
                         stack.push(Builder::Array { elements });
                         continue 'read;
                     }
-                    finish_array(elements, &mut spare, &mut stack, gc_heap, external_visit)?
+                    finish_array(elements, &mut spare, &mut stack, gc_heap, object_proto)?
                 } else if let Some(record) = flat::try_record(cursor, gc_heap) {
                     record
                 } else if cursor.peek() == Some(b'}') {
                     cursor.pos += 1;
-                    finish_object(
-                        Vec::new(),
-                        &mut stack,
-                        cursor,
-                        gc_heap,
-                        external_visit,
-                        object_proto,
-                    )?
+                    finish_object(Vec::new(), &mut stack, cursor, gc_heap, object_proto)?
                 } else {
-                    let key = read_key_and_colon(cursor, gc_heap, &mut stack, external_visit)?;
+                    let key = read_key_and_colon(cursor, gc_heap, &mut stack, object_proto)?;
                     stack.push(Builder::Object {
                         entries: Vec::new(),
                         pending_key: key,
@@ -480,7 +463,7 @@ fn read_value(
                     continue 'read;
                 }
             }
-            b'"' => Value::string(read_string(cursor, gc_heap, &mut stack, external_visit)?),
+            b'"' => Value::string(read_string(cursor, gc_heap, &mut stack, object_proto)?),
             b't' => {
                 consume_keyword(cursor, b"true")?;
                 Value::boolean(true)
@@ -517,7 +500,7 @@ fn read_value(
                 } => {
                     entries.push((std::mem::take(pending_key), RootCell::new(value)));
                     if !end_container(cursor, b'}', "object")? {
-                        let key = read_key_and_colon(cursor, gc_heap, &mut stack, external_visit)?;
+                        let key = read_key_and_colon(cursor, gc_heap, &mut stack, object_proto)?;
                         let Some(Builder::Object { pending_key, .. }) = stack.last_mut() else {
                             unreachable!()
                         };
@@ -528,16 +511,11 @@ fn read_value(
             }
             value = match stack.pop().expect("completed container") {
                 Builder::Array { elements } => {
-                    finish_array(elements, &mut spare, &mut stack, gc_heap, external_visit)?
+                    finish_array(elements, &mut spare, &mut stack, gc_heap, object_proto)?
                 }
-                Builder::Object { entries, .. } => finish_object(
-                    entries,
-                    &mut stack,
-                    cursor,
-                    gc_heap,
-                    external_visit,
-                    object_proto,
-                )?,
+                Builder::Object { entries, .. } => {
+                    finish_object(entries, &mut stack, cursor, gc_heap, object_proto)?
+                }
             };
         }
         return Ok(value);
@@ -590,9 +568,9 @@ fn read_key_and_colon<'input>(
     cursor: &mut Cursor<'input>,
     heap: &mut otter_gc::GcHeap,
     stack: &mut [Builder<'_>],
-    external_visit: &mut RootSlotVisitor<'_>,
+    object_proto: &RootCell<Value>,
 ) -> Result<Cow<'input, str>, ParseError> {
-    let key = read_object_key(cursor, heap, stack, external_visit)?;
+    let key = read_object_key(cursor, heap, stack, object_proto)?;
     cursor.skip_ws();
     cursor.expect(b':', "':' after object key")?;
     cursor.skip_ws();
@@ -604,10 +582,10 @@ fn finish_array(
     spare: &mut Vec<Value>,
     stack: &mut [Builder<'_>],
     gc_heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        external_visit(visitor);
+        object_proto.trace(visitor);
         trace_builder_stack(stack, visitor);
     };
     let array = crate::array::from_values_with_roots(
@@ -630,11 +608,10 @@ fn finish_object<'input>(
     stack: &mut [Builder<'_>],
     cursor: &mut Cursor<'input>,
     gc_heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        external_visit(visitor);
+        object_proto.trace(visitor);
         trace_builder_stack(stack, visitor);
         for (_, value) in &entries {
             value.trace(visitor);
@@ -666,17 +643,40 @@ fn finish_object<'input>(
     // Unlike the direct allocator, descriptor installation may collect
     // inside several operations. Borrow the same pending roots for that
     // interval. Each installation refreshes the receiver itself.
-    struct PendingFields<'a, 'v>(std::cell::RefCell<&'a mut RootSlotVisitor<'v>>);
-    impl otter_gc::ExtraRootSource for PendingFields<'_, '_> {
-        fn visit_extra_roots(
-            &self,
-            _roots: otter_gc::RootSet,
-            visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-        ) {
-            (self.0.borrow_mut())(visitor);
+    struct PendingFields<'a, 'input, 'stack> {
+        prototype: &'a RootCell<Value>,
+        entries: &'a [(Cow<'input, str>, RootCell<Value>)],
+        stack: std::cell::RefCell<&'a mut [Builder<'stack>]>,
+    }
+    impl otter_gc::ExtraRootSource for PendingFields<'_, '_, '_> {
+        fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+            self.prototype.trace_extra(trace);
+            for (_, value) in self.entries {
+                value.trace_extra(trace);
+            }
+            for builder in self.stack.borrow_mut().iter_mut() {
+                match builder {
+                    Builder::Array { elements } => {
+                        for value in
+                            std::cell::Cell::from_mut(elements.as_mut_slice()).as_slice_of_cells()
+                        {
+                            crate::gc_trace::trace_value_cell(value, trace);
+                        }
+                    }
+                    Builder::Object { entries, .. } => {
+                        for (_, value) in entries {
+                            value.trace_extra(trace);
+                        }
+                    }
+                }
+            }
         }
     }
-    let pending = PendingFields(std::cell::RefCell::new(&mut roots));
+    let pending = PendingFields {
+        prototype: object_proto,
+        entries: &entries,
+        stack: std::cell::RefCell::new(stack),
+    };
     otter_gc::GcHeap::with_extra_roots(
         gc_heap,
         |heap| heap,
@@ -733,7 +733,7 @@ fn read_object_key<'input>(
     cursor: &mut Cursor<'input>,
     heap: &mut otter_gc::GcHeap,
     stack: &mut [Builder<'_>],
-    external_visit: &mut RootSlotVisitor<'_>,
+    object_proto: &RootCell<Value>,
 ) -> Result<Cow<'input, str>, ParseError> {
     if cursor.peek() != Some(b'"') {
         return Err(ParseError::at(
@@ -753,7 +753,7 @@ fn read_object_key<'input>(
     }
     // Escape / control / unterminated: defer to the full string reader,
     // which decodes escapes (and reports the precise error) identically.
-    let s = read_string(cursor, heap, stack, external_visit)?;
+    let s = read_string(cursor, heap, stack, object_proto)?;
     Ok(Cow::Owned(s.to_key_spelling(heap)))
 }
 
@@ -864,7 +864,7 @@ fn read_string(
     cursor: &mut Cursor<'_>,
     heap: &mut otter_gc::GcHeap,
     stack: &mut [Builder<'_>],
-    external_visit: &mut RootSlotVisitor<'_>,
+    object_proto: &RootCell<Value>,
 ) -> Result<JsString, ParseError> {
     debug_assert_eq!(cursor.peek(), Some(b'"'));
     cursor.pos += 1;
@@ -885,7 +885,7 @@ fn read_string(
         // as roots, or a moving GC leaves the finished container with dangling
         // element / property pointers.
         let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            external_visit(visitor);
+            object_proto.trace(visitor);
             trace_builder_stack(stack, visitor);
         };
         // The source and both ASCII delimiters already establish valid UTF-8.
@@ -897,7 +897,7 @@ fn read_string(
     debug_assert_eq!(b, b'\\');
     // Slow path: fall back to a WTF-16 builder seeded with the
     // already-consumed prefix.
-    read_string_with_escapes(cursor, start, heap, stack, external_visit)
+    read_string_with_escapes(cursor, start, heap, stack, object_proto)
 }
 
 fn read_string_with_escapes(
@@ -905,7 +905,7 @@ fn read_string_with_escapes(
     plain_start: usize,
     heap: &mut otter_gc::GcHeap,
     stack: &mut [Builder<'_>],
-    external_visit: &mut RootSlotVisitor<'_>,
+    object_proto: &RootCell<Value>,
 ) -> Result<JsString, ParseError> {
     // Lift the plain prefix into a UTF-16 buffer. It holds no quote,
     // backslash or control character, but it may hold any other
@@ -919,7 +919,7 @@ fn read_string_with_escapes(
             b'"' => {
                 cursor.pos += 1;
                 let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    external_visit(visitor);
+                    object_proto.trace(visitor);
                     trace_builder_stack(stack, visitor);
                 };
                 return JsString::from_utf16_units_with_roots(&buf, heap, &mut roots)

@@ -222,13 +222,8 @@ fn active_deoptimized_function_pins_its_generations_but_releases_other_functions
 struct RegistryRoots<'a>(&'a JitCodeRegistry);
 
 impl otter_gc::ExtraRootSource for RegistryRoots<'_> {
-    fn visit_extra_roots(
-        &self,
-        roots: otter_gc::RootSet,
-        visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    ) {
-        self.0
-            .trace_retained_roots(visitor, roots == otter_gc::RootSet::Young);
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        crate::root_words::RootWords::Registry(self.0).trace(trace);
     }
 
     fn process_weak(

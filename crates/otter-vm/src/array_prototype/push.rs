@@ -130,7 +130,7 @@ impl Interpreter {
                         .as_array()
                         .expect("push receiver is an array");
                     let value = self.escape_scoped(argument);
-                    crate::array::push_with_roots(array, self.gc_heap_mut(), value, 0, &mut |_| {})
+                    crate::array::push(array, self.gc_heap_mut(), value)
                         .map_err(VmError::from)
                         .map_err(CommittedValueError::JavaScript)?;
                 }

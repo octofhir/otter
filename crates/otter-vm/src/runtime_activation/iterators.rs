@@ -72,8 +72,7 @@ impl RuntimeCall<'_> {
         let vm = unsafe { &mut *self.vm.as_ptr() };
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Alloc);
         vm.with_runtime_roots(|vm| {
-            let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-            array::push_with_roots(array, &mut vm.gc_heap, value, 0, &mut no_extra_roots)?;
+            array::push(array, &mut vm.gc_heap, value)?;
             Ok(())
         })
     }

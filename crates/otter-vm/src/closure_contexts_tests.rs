@@ -39,14 +39,8 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
         live: Cell<Value>,
     }
     impl otter_gc::ExtraRootSource for Source<'_> {
-        fn visit_extra_roots(
-            &self,
-            _: otter_gc::RootSet,
-            visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-        ) {
-            let mut live = self.live.get();
-            live.trace_value_slot_mut(visitor);
-            self.live.set(live);
+        fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+            crate::gc_trace::trace_value_cell(&self.live, trace);
         }
 
         fn process_weak(

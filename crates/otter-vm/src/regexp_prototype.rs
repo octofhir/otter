@@ -1920,7 +1920,7 @@ pub fn native_regexp_symbol_split(
 
         // Step 5 — C = ? SpeciesConstructor(rx, %RegExp%).
         let default_ctor =
-            Value::native_function(ctx.interp_mut().realm_intrinsics.regexp_constructor);
+            Value::native_function(ctx.interp_mut().realm_intrinsics.regexp_constructor.get());
         ctx.interp_mut()
             .set_iteration_anchor(anchor_base + DEFAULT_CTOR, default_ctor);
         let receiver = ctx.interp_mut().iteration_anchor(anchor_base + RECEIVER);

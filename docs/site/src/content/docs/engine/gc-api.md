@@ -160,7 +160,22 @@ that expose raw trace tables, raw slot visitors, or manual barrier calls.
 Marking receives compressed targets by value. During a minor collection
 the scavenger borrows one `Cell` at a time and updates it before returning.
 Weak handles are not strong roots: resolve them only after the ephemeron
-fixpoint. Frame and external roots still have a separate raw slot contract.
+fixpoint.
+
+`FrameRoots::mark` reports a `GcEdge` by value. For relocation,
+`FrameRoots::relocate` receives a `RootRelocator` and updates the actual
+registers or queued inputs. A copied value is not a writable root.
+
+Realm intrinsics keep each prototype, callable and accessor handle in a
+`RootCell`. Collection skips null handles. Snapshot restore walks the same
+slots in the same order, including empty cells. This lets a fresh realm
+receive every restored handle without writing through a shared reference.
+
+The VM's `GcTrace` and `ExtraRootSource` still have raw visitor paths.
+Do not derive writable slots from shared references. For a pending write,
+lend the actual mutable input to the allocator and use its relocated value
+for both storage and the write barrier. For example, a weak map must reload
+both its key and its value after growing the table.
 
 Run `python3 scripts/dev/gc_unsafe_audit.py` to count compiler diagnostics
 by file in the GC and VM libraries for the host target. This excludes test

@@ -948,12 +948,6 @@ impl JsRegExp {
     pub fn identity_addr(&self) -> *const () {
         self.inner.as_header_ptr() as *const ()
     }
-
-    /// Trace this handle as a root slot.
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = self as *const JsRegExp as *mut RawGc;
-        visitor(p);
-    }
 }
 
 fn last_index_to_u32(value: &Value, heap: &otter_gc::GcHeap) -> u32 {

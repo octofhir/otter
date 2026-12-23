@@ -27,7 +27,7 @@
 //! - <https://tc39.es/ecma262/#sec-bound-function-exotic-objects>
 //! - <https://tc39.es/ecma262/#sec-function.prototype.bind>
 
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 use smallvec::SmallVec;
 
 use crate::function_metadata;
@@ -186,12 +186,6 @@ impl BoundFunction {
                 });
             (body.target, body.bound_this, args)
         })
-    }
-
-    /// Trace this handle as a root slot.
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = self as *const BoundFunction as *mut RawGc;
-        visitor(p);
     }
 }
 

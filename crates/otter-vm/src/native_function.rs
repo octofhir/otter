@@ -57,7 +57,7 @@ use crate::object::{JsObject, PartialPropertyDescriptor, PropertyDescriptor};
 use crate::string::JsString;
 use crate::{NativeCtx, Value};
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for
 /// [`NativeFunctionBody`].
@@ -1340,12 +1340,6 @@ impl NativeFunction {
         heap.read_payload(self.inner, |body| {
             body.call_header.intrinsic() == Some(intrinsic)
         })
-    }
-
-    /// Trace this handle as a root slot.
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = self as *const NativeFunction as *mut RawGc;
-        visitor(p);
     }
 }
 

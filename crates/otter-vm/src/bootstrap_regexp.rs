@@ -632,7 +632,8 @@ fn regexp_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
                         .context()
                         .interp_mut()
                         .realm_intrinsics
-                        .regexp_constructor,
+                        .regexp_constructor
+                        .get(),
                 )
             }),
         };

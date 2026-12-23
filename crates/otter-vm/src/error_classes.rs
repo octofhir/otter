@@ -412,10 +412,10 @@ impl ErrorClassRegistry {
 
     pub(crate) fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
         for entry in &self.entries {
-            entry.prototype.trace_object(visitor);
-            entry.constructor.trace_object(visitor);
+            entry.prototype.trace_handle(visitor);
+            entry.constructor.trace_handle(visitor);
         }
-        self.call_site_prototype.trace_object(visitor);
+        self.call_site_prototype.trace_handle(visitor);
     }
 
     #[must_use]

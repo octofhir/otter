@@ -24,6 +24,8 @@
 //! - Actual default-array prototype lookup through the retained realm owner.
 //!
 //! # Invariants
+//! - Each movable slot has one RootCell. Snapshot restoration and collection
+//!   use the same order, but only snapshots visit empty cells.
 //! - Slots are populated by reading the `globalThis` graph **after**
 //!   `BOOTSTRAP_ENTRIES` finishes running. Each slot is the null handle
 //!   until populate runs.
@@ -48,7 +50,10 @@
 //! - `crate::call_feedback` records actual callable identities.
 //! - `crate::object_internal_ops` observes actual array prototypes.
 
-use crate::gc_trace::{GcRootVisitor, GcTrace};
+#![forbid(unsafe_code)]
+
+use crate::gc_trace::{GcRootVisitor, RootCell};
+use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject};
 
 /// Look up `<name>.prototype` on `globalThis`, accepting either a
@@ -297,26 +302,26 @@ impl Intrinsic {
 /// below map that back to `None`.
 #[derive(Debug, Clone)]
 pub(crate) struct RealmIntrinsics {
-    slots: [JsObject; Intrinsic::COUNT],
-    array_values: crate::native_function::NativeFunction,
+    slots: [RootCell<JsObject>; Intrinsic::COUNT],
+    array_values: RootCell<NativeFunction>,
     /// `%Promise%`, independent of the mutable global binding.
-    promise: crate::native_function::NativeFunction,
+    promise: RootCell<NativeFunction>,
     /// `%Promise.prototype.then%`, independent of mutable properties.
-    promise_then: crate::native_function::NativeFunction,
+    promise_then: RootCell<NativeFunction>,
     /// The original callable of every intrinsic call kind, by kind.
-    callables: [crate::native_function::NativeFunction; crate::IntrinsicCallKind::COUNT],
+    callables: [RootCell<NativeFunction>; crate::IntrinsicCallKind::COUNT],
     /// `%Int8Array%` … `%Float16Array%`, by [`crate::binary::TypedArrayKind`].
-    typed_array_constructors: [crate::native_function::NativeFunction; TYPED_ARRAY_KINDS],
+    typed_array_constructors: [RootCell<NativeFunction>; TYPED_ARRAY_KINDS],
     /// Realm-owned callables used to prove ArraySpeciesCreate and RegExp split.
-    pub(crate) array_species: crate::native_function::NativeFunction,
-    pub(crate) regexp_species: crate::native_function::NativeFunction,
-    pub(crate) regexp_constructor: crate::native_function::NativeFunction,
+    pub(crate) array_species: RootCell<NativeFunction>,
+    pub(crate) regexp_species: RootCell<NativeFunction>,
+    pub(crate) regexp_constructor: RootCell<NativeFunction>,
     /// The original `get %TypedArray%[@@species]`.
-    typed_array_species: crate::native_function::NativeFunction,
+    typed_array_species: RootCell<NativeFunction>,
     /// The accessor pair of every unmapped arguments object's `callee`:
     /// `%ThrowTypeError%` as getter and setter. The property is
     /// non-configurable, so the pair never changes and one cell serves all.
-    restricted_callee: otter_gc::Gc<crate::object::AccessorCellBody>,
+    restricted_callee: RootCell<otter_gc::Gc<crate::object::AccessorCellBody>>,
     /// Whether this realm's `%RegExp.prototype%` is built-in, while proven.
     pub(crate) regexp_protocol: Option<crate::regexp_fast::RegExpProtocolProof>,
     /// Whether this realm's `%Promise.prototype%` is built-in, while proven.
@@ -333,25 +338,19 @@ pub(crate) struct RealmIntrinsics {
 
 impl Default for RealmIntrinsics {
     fn default() -> Self {
+        let native = || RootCell::new(NativeFunction::from_gc(otter_gc::Gc::null()));
         Self {
-            slots: [JsObject::null(); Intrinsic::COUNT],
-            array_values: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
-            promise: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
-            promise_then: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
-            callables: [crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null());
-                crate::IntrinsicCallKind::COUNT],
-            typed_array_constructors: [crate::native_function::NativeFunction::from_gc(
-                otter_gc::Gc::null(),
-            ); TYPED_ARRAY_KINDS],
-            array_species: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
-            regexp_species: crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null()),
-            regexp_constructor: crate::native_function::NativeFunction::from_gc(
-                otter_gc::Gc::null(),
-            ),
-            typed_array_species: crate::native_function::NativeFunction::from_gc(
-                otter_gc::Gc::null(),
-            ),
-            restricted_callee: otter_gc::Gc::null(),
+            slots: std::array::from_fn(|_| RootCell::new(JsObject::null())),
+            array_values: native(),
+            promise: native(),
+            promise_then: native(),
+            callables: std::array::from_fn(|_| native()),
+            typed_array_constructors: std::array::from_fn(|_| native()),
+            array_species: native(),
+            regexp_species: native(),
+            regexp_constructor: native(),
+            typed_array_species: native(),
+            restricted_callee: RootCell::new(otter_gc::Gc::null()),
             regexp_protocol: None,
             promise_protocol: None,
             iteration: crate::iteration_protocol::IterationProofs::default(),
@@ -402,25 +401,18 @@ intrinsic_accessors! {
 impl RealmIntrinsics {
     /// Original `%Array.prototype.values%`, independent of mutable properties.
     pub(crate) fn array_values(&self) -> Option<crate::Value> {
-        (!self.array_values.raw().is_null())
-            .then(|| crate::Value::native_function(self.array_values))
+        (!self.array_values.get().raw().is_null())
+            .then(|| crate::Value::native_function(self.array_values.get()))
     }
 
     /// Original `%Promise%`.
     pub(crate) fn promise(&self) -> Option<crate::native_function::NativeFunction> {
-        (!self.promise.raw().is_null()).then_some(self.promise)
+        (!self.promise.get().raw().is_null()).then_some(self.promise.get())
     }
 
     /// Original `%Promise.prototype.then%`.
     pub(crate) fn promise_then(&self) -> Option<crate::native_function::NativeFunction> {
-        (!self.promise_then.raw().is_null()).then_some(self.promise_then)
-    }
-
-    fn callable_slot(
-        &self,
-        kind: crate::IntrinsicCallKind,
-    ) -> &crate::native_function::NativeFunction {
-        &self.callables[kind as usize]
+        (!self.promise_then.get().raw().is_null()).then_some(self.promise_then.get())
     }
 
     /// The original constructor of a TypedArray kind, independent of the
@@ -429,7 +421,7 @@ impl RealmIntrinsics {
         &self,
         kind: crate::binary::TypedArrayKind,
     ) -> Option<crate::native_function::NativeFunction> {
-        let constructor = *self.typed_array_constructors.get(kind as usize)?;
+        let constructor = self.typed_array_constructors.get(kind as usize)?.get();
         (!constructor.raw().is_null()).then_some(constructor)
     }
 
@@ -437,21 +429,21 @@ impl RealmIntrinsics {
     pub(crate) fn typed_array_species_getter(
         &self,
     ) -> Option<crate::native_function::NativeFunction> {
-        (!self.typed_array_species.raw().is_null()).then_some(self.typed_array_species)
+        (!self.typed_array_species.get().raw().is_null()).then_some(self.typed_array_species.get())
     }
 
     /// The shared `callee` accessor cell of unmapped arguments objects, once
     /// built.
     pub(crate) fn restricted_callee(&self) -> Option<crate::Value> {
-        (!self.restricted_callee.raw().is_null())
-            .then(|| crate::Value::from_object_gc(self.restricted_callee.raw()))
+        (!self.restricted_callee.get().raw().is_null())
+            .then(|| crate::Value::from_object_gc(self.restricted_callee.get().raw()))
     }
 
     pub(crate) fn set_restricted_callee(
         &mut self,
         cell: otter_gc::Gc<crate::object::AccessorCellBody>,
     ) {
-        self.restricted_callee = cell;
+        self.restricted_callee.set(cell);
     }
 
     /// Original canonical callable, independent of mutable global properties.
@@ -459,14 +451,14 @@ impl RealmIntrinsics {
         &self,
         kind: crate::IntrinsicCallKind,
     ) -> Option<crate::native_function::NativeFunction> {
-        let callable = *self.callable_slot(kind);
+        let callable = self.callables[kind as usize].get();
         (!callable.raw().is_null()).then_some(callable)
     }
 
     /// Read one slot, mapping the null handle to `None`.
     #[must_use]
     pub(crate) fn get(&self, slot: Intrinsic) -> Option<JsObject> {
-        let handle = self.slots[slot as usize];
+        let handle = self.slots[slot as usize].get();
         (!handle.is_null()).then_some(handle)
     }
 
@@ -475,16 +467,19 @@ impl RealmIntrinsics {
     /// has run.
     pub(crate) fn populate(&mut self, heap: &mut otter_gc::GcHeap, global: JsObject) {
         for slot in Intrinsic::ALL {
-            self.slots[slot as usize] = resolve_prototype(global, heap, slot.constructor_name())
-                .unwrap_or_else(JsObject::null);
+            self.slots[slot as usize].set(
+                resolve_prototype(global, heap, slot.constructor_name())
+                    .unwrap_or_else(JsObject::null),
+            );
         }
-        self.array_values = self
-            .array_prototype()
-            .and_then(|prototype| object::get(prototype, heap, "values"))
-            .and_then(|value| value.as_native_function())
-            .unwrap_or_else(|| {
-                crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
-            });
+        self.array_values.set(
+            self.array_prototype()
+                .and_then(|prototype| object::get(prototype, heap, "values"))
+                .and_then(|value| value.as_native_function())
+                .unwrap_or_else(|| {
+                    crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
+                }),
+        );
         let callable = |heap: &mut otter_gc::GcHeap, name| {
             object::get(global, heap, name)
                 .and_then(|value| value.as_native_function())
@@ -492,35 +487,38 @@ impl RealmIntrinsics {
                     crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
                 })
         };
-        self.promise = callable(heap, "Promise");
-        self.promise_then = self
-            .get(Intrinsic::PromisePrototype)
-            .and_then(|prototype| object::get(prototype, heap, "then"))
-            .and_then(|value| value.as_native_function())
-            .unwrap_or_else(|| {
-                crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
-            });
+        self.promise.set(callable(heap, "Promise"));
+        self.promise_then.set(
+            self.get(Intrinsic::PromisePrototype)
+                .and_then(|prototype| object::get(prototype, heap, "then"))
+                .and_then(|value| value.as_native_function())
+                .unwrap_or_else(|| {
+                    crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
+                }),
+        );
         let (regexp_prototype, string_prototype) =
             (self.regexp_prototype(), self.string_prototype());
         let reflect = object::get(global, heap, "Reflect").and_then(|value| value.as_object());
         let array_prototype = self.array_prototype();
         for (index, constructor) in self.typed_array_constructors.iter_mut().enumerate() {
             if let Some(kind) = crate::binary::TypedArrayKind::from_u32(index as u32) {
-                *constructor = callable(heap, kind.name());
+                constructor.set(callable(heap, kind.name()));
             }
         }
         let null_native = || crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null());
-        self.regexp_constructor = callable(heap, "RegExp");
-        self.regexp_species =
-            own_species_getter(self.regexp_constructor, heap).unwrap_or_else(null_native);
-        self.typed_array_species = self
-            .typed_array_constructor(crate::binary::TypedArrayKind::Uint8)
-            .and_then(|uint8| uint8.prototype_override(heap))
-            .and_then(|parent| parent.as_native_function())
-            .and_then(|parent| own_species_getter(parent, heap))
-            .unwrap_or_else(null_native);
+        self.regexp_constructor.set(callable(heap, "RegExp"));
+        self.regexp_species.set(
+            own_species_getter(self.regexp_constructor.get(), heap).unwrap_or_else(null_native),
+        );
+        self.typed_array_species.set(
+            self.typed_array_constructor(crate::binary::TypedArrayKind::Uint8)
+                .and_then(|uint8| uint8.prototype_override(heap))
+                .and_then(|parent| parent.as_native_function())
+                .and_then(|parent| own_species_getter(parent, heap))
+                .unwrap_or_else(null_native),
+        );
         for kind in crate::IntrinsicCallKind::ALL {
-            self.callables[kind as usize] = match kind.method_home() {
+            self.callables[kind as usize].set(match kind.method_home() {
                 None => callable(heap, kind_constructor_name(kind)),
                 Some((home, name)) => {
                     let prototype = match home {
@@ -536,89 +534,60 @@ impl RealmIntrinsics {
                             crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
                         })
                 }
-            };
+            });
         }
-        self.array_species = self
-            .callable(crate::IntrinsicCallKind::Array)
-            .and_then(|array| own_species_getter(array, heap))
-            .unwrap_or_else(null_native);
-    }
-
-    /// Visit every slot address, filled or not.
-    ///
-    /// Unlike [`Self::trace_roots`] this does not skip empties: the walk
-    /// has a fixed length and a fixed order, which is what lets a
-    /// snapshot capture the slots into a list and write them back in the
-    /// same order.
-    pub(crate) fn visit_slots(&self, visitor: &mut GcRootVisitor<'_>) {
-        for handle in &self.slots {
-            let p = handle as *const JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
-        }
-        self.array_values.trace_gc_roots(visitor);
-        self.promise.trace_gc_roots(visitor);
-        self.promise_then.trace_gc_roots(visitor);
-        for callable in &self.callables {
-            callable.trace_gc_roots(visitor);
-        }
-        for constructor in &self.typed_array_constructors {
-            constructor.trace_gc_roots(visitor);
-        }
-        self.typed_array_species.trace_gc_roots(visitor);
-        self.array_species.trace_gc_roots(visitor);
-        self.regexp_species.trace_gc_roots(visitor);
-        self.regexp_constructor.trace_gc_roots(visitor);
-        visitor(
-            std::ptr::from_ref(&self.restricted_callee)
-                .cast_mut()
-                .cast(),
+        self.array_species.set(
+            self.callable(crate::IntrinsicCallKind::Array)
+                .and_then(|array| own_species_getter(array, heap))
+                .unwrap_or_else(null_native),
         );
     }
 
-    /// Trace cached prototype handles as root slots.
+    /// Snapshots restore a fixed number of slots, even before bootstrap.
+    pub(crate) fn visit_slots(&self, visitor: &mut GcRootVisitor<'_>) {
+        self.walk::<true>(visitor);
+    }
+
     pub(crate) fn trace_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        for handle in &self.slots {
-            if !handle.is_null() {
-                handle.trace_gc_roots(visitor);
+        self.walk::<false>(visitor);
+    }
+
+    fn walk<const INCLUDE_EMPTY: bool>(&self, visitor: &mut GcRootVisitor<'_>) {
+        for slot in &self.slots {
+            if INCLUDE_EMPTY || !slot.get().is_null() {
+                slot.trace_handle(visitor);
             }
         }
-        for native in [&self.array_values, &self.promise, &self.promise_then] {
-            if !native.raw().is_null() {
-                native.trace_gc_roots(visitor);
+        let mut visit_native = |slot: &RootCell<NativeFunction>| {
+            if INCLUDE_EMPTY || !slot.get().raw().is_null() {
+                slot.trace_native(visitor);
             }
+        };
+        visit_native(&self.array_values);
+        visit_native(&self.promise);
+        visit_native(&self.promise_then);
+        for slot in &self.callables {
+            visit_native(slot);
         }
-        for kind in crate::IntrinsicCallKind::ALL {
-            let slot = self.callable_slot(kind);
-            if !slot.raw().is_null() {
-                slot.trace_gc_roots(visitor);
-            }
+        for slot in &self.typed_array_constructors {
+            visit_native(slot);
         }
-        for native in self.typed_array_constructors.iter().chain([
-            &self.typed_array_species,
-            &self.array_species,
-            &self.regexp_species,
-            &self.regexp_constructor,
-        ]) {
-            if !native.raw().is_null() {
-                native.trace_gc_roots(visitor);
-            }
-        }
-        if !self.restricted_callee.raw().is_null() {
-            visitor(
-                std::ptr::from_ref(&self.restricted_callee)
-                    .cast_mut()
-                    .cast(),
-            );
+        visit_native(&self.typed_array_species);
+        visit_native(&self.array_species);
+        visit_native(&self.regexp_species);
+        visit_native(&self.regexp_constructor);
+        if INCLUDE_EMPTY || !self.restricted_callee.get().is_null() {
+            self.restricted_callee.trace_handle(visitor);
         }
     }
 
     /// All slots empty?
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.iter().all(|handle| handle.is_null())
-            && self.array_values.raw().is_null()
-            && self.promise.raw().is_null()
-            && self.promise_then.raw().is_null()
+        self.slots.iter().all(|handle| handle.get().is_null())
+            && self.array_values.get().raw().is_null()
+            && self.promise.get().raw().is_null()
+            && self.promise_then.get().raw().is_null()
             && crate::IntrinsicCallKind::ALL
                 .into_iter()
                 .all(|kind| self.callable(kind).is_none())
@@ -701,17 +670,17 @@ mod tests {
         let mut vm = Interpreter::new().unwrap();
         collect_minor_with_runtime_roots(&mut vm);
         assert!(vm.regexp_species_is_builtin());
-        let original = vm.realm_intrinsics.regexp_species;
-        let other = vm.realm_intrinsics.array_species;
+        let original = vm.realm_intrinsics.regexp_species.get();
+        let other = vm.realm_intrinsics.array_species.get();
         assert!(!other.raw().is_null());
         assert!(!original.ptr_eq(&other));
         for restore_original in [false, true] {
-            let regexp = vm.realm_intrinsics.regexp_constructor;
+            let regexp = vm.realm_intrinsics.regexp_constructor.get();
             let species = vm.well_known_symbols.get(crate::symbol::WellKnown::Species);
             let getter = if restore_original {
-                vm.realm_intrinsics.regexp_species
+                vm.realm_intrinsics.regexp_species.get()
             } else {
-                vm.realm_intrinsics.array_species
+                vm.realm_intrinsics.array_species.get()
             };
             assert!(
                 regexp
@@ -857,7 +826,7 @@ mod tests {
                     0,
                     native,
                 )?;
-                vm.realm_intrinsics.callables[kind as usize] = callable;
+                vm.realm_intrinsics.callables[kind as usize].set(callable);
             }
             Ok::<_, crate::VmError>(())
         })
@@ -868,9 +837,13 @@ mod tests {
         vm.realm_intrinsics
             .trace_roots(&mut |slot| addresses.push(slot));
         for kind in crate::IntrinsicCallKind::ALL {
-            assert!(addresses.contains(
-                &(vm.realm_intrinsics.callable_slot(kind) as *const _ as *mut otter_gc::raw::RawGc)
-            ));
+            assert!(
+                addresses.contains(
+                    &vm.realm_intrinsics.callables[kind as usize]
+                        .as_mut_ptr()
+                        .cast()
+                )
+            );
         }
         collect_minor_with_runtime_roots(&mut vm);
         for (kind, before) in crate::IntrinsicCallKind::ALL.into_iter().zip(old) {

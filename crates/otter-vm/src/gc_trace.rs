@@ -15,21 +15,16 @@
 //! - [crate::runtime_state::RuntimeState::trace_roots].
 //! - [otter_gc::heap::RootSlotVisitor].
 
-use crate::array::JsArray;
-use crate::collections::{JsMap, JsSet, JsWeakMap, JsWeakSet};
+#![forbid(unsafe_code)]
+
 use crate::dynamic_import::DynamicImportRegistry;
 use crate::error_classes::ErrorClassRegistry;
-use crate::generator::JsGenerator;
-use crate::microtask::{Microtask, MicrotaskQueue};
+use crate::microtask::MicrotaskQueue;
 use crate::native_function::NativeFunction;
 use crate::object::JsObject;
 use crate::persistent_roots::PersistentRoots;
-use crate::promise::{JsPromiseHandle, PurePromise};
-use crate::regexp::JsRegExp;
 use crate::symbol::{JsSymbol, SymbolRegistry, WellKnownSymbols};
 use crate::timers::TimerCallbacks;
-use crate::weak_refs::{JsFinalizationRegistry, JsWeakRef};
-use crate::{AsyncFrameState, BoundFunction, Frame, IteratorState};
 use otter_gc::raw::RawGc;
 
 /// Visitor passed by the GC root walker. Receives the **slot
@@ -61,10 +56,17 @@ impl<T: Copy> RootCell<T> {
     }
 }
 
-impl RootCell<JsObject> {
-    /// JsObject is a transparent compressed offset. Only the Cell supplies
-    /// writable storage, including when restoring an initially null root.
-    pub(crate) fn trace_object(&self, visitor: &mut GcRootVisitor<'_>) {
+impl RootCell<NativeFunction> {
+    /// NativeFunction is transparent over the compressed body handle.
+    pub(crate) fn trace_native(&self, visitor: &mut GcRootVisitor<'_>) {
+        visitor(self.as_mut_ptr().cast());
+    }
+}
+
+impl<T> RootCell<otter_gc::Gc<T>> {
+    /// Only the Cell supplies writable storage, including when restoring
+    /// an initially null compressed handle from a snapshot.
+    pub(crate) fn trace_handle(&self, visitor: &mut GcRootVisitor<'_>) {
         visitor(self.as_mut_ptr().cast());
     }
 }
@@ -118,136 +120,6 @@ impl GcTrace for JsObject {
     fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
         let p = self as *const JsObject as *mut RawGc;
         visitor(p);
-    }
-}
-
-impl GcTrace for JsArray {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsArray as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsMap {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsMap as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsSet {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsSet as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsWeakMap {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsWeakMap as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsWeakSet {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsWeakSet as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsWeakRef {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsWeakRef as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsFinalizationRegistry {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsFinalizationRegistry as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for JsPromiseHandle {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsPromiseHandle as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for PurePromise {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const PurePromise as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for IteratorState {
-    /// Iterator bodies are traced by `SafeTraceable`; roots carry
-    /// `IteratorHandle` slots through `Value::Iterator`.
-    fn trace_gc_roots(&self, _visitor: &mut GcRootVisitor<'_>) {}
-}
-
-impl GcTrace for JsGenerator {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsGenerator as *mut RawGc;
-        visitor(p);
-    }
-}
-
-impl GcTrace for BoundFunction {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_value_slots(visitor);
-    }
-}
-
-impl GcTrace for NativeFunction {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_value_slots(visitor);
-    }
-}
-
-impl GcTrace for JsRegExp {
-    /// Emit the storage address of `*self` as a slot pointer.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_value_slots(visitor);
-    }
-}
-
-impl GcTrace for Frame {
-    /// Trace frame locals, registers, receiver, and parked state.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_frame_slots(visitor);
-    }
-}
-
-impl GcTrace for AsyncFrameState {
-    /// Trace async result promise.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.result_promise.trace_gc_roots(visitor);
-    }
-}
-
-impl GcTrace for Microtask {
-    /// Trace queued callback, receiver, arguments, and promise
-    /// capability slots. Finalization callbacks use this path so
-    /// held values remain live until the cleanup job runs.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_gc_slots(visitor);
     }
 }
 

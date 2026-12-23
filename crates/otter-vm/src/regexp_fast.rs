@@ -116,9 +116,9 @@ impl Interpreter {
         let Some(constructor) = value.as_native_function() else {
             return false;
         };
-        constructor.ptr_eq(&self.realm_intrinsics.regexp_constructor)
+        constructor.ptr_eq(&self.realm_intrinsics.regexp_constructor.get())
             && crate::realm_intrinsics::own_species_getter(constructor, heap)
-                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.regexp_species))
+                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.regexp_species.get()))
     }
 
     fn regexp_prototype_is_builtin(&mut self) -> bool {

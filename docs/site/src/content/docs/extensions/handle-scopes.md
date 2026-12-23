@@ -207,12 +207,10 @@ let proto = string_value(ctx, &proto_text)?;    // href may be stale now
 let obj = ObjectBuilder::from_host_data(ctx, state)?;  // both may be stale now
 ```
 
-```rust
-// SOUND BUT WRONG STYLE: manual value_roots threading + re-reads.
-// Don't write this; use ctx.scope.
-let desc = self.some_helper_runtime_rooted(ctx, v, &[&a, &b], &[slice])?;
-a = a_root.as_object().unwrap(); // manual re-read after the rooted call
-```
+A `Vec<Value>` is not a root. For example, the next call to an iterator
+may move an object returned by the previous call. Keep each result in a
+`Local` until a traced array owns it. If the operation only consumes each
+item once, prefer `NativeScope::try_for_each`.
 
 If you find yourself typing `value_roots`, `slice_roots`, or re-reading a
 local "because GC might have moved it" — stop and use a scope.
@@ -230,8 +228,8 @@ done
 OTTER_GC_VERIFY=1 OTTER_GC_STRESS=8 target/release/otter -p '...'   # no "corrupt slot" lines
 ```
 
-`OTTER_GC_STRESS=N` forces a scavenge every N allocations, so any unrooted
-handle fails deterministically instead of once a week in production.
+`OTTER_GC_STRESS=N` forces a scavenge every N allocations, which helps expose
+stale handles. A passing stress run does not prove that every slot is safe.
 
 ## Escape-proofing is compiler-enforced
 
@@ -256,13 +254,7 @@ frame or the stack for a short borrow. End register borrows before calling
 back into JavaScript. After a collecting operation, reload live values
 from their handles or registers, even on an error path.
 
-No raw GC handle is held across an allocation, except inside `*_with_roots`
-internals that root explicitly. `ObjectBuilder` now reaches its object only
-through a private rooted slot that every allocating method threads into the
-collection root set, so no builder method can dereference a stale handle even if
-the allocations are reordered; `NamespaceBuilder` delegates to it. The binding
-macros (`couch!`, `holt!`, …) emit static specs plus install glue that builds
-through the by-reference `bootstrap::*_with_value_roots` allocators — the object
-being assembled is rooted across every install allocation, so macro users
-inherit sound value construction and never touch raw handles. Your method bodies
-build values with `ctx.scope` (above).
+During bootstrap, `BuiltinSpec::install` uses typed handles while it builds
+the constructor and prototype. `ObjectBuilder` roots the receiver across
+allocating operations, and `NamespaceBuilder` delegates to it. Native method
+bodies use `ctx.scope`; they do not supply lists of root addresses.

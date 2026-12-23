@@ -3289,7 +3289,7 @@ impl Interpreter {
         );
         constructor
             && crate::realm_intrinsics::own_species_getter(array, heap)
-                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.array_species))
+                .is_some_and(|getter| getter.ptr_eq(&self.realm_intrinsics.array_species.get()))
     }
 
     fn slice_copy_index(

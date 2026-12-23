@@ -7,7 +7,7 @@ use otter_gc::{CARD_SIZE, PAGE_SIZE, Page, SpaceKind, init_cage_with_size};
 
 fn bench(c: &mut Criterion) {
     let _ = init_cage_with_size(512 * 1024 * 1024);
-    let page = Page::new(SpaceKind::Old).expect("page");
+    let mut page = Page::new(SpaceKind::Old).expect("page");
     for offset in (0..PAGE_SIZE).step_by(CARD_SIZE * 8) {
         page.mark_card(offset);
     }

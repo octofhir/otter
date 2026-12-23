@@ -35,7 +35,7 @@
 //! flag bits in one compare-and-swap, copies it, writes the forwarding offset
 //! and clears the copying bit with release ordering; a worker that loses the
 //! claim waits for that and rewrites its slot to the published copy. Each
-//! worker copies into to-space pages it claims by index and promotes small
+//! worker copies into to-space pages it borrows exclusively and promotes small
 //! cells into old-space linear areas of its own; larger promotions and
 //! area refills take the old space's lock. A copied body enters exactly one
 //! worklist, so every body is traced by exactly one worker.
@@ -171,37 +171,26 @@ type Entry = u32;
 const PROMOTED_ENTRY: u32 = 1;
 const _: () = assert!(CELL_SIZE > 1);
 
-/// The old space, reachable from every worker under one lock.
-struct OldSpaceRef(*mut OldSpace);
-
-/// State every worker of one scavenge shares.
-struct Shared<'sites> {
-    cage: *mut u8,
+/// Shared borrows end before the semispace flip. Each worker takes a
+/// distinct mutable page from the iterator and bumps it without a lock.
+struct Shared<'heap> {
     verify: bool,
     /// An old-generation marking cycle is active: promoted copies are born
     /// gray and listed for the marker.
     marking: bool,
-    trace_table: *const TraceTable,
-    to_pages: *const Page,
-    to_page_count: usize,
-    next_to_page: AtomicUsize,
-    old_space: Mutex<OldSpaceRef>,
+    trace_table: &'heap TraceTable,
+    to_pages: Mutex<std::slice::IterMut<'heap, Page>>,
+    old_space: Mutex<&'heap mut OldSpace>,
     remembered: Vec<RawGc>,
     next_remembered: AtomicUsize,
-    sites: &'sites crate::pretenuring::SiteDirectory,
+    sites: &'heap crate::pretenuring::SiteDirectory,
     pool: WorkPool<Entry>,
     /// What each helper hands back when its part ends.
     finished: Mutex<Vec<WorkerOutput>>,
 }
 
-// SAFETY: the raw pointers name the heap's spaces and trace table for the
-// duration of one scavenge, during which the mutator is stopped; mutable
-// state behind them is reached only under `old_space`'s lock, through pages
-// a single worker owns, or through atomics.
-unsafe impl Sync for Shared<'_> {}
-
-impl Shared<'_> {
-    fn old_space(&self) -> MutexGuard<'_, OldSpaceRef> {
+impl<'heap> Shared<'heap> {
+    fn old_space(&self) -> MutexGuard<'_, &'heap mut OldSpace> {
         self.old_space
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -220,11 +209,13 @@ struct WorkerOutput {
 }
 
 /// One thread's part of a scavenge.
-struct Worker<'s> {
-    shared: &'s Shared<'s>,
+struct Worker<'s, 'heap> {
+    shared: &'s Shared<'heap>,
+    cage: *mut u8,
     local: Vec<Entry>,
-    /// Base of the to-space page this worker copies into; null for none.
-    to_page: *mut u8,
+    /// Retained until full or until this worker finishes.
+    to_page: Option<&'heap mut Page>,
+    to_exhausted: bool,
     /// Old-space linear area `[cursor, end)` this worker promotes into.
     lab_cursor: u32,
     lab_end: u32,
@@ -372,14 +363,11 @@ pub unsafe fn scavenge(
     // survivors", object-granular and find-cost-free.
     let snapshot_remembered: Vec<RawGc> = std::mem::take(remembered_parents);
     let shared = Shared {
-        cage: cage_base(),
         verify: gc_verify_enabled(),
         marking: promoted_gray.is_some(),
         trace_table,
-        to_pages: new_space.to_pages().as_ptr(),
-        to_page_count: new_space.to_pages().len(),
-        next_to_page: AtomicUsize::new(0),
-        old_space: Mutex::new(OldSpaceRef(old_space)),
+        to_pages: Mutex::new(new_space.to_pages_mut().iter_mut()),
+        old_space: Mutex::new(old_space),
         remembered: snapshot_remembered,
         next_remembered: AtomicUsize::new(0),
         sites: sites.directory_ref(),
@@ -455,7 +443,7 @@ pub unsafe fn scavenge(
     // 5) Mark the survivors on to-space pages. After the flip below these
     // pages become the new from-space; the mutator allocates above the mark
     // and the next scavenge promotes only what lies below it.
-    for page in new_space.to_pages() {
+    for page in new_space.to_pages_mut() {
         let h = page.header_mut();
         h.age_mark = h.bump_cursor;
     }
@@ -472,10 +460,10 @@ pub unsafe fn scavenge(
 }
 
 /// Context of the parallel tracing phase.
-struct Phase<'s> {
-    shared: &'s Shared<'s>,
+struct Phase<'s, 'heap> {
+    shared: &'s Shared<'heap>,
     /// The collecting thread's worker, driven only by index 0.
-    main: *mut Worker<'s>,
+    main: *mut Worker<'s, 'heap>,
 }
 
 /// One worker's part of the parallel tracing phase.
@@ -486,7 +474,7 @@ struct Phase<'s> {
 unsafe fn trace_phase(context: *const (), index: usize) {
     // SAFETY: per docstring; `GcThreads::run` keeps the phase alive.
     unsafe {
-        let phase = &*context.cast::<Phase<'_>>();
+        let phase = &*context.cast::<Phase<'_, '_>>();
         if index == 0 {
             (*phase.main).drain();
         } else {
@@ -649,12 +637,14 @@ unsafe fn verify_child_slot(
     }
 }
 
-impl<'s> Worker<'s> {
-    fn new(shared: &'s Shared<'s>) -> Self {
+impl<'s, 'heap> Worker<'s, 'heap> {
+    fn new(shared: &'s Shared<'heap>) -> Self {
         Self {
             shared,
             local: Vec::new(),
-            to_page: std::ptr::null_mut(),
+            cage: cage_base(),
+            to_page: None,
+            to_exhausted: false,
             lab_cursor: 0,
             lab_end: 0,
             remembered: Vec::new(),
@@ -670,10 +660,7 @@ impl<'s> Worker<'s> {
     fn finish(mut self) -> WorkerOutput {
         let unused = (self.lab_end - self.lab_cursor) as usize;
         if unused != 0 {
-            let mut old_space = self.shared.old_space();
-            // SAFETY: the lock grants exclusive access to the old space; the
-            // range is this worker's untouched area tail.
-            unsafe { (*old_space.0).return_lab(self.lab_cursor, unused) };
+            self.shared.old_space().return_lab(self.lab_cursor, unused);
             self.lab_cursor = self.lab_end;
         }
         self.found.flush(self.shared.sites);
@@ -705,10 +692,10 @@ impl<'s> Worker<'s> {
             if raw == 0 {
                 return;
             }
-            let header_ptr = self.shared.cage.add(raw as usize) as *mut GcHeader;
+            let header_ptr = self.cage.add(raw as usize) as *mut GcHeader;
             if self.shared.verify {
                 verify_child_slot(
-                    &*self.shared.trace_table,
+                    self.shared.trace_table,
                     slot.0.as_ptr().cast(),
                     raw,
                     header_ptr,
@@ -765,7 +752,7 @@ impl<'s> Worker<'s> {
             // the whole parent reaches every slot through the refreshed
             // slab base.
             if self.parent_old
-                && (*self.shared.cage.add(new_offset as usize).cast::<GcHeader>()).is_young()
+                && (*self.cage.add(new_offset as usize).cast::<GcHeader>()).is_young()
             {
                 self.remember(parent_header);
             }
@@ -795,7 +782,7 @@ impl<'s> Worker<'s> {
                 // Parent is old/large and in-cage; old objects do not move
                 // on a minor GC, so this offset stays valid until the next
                 // scavenge drains it.
-                let offset = (parent_header as usize - self.shared.cage as usize) as u32;
+                let offset = (parent_header as usize - self.cage as usize) as u32;
                 self.remembered.push(RawGc(offset));
             }
         }
@@ -815,7 +802,7 @@ impl<'s> Worker<'s> {
             if !(*header).try_promote_in_place() {
                 return;
             }
-            let offset = (header as usize - self.shared.cage as usize) as u32;
+            let offset = (header as usize - self.cage as usize) as u32;
             let site = (*header).allocation_site();
             if site != 0 {
                 self.found.record(site, self.shared.sites);
@@ -872,7 +859,7 @@ impl<'s> Worker<'s> {
 
             // Copy header + payload to the new location, then give the copy
             // the flags its source had before the claim.
-            let dest_ptr = self.shared.cage.add(new_offset as usize);
+            let dest_ptr = self.cage.add(new_offset as usize);
             copy_cell(header as *const u8, dest_ptr, aligned);
             let dest_header = dest_ptr as *mut GcHeader;
             GcHeader::restore_flags(dest_header, claimed);
@@ -904,36 +891,33 @@ impl<'s> Worker<'s> {
     /// Bump-allocate `size` bytes in a to-space page this worker owns,
     /// claiming the next unclaimed page when the current one is full.
     /// `None` once to-space has no page left.
-    ///
-    /// # Safety
-    ///
-    /// STW scavenge; the claimed pages belong to this worker alone.
-    unsafe fn alloc_to(&mut self, size: usize) -> Option<u32> {
+    #[inline]
+    fn alloc_to(&mut self, size: usize) -> Option<u32> {
         loop {
-            if !self.to_page.is_null() {
-                // SAFETY: this worker claimed the page below.
-                if let Some(offset) = unsafe { Page::bump_alloc_owned(self.to_page, size) } {
-                    return Some(offset);
-                }
+            if let Some(page) = &mut self.to_page
+                && let Some(offset) = page.bump_alloc(size)
+            {
+                return Some(offset);
             }
-            let index = self.shared.next_to_page.fetch_add(1, Ordering::Relaxed);
-            if index >= self.shared.to_page_count {
-                self.to_page = std::ptr::null_mut();
+            if self.to_exhausted {
                 return None;
             }
-            // SAFETY: `index` is in bounds of the to-space page list, which
-            // does not change during the scavenge.
-            self.to_page = unsafe { (*self.shared.to_pages.add(index)).base_ptr() };
+            self.to_page = self
+                .shared
+                .to_pages
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next();
+            if self.to_page.is_none() {
+                self.to_exhausted = true;
+                return None;
+            }
         }
     }
 
-    /// Allocate `size` bytes for a promoted cell: small cells bump through
-    /// this worker's linear area, larger ones and refills take the lock.
-    ///
-    /// # Safety
-    ///
-    /// STW scavenge.
-    unsafe fn alloc_old(&mut self, size: usize) -> u32 {
+    /// Small promotions use this worker's linear area. Only refills and
+    /// large promotions lock the borrowed old space.
+    fn alloc_old(&mut self, size: usize) -> u32 {
         if size <= LAB_OBJECT_MAX {
             if (self.lab_end - self.lab_cursor) as usize >= size {
                 let offset = self.lab_cursor;
@@ -941,25 +925,19 @@ impl<'s> Worker<'s> {
                 return offset;
             }
             let mut old_space = self.shared.old_space();
-            // SAFETY: the lock grants exclusive access to the old space.
-            unsafe {
-                let unused = (self.lab_end - self.lab_cursor) as usize;
-                (*old_space.0).return_lab(self.lab_cursor, unused);
-                let (offset, len) = (*old_space.0)
-                    .take_lab(size, LAB_BYTES, crate::page::PAGE_PAYLOAD_SIZE)
-                    .expect("old-space linear area during scavenge");
-                self.lab_cursor = offset + size as u32;
-                self.lab_end = offset + len as u32;
-                return offset;
-            }
+            let unused = (self.lab_end - self.lab_cursor) as usize;
+            old_space.return_lab(self.lab_cursor, unused);
+            let (offset, len) = old_space
+                .take_lab(size, LAB_BYTES, crate::page::PAGE_PAYLOAD_SIZE)
+                .expect("old-space linear area during scavenge");
+            self.lab_cursor = offset + size as u32;
+            self.lab_end = offset + len as u32;
+            return offset;
         }
-        let mut old_space = self.shared.old_space();
-        // SAFETY: the lock grants exclusive access to the old space.
-        unsafe {
-            (*old_space.0)
-                .alloc(size)
-                .expect("old-space alloc during scavenge")
-        }
+        self.shared
+            .old_space()
+            .alloc(size)
+            .expect("old-space alloc during scavenge")
     }
 
     /// Trace every queued copy, every remembered parent and every chunk other
@@ -1038,7 +1016,7 @@ impl<'s> Worker<'s> {
             self.stats.dirty_cards_scanned += 1; // remembered-set entries scanned
             // SAFETY: per docstring.
             unsafe {
-                let header = self.shared.cage.add(parent.0 as usize) as *mut GcHeader;
+                let header = self.cage.add(parent.0 as usize) as *mut GcHeader;
                 (*header).clear_remembered();
                 // Skip swept corpses: a full-GC sweep drops dead old/large
                 // objects in place (freeing their payload buffers, e.g. a
@@ -1072,7 +1050,7 @@ impl<'s> Worker<'s> {
         self.in_dirty_scan = promoted;
         // SAFETY: per docstring.
         unsafe {
-            let header = self.shared.cage.add(offset as usize) as *mut GcHeader;
+            let header = self.cage.add(offset as usize) as *mut GcHeader;
             self.trace_one(header, TraceKind::Full);
         }
         self.in_dirty_scan = false;
@@ -1095,8 +1073,8 @@ impl<'s> Worker<'s> {
                 RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
             };
             match kind {
-                TraceKind::Full => (*table).trace(header, &mut visitor),
-                TraceKind::Remembered => (*table).trace_remembered(header, &mut visitor),
+                TraceKind::Full => table.trace(header, &mut visitor),
+                TraceKind::Remembered => table.trace_remembered(header, &mut visitor),
             }
         }
     }
@@ -1113,7 +1091,7 @@ impl<'s> Worker<'s> {
         }
         // SAFETY: the stopped heap retains both semispaces until the flip.
         unsafe {
-            let header = self.shared.cage.add(raw.0 as usize).cast::<GcHeader>();
+            let header = self.cage.add(raw.0 as usize).cast::<GcHeader>();
             if !(*header).is_young() || Page::space_of(header.cast()) == SpaceKind::NewTo {
                 Some(raw)
             } else if (*header).is_forwarded() {
@@ -1183,7 +1161,7 @@ impl<'s> Worker<'s> {
                     for entry in tables {
                         *entry = self.resolve_observation(*entry).unwrap_or(RawGc::NULL);
                         if pending_keys && !entry.is_null() {
-                            (*self.shared.trace_table).trace_ephemerons(
+                            self.shared.trace_table.trace_ephemerons(
                                 entry.as_header_ptr(),
                                 &mut |key, _| {
                                     if !key.is_null() && self.forwarded_target(*key).is_none() {
@@ -1225,7 +1203,7 @@ impl<'s> Worker<'s> {
                         RelocationSlot::visit(edge, |slot| self.visit(slot, Some(header)));
                     });
                 };
-            (*table).trace_ephemerons(header, &mut visitor);
+            table.trace_ephemerons(header, &mut visitor);
             pending
         }
     }
@@ -1394,7 +1372,7 @@ mod tests {
 
         let to_payload_capacity = align_up(PAGE_SIZE - PAGE_HEADER_SIZE, CELL_SIZE);
         assert!(
-            new_space.to_pages()[0]
+            new_space.to_pages_mut()[0]
                 .bump_alloc(to_payload_capacity)
                 .is_some(),
             "test must leave to-space without evacuation room"

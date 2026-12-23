@@ -34,6 +34,8 @@
 //!
 //! # Invariants
 //!
+//! - Header mutation requires an exclusive page borrow. Initializing a fresh
+//!   or reserved page writes a complete header before borrowing it.
 //! - Page size is power-of-two so `page_base_of` is a single
 //!   bitmask op.
 //! - `bump_cursor` is byte offset from page base; objects live in
@@ -172,17 +174,18 @@ pub struct PageHeader {
 }
 
 impl PageHeader {
-    fn init(&mut self, space: SpaceKind, cage_offset: u32, span_pages: u32) {
-        debug_assert!(span_pages >= 1);
-        self.span_pages = span_pages;
-        self.space = space;
-        self.flags = PageFlags::empty();
-        self.bump_cursor = PAGE_HEADER_SIZE;
-        self.allocated_bytes = 0;
-        self.live_bytes = 0;
-        self.age_mark = PAGE_HEADER_SIZE;
-        self.cage_offset = cage_offset;
-        self.card_bitmap = [0u8; CARD_BITMAP_BYTES];
+    fn new(space: SpaceKind, cage_offset: u32, span_pages: u32) -> Self {
+        Self {
+            space,
+            flags: PageFlags::empty(),
+            bump_cursor: PAGE_HEADER_SIZE,
+            allocated_bytes: 0,
+            live_bytes: 0,
+            age_mark: PAGE_HEADER_SIZE,
+            cage_offset,
+            span_pages,
+            card_bitmap: [0; CARD_BITMAP_BYTES],
+        }
     }
 
     /// Bytes this region spans in total.
@@ -270,7 +273,9 @@ impl Page {
     /// One body larger than a single page lives here; the header sits at
     /// the start of the first page and the payload runs through the rest.
     pub fn new_spanning(space: SpaceKind, span_pages: u32) -> Option<Self> {
-        debug_assert!(span_pages >= 1);
+        if span_pages == 0 {
+            return None;
+        }
         if span_pages == 1 {
             return Self::new(space);
         }
@@ -280,8 +285,7 @@ impl Page {
             cage_offset: offset,
             span_pages,
         };
-        page.header_mut().init(space, offset, span_pages);
-        Some(page)
+        Some(page.initialize(space))
     }
 
     /// Carve a fresh single page out of the cage and initialise its
@@ -293,8 +297,15 @@ impl Page {
             cage_offset: offset,
             span_pages: 1,
         };
-        page.header_mut().init(space, offset, 1);
-        Some(page)
+        Some(page.initialize(space))
+    }
+
+    fn initialize(self, space: SpaceKind) -> Self {
+        let header = PageHeader::new(space, self.cage_offset, self.span_pages);
+        // SAFETY: this owner has exclusive use of an aligned cage region.
+        // Old bytes need not represent a valid PageHeader or SpaceKind.
+        unsafe { self.base.cast::<PageHeader>().write(header) };
+        self
     }
 
     /// Returns the page-base pointer.
@@ -322,47 +333,54 @@ impl Page {
         unsafe { &*(self.base as *const PageHeader) }
     }
 
-    /// Mutable header reference.
-    ///
-    /// Returns `&mut PageHeader` from `&self` — sound under the
-    /// single-mutator GC model (one isolate = one thread). The
-    /// borrow checker cannot enforce this at the type level
-    /// because pages are reachable both from the heap's owning
-    /// vec *and* from interior pointers in the worklist; we
-    /// uphold uniqueness manually at the call site.
+    /// Mutating the header excludes all other page borrows.
     #[inline]
-    #[allow(clippy::mut_from_ref)]
-    pub fn header_mut(&self) -> &mut PageHeader {
-        // SAFETY: see above — single-mutator invariant.
-        unsafe { &mut *(self.base as *mut PageHeader) }
+    pub(crate) fn header_mut(&mut self) -> &mut PageHeader {
+        // SAFETY: this live page owns its initialized header exclusively.
+        unsafe { &mut *self.base.cast::<PageHeader>() }
     }
 
     /// Mark a byte offset within the page as a dirty card.
     #[inline]
-    pub fn mark_card(&self, byte_offset: usize) {
+    pub fn mark_card(&mut self, byte_offset: usize) {
         self.header_mut().mark_card(byte_offset);
     }
 
     /// Bump-allocate `size` bytes, aligned to [`CELL_SIZE`].
     /// Returns the cage offset of the allocation, or `None` if
-    /// the page is full.
+    /// the size is zero, unaligned, or exceeds the remaining space.
     #[inline]
-    pub fn bump_alloc(&self, size: usize) -> Option<u32> {
-        debug_assert!(size.is_multiple_of(CELL_SIZE), "size must be cell-aligned");
-        let header = self.header_mut();
-        let cursor = header.bump_cursor;
-        let new_cursor = cursor + size;
-        if new_cursor > header.span_bytes() {
+    pub fn bump_alloc(&mut self, size: usize) -> Option<u32> {
+        if size == 0 || !size.is_multiple_of(CELL_SIZE) {
             return None;
         }
-        header.bump_cursor = new_cursor;
-        header.allocated_bytes += size;
-        Some(self.cage_offset + cursor as u32)
+        let header = self.base.cast::<PageHeader>();
+        // SAFETY: the owner alone advances these fields. During evacuation
+        // other workers may read the space tag, so do not borrow the whole
+        // header exclusively here.
+        unsafe {
+            let cursor = &mut *std::ptr::addr_of_mut!((*header).bump_cursor);
+            let start = *cursor;
+            let end = start.checked_add(size)?;
+            if end > self.span_pages as usize * PAGE_SIZE {
+                return None;
+            }
+            *cursor = end;
+            (*header).allocated_bytes += size;
+            Some(self.cage_offset + start as u32)
+        }
     }
 
     /// Reset the bump cursor — called by the scavenger when the
     /// page is recycled into a fresh to-space.
-    pub fn reset_bump(&self) {
+    ///
+    /// ```compile_fail,E0502
+    /// let mut page = otter_gc::Page::new(otter_gc::SpaceKind::Old).unwrap();
+    /// let header = page.header();
+    /// page.reset_bump();
+    /// println!("{}", header.bump_cursor);
+    /// ```
+    pub fn reset_bump(&mut self) {
         let header = self.header_mut();
         header.bump_cursor = PAGE_HEADER_SIZE;
         header.allocated_bytes = 0;
@@ -372,7 +390,7 @@ impl Page {
     }
 
     /// Reassign the page's owning space.
-    pub fn set_space(&self, space: SpaceKind) {
+    pub fn set_space(&mut self, space: SpaceKind) {
         self.header_mut().space = space;
     }
 
@@ -449,46 +467,6 @@ impl Page {
         // a scavenge.
         unsafe { std::ptr::addr_of!((*base).age_mark).read() }
     }
-
-    /// [`Self::bump_alloc`] on the page at `base` through raw field accesses,
-    /// for the one scavenger thread that owns the page while it copies.
-    ///
-    /// # Safety
-    ///
-    /// `base` must be a live page that no other thread allocates in.
-    #[inline]
-    pub unsafe fn bump_alloc_owned(base: *mut u8, size: usize) -> Option<u32> {
-        debug_assert!(size.is_multiple_of(CELL_SIZE), "size must be cell-aligned");
-        let header = base.cast::<PageHeader>();
-        // SAFETY: caller contract; only this thread writes these fields.
-        unsafe {
-            let cursor = std::ptr::addr_of!((*header).bump_cursor).read();
-            let span = std::ptr::addr_of!((*header).span_pages).read() as usize * PAGE_SIZE;
-            let new_cursor = cursor + size;
-            if new_cursor > span {
-                return None;
-            }
-            std::ptr::addr_of_mut!((*header).bump_cursor).write(new_cursor);
-            let allocated = std::ptr::addr_of_mut!((*header).allocated_bytes);
-            allocated.write(allocated.read() + size);
-            Some(std::ptr::addr_of!((*header).cage_offset).read() + cursor as u32)
-        }
-    }
-
-    /// Return a mutable reference to the page header containing
-    /// the given pointer.
-    ///
-    /// # Safety
-    ///
-    /// Same contract as [`Page::header_of`], plus exclusive
-    /// access at the call site.
-    #[inline]
-    #[allow(clippy::mut_from_ref)]
-    pub unsafe fn header_of_mut<'a>(ptr: *const u8) -> &'a mut PageHeader {
-        let base = Self::page_base_of(ptr);
-        // SAFETY: see above.
-        unsafe { &mut *(base as *mut PageHeader) }
-    }
 }
 
 /// A cage slot reserved for promotion without reading or writing its header.
@@ -520,9 +498,7 @@ impl ReservedPage {
 
     /// Initialize the first touched bytes and turn the slot into a live page.
     pub(crate) fn activate(self, space: SpaceKind) -> Page {
-        let page = self.0;
-        page.header_mut().init(space, page.cage_offset, 1);
-        page
+        self.0.initialize(space)
     }
 }
 
@@ -591,11 +567,27 @@ mod tests {
     fn page_alloc_and_bump() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
-        let p = Page::new(SpaceKind::NewFrom).expect("page");
+        let mut p = Page::new(SpaceKind::NewFrom).expect("page");
         let off1 = p.bump_alloc(64).expect("bump 1");
         let off2 = p.bump_alloc(64).expect("bump 2");
         assert!(off2 > off1);
         assert!(off1 >= p.cage_offset() + PAGE_HEADER_SIZE as u32);
+    }
+
+    #[test]
+    fn rejected_bumps_do_not_change_page_accounting() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let mut page = Page::new(SpaceKind::NewTo).expect("page");
+        let first = page.bump_alloc(CELL_SIZE).unwrap();
+        for size in [0, CELL_SIZE - 1, PAGE_SIZE, usize::MAX & !(CELL_SIZE - 1)] {
+            assert_eq!(page.bump_alloc(size), None);
+            assert_eq!(page.header().allocated_bytes, CELL_SIZE);
+            assert_eq!(page.header().bump_cursor, PAGE_HEADER_SIZE + CELL_SIZE);
+        }
+        assert_eq!(page.bump_alloc(CELL_SIZE), Some(first + CELL_SIZE as u32));
+        page.reset_bump();
+        assert_eq!(page.bump_alloc(CELL_SIZE), Some(first));
     }
 
     #[test]
@@ -611,7 +603,7 @@ mod tests {
     fn card_table_set_and_test() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
-        let p = Page::new(SpaceKind::Old).expect("page");
+        let mut p = Page::new(SpaceKind::Old).expect("page");
         let off = PAGE_HEADER_SIZE + 4 * CARD_SIZE;
         assert!(!p.header().is_card_dirty(off));
         p.mark_card(off);

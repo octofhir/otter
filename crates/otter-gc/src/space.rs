@@ -220,7 +220,7 @@ impl NewSpace {
     /// while evacuating survivors.
     pub fn alloc_in_to(&mut self, size_aligned: usize) -> Option<u32> {
         // One moving to-space top: never rescan the pages already filled.
-        while let Some(page) = self.to.get(self.to_active) {
+        while let Some(page) = self.to.get_mut(self.to_active) {
             if let Some(offset) = page.bump_alloc(size_aligned) {
                 return Some(offset);
             }
@@ -240,6 +240,11 @@ impl NewSpace {
     /// Mutable view of from-space pages.
     pub fn from_pages_mut(&mut self) -> &mut [Page] {
         &mut self.from
+    }
+
+    /// Lend the destination pages exclusively until evacuation completes.
+    pub(crate) fn to_pages_mut(&mut self) -> &mut [Page] {
+        &mut self.to
     }
 
     /// Iterate over the to-space pages.
@@ -299,7 +304,7 @@ impl NewSpace {
     pub fn flip(&mut self) {
         std::mem::swap(&mut self.from, &mut self.to);
         self.active = 0;
-        for (index, page) in self.from.iter().enumerate() {
+        for (index, page) in self.from.iter_mut().enumerate() {
             page.set_space(SpaceKind::NewFrom);
             // Parallel evacuation can leave earlier pages partly filled.
             // Their extent is occupied up through the last survivor page.
@@ -307,7 +312,7 @@ impl NewSpace {
                 self.active = index;
             }
         }
-        for page in &self.to {
+        for page in &mut self.to {
             page.set_space(SpaceKind::NewTo);
             page.reset_bump();
         }
@@ -453,7 +458,7 @@ impl OldSpace {
                 self.open.swap_remove(index);
             }
         }
-        let page = match self.standby.pop() {
+        let mut page = match self.standby.pop() {
             Some(reserved) => reserved.activate(SpaceKind::Old),
             None => Page::new(SpaceKind::Old).ok_or(OutOfMemory::CageExhausted)?,
         };
@@ -546,7 +551,7 @@ impl OldSpace {
             Self::retire_bump_tail(&mut self.free_list, page_offset, header);
             self.open.pop();
         }
-        let page = match self.standby.pop() {
+        let mut page = match self.standby.pop() {
             Some(reserved) => reserved.activate(SpaceKind::Old),
             None => Page::new(SpaceKind::Old).ok_or(OutOfMemory::CageExhausted)?,
         };
@@ -625,7 +630,7 @@ impl OldSpace {
     pub(crate) fn begin_sweep(&mut self) {
         self.clear_free_list();
         self.open.clear();
-        for page in &self.pages {
+        for page in &mut self.pages {
             let header = page.header_mut();
             header.allocated_bytes = header.live_bytes.min(header.allocated_bytes);
         }
@@ -783,7 +788,7 @@ impl OldSpace {
     /// Clear the live-bytes counter on every page so a fresh
     /// mark phase can accumulate.
     pub fn reset_live_bytes(&mut self) {
-        for page in &self.pages {
+        for page in &mut self.pages {
             page.header_mut().live_bytes = 0;
         }
     }
@@ -837,7 +842,7 @@ impl LargeObjectSpace {
         debug_assert_eq!(old.kind, SpaceKind::Large);
         let mut released = 0;
         self.allocated_bytes = 0;
-        for page in self.pages.drain(..) {
+        for mut page in self.pages.drain(..) {
             let bytes = page.header().allocated_bytes;
             if promoted(&page) {
                 page.set_space(SpaceKind::Large);
@@ -867,7 +872,7 @@ impl LargeObjectSpace {
             requested_bytes: size_aligned as u64,
             max_bytes: u64::from(u32::MAX) * PAGE_SIZE as u64,
         })?;
-        let page = Page::new_spanning(self.kind, span).ok_or(OutOfMemory::CageExhausted)?;
+        let mut page = Page::new_spanning(self.kind, span).ok_or(OutOfMemory::CageExhausted)?;
         let offset = page
             .bump_alloc(size_aligned)
             .ok_or(OutOfMemory::CageExhausted)?;
@@ -916,7 +921,7 @@ impl LargeObjectSpace {
 
     /// Reset live-bytes for next mark cycle.
     pub fn reset_live_bytes(&mut self) {
-        for page in &self.pages {
+        for page in &mut self.pages {
             page.header_mut().live_bytes = 0;
         }
     }

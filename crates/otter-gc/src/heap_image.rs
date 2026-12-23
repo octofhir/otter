@@ -611,7 +611,7 @@ impl GcHeap {
         let mut held_back: Vec<Page> = Vec::new();
         let mut placed: Vec<(u32, Page)> = Vec::with_capacity(image.pages.len());
         for entry in image.pages.iter() {
-            let page = loop {
+            let mut page = loop {
                 let candidate = Page::new_spanning(SpaceKind::Old, entry.span_pages)
                     .ok_or(OutOfMemory::CageExhausted)?;
                 if image.overlaps(candidate.cage_offset(), entry.span_pages) {
@@ -637,8 +637,9 @@ impl GcHeap {
             // The copied header still names the capturing page. The span
             // width is identical by construction (the placement above
             // allocated the same number of consecutive pages).
+            let offset = page.cage_offset();
             let header = page.header_mut();
-            header.cage_offset = page.cage_offset();
+            header.cage_offset = offset;
             // Preserve the captured space even for single-page large bodies.
             debug_assert!(matches!(header.space, SpaceKind::Old | SpaceKind::Large));
             debug_assert_eq!(header.span_pages, entry.span_pages);

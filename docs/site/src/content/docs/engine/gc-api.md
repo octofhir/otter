@@ -179,6 +179,15 @@ minor collection, and a full collection after dropping those roots.
 Registration runs once per configuration; its time repeats in each row.
 These timings exclude JavaScript execution and are not engine throughput.
 
+## Page ownership during evacuation
+
+The collector initializes the complete page header before reading it, including
+when reusing a standby page. Bump allocation and header updates require an
+exclusive page borrow. Each evacuation worker takes a distinct destination
+page from a locked iterator and then allocates without locking until the page
+fills. Promotion into old space remains serialized. Workers borrow the trace
+table for the collection; no worker owns the heap.
+
 ## Internal Only
 
 `StrongRoots` walks local, persistent and embedder roots in that order.

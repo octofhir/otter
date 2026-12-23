@@ -163,7 +163,7 @@ mod tests {
     use crate::compressed::{CAGE_TEST_LOCK, Cage};
     use crate::page::{Page, SpaceKind};
 
-    fn range(page: &Page, list: &mut OldFreeList, size: usize) -> u32 {
+    fn range(page: &mut Page, list: &mut OldFreeList, size: usize) -> u32 {
         let offset = page.bump_alloc(size).expect("test page has space");
         // SAFETY: this test owns the new page range and keeps the page alive
         // for the entire list lifetime; no live payload occupies these bytes.
@@ -181,11 +181,11 @@ mod tests {
     fn exact_classes_and_bitmap_skip_empty_classes() {
         let _lock = CAGE_TEST_LOCK.lock().unwrap();
         Cage::ensure_default().unwrap();
-        let page = Page::new(SpaceKind::Old).unwrap();
+        let mut page = Page::new(SpaceKind::Old).unwrap();
         let mut list = OldFreeList::default();
-        let a = range(&page, &mut list, 64);
-        let b = range(&page, &mut list, 72);
-        let c = range(&page, &mut list, 4096);
+        let a = range(&mut page, &mut list, 64);
+        let b = range(&mut page, &mut list, 72);
+        let c = range(&mut page, &mut list, 4096);
         assert_eq!(
             list.take(64),
             Some(FreeEntry {
@@ -215,11 +215,11 @@ mod tests {
     fn undersized_head_stays_available_without_scanning() {
         let _lock = CAGE_TEST_LOCK.lock().unwrap();
         Cage::ensure_default().unwrap();
-        let page = Page::new(SpaceKind::Old).unwrap();
+        let mut page = Page::new(SpaceKind::Old).unwrap();
         let mut list = OldFreeList::default();
-        let a = range(&page, &mut list, 904);
-        let b = range(&page, &mut list, 520);
-        let c = range(&page, &mut list, 1024);
+        let a = range(&mut page, &mut list, 904);
+        let b = range(&mut page, &mut list, 520);
+        let c = range(&mut page, &mut list, 1024);
         assert_eq!(list.take(704).unwrap().offset, c);
         assert!(list.take(704).is_none());
         assert_eq!(list.take(520).unwrap().offset, b);
@@ -231,14 +231,14 @@ mod tests {
     fn clear_never_follows_links_in_released_pages() {
         let _lock = CAGE_TEST_LOCK.lock().unwrap();
         Cage::ensure_default().unwrap();
-        let page = Page::new(SpaceKind::Old).unwrap();
+        let mut page = Page::new(SpaceKind::Old).unwrap();
         let mut list = OldFreeList::default();
-        range(&page, &mut list, 256);
+        range(&mut page, &mut list, 256);
         list.clear();
         drop(page);
         assert!(list.take(256).is_none());
-        let page = Page::new(SpaceKind::Old).unwrap();
-        let fresh = range(&page, &mut list, 264);
+        let mut page = Page::new(SpaceKind::Old).unwrap();
+        let fresh = range(&mut page, &mut list, 264);
         assert_eq!(list.take(256).unwrap().offset, fresh);
     }
 
@@ -248,11 +248,11 @@ mod tests {
         Cage::ensure_default().unwrap();
         // Exercise every class boundary and exact size, including the last
         // page-sized bin. No class lookup can index past the bitmap/table.
-        let page = Page::new(SpaceKind::Old).unwrap();
+        let mut page = Page::new(SpaceKind::Old).unwrap();
         for size in (CELL_SIZE..=PAGE_PAYLOAD_SIZE).step_by(CELL_SIZE) {
             page.reset_bump();
             let mut list = OldFreeList::default();
-            let offset = range(&page, &mut list, size);
+            let offset = range(&mut page, &mut list, size);
             let mut walked = 0;
             // SAFETY: range initialized the page's only allocated header;
             // the intrusive link must leave that header intact.

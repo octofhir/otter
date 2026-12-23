@@ -455,20 +455,26 @@ fn enter_lazy_body(
     );
     // SAFETY: the published record is anchored at its live machine frame.
     let caller_return_pc = unsafe { record.return_pc_into_caller() };
-    let Some(request) = stack.staged_request_mut() else {
+    if stack
+        .update_request(|request| {
+            request.return_destination = record.return_destination;
+            request.caller = record.caller;
+            request.caller_return_pc = caller_return_pc;
+            request.construct_layout = record.construct_layout.get();
+            request.construct_receiver = record.construct_receiver.get();
+            request.super_origin = record.super_origin;
+            let inherited = record.header.flags.bits()
+                & crate::native_abi::NativeFrameFlags::DERIVED_CONSTRUCTOR;
+            request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
+                request.header.flags.bits()
+                    | inherited
+                    | crate::native_abi::NativeFrameFlags::TAIL_CALL,
+            );
+        })
+        .is_none()
+    {
         return NativeResultPair::fatal_internal();
-    };
-    request.return_destination = record.return_destination;
-    request.caller = record.caller;
-    request.caller_return_pc = caller_return_pc;
-    request.construct_layout = record.construct_layout.get();
-    request.construct_receiver = record.construct_receiver.get();
-    request.super_origin = record.super_origin;
-    let inherited =
-        record.header.flags.bits() & crate::native_abi::NativeFrameFlags::DERIVED_CONSTRUCTOR;
-    request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
-        request.header.flags.bits() | inherited | crate::native_abi::NativeFrameFlags::TAIL_CALL,
-    );
+    }
     vm.frame_release_cold(record);
     match stack.take_request() {
         Some(packet) => {

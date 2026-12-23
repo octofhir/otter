@@ -1,6 +1,7 @@
 //! Root storage and tracing for values owned by the VM.
 //!
 //! # Contents
+//! - [HeapRoots] shares the shape and unit-string walk with snapshots.
 //! - [RootCell] stores collector-writable words behind a shared borrow.
 //! - [HandlePass] walks typed handles for collection and fixed snapshot roots.
 //!
@@ -31,6 +32,27 @@ impl HandlePass for RootTrace<'_> {
     const INCLUDE_EMPTY: bool = false;
     fn handle<T: SafeTraceable>(&mut self, cell: &std::cell::Cell<Gc<T>>) {
         RootTrace::handle(self, cell);
+    }
+}
+
+/// Roots needed by operations that have only a heap. Both fields are
+/// present even in an empty snapshot shell. The walk defines image order.
+#[derive(Default)]
+pub(crate) struct HeapRoots {
+    pub(crate) null_shape: std::cell::Cell<Gc<crate::object::ShapeBody>>,
+    pub(crate) unit_strings: std::cell::Cell<Gc<crate::value_slab::ValueSlabBody>>,
+}
+
+impl HeapRoots {
+    pub(crate) fn visit(&self, pass: &mut impl HandlePass) {
+        pass.handle(&self.null_shape);
+        pass.handle(&self.unit_strings);
+    }
+}
+
+impl otter_gc::IsolateRoots for HeapRoots {
+    fn trace_roots(&self, trace: &mut RootTrace<'_>) {
+        self.visit(trace);
     }
 }
 

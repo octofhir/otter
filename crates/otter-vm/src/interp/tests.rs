@@ -119,7 +119,7 @@ fn complete_staged(
     staged: Result<(), crate::CommittedValueError>,
 ) -> Result<(), crate::CommittedValueError> {
     staged?;
-    if stack.staged_request_mut().is_some() {
+    if stack.read_request(|_| ()).is_some() {
         crate::test_support::complete_staged_call(interp, stack, context)
             .map_err(crate::CommittedValueError::completed_call)
     } else {

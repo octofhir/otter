@@ -232,20 +232,24 @@ root scanning and sweeping, not just marking.
 
 ## Internal Only
 
-`StrongRoots` walks local, persistent and embedder roots in that order.
-Marking receives compressed targets by value. During a minor collection
-the scavenger borrows one `Cell` at a time and updates it before returning.
-Weak handles are not strong roots: resolve them only after the ephemeron
-fixpoint.
+The collector visits handle-stack locals and the heap's typed
+`IsolateRoots`. The VM uses one field walk for the null-prototype shape
+chain and the unit-string slab during marking, relocation, snapshot capture
+and restore. Snapshot walks include null fields to preserve position.
+Marking receives target copies. Only relocation updates moved cells.
+Weak observations resolve after the ephemeron fixpoint.
 
-Frame and runtime sources implement `ExtraRootSource`. A frame source
-reports queued inputs by value through `RootTrace::Mark` and borrows
-their storage exclusively for `RootTrace::Relocate`. Minor collections
-forward queued inputs before runtime roots. Full marking visits them last.
-Only runtime sources receive weak and observation callbacks.
+An activation publishes its owned `FrameRoots` queue for the duration of a
+turn. Detached allocation publishes the same queue. The collector borrows
+`FrameInputs` immutably for marking and exclusively for relocation. Neither
+phase follows a pointer to the activation stack. Minor collections forward
+queued inputs before runtime roots. Full marking visits them last.
+Runtime sources implement `ExtraRootSource` and also receive weak and
+observation callbacks.
 
-Each scoped registration releases its own entry from the original registry
-on return or unwind. Detached inputs stay borrowed throughout allocation.
+Nested scopes share an existing publication of the same source. Each new
+publication ends on return or unwind, keeping pause walks linear.
+The queue stays alive even if the staging handle is dropped.
 An active dispatch still requires a stationary interpreter and stack.
 
 Pending and in-flight microtasks stay in queue-owned storage. The collector

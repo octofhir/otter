@@ -389,7 +389,7 @@ impl Interpreter {
     /// Bytecode function a staged request's callee names, for call feedback.
     /// A class wrapper names its constructor; every other kind names none.
     pub(crate) fn staged_bytecode_target(&self, stack: &mut ActivationStack) -> Option<u32> {
-        let callee = stack.staged_request_mut()?.callee;
+        let callee = stack.read_request(|request| request.callee)?;
         let callee = callee
             .as_class_constructor()
             .map_or(callee, |class| class.ctor(&self.gc_heap));
@@ -477,15 +477,22 @@ impl Interpreter {
             ArgumentOperands::execution(function, instruction),
         )?;
         if tail_safe
-            && let Some(request) = stack.staged_request_mut()
-            && (realm_kept || request.callee.as_proxy().is_none())
+            && stack
+                .update_request(|request| {
+                    if !realm_kept && request.callee.as_proxy().is_some() {
+                        return false;
+                    }
+                    request.return_destination = return_destination;
+                    request.caller = return_anchor.0;
+                    request.caller_return_pc = return_anchor.1;
+                    request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
+                        request.header.flags.bits()
+                            | crate::native_abi::NativeFrameFlags::TAIL_CALL,
+                    );
+                    true
+                })
+                .unwrap_or(false)
         {
-            request.return_destination = return_destination;
-            request.caller = return_anchor.0;
-            request.caller_return_pc = return_anchor.1;
-            request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
-                request.header.flags.bits() | crate::native_abi::NativeFrameFlags::TAIL_CALL,
-            );
             self.complete_interpreted_retraining_activation(&mut stack[top_idx]);
             self.frame_release_cold(&mut stack[top_idx]);
         }
@@ -597,9 +604,8 @@ impl Interpreter {
         let origin = std::ptr::from_mut(&mut stack[top_idx]) as u64;
         self.stage_construct(stack, callee, new_target, args, dst);
         stack
-            .staged_request_mut()
-            .ok_or(VmError::InvalidOperand)?
-            .super_origin = origin;
+            .update_request(|request| request.super_origin = origin)
+            .ok_or(VmError::InvalidOperand)?;
         Ok(())
     }
 
@@ -644,9 +650,8 @@ impl Interpreter {
         let origin = std::ptr::from_mut(&mut stack[top_idx]) as u64;
         self.stage_construct(stack, callee, new_target, args, dst);
         stack
-            .staged_request_mut()
-            .ok_or(VmError::InvalidOperand)?
-            .super_origin = origin;
+            .update_request(|request| request.super_origin = origin)
+            .ok_or(VmError::InvalidOperand)?;
         Ok(())
     }
 
@@ -985,11 +990,13 @@ impl Interpreter {
         self.enter_sync_reentry()?;
         let floor = stack.floor();
         stack.stage_call(*target, Value::undefined(), Some(new_target), args, None);
-        let Some(request) = stack.staged_request_mut() else {
+        if stack
+            .update_request(|request| request.super_origin = super_origin)
+            .is_none()
+        {
             self.leave_sync_reentry();
             return Err(VmError::InvalidOperand);
         };
-        request.super_origin = super_origin;
         let result = self.execute_prepared_call(Some(context), stack);
         self.release_frames_above(stack, floor);
         self.leave_sync_reentry();

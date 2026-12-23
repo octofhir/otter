@@ -363,13 +363,16 @@ impl Interpreter {
             let entry_promise = if entry_is_async {
                 let result = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
                     .pending_stack_rooted(interp, stack)?;
-                let frame = stack.pending_mut().expect("entry inputs were just queued");
-                interp.prepared_set_async_state(
-                    frame,
-                    AsyncFrameState {
-                        result_promise: result,
-                    },
-                );
+                stack
+                    .update_pending(|frame| {
+                        interp.prepared_set_async_state(
+                            frame,
+                            AsyncFrameState {
+                                result_promise: result,
+                            },
+                        )
+                    })
+                    .expect("entry inputs were just queued");
                 Some(interp.scoped_value(scope, Value::promise(result)))
             } else {
                 None

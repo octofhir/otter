@@ -6,7 +6,7 @@
 //! - Promoted cohorts die before the first natural major, which reclaims them.
 //!
 //! # Invariants
-//! - Every retained edge is held by the heap's traced embedder slots.
+//! - Every retained edge is held by the heap's typed isolate roots.
 //! - Neither pressure test forces a full collection or changes the default old limit.
 //! - Promotion fixtures use real minor evacuation and physical cell bytes.
 //!
@@ -16,10 +16,11 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::compressed::RawGc;
+use crate::Gc;
 use crate::header::GcHeader;
 use crate::test_support::OpaqueLeaf;
 use crate::trace::{BodyTracer, SafeTraceable};
+use std::cell::Cell;
 
 const MIB: u64 = 1024 * 1024;
 const CELL_BYTES: usize = 8 * 1024;
@@ -43,21 +44,29 @@ fn heap() -> GcHeap {
     heap
 }
 
-fn append(heap: &mut GcHeap, root: usize, marker: u64) {
+#[derive(Default)]
+struct Roots {
+    head: Cell<Gc<ChainCell>>,
+    sentinel: Cell<Gc<OpaqueLeaf>>,
+}
+impl crate::IsolateRoots for Roots {
+    fn trace_roots(&self, pass: &mut crate::RootTrace<'_>) {
+        pass.handle(&self.head);
+        pass.handle(&self.sentinel);
+    }
+}
+
+fn append(heap: &mut GcHeap, marker: u64) {
+    let next = heap.isolate_roots_mut::<Roots>().head.get();
     let cell = heap
         .alloc_trailing_with_roots(
-            ChainCell {
-                next: heap
-                    .cast_raw_if_type(heap.embedder_root(root))
-                    .unwrap_or_default(),
-                marker,
-            },
+            ChainCell { next, marker },
             CELL_BYTES - std::mem::size_of::<GcHeader>() - std::mem::size_of::<ChainCell>(),
             &mut |_| {},
         )
         .expect("young chain cell");
     // There is no allocation between the returned cell and its traced slot.
-    heap.set_embedder_root(root, cell.raw());
+    heap.isolate_roots_mut::<Roots>().head.set(cell);
 }
 
 #[test]
@@ -68,7 +77,7 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
     let mut previous_major = 0;
     let mut previous_major_allocation = None;
     for index in 0..cells {
-        append(&mut heap, 0, index);
+        append(&mut heap, index);
         if seeded_limit.is_none() && !heap.initial_old_limit_pending {
             seeded_limit = Some(heap.old_generation_limit);
         }
@@ -98,9 +107,7 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
         (1..8).contains(&heap.gc_stats().gc_cycles),
         "bounded major count for fully live growth"
     );
-    let mut cell = heap
-        .cast_raw_if_type::<ChainCell>(heap.embedder_root(0))
-        .unwrap();
+    let mut cell = heap.isolate_roots::<Roots>().unwrap().head.get();
     for expected in (0..cells).rev() {
         assert!(!cell.is_null());
         cell = heap.read_payload(cell, |body| {
@@ -115,11 +122,11 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
 fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
     let mut heap = heap();
     let sentinel = heap.alloc(OpaqueLeaf { payload: 317 }).unwrap();
-    heap.set_embedder_root(0, sentinel.raw());
+    heap.isolate_roots_mut::<Roots>().sentinel.set(sentinel);
     let mut peak_old = 0;
     'cohorts: for cohort in 0..48 {
         for index in 0..(2 * MIB / CELL_BYTES as u64) {
-            append(&mut heap, 1, cohort * 1000 + index);
+            append(&mut heap, cohort * 1000 + index);
             peak_old = peak_old.max(heap.old_generation_consumed_bytes());
             if heap.gc_stats().gc_cycles != 0 {
                 break 'cohorts;
@@ -130,7 +137,7 @@ fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
         heap.collect_minor(crate::EmptyRoots).unwrap();
         heap.collect_minor(crate::EmptyRoots).unwrap();
         peak_old = peak_old.max(heap.old_generation_consumed_bytes());
-        heap.set_embedder_root(1, RawGc::NULL);
+        heap.isolate_roots_mut::<Roots>().head.set(Gc::null());
     }
     assert_eq!(
         heap.gc_stats().gc_cycles,
@@ -143,9 +150,7 @@ fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
         "startup cannot retain the old 256 MiB allowance"
     );
     assert!(heap.stats().last_full_reclaimed as u64 >= 8 * MIB);
-    let sentinel = heap
-        .cast_raw_if_type::<OpaqueLeaf>(heap.embedder_root(0))
-        .unwrap();
+    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 317));
 }
 
@@ -156,22 +161,20 @@ fn bootstrap_explicit_override_survives_first_minor_feedback() {
     heap.set_initial_old_generation_size(override_limit);
     let threshold = heap.concurrent_marking_start;
     let sentinel = heap.alloc(OpaqueLeaf { payload: 719 }).unwrap();
-    heap.set_embedder_root(0, sentinel.raw());
-    let before = heap.embedder_root(0);
+    heap.isolate_roots_mut::<Roots>().sentinel.set(sentinel);
+    let before = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
     let cycles = heap.gc_cycle_counts();
     heap.collect_minor(crate::EmptyRoots).unwrap();
     assert_eq!(heap.gc_cycle_counts(), (cycles.0 + 1, cycles.1));
     assert_ne!(
-        heap.embedder_root(0),
+        heap.isolate_roots::<Roots>().unwrap().sentinel.get(),
         before,
         "the rooted body really moved"
     );
     assert!(!heap.initial_old_limit_pending);
     assert_eq!(heap.old_generation_limit, override_limit);
     assert_eq!(heap.concurrent_marking_start, threshold);
-    let sentinel = heap
-        .cast_raw_if_type::<OpaqueLeaf>(heap.embedder_root(0))
-        .unwrap();
+    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 719));
 }
 

@@ -7,7 +7,7 @@
 //!
 //! # Invariants
 //! - The fixture uses real old allocations and ordinary full collection.
-//! - All retained bodies are owned by the existing two embedder root slots.
+//! - All retained bodies are owned by typed locals.
 //! - No synthetic free range, page accounting, policy or cache is installed.
 //!
 //! # See also
@@ -102,7 +102,8 @@ fn old_space_discard_preserves_hooks_headers_links_repeated_sweeps_and_exact_reu
                 second: RawGc::NULL,
             })
             .unwrap();
-        heap.set_embedder_root(0, root.raw());
+        let scope = crate::HandleScope::new(heap.handle_stack());
+        let _first = scope.local(root);
         let a = dead(&mut heap, &dropped);
         let middle = heap.alloc_old(OpaqueLeaf { payload: 317 }).unwrap();
         heap.with_payload(root, |body| body.first = middle.raw());
@@ -211,7 +212,7 @@ fn old_space_discard_preserves_hooks_headers_links_repeated_sweeps_and_exact_reu
                 second: reused_a.raw(),
             })
             .unwrap();
-        heap.set_embedder_root(1, second_root.raw());
+        let _second = scope.local(second_root);
         heap.collect_full(&mut |_| {}).unwrap();
         assert_eq!(dropped.load(Ordering::Relaxed), 3);
         assert_eq!(heap.old_space.page_count(), 1);

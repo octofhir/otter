@@ -30,7 +30,8 @@
 //!   (Rust function entries) that bodies reference by index.
 //! - [`extra_roots`] — heap-registered callbacks for runtime-owned roots.
 //! - [`isolate_data`] — the embedder's per-isolate state the heap owns.
-//! - [`frame_roots`] — active interpreter frame-stack root registry.
+//! - [`frame_roots`] forwards typed nursery edges.
+//! - [`FrameRoots`] owns queued interpreter inputs during collection.
 //! - [`finalize`] — raw weak-reference and finalization bookkeeping.
 //! - [`image_codec`] — byte writer/reader of the startup image.
 //! - `image_cage` — exclusive capture-cage rebasing during image relocation.
@@ -84,6 +85,7 @@ pub mod external_refs;
 pub mod extra_roots;
 #[doc(hidden)]
 pub mod finalize;
+mod frame_queue;
 pub mod frame_roots;
 #[doc(hidden)]
 pub mod gc_threads;
@@ -123,6 +125,7 @@ pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_
 pub use external::{ExternalMemory, SharedExternalMemory};
 pub use external_refs::{ExternalRefTable, NO_EXTERNAL_REF};
 pub use extra_roots::{ExtraRootSource, RootSet, RootTrace};
+pub use frame_queue::{FrameInputs, FramePublication, FrameRoots};
 pub use frame_roots::RootRelocator;
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};
@@ -131,7 +134,7 @@ pub use heap::{
     PostMarkProcessor, SitePlacement, read_payload,
 };
 pub use heap_image::{HeapImage, ImageError, ImageOffset, Relocation};
-pub use isolate_data::IsolateData;
+pub use isolate_data::{IsolateData, IsolateRoots};
 pub use lab::{LAB_BIRTH_MASK_OFFSET, LAB_LIMIT_OFFSET, LAB_TOP_OFFSET, LinearAllocationArea};
 pub use observation::{
     GcPauseCapture, GcPauseCaptureError, GcPauseKind, GcPauseOutcome, GcPauseRecord,

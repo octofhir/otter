@@ -53,6 +53,7 @@ impl ShapeRuntime {
     }
 
     pub(crate) fn restored_shell(heap: &mut GcHeap, names: NameInterner) -> Self {
+        heap.isolate_roots_mut::<crate::gc_trace::HeapRoots>();
         IsolateNames::install(heap, names);
         Self::default()
     }

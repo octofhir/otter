@@ -91,8 +91,9 @@ pub(crate) fn complete_staged_call(
     stack: &mut ActivationStack,
     context: &crate::ExecutionContext,
 ) -> Result<(), VmError> {
-    let request = stack.staged_request_mut().ok_or(VmError::InvalidOperand)?;
-    let destination = std::mem::replace(&mut request.return_destination, u32::MAX);
+    let destination = stack
+        .update_request(|request| std::mem::replace(&mut request.return_destination, u32::MAX))
+        .ok_or(VmError::InvalidOperand)?;
     let value = vm.execute_prepared_call(Some(context), stack)?;
     if let Ok(register) = u16::try_from(destination) {
         let top = stack.len().checked_sub(1).ok_or(VmError::InvalidOperand)?;

@@ -147,6 +147,40 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
+error[E0277]: `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>` cannot be sent between threads safely
+ --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
+  |
+6 |     assert_send::<otter_vm::NativeCtx<'static>>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>` cannot be sent between threads safely
+  |
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>`
+note: required because it appears within the type `otter_gc::frame_queue::FrameRoots<otter_vm::activation_stack::QueuedInputs>`
+ --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
+  |
+  | pub struct FrameRoots<T: FrameInputs>(Rc<RefCell<T>>);
+  |            ^^^^^^^^^^
+note: required because it appears within the type `ActivationStack`
+ --> src/activation_stack.rs
+  |
+  | pub struct ActivationStack {
+  |            ^^^^^^^^^^^^^^^
+  = note: required because it appears within the type `&'static mut ActivationStack`
+note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub(crate) struct RuntimeTurn<'rt> {
+  |                   ^^^^^^^^^^^
+note: required because it appears within the type `NativeCtx<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub struct NativeCtx<'rt> {
+  |            ^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
 error[E0277]: `*mut otter_vm::object::shape_body::ShapeBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
@@ -222,18 +256,57 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `Rc<RefCell<otter_gc::extra_roots::Sources>>` cannot be sent between threads safely
+error[E0277]: `Rc<RefCell<Vec<otter_gc::extra_roots::Entry>>>` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<otter_gc::extra_roots::Sources>>` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<Vec<otter_gc::extra_roots::Entry>>>` cannot be sent between threads safely
   |
-  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<otter_gc::extra_roots::Sources>>`
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::extra_roots::Entry>>>`
 note: required because it appears within the type `otter_gc::extra_roots::SourceRegistry`
  --> $WORKSPACE/crates/otter-gc/src/extra_roots.rs
   |
-  | pub(crate) struct SourceRegistry(std::rc::Rc<std::cell::RefCell<Sources>>);
+  | pub(crate) struct SourceRegistry(std::rc::Rc<std::cell::RefCell<Vec<Entry>>>);
   |                   ^^^^^^^^^^^^^^
+note: required because it appears within the type `otter_vm::__macro_support::GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required because it appears within the type `otter_vm::Interpreter`
+ --> src/lib.rs
+  |
+  | pub struct Interpreter {
+  |            ^^^^^^^^^^^
+  = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
+note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub(crate) struct RuntimeTurn<'rt> {
+  |                   ^^^^^^^^^^^
+note: required because it appears within the type `NativeCtx<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub struct NativeCtx<'rt> {
+  |            ^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>` cannot be sent between threads safely
+ --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
+  |
+6 |     assert_send::<otter_vm::NativeCtx<'static>>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>` cannot be sent between threads safely
+  |
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>`
+note: required because it appears within the type `otter_gc::frame_queue::FrameStack`
+ --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
+  |
+  | pub(crate) struct FrameStack {
+  |                   ^^^^^^^^^^
 note: required because it appears within the type `otter_vm::__macro_support::GcHeap`
  --> $WORKSPACE/crates/otter-gc/src/heap.rs
   |
@@ -353,6 +426,45 @@ note: required because it appears within the type `json::serialize_keys::MemberC
   |
   | pub(crate) struct MemberCache {
   |                   ^^^^^^^^^^^
+note: required because it appears within the type `otter_vm::Interpreter`
+ --> src/lib.rs
+  |
+  | pub struct Interpreter {
+  |            ^^^^^^^^^^^
+  = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
+note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub(crate) struct RuntimeTurn<'rt> {
+  |                   ^^^^^^^^^^^
+note: required because it appears within the type `NativeCtx<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub struct NativeCtx<'rt> {
+  |            ^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `(dyn otter_gc::isolate_data::IsolateRoots + 'static)` cannot be sent between threads safely
+ --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
+  |
+6 |     assert_send::<otter_vm::NativeCtx<'static>>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn otter_gc::isolate_data::IsolateRoots + 'static)` cannot be sent between threads safely
+  |
+  = help: the trait `Send` is not implemented for `(dyn otter_gc::isolate_data::IsolateRoots + 'static)`
+  = note: required for `std::ptr::Unique<(dyn otter_gc::isolate_data::IsolateRoots + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn otter_gc::isolate_data::IsolateRoots + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+note: required because it appears within the type `Option<Box<(dyn otter_gc::isolate_data::IsolateRoots + 'static)>>`
+ --> $RUST/core/src/option.rs
+note: required because it appears within the type `otter_vm::__macro_support::GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
 note: required because it appears within the type `otter_vm::Interpreter`
  --> src/lib.rs
   |
@@ -517,48 +629,6 @@ note: required because it appears within the type `otter_vm::Interpreter`
   | pub struct Interpreter {
   |            ^^^^^^^^^^^
   = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
-note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub(crate) struct RuntimeTurn<'rt> {
-  |                   ^^^^^^^^^^^
-note: required because it appears within the type `NativeCtx<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub struct NativeCtx<'rt> {
-  |            ^^^^^^^^^
-note: required by a bound in `assert_send`
- --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
-  |
-3 | fn assert_send<T: Send>() {}
-  |                   ^^^^ required by this bound in `assert_send`
-
-error[E0277]: `*const otter_vm::Value` cannot be sent between threads safely
- --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
-  |
-6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const otter_vm::Value` cannot be sent between threads safely
-  |
-  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*const otter_vm::Value`
-note: required because it appears within the type `otter_vm::native_abi::CallRequest`
- --> src/native_abi/call_trampoline.rs
-  |
-  | pub struct CallRequest {
-  |            ^^^^^^^^^^^
-note: required because it appears within the type `Option<otter_vm::native_abi::CallRequest>`
- --> $RUST/core/src/option.rs
-note: required because it appears within the type `otter_vm::activation_stack::QueuedInputs`
- --> src/activation_stack.rs
-  |
-  | struct QueuedInputs {
-  |        ^^^^^^^^^^^^
-  = note: required for `RefCell<otter_vm::activation_stack::QueuedInputs>` to implement `Send`
-note: required because it appears within the type `ActivationStack`
- --> src/activation_stack.rs
-  |
-  | pub struct ActivationStack {
-  |            ^^^^^^^^^^^^^^^
-  = note: required because it appears within the type `&'static mut ActivationStack`
 note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
  --> src/runtime_cx.rs
   |
@@ -932,55 +1002,6 @@ note: required because it appears within the type `otter_vm::Interpreter`
   | pub struct Interpreter {
   |            ^^^^^^^^^^^
   = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
-note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub(crate) struct RuntimeTurn<'rt> {
-  |                   ^^^^^^^^^^^
-note: required because it appears within the type `NativeCtx<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub struct NativeCtx<'rt> {
-  |            ^^^^^^^^^
-note: required by a bound in `assert_send`
- --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
-  |
-3 | fn assert_send<T: Send>() {}
-  |                   ^^^^ required by this bound in `assert_send`
-
-error[E0277]: `*mut ContextBody` cannot be sent between threads safely
- --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
-  |
-6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut ContextBody` cannot be sent between threads safely
-  |
-  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*mut ContextBody`
-note: required because it appears within the type `PhantomData<*mut ContextBody>`
- --> $RUST/core/src/marker.rs
-note: required because it appears within the type `otter_gc::compressed::Gc<ContextBody>`
- --> $WORKSPACE/crates/otter-gc/src/compressed.rs
-  |
-  | pub struct Gc<T: ?Sized> {
-  |            ^^
-note: required because it appears within the type `otter_vm::prepared_call::PreparedCall`
- --> src/prepared_call.rs
-  |
-  | pub(crate) struct PreparedCall {
-  |                   ^^^^^^^^^^^^
-note: required because it appears within the type `Option<otter_vm::prepared_call::PreparedCall>`
- --> $RUST/core/src/option.rs
-note: required because it appears within the type `otter_vm::activation_stack::QueuedInputs`
- --> src/activation_stack.rs
-  |
-  | struct QueuedInputs {
-  |        ^^^^^^^^^^^^
-  = note: required for `RefCell<otter_vm::activation_stack::QueuedInputs>` to implement `Send`
-note: required because it appears within the type `ActivationStack`
- --> src/activation_stack.rs
-  |
-  | pub struct ActivationStack {
-  |            ^^^^^^^^^^^^^^^
-  = note: required because it appears within the type `&'static mut ActivationStack`
 note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
  --> src/runtime_cx.rs
   |
@@ -1786,6 +1807,72 @@ note: required because it appears within the type `regexp::RegexCompileCache`
   |
   | pub(crate) struct RegexCompileCache {
   |                   ^^^^^^^^^^^^^^^^^
+note: required because it appears within the type `otter_vm::Interpreter`
+ --> src/lib.rs
+  |
+  | pub struct Interpreter {
+  |            ^^^^^^^^^^^
+  = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
+note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub(crate) struct RuntimeTurn<'rt> {
+  |                   ^^^^^^^^^^^
+note: required because it appears within the type `NativeCtx<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub struct NativeCtx<'rt> {
+  |            ^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `*mut ContextBody` cannot be sent between threads safely
+ --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
+  |
+6 |     assert_send::<otter_vm::NativeCtx<'static>>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut ContextBody` cannot be sent between threads safely
+  |
+  = help: within `otter_vm::frame_state::ParkedFrameState`, the trait `Send` is not implemented for `*mut ContextBody`
+note: required because it appears within the type `PhantomData<*mut ContextBody>`
+ --> $RUST/core/src/marker.rs
+note: required because it appears within the type `otter_gc::compressed::Gc<ContextBody>`
+ --> $WORKSPACE/crates/otter-gc/src/compressed.rs
+  |
+  | pub struct Gc<T: ?Sized> {
+  |            ^^
+note: required because it appears within the type `otter_vm::frame_state::ParkedFrameState`
+ --> src/frame_state.rs
+  |
+  | pub struct ParkedFrameState {
+  |            ^^^^^^^^^^^^^^^^
+  = note: required for `std::ptr::Unique<otter_vm::frame_state::ParkedFrameState>` to implement `Send`
+note: required because it appears within the type `Box<otter_vm::frame_state::ParkedFrameState>`
+ --> $RUST/alloc/src/boxed.rs
+note: required because it appears within the type `MicrotaskKind`
+ --> src/microtask.rs
+  |
+  | pub enum MicrotaskKind {
+  |          ^^^^^^^^^^^^^
+note: required because it appears within the type `Microtask`
+ --> src/microtask.rs
+  |
+  | pub struct Microtask {
+  |            ^^^^^^^^^
+note: required because it appears within the type `PhantomData<Microtask>`
+ --> $RUST/core/src/marker.rs
+note: required because it appears within the type `alloc::raw_vec::RawVec<Microtask>`
+ --> $RUST/alloc/src/raw_vec/mod.rs
+note: required because it appears within the type `VecDeque<Microtask>`
+ --> $RUST/alloc/src/collections/vec_deque/mod.rs
+  = note: required for `RefCell<VecDeque<Microtask>>` to implement `Send`
+note: required because it appears within the type `MicrotaskQueue`
+ --> src/microtask.rs
+  |
+  | pub struct MicrotaskQueue {
+  |            ^^^^^^^^^^^^^^
 note: required because it appears within the type `otter_vm::Interpreter`
  --> src/lib.rs
   |

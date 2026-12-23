@@ -124,10 +124,8 @@ impl GcHeap {
         self.prepare_collection_observations();
         // Borrow only the root sources. The scavenger exclusively borrows
         // the spaces, remembered set and worker state at the same time.
-        let strong = crate::handle::StrongRoots {
-            locals: &self.handle_stack,
-            embedder: &self.embedder_roots,
-        };
+        let locals = &self.handle_stack;
+        let roots = self.isolate_roots.as_deref();
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
             self.extra_roots
                 .for_each_unique(|source| source.process_weak(resolve));
@@ -145,11 +143,12 @@ impl GcHeap {
                 &mut self.old_space,
                 &self.trace_table,
                 |visit| {
-                    strong.relocate(&mut *visit);
-                    self.frame_root_providers.for_each_unique(|source| {
-                        source
-                            .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));
-                    });
+                    locals.relocate(&mut *visit);
+                    if let Some(roots) = roots {
+                        roots.trace_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));
+                    }
+                    self.frame_root_providers
+                        .relocate(&mut RootRelocator::new(visit));
                     self.extra_roots.for_each_unique(|source| {
                         source
                             .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));

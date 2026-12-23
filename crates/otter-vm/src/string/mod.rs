@@ -107,9 +107,6 @@ pub struct JsString {
 
 fn no_extra_roots(_v: &mut otter_gc::BodyTracer<'_>) {}
 
-/// Heap embedder root slot holding the shared unit strings.
-pub(crate) const UNIT_STRINGS_SLOT: usize = 1;
-/// Slab index of the empty string, after the 256 Latin-1 code units.
 /// Index of the shared empty string in the JIT's Latin-1 value table.
 pub const EMPTY_STRING_INDEX: usize = 256;
 
@@ -320,7 +317,11 @@ impl JsString {
 
     #[inline]
     fn unit_strings(heap: &GcHeap) -> Option<crate::value_slab::ValueSlabHandle> {
-        heap.cast_raw_if_type(heap.embedder_root(UNIT_STRINGS_SLOT))
+        let slab = heap
+            .isolate_roots::<crate::gc_trace::HeapRoots>()?
+            .unit_strings
+            .get();
+        (!slab.is_null()).then_some(slab)
     }
 
     /// Generated code reads the complete published table in pinned old space.
@@ -341,12 +342,15 @@ impl JsString {
     /// Root the slab before constructing any shared string. Every allocation
     /// reloads its owner before publishing the next initialized value.
     pub(crate) fn install_unit_strings(heap: &mut GcHeap) -> Result<(), OutOfMemory> {
-        if !heap.embedder_root(UNIT_STRINGS_SLOT).is_null() {
+        if Self::unit_strings(heap).is_some() {
             return Ok(());
         }
         let slab =
             crate::value_slab::alloc_value_slab(heap, EMPTY_STRING_INDEX + 1, &mut no_extra_roots)?;
-        heap.set_embedder_root(UNIT_STRINGS_SLOT, slab.raw());
+        *heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .unit_strings
+            .get_mut() = slab;
         for index in 0..=EMPTY_STRING_INDEX {
             let unit = [index as u8];
             let bytes: &[u8] = if index == EMPTY_STRING_INDEX {

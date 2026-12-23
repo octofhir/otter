@@ -21,8 +21,6 @@
 
 mod strong;
 
-pub(crate) use strong::StrongRoots;
-
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;

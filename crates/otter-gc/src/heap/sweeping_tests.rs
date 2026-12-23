@@ -5,17 +5,19 @@
 //!   helpers sweep stay live through the cycle's end and the next collection.
 //!
 //! # Invariants
-//! - Every retained cell is reachable from one of the heap's embedder slots.
+//! - Every retained cell is reachable from one of the heap's typed chains.
+
+#![forbid(unsafe_code)]
 
 use std::sync::Arc;
 
-use crate::compressed::RawGc;
+use crate::Gc;
 use crate::observation::GcPauseTrigger;
 use crate::trace::{BodyTracer, SafeTraceable};
 use crate::{FullGcGoal, GcHeap};
 
 struct Cell {
-    next: RawGc,
+    next: Gc<Cell>,
     marker: u64,
     _witness: Option<Arc<()>>,
 }
@@ -24,30 +26,39 @@ impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xed;
 
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
-        // SAFETY: this test field is a nullable compressed edge.
-        unsafe { visitor.compressed(&mut self.next) };
+        visitor.handle(&mut self.next);
+    }
+}
+
+#[derive(Default)]
+struct Chains([std::cell::Cell<Gc<Cell>>; 2]);
+
+impl crate::IsolateRoots for Chains {
+    fn trace_roots(&self, pass: &mut crate::RootTrace<'_>) {
+        for head in &self.0 {
+            pass.handle(head);
+        }
     }
 }
 
 fn push(heap: &mut GcHeap, root: usize, marker: u64) {
+    let next = heap.isolate_roots_mut::<Chains>().0[root].get();
     let cell = heap
         .alloc_old(Cell {
-            next: heap.embedder_root(root),
+            next,
             marker,
             _witness: None,
         })
         .expect("old cell");
-    heap.set_embedder_root(root, cell.raw());
+    heap.isolate_roots_mut::<Chains>().0[root].set(cell);
 }
 
 /// The markers of the chain at `root`, newest first.
 fn chain(heap: &GcHeap, root: usize) -> Vec<u64> {
     let mut markers = Vec::new();
-    let mut raw = heap.embedder_root(root);
-    while !raw.is_null() {
-        // SAFETY: every chain link is a Cell handle.
-        let cell = unsafe { raw.cast::<Cell>() };
-        raw = heap.read_payload(cell, |body| {
+    let mut cell = heap.isolate_roots::<Chains>().unwrap().0[root].get();
+    while !cell.is_null() {
+        cell = heap.read_payload(cell, |body| {
             markers.push(body.marker);
             body.next
         });
@@ -64,7 +75,7 @@ fn a_sweep_behind_its_pause_keeps_kept_and_new_cells_and_drops_the_dead() {
     for marker in 0..KEPT {
         push(&mut heap, 0, marker);
         heap.alloc_old(Cell {
-            next: RawGc::NULL,
+            next: Gc::null(),
             marker,
             _witness: Some(Arc::clone(&witness)),
         })
@@ -116,7 +127,7 @@ fn whole_dead_pages_reclaim_plain_and_owned_payloads_exactly_once() {
     for marker in 0..12_000 {
         heap.alloc_old(OpaqueLeaf { payload: marker }).unwrap();
         heap.alloc_old(Cell {
-            next: RawGc::NULL,
+            next: Gc::null(),
             marker,
             _witness: Some(Arc::clone(&witness)),
         })

@@ -100,7 +100,8 @@ fn later_table_can_retain_an_earlier_key_until_the_fixpoint() {
         for table in if reverse { [tail, head] } else { [head, tail] } {
             heap.register_ephemeron_table(table);
         }
-        heap.set_embedder_root(0, first);
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let _key = scope.local(heap.cast_raw_if_type::<OpaqueLeaf>(first).unwrap());
         heap.collect_minor(otter_gc::EmptyRoots).unwrap();
         let moved = heap.read_payload(head, |entry| entry.value);
         assert!(!moved.is_null());
@@ -110,7 +111,7 @@ fn later_table_can_retain_an_earlier_key_until_the_fixpoint() {
             assert!(!entry.value.is_null());
             assert_ne!(entry.value, last);
         });
-        heap.set_embedder_root(0, RawGc::NULL);
+        drop(scope);
         heap.collect_minor(otter_gc::EmptyRoots).unwrap();
         for table in [head, tail] {
             assert!(heap.read_payload(table, |entry| entry.key.is_null()));

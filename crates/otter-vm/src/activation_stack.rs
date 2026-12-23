@@ -14,6 +14,7 @@
 //! caller's depth and are skipped: they are physical, not logical, activations. Iteration never changes
 //! linkage. Queued input and cold records stay rooted before native entry.
 //! Turn exit restores the enclosing context and root ownership on unwind.
+//! A turn publishes the owned input queue independently of the stack address.
 //! Marking borrows queued inputs read-only. Evacuation borrows them
 //! exclusively; staging cannot collect while it fills the argument span.
 //!
@@ -26,8 +27,8 @@ use crate::{
     native_abi::{Frame, JitCtx},
     runtime_cx::RuntimeTurn,
 };
+use otter_gc::{FrameInputs, FrameRoots};
 use otter_gc::{GcEdge, GcStore, RootRelocator};
-use std::cell::RefCell;
 
 /// First frame at or below `frame` that is a JavaScript activation. Host
 /// frames carry their caller's depth and are not logical activations.
@@ -116,7 +117,7 @@ impl<'a> DispatchFrame<'a> {
 #[derive(Debug)]
 pub struct ActivationStack {
     context: *mut JitCtx,
-    inputs: RefCell<QueuedInputs>,
+    inputs: FrameRoots<QueuedInputs>,
     runtime_root_owner: Option<usize>,
 }
 
@@ -187,7 +188,7 @@ impl ActivationStack {
     pub fn new() -> Self {
         Self {
             context: std::ptr::null_mut(),
-            inputs: RefCell::default(),
+            inputs: FrameRoots::default(),
             runtime_root_owner: None,
         }
     }
@@ -214,18 +215,24 @@ impl ActivationStack {
     pub(crate) fn execution_context(&self) -> *mut JitCtx {
         self.context
     }
-    pub(crate) fn pending_mut(&mut self) -> Option<&mut PreparedCall> {
-        self.inputs.get_mut().pending.as_mut()
+    pub(crate) fn frame_roots(&self) -> otter_gc::FramePublication {
+        self.inputs.publication()
+    }
+
+    pub(crate) fn update_pending<R>(
+        &mut self,
+        f: impl FnOnce(&mut PreparedCall) -> R,
+    ) -> Option<R> {
+        self.inputs.update(|inputs| inputs.pending.as_mut().map(f))
     }
 
     pub(crate) fn has_pending_call(&self) -> bool {
-        let inputs = self.inputs.borrow();
-        inputs.pending.is_some() || inputs.request.is_some()
+        self.inputs
+            .read(|inputs| inputs.pending.is_some() || inputs.request.is_some())
     }
 
-    /// Whether owned inputs for a VM-selected entry are queued.
     pub(crate) fn has_prepared_call(&self) -> bool {
-        self.inputs.borrow().pending.is_some()
+        self.inputs.read(|inputs| inputs.pending.is_some())
     }
 
     /// Queue an ordinary `[[Call]]` (or `[[Construct]]` when `new_target` is
@@ -240,14 +247,11 @@ impl ActivationStack {
         arguments: impl IntoIterator<Item = crate::Value>,
         return_register: Option<u16>,
     ) {
-        assert!(
-            !self.has_pending_call(),
-            "one pending call per execution boundary"
-        );
-        let staged = &mut self.inputs.get_mut().staged;
-        staged.clear();
-        staged.extend(arguments);
-        self.stage_request(callee, receiver, new_target, return_register);
+        self.stage_call_with(callee, receiver, new_target, return_register, |staged| {
+            staged.extend(arguments);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap()
     }
 
     /// [`Self::stage_call`] whose actual arguments `fill` writes straight
@@ -262,40 +266,28 @@ impl ActivationStack {
         return_register: Option<u16>,
         fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<(), E>,
     ) -> Result<(), E> {
-        assert!(
-            !self.has_pending_call(),
-            "one pending call per execution boundary"
-        );
-        let staged = &mut self.inputs.get_mut().staged;
-        staged.clear();
-        fill(staged)?;
-        self.stage_request(callee, receiver, new_target, return_register);
-        Ok(())
-    }
-
-    /// Build the classify request in its slot, field by field.
-    #[inline]
-    fn stage_request(
-        &mut self,
-        callee: crate::Value,
-        receiver: crate::Value,
-        new_target: Option<crate::Value>,
-        return_register: Option<u16>,
-    ) {
-        let request = self
-            .inputs
-            .get_mut()
-            .request
-            .insert(crate::native_abi::CallRequest::EMPTY);
-        request.callee = callee;
-        request.receiver = receiver;
-        if let Some(new_target) = new_target {
-            request.new_target = new_target;
-            request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
-                crate::native_abi::NativeFrameFlags::CONSTRUCT,
+        self.inputs.update(|inputs| {
+            assert!(
+                inputs.pending.is_none() && inputs.request.is_none(),
+                "one pending call per execution boundary"
             );
-        }
-        request.return_destination = return_register.map_or(u32::MAX, u32::from);
+            inputs.staged.clear();
+            if let Err(error) = fill(&mut inputs.staged) {
+                inputs.staged.clear();
+                return Err(error);
+            }
+            let request = inputs.request.insert(crate::native_abi::CallRequest::EMPTY);
+            request.callee = callee;
+            request.receiver = receiver;
+            if let Some(new_target) = new_target {
+                request.new_target = new_target;
+                request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
+                    crate::native_abi::NativeFrameFlags::CONSTRUCT,
+                );
+            }
+            request.return_destination = return_register.map_or(u32::MAX, u32::from);
+            Ok(())
+        })
     }
 
     /// Stage only the actual span of a request a generated caller writes
@@ -305,83 +297,95 @@ impl ActivationStack {
         &mut self,
         arguments: impl IntoIterator<Item = crate::Value>,
     ) -> Option<(*const crate::Value, u32)> {
-        assert!(
-            self.inputs.get_mut().request.is_none(),
-            "one pending call per execution boundary"
-        );
-        let staged = &mut self.inputs.get_mut().staged;
-        staged.clear();
-        staged.extend(arguments);
-        Some((staged.as_ptr(), u32::try_from(staged.len()).ok()?))
+        self.inputs.update(|inputs| {
+            assert!(
+                inputs.request.is_none(),
+                "one pending call per execution boundary"
+            );
+            let staged = &mut inputs.staged;
+            staged.clear();
+            staged.extend(arguments);
+            Some((staged.as_ptr(), u32::try_from(staged.len()).ok()?))
+        })
     }
 
-    /// The staged classify request, if any.
-    pub(crate) fn staged_request_mut(&mut self) -> Option<&mut crate::native_abi::CallRequest> {
-        self.inputs.get_mut().request.as_mut()
+    pub(crate) fn update_request<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::native_abi::CallRequest) -> R,
+    ) -> Option<R> {
+        self.inputs.update(|inputs| inputs.request.as_mut().map(f))
+    }
+
+    pub(crate) fn read_request<R>(
+        &self,
+        f: impl FnOnce(&crate::native_abi::CallRequest) -> R,
+    ) -> Option<R> {
+        self.inputs.read(|inputs| inputs.request.as_ref().map(f))
     }
 
     /// Hand the staged request to the trampoline. Its span stays valid until
     /// the next staging or [`Self::clear_staged`].
     pub(crate) fn take_request(&mut self) -> Option<crate::native_abi::CallRequest> {
-        let mut request = self.inputs.get_mut().request.take()?;
-        let staged = &mut self.inputs.get_mut().staged;
-        request.arguments = staged.as_ptr();
-        request.argument_count = u32::try_from(staged.len()).ok()?;
-        Some(request)
+        self.inputs.update(|inputs| {
+            let mut request = inputs.request.take()?;
+            request.arguments = inputs.staged.as_ptr();
+            request.argument_count = u32::try_from(inputs.staged.len()).ok()?;
+            Some(request)
+        })
     }
 
     /// [`Self::take_request`] written straight into the trampoline's
     /// mailbox `slot`: one copy of the request instead of a value moved
     /// through the caller. `false` when nothing is staged.
     pub(crate) fn take_request_into(&mut self, slot: &mut crate::native_abi::CallRequest) -> bool {
-        let inputs = self.inputs.get_mut();
-        let Some(request) = inputs.request.as_ref() else {
-            return false;
-        };
-        let staged = &mut inputs.staged;
-        let Ok(argument_count) = u32::try_from(staged.len()) else {
-            return false;
-        };
-        *slot = *request;
-        inputs.request = None;
-        slot.arguments = staged.as_ptr();
-        slot.argument_count = argument_count;
-        true
+        self.inputs.update(|inputs| {
+            let Some(request) = inputs.request.as_ref() else {
+                return false;
+            };
+            let Ok(count) = u32::try_from(inputs.staged.len()) else {
+                return false;
+            };
+            *slot = *request;
+            inputs.request = None;
+            slot.arguments = inputs.staged.as_ptr();
+            slot.argument_count = count;
+            true
+        })
     }
 
-    /// Drop a consumed request span so it retains no values.
     #[inline]
     pub(crate) fn clear_staged(&mut self) {
-        let inputs = self.inputs.get_mut();
-        let staged = &mut inputs.staged;
-        if inputs.request.is_none() && !staged.is_empty() {
-            staged.clear();
-        }
+        self.inputs.update(|inputs| {
+            if inputs.request.is_none() && !inputs.staged.is_empty() {
+                inputs.staged.clear();
+            }
+        })
     }
     pub(crate) fn pending_packet(&self) -> Option<crate::native_abi::CallRequest> {
         self.inputs
-            .borrow()
-            .pending
-            .as_ref()
-            .map(PreparedCall::packet)
+            .read(|inputs| inputs.pending.as_ref().map(PreparedCall::packet))
     }
     pub(crate) fn consume_pending(&mut self) -> crate::prepared_call::ResumeInput {
-        if let Some(mut call) = self.inputs.get_mut().pending.take() {
-            self.inputs.get_mut().pending = call.child.take().map(|child| *child);
-            call.resume
-        } else {
-            crate::prepared_call::ResumeInput::Normal
-        }
+        self.inputs.update(|inputs| {
+            if let Some(mut call) = inputs.pending.take() {
+                inputs.pending = call.child.take().map(|child| *child);
+                call.resume
+            } else {
+                crate::prepared_call::ResumeInput::Normal
+            }
+        })
     }
     pub(crate) fn take_pending(&mut self) -> Option<PreparedCall> {
-        self.inputs.get_mut().pending.take()
+        self.inputs.update(|inputs| inputs.pending.take())
     }
     pub(crate) fn push(&mut self, call: PreparedCall) {
-        assert!(
-            self.inputs.get_mut().pending.is_none(),
-            "one pending call per execution boundary"
-        );
-        self.inputs.get_mut().pending = Some(call);
+        self.inputs.update(|inputs| {
+            assert!(
+                inputs.pending.is_none(),
+                "one pending call per execution boundary"
+            );
+            inputs.pending = Some(call);
+        })
     }
     fn top_pointer(&self) -> *mut Frame {
         if self.context.is_null() {
@@ -526,18 +530,9 @@ impl ActivationStack {
     }
 }
 
-impl otter_gc::ExtraRootSource for ActivationStack {
-    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        match trace {
-            otter_gc::RootTrace::Mark(visit) => self.mark_inputs(*visit),
-            otter_gc::RootTrace::Relocate(pass) => self.relocate_inputs(pass),
-        }
-    }
-}
-
-impl ActivationStack {
-    fn mark_inputs(&self, visit: &mut dyn FnMut(GcEdge)) {
-        let inputs = self.inputs.borrow();
+impl FrameInputs for QueuedInputs {
+    fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+        let inputs = self;
         if let Some(call) = inputs.pending.as_ref() {
             call.mark(visit);
         }
@@ -555,8 +550,8 @@ impl ActivationStack {
         }
     }
 
-    fn relocate_inputs(&self, relocator: &mut RootRelocator<'_>) {
-        let mut inputs = self.inputs.borrow_mut();
+    fn relocate(&mut self, relocator: &mut RootRelocator<'_>) {
+        let inputs = self;
         if let Some(call) = inputs.pending.as_mut() {
             call.relocate(relocator);
         }
@@ -601,17 +596,15 @@ impl Interpreter {
             }
             state.interp.jit_context = Some(std::ptr::NonNull::from(context));
         }
-        // SAFETY: the runtime turn keeps this interpreter, heap and stack
-        // stationary. Root walks run synchronously with staging stopped.
-        // Only the collector owns registration and cleanup of these borrows.
-        unsafe {
+        let roots = state.stack.frame_roots();
+        state.interp.with_runtime_roots(|vm| {
             otter_gc::GcHeap::with_frame_roots(
-                state.interp,
-                state.stack,
+                vm,
+                roots,
                 |vm| &mut vm.gc_heap,
-                |vm, stack| body(RuntimeTurn::from_rooted_parts(vm, stack)),
+                |vm| body(RuntimeTurn::from_rooted_parts(vm, state.stack)),
             )
-        }
+        })
     }
 }
 
@@ -664,6 +657,21 @@ mod tests {
     }
 
     #[test]
+    fn failed_argument_fill_releases_every_partial_root() {
+        let mut stack = ActivationStack::new();
+        let value = crate::Value::undefined();
+        let result = stack.stage_call_with(value, value, None, None, |staged| {
+            staged.extend([value; 12]);
+            Err(37)
+        });
+        assert_eq!(result, Err(37));
+        assert!(!stack.has_pending_call());
+        assert!(stack.inputs.read(|inputs| inputs.staged.is_empty()));
+        stack.stage_call(value, value, None, [value], None);
+        assert_eq!(stack.take_request().unwrap().argument_count, 1);
+    }
+
+    #[test]
     fn detached_request_and_spilled_arguments_follow_the_same_cell() {
         let mut vm = Interpreter::new().unwrap();
         vm.gc_heap.set_gc_stress(0, false);
@@ -672,12 +680,13 @@ mod tests {
             crate::object::alloc_fixture_object_with_roots(&mut vm.gc_heap, &mut |_| {}).unwrap();
         let value = crate::Value::object(original);
         stack.stage_call(value, value, Some(value), [value; 12], None);
-        stack.staged_request_mut().unwrap().arguments_object = original;
+        stack
+            .update_request(|request| request.arguments_object = original)
+            .unwrap();
         let mut edges = Vec::new();
-        otter_gc::ExtraRootSource::trace_extra_roots(
-            &stack,
-            &mut otter_gc::RootTrace::Mark(&mut |edge| edges.push(edge)),
-        );
+        stack
+            .inputs
+            .read(|inputs| inputs.mark(&mut |edge| edges.push(edge)));
         assert_eq!(edges, vec![GcEdge::from_gc(original).unwrap(); 16]);
         vm.with_allocation_roots(&stack, |vm| {
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap()
@@ -692,7 +701,7 @@ mod tests {
         );
         assert_eq!(request.new_target, request.callee);
         assert_eq!(
-            stack.inputs.get_mut().staged.as_slice(),
+            stack.inputs.read(|inputs| inputs.staged.clone()).as_slice(),
             &[request.callee; 12]
         );
     }
@@ -730,10 +739,21 @@ mod tests {
             assert!(!inner.is_runtime_rooted_by(vm));
             assert!(vm.gc_heap.has_extra_roots());
             assert!(vm.gc_heap.has_frame_root_providers());
-            let moved = stack.inputs.get_mut().staged[0].as_raw_gc().unwrap();
+            let moved = stack
+                .inputs
+                .read(|inputs| inputs.staged[0])
+                .as_raw_gc()
+                .unwrap();
             assert_ne!(moved, original);
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
-            assert_ne!(stack.inputs.get_mut().staged[0].as_raw_gc().unwrap(), moved);
+            assert_ne!(
+                stack
+                    .inputs
+                    .read(|inputs| inputs.staged[0])
+                    .as_raw_gc()
+                    .unwrap(),
+                moved
+            );
             Err::<(), _>("early return")
         });
         assert_eq!(result, Err("early return"));

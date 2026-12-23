@@ -331,15 +331,17 @@ impl Interpreter {
                     .iteration_anchor(owner_anchor)
                     .as_generator()
                     .ok_or_else(|| RunError::bare(VmError::InvalidOperand))?;
-                let call = stack
-                    .pending_mut()
-                    .ok_or_else(|| RunError::bare(VmError::InvalidOperand))?;
-                if fulfilled {
-                    call.seed_register(await_dst, value)
-                        .map_err(RunError::bare)?;
-                } else {
-                    call.resume = crate::prepared_call::ResumeInput::Throw(value);
-                }
+                stack
+                    .update_pending(|call| {
+                        if fulfilled {
+                            call.seed_register(await_dst, value)
+                                .map_err(RunError::bare)?;
+                        } else {
+                            call.resume = crate::prepared_call::ResumeInput::Throw(value);
+                        }
+                        Ok::<(), RunError>(())
+                    })
+                    .ok_or_else(|| RunError::bare(VmError::InvalidOperand))??;
                 owner.set_async_state(
                     &mut interp.gc_heap,
                     crate::generator::AsyncGeneratorState::Executing,
@@ -462,15 +464,17 @@ impl Interpreter {
             let (interp, stack) = turn.into_parts();
             let result = (|| -> Result<(), RunError> {
                 let value = interp.iteration_anchor(value_anchor);
-                let call = stack
-                    .pending_mut()
-                    .ok_or_else(|| RunError::bare(VmError::InvalidOperand))?;
-                if fulfilled {
-                    call.seed_register(await_dst, value)
-                        .map_err(RunError::bare)?;
-                } else {
-                    call.resume = crate::prepared_call::ResumeInput::Throw(value);
-                }
+                stack
+                    .update_pending(|call| {
+                        if fulfilled {
+                            call.seed_register(await_dst, value)
+                                .map_err(RunError::bare)?;
+                        } else {
+                            call.resume = crate::prepared_call::ResumeInput::Throw(value);
+                        }
+                        Ok::<(), RunError>(())
+                    })
+                    .ok_or_else(|| RunError::bare(VmError::InvalidOperand))??;
                 match interp.dispatch_loop_above_rooted(context, stack, floor) {
                     Ok(_) => Ok(()),
                     Err(error) => {

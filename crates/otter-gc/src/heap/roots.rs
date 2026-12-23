@@ -12,19 +12,18 @@
 //! - [`crate::extra_roots`].
 
 use super::{GcHeap, PendingRoots};
-use crate::compressed::RawGc;
 use crate::extra_roots::RootTrace;
 use crate::handle::HandleStack;
 use crate::marking::MarkingState;
 
 impl GcHeap {
-    /// Publish an interpreter outside dispatch while its builder runs.
+    /// Publish an interpreter for dispatch or host construction.
     /// An existing registration of that same owner already covers this work.
     ///
     /// # Safety
     /// The projection must return the heap belonging to this owner.
     /// The owner and heap must remain stationary and provide valid slots
-    /// throughout the callback, as for [`Self::with_frame_roots`].
+    /// throughout the callback.
     #[inline]
     pub unsafe fn with_owner_roots<O: crate::ExtraRootSource, R>(
         owner: &mut O,
@@ -32,52 +31,23 @@ impl GcHeap {
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
         let registry = heap(owner).extra_roots.clone();
-        if registry.contains(owner) {
-            return body(owner);
-        }
         // SAFETY: the owner stays stationary for this scoped entry.
         unsafe { registry.with_owner(owner, body) }
     }
 
-    /// Publish one active frame stack and its interpreter for a dispatch.
-    /// Both registrations end before the caller regains either borrow,
-    /// including on an early return or Rust unwind.
-    ///
-    /// # Safety
-    /// `heap` must project the owner's heap. The body
-    /// must keep the owner, heap and stack in place and preserve enclosing
-    /// registrations. During a synchronous root walk no conflicting references
-    /// may be used. The stack must report the same edges in both phases.
+    /// Retain a queue independently of the activation that stages its inputs.
+    /// The queue stays on the original heap until return or unwind.
     #[inline]
-    pub unsafe fn with_frame_roots<O: crate::ExtraRootSource, S: crate::ExtraRootSource, R>(
+    pub fn with_frame_roots<O, R>(
         owner: &mut O,
-        stack: &mut S,
-        heap: fn(&mut O) -> &mut GcHeap,
-        body: impl FnOnce(&mut O, &mut S) -> R,
-    ) -> R {
-        let gc = heap(owner);
-        let frames = gc.frame_root_providers.clone();
-        let runtime = gc.extra_roots.clone();
-        // SAFETY: the caller keeps both owners stationary during dispatch.
-        // Each registration removes itself without borrowing the heap again.
-        unsafe {
-            frames.with_owner(stack, |stack| {
-                runtime.with_owner(owner, |owner| body(owner, stack))
-            })
-        }
-    }
-
-    /// Borrow queued inputs without giving the operation mutable access
-    /// to the detached stack. Only strong edges are visited for frame sources.
-    #[inline]
-    pub fn with_detached_frame_roots<O, S: crate::ExtraRootSource, R>(
-        owner: &mut O,
-        stack: &S,
+        queue: crate::FramePublication,
         heap: fn(&mut O) -> &mut GcHeap,
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
-        let _registration = heap(owner).frame_root_providers.register(stack);
-        body(owner)
+        heap(owner)
+            .frame_root_providers
+            .clone()
+            .scoped(queue, || body(owner))
     }
 
     /// `true` when an active interpreter frame stack is registered.
@@ -91,20 +61,24 @@ impl GcHeap {
         &self.handle_stack
     }
 
-    /// The handle in embedder root slot `index`; null until set.
-    #[must_use]
-    pub fn embedder_root(&self, index: usize) -> RawGc {
-        self.embedder_roots[index].get()
+    /// Borrow the installed root set if its concrete type matches.
+    #[inline]
+    pub fn isolate_roots<T: crate::IsolateRoots>(&self) -> Option<&T> {
+        (self.isolate_roots.as_deref()? as &dyn std::any::Any).downcast_ref()
     }
 
-    /// Keep `raw` alive in embedder root slot `index`.
-    pub fn set_embedder_root(&self, index: usize, raw: RawGc) {
-        self.embedder_roots[index].set(raw);
-    }
-
-    /// Fixed snapshot positions, including currently empty embedder roots.
-    pub fn embedder_root_count(&self) -> usize {
-        self.embedder_roots.len()
+    /// Initialize the root set on first use and borrow it exclusively.
+    ///
+    /// # Panics
+    /// A different root layout was already installed on this heap.
+    #[inline]
+    pub fn isolate_roots_mut<T: crate::IsolateRoots + Default>(&mut self) -> &mut T {
+        let roots = self
+            .isolate_roots
+            .get_or_insert_with(|| Box::<T>::default());
+        (roots.as_mut() as &mut dyn std::any::Any)
+            .downcast_mut()
+            .expect("a heap has one isolate root layout")
     }
 
     /// Take ownership of the embedder's per-isolate state for the heap's
@@ -144,16 +118,10 @@ impl GcHeap {
         source: &S,
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
-        let _registration = heap(owner).extra_roots.register(source);
-        body(owner)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_test_source<'a, S: crate::ExtraRootSource>(
-        &mut self,
-        roots: &'a S,
-    ) -> crate::extra_roots::ExtraRootsGuard<'a> {
-        self.extra_roots.register(roots)
+        heap(owner)
+            .extra_roots
+            .clone()
+            .with_source(source, || body(owner))
     }
 
     /// Whether any extra-roots provider is registered. The interpreter installs
@@ -200,11 +168,10 @@ impl GcHeap {
         // SAFETY: during this pause every source supplies a live target or
         // null. The marker receives a copy, never a writable root address.
         let mut mark = |target| unsafe { marking.shade_target(target) };
-        crate::handle::StrongRoots {
-            locals: &self.handle_stack,
-            embedder: &self.embedder_roots,
+        self.handle_stack.mark(&mut mark);
+        if let Some(roots) = &self.isolate_roots {
+            roots.trace_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())));
         }
-        .mark(&mut mark);
         if let Some(data) = &self.isolate_data {
             data.visit_old_roots(&mut mark);
         }
@@ -212,42 +179,34 @@ impl GcHeap {
         self.extra_roots.for_each_unique(|source| {
             source.trace_extra_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())))
         });
-        self.frame_root_providers.for_each_unique(|source| {
-            source.trace_extra_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())))
-        });
+        self.frame_root_providers.mark(&mut |edge| mark(edge.raw()));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{ExtraRootSource, GcHeap, RootTrace};
-    use std::cell::Cell;
+    use crate::{FrameRoots, GcHeap};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct Owner(GcHeap);
-    impl ExtraRootSource for Owner {
-        fn trace_extra_roots(&self, _: &mut RootTrace<'_>) {}
-    }
-
     #[derive(Default)]
-    struct Frames(Cell<usize>);
-    impl ExtraRootSource for Frames {
-        fn trace_extra_roots(&self, trace: &mut RootTrace<'_>) {
-            if matches!(trace, RootTrace::Relocate(_)) {
-                self.0.set(self.0.get() + 1);
-            }
+    struct Frames(usize);
+    impl crate::FrameInputs for Frames {
+        fn mark(&self, _: &mut dyn FnMut(crate::GcEdge)) {}
+        fn relocate(&mut self, _: &mut crate::RootRelocator<'_>) {
+            self.0 += 1;
         }
     }
 
     #[test]
     fn detached_registration_follows_the_original_heap_on_unwind() {
         let mut owner = Owner(GcHeap::new().unwrap());
-        let stack = Frames::default();
+        let stack = FrameRoots::<Frames>::default();
         let mut other = GcHeap::new().unwrap();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            GcHeap::with_detached_frame_roots(
+            GcHeap::with_frame_roots(
                 &mut owner,
-                &stack,
+                stack.publication(),
                 |o| &mut o.0,
                 |owner| {
                     std::mem::swap(&mut owner.0, &mut other);
@@ -260,41 +219,44 @@ mod tests {
         assert!(result.is_err());
         assert!(!other.has_frame_root_providers());
         other.collect_minor(crate::EmptyRoots).unwrap();
-        assert_eq!(stack.0.get(), 1);
+        assert_eq!(stack.read(|f| f.0), 1);
     }
 
     #[test]
     fn nested_unwind_removes_only_the_inner_registration() {
         let mut owner = Owner(GcHeap::new().unwrap());
-        let mut outer = Frames::default();
-        let mut inner = Frames::default();
-        // SAFETY: neither scope replaces the heap or stack, and the test
-        // tracers only count synchronous visits without exposing any slots.
-        unsafe {
-            GcHeap::with_frame_roots(
-                &mut owner,
-                &mut outer,
-                |o| &mut o.0,
-                |owner, _| {
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        GcHeap::with_frame_roots(
-                            owner,
-                            &mut inner,
-                            |o| &mut o.0,
-                            |owner, _| {
-                                owner.0.collect_minor(crate::EmptyRoots).unwrap();
-                                panic!("inner");
-                            },
-                        );
-                    }));
-                    assert!(result.is_err());
-                    assert!(owner.0.has_extra_roots());
-                    owner.0.collect_minor(crate::EmptyRoots).unwrap();
-                },
-            );
-        }
-        assert_eq!(outer.0.get(), 2);
-        assert_eq!(inner.0.get(), 1);
+        let outer = FrameRoots::<Frames>::default();
+        let inner = FrameRoots::<Frames>::default();
+        GcHeap::with_frame_roots(
+            &mut owner,
+            outer.publication(),
+            |o| &mut o.0,
+            |owner| {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    GcHeap::with_frame_roots(
+                        owner,
+                        inner.publication(),
+                        |o| &mut o.0,
+                        |owner| {
+                            GcHeap::with_frame_roots(
+                                owner,
+                                outer.publication(),
+                                |o| &mut o.0,
+                                |owner| {
+                                    owner.0.collect_minor(crate::EmptyRoots).unwrap();
+                                    panic!("inner");
+                                },
+                            );
+                        },
+                    );
+                }));
+                assert!(result.is_err());
+                assert!(owner.0.has_frame_root_providers());
+                owner.0.collect_minor(crate::EmptyRoots).unwrap();
+            },
+        );
+        assert_eq!(outer.read(|f| f.0), 2);
+        assert_eq!(inner.read(|f| f.0), 1);
         assert!(!owner.0.has_frame_root_providers());
         assert!(!owner.0.has_extra_roots());
     }

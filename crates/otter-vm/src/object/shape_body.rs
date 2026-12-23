@@ -19,7 +19,7 @@
 //! - [`alloc_child_shape_body_with_roots`] — allocate one append transition.
 //! - [`null_root`] selects the initial ordinary allocation root.
 //! - [`null_root_head`] / [`set_null_root`] own the cached capacity/state root
-//!   chain in one heap embedder slot, independent of allocation semantics.
+//!   chain in one typed heap root, independent of allocation semantics.
 //! - [`shape_offset_of_atom`] / [`shape_slot_of_atom`]
 //!   / [`shape_key_at_offset`] / [`shape_slot_attrs`] — slot lookups: the
 //!   lineage's flat key table ([`super::shape_keys`]) once a shape has
@@ -599,20 +599,14 @@ pub(crate) fn finish_slack_tracking(
     heap.record_write(shape, &dictionary);
 }
 
-/// One heap root slot owns the complete null-prototype layout cache chain.
-pub(crate) const NULL_ROOT_SLOT: usize = 0;
-
 /// Head of the cached null-prototype capacity/state root chain.
 /// Allocation readers use [`null_root`] instead: the latest cached semantic
 /// variant need not describe an ordinary newly allocated object.
 #[must_use]
 pub(crate) fn null_root_head(heap: &GcHeap) -> ShapeHandle {
-    let raw = heap.embedder_root(NULL_ROOT_SLOT);
-    if raw.is_null() {
-        return ShapeHandle::null();
-    }
-    heap.cast_raw_if_type(raw)
-        .expect("null root must be a registered shape")
+    heap.isolate_roots::<crate::gc_trace::HeapRoots>()
+        .map(|roots| roots.null_shape.get())
+        .unwrap_or_default()
 }
 
 /// Initial ordinary allocation root of the null-prototype lineage.
@@ -641,8 +635,11 @@ pub(crate) fn null_root(heap: &GcHeap) -> ShapeHandle {
 }
 
 /// Publish the cache head; the sole heap slot traces the complete root chain.
-pub(crate) fn set_null_root(heap: &GcHeap, root: ShapeHandle) {
-    heap.set_embedder_root(NULL_ROOT_SLOT, root.raw());
+pub(crate) fn set_null_root(heap: &mut GcHeap, root: ShapeHandle) {
+    *heap
+        .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+        .null_shape
+        .get_mut() = root;
 }
 
 /// Inline capacity of this exact shape and its lineage.

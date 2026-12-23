@@ -684,6 +684,10 @@ impl Interpreter {
         // The error class registry's sixteen prototype/constructor
         // handles are realm-authoritative, fixed in count and order.
         self.error_classes.trace_gc_roots(visitor);
+        self.gc_heap
+            .isolate_roots::<crate::gc_trace::HeapRoots>()
+            .expect("snapshot shell owns its heap roots")
+            .visit(visitor);
     }
 
     /// Frozen code directory with empty feedback for an isolate snapshot.
@@ -708,10 +712,6 @@ impl Interpreter {
     pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::ImageOffset> {
         let mut capture = CaptureRoots(Vec::new());
         self.visit_snapshot_roots(&mut capture);
-        capture.0.extend(
-            (0..self.gc_heap.embedder_root_count())
-                .map(|i| otter_gc::ImageOffset::from(self.gc_heap.embedder_root(i))),
-        );
         capture.0
     }
 

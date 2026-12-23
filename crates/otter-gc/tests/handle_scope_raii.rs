@@ -5,6 +5,14 @@
 use otter_gc::test_support::OpaqueLeaf;
 use otter_gc::{EmptyRoots, GcHeap, HandleScope};
 
+#[derive(Default)]
+struct Roots(std::cell::Cell<otter_gc::Gc<OpaqueLeaf>>);
+impl otter_gc::IsolateRoots for Roots {
+    fn trace_roots(&self, pass: &mut otter_gc::RootTrace<'_>) {
+        pass.handle(&self.0);
+    }
+}
+
 #[test]
 fn nested_handle_scopes_truncate_on_drop() {
     let mut heap = GcHeap::new().expect("heap");
@@ -48,16 +56,44 @@ fn overflow_and_embedder_roots_follow_minor_and_full_collections() {
         .collect();
     let last = locals.last().unwrap();
     let before = last.raw();
-    heap.set_embedder_root(0, before);
+    heap.isolate_roots_mut::<Roots>().0.set(last.get());
     heap.collect_minor(EmptyRoots).unwrap();
     assert_ne!(last.raw(), before);
-    assert_eq!(heap.embedder_root(0), last.raw());
+    assert_eq!(
+        heap.isolate_roots::<Roots>().unwrap().0.get().raw(),
+        last.raw()
+    );
     heap.collect_full(&mut |_| {}).unwrap();
-    assert_eq!(heap.embedder_root(0), last.raw());
+    assert_eq!(
+        heap.isolate_roots::<Roots>().unwrap().0.get().raw(),
+        last.raw()
+    );
     for (index, local) in locals.iter().enumerate() {
         assert_eq!(
             heap.read_payload(local.get(), |leaf| leaf.payload),
             index as u64
         );
     }
+}
+
+#[test]
+fn conflicting_root_layout_cannot_replace_a_live_set() {
+    #[derive(Default)]
+    struct Second;
+    impl otter_gc::IsolateRoots for Second {
+        fn trace_roots(&self, _: &mut otter_gc::RootTrace<'_>) {}
+    }
+
+    let mut heap = GcHeap::new().unwrap();
+    let leaf = heap.alloc(OpaqueLeaf { payload: 71 }).unwrap();
+    heap.isolate_roots_mut::<Roots>().0.set(leaf);
+    assert!(heap.isolate_roots::<Second>().is_none());
+    let conflict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        heap.isolate_roots_mut::<Second>();
+    }));
+    assert!(conflict.is_err());
+    heap.collect_minor(EmptyRoots).unwrap();
+    let moved = heap.isolate_roots::<Roots>().unwrap().0.get();
+    assert_ne!(moved, leaf);
+    assert_eq!(heap.read_payload(moved, |body| body.payload), 71);
 }

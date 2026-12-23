@@ -10,8 +10,7 @@
 //! - Request-owned full-sweep release of unused nursery payload and old holes.
 //! - One-shot startup survival and post-major allocation budgets (see
 //!   [`allocation_limits`]).
-//! - [`GcHeap::embedder_root`] — strong handles the embedder keeps at fixed
-//!   indices for code that holds only the heap.
+//! - [`GcHeap::isolate_roots`] holds typed moving roots for heap-only operations.
 //! - [`GcHeap::isolate_data`] — the embedder's per-isolate state, owned and
 //!   rooted by the heap (see [`crate::isolate_data`]).
 //! - [`MachineAllocationWindow`] — the audited nursery/accounting view exposed
@@ -92,7 +91,6 @@
 //!
 //! - GC architecture plan §6.1 (unsafe boundary).
 
-use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -176,9 +174,6 @@ pub type WeakRefProcessor<'a> = dyn FnMut(&mut dyn FnMut(RawGc) -> Option<RawGc>
 pub fn empty() -> EmptyRoots {
     EmptyRoots
 }
-
-/// Number of [`GcHeap::embedder_root`] slots.
-pub const EMBEDDER_ROOT_SLOTS: usize = 2;
 
 /// How a fresh cell's trailing storage starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -417,10 +412,8 @@ pub struct GcHeap {
     /// prunes dead parents from it after sweep.
     remembered_parents: Vec<RawGc>,
     handle_stack: HandleStack,
-    /// Strong handles the embedder keeps at fixed indices for code that holds
-    /// only the heap. Traced as roots and rewritten in place when their
-    /// targets move.
-    embedder_roots: [Cell<RawGc>; EMBEDDER_ROOT_SLOTS],
+    /// Heap-only operations and both collection phases share one typed owner.
+    isolate_roots: Option<Box<dyn crate::IsolateRoots>>,
     /// The embedder's per-isolate state; its old-space handles are marking
     /// roots.
     isolate_data: Option<crate::isolate_data::IsolateDataSlot>,
@@ -435,7 +428,7 @@ pub struct GcHeap {
     /// the registered address and dispatch function.
     extra_roots: SourceRegistry,
     /// Strong-only queued inputs, forwarded before runtime roots.
-    frame_root_providers: SourceRegistry,
+    frame_root_providers: crate::frame_queue::FrameStack,
     ephemerons: EphemeronRegistry,
     weak_finalization: WeakFinalizationRegistry,
     /// Weak-semantics pass installed by the owning VM; see [`PostMarkProcessor`].
@@ -610,10 +603,10 @@ impl GcHeap {
             marking: MarkingState::new(),
             remembered_parents: Vec::new(),
             handle_stack: HandleStack::new(),
-            embedder_roots: Default::default(),
+            isolate_roots: None,
             isolate_data: None,
             extra_roots: SourceRegistry::default(),
-            frame_root_providers: SourceRegistry::default(),
+            frame_root_providers: Default::default(),
             ephemerons: EphemeronRegistry::default(),
             weak_finalization: WeakFinalizationRegistry::default(),
             post_mark: None,

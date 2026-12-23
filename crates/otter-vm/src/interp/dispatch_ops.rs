@@ -386,8 +386,7 @@ impl Interpreter {
             .then(|| {
                 run.activation
                     .stack()
-                    .staged_request_mut()
-                    .map(|request| (request.callee, request.receiver))
+                    .read_request(|request| (request.callee, request.receiver))
             })
             .flatten()
             .and_then(|(callee, receiver)| self.function_prototype_call_target(callee, receiver));

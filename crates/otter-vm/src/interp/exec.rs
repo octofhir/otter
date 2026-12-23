@@ -946,13 +946,16 @@ impl Interpreter {
             let result = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
                 .pending_stack_rooted(self, &stack)
                 .map_err(|oom| (VmError::from(oom), Vec::new()))?;
-            let frame = stack.pending_mut().expect("entry inputs were just queued");
-            self.prepared_set_async_state(
-                frame,
-                AsyncFrameState {
-                    result_promise: result,
-                },
-            );
+            stack
+                .update_pending(|frame| {
+                    self.prepared_set_async_state(
+                        frame,
+                        AsyncFrameState {
+                            result_promise: result,
+                        },
+                    )
+                })
+                .expect("entry inputs were just queued");
             Some(result)
         } else {
             None

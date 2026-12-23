@@ -371,26 +371,6 @@ impl Interpreter {
         if let Some(error) = restore.error {
             return Err(error);
         }
-        for index in 0..interp.gc_heap.embedder_root_count() {
-            let captured = *restore
-                .roots
-                .next()
-                .expect("restore walk longer than capture");
-            let restored = if captured.is_null() {
-                otter_gc::raw::RawGc::NULL
-            } else {
-                match index {
-                    crate::object::shape_body::NULL_ROOT_SLOT => relocation
-                        .handle::<crate::object::ShapeBody>(&interp.gc_heap, captured)?
-                        .raw(),
-                    crate::string::UNIT_STRINGS_SLOT => relocation
-                        .handle::<crate::value_slab::ValueSlabBody>(&interp.gc_heap, captured)?
-                        .raw(),
-                    _ => return Err(otter_gc::ImageError::DanglingSlot { offset: captured.0 }),
-                }
-            };
-            interp.gc_heap.set_embedder_root(index, restored);
-        }
         assert_eq!(restore.roots.len(), 0, "restore walk shorter than capture");
         interp
             .well_known_symbols
@@ -577,9 +557,9 @@ mod tests {
         let source = Interpreter::new().unwrap();
         let mut snapshot = source.capture_isolate_snapshot().unwrap();
         let n = snapshot.data.fixed_roots.len();
-        let slab = n - source.gc_heap.embedder_root_count() + crate::string::UNIT_STRINGS_SLOT;
-        let shape =
-            n - source.gc_heap.embedder_root_count() + crate::object::shape_body::NULL_ROOT_SLOT;
+        // The final two positions are the typed shape and string slab.
+        let slab = n - 1;
+        let shape = n - 2;
         let original = snapshot.data.fixed_roots[slab];
         let other = snapshot.data.fixed_roots[shape];
         assert!(!original.is_null() && !other.is_null());

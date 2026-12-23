@@ -8,11 +8,11 @@
 //! - [`RootSet`] — which roots a collection needs: every root, or only those
 //!   that may name a young cell.
 //! - [`SourceRegistry`] lends each live source for one synchronous callback.
-//! - [`ExtraRootsGuard`] — RAII registration removed on return or unwind.
+//! - Nested callbacks release their own publications on return or unwind.
 //!
 //! # Invariants
 //!
-//! - Shared registrations borrow their source until the guard drops. Active
+//! - Shared registrations borrow their source through the callback. Active
 //!   mutators stay stationary under the heap's scoped dispatch contract.
 //! - A registration contains one address and one dispatch function. The
 //!   callback cannot keep the source reference after a collection phase.
@@ -146,53 +146,59 @@ impl Entry {
     }
 }
 
-/// A registration owns its serial, never a pointer into the heap or a
-/// vector position that another operation can reuse.
-#[derive(Default)]
-struct Sources {
-    serial: u64,
-    entries: Vec<(u64, Entry)>,
-}
-
+/// Publication is strictly nested. A scope owns its registry even if the
+/// operation moves or drops the heap. No removal capability leaves this module.
 #[derive(Default, Clone)]
-pub(crate) struct SourceRegistry(std::rc::Rc<std::cell::RefCell<Sources>>);
+pub(crate) struct SourceRegistry(std::rc::Rc<std::cell::RefCell<Vec<Entry>>>);
 
 impl SourceRegistry {
-    pub(crate) fn register<'a, S: ExtraRootSource>(&self, source: &'a S) -> ExtraRootsGuard<'a> {
-        self.clone().push(Entry::new(source))
+    /// Borrowed sources remain live across the entire synchronous body.
+    #[inline]
+    pub(crate) fn with_source<S: ExtraRootSource, R>(
+        self,
+        source: &S,
+        body: impl FnOnce() -> R,
+    ) -> R {
+        self.scoped(Entry::new(source), body)
     }
 
     /// # Safety
-    /// The owner remains live at this address until the dispatch guard drops.
-    /// No exclusive access may overlap a synchronous collection callback.
+    /// The owner stays at its original address during dispatch. Exclusive
+    /// access must not overlap a synchronous collection callback.
+    #[inline]
     pub(crate) unsafe fn with_owner<S: ExtraRootSource, R>(
         self,
         owner: &mut S,
         body: impl FnOnce(&mut S) -> R,
     ) -> R {
-        let _registration = self.push(Entry::new(std::ptr::from_mut(owner)));
-        body(owner)
+        self.scoped(Entry::new(std::ptr::from_mut(owner)), || body(owner))
     }
 
-    fn push<'a>(self, roots: Entry) -> ExtraRootsGuard<'a> {
-        let mut sources = self.0.borrow_mut();
-        let id = sources
-            .serial
-            .checked_add(1)
-            .expect("root registration identity exhausted");
-        sources.serial = id;
-        sources.entries.push((id, roots));
-        drop(sources);
-        ExtraRootsGuard {
-            registry: self,
-            source: std::marker::PhantomData,
-            id,
+    #[inline]
+    fn scoped<R>(self, entry: Entry, body: impl FnOnce() -> R) -> R {
+        // A duplicate is already covered until after this body returns.
+        // Check once at publication, keeping every pause walk linear.
+        let mut entries = self.0.borrow_mut();
+        if entries.iter().rev().any(|prior| prior.same_source(&entry)) {
+            drop(entries);
+            return body();
         }
+        entries.push(entry);
+        drop(entries);
+        struct Pop(std::rc::Rc<std::cell::RefCell<Vec<Entry>>>);
+        impl Drop for Pop {
+            #[inline]
+            fn drop(&mut self) {
+                self.0.borrow_mut().pop().expect("active root scope");
+            }
+        }
+        let _scope = Pop(self.0);
+        body()
     }
 
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.borrow().entries.is_empty()
+        self.0.borrow().is_empty()
     }
 
     #[inline]
@@ -200,48 +206,17 @@ impl SourceRegistry {
         let roots = Entry::new(source);
         self.0
             .borrow()
-            .entries
             .iter()
-            .any(|(_, entry)| entry.same_source(&roots))
+            .rev()
+            .any(|entry| entry.same_source(&roots))
     }
 
-    /// Visit each distinct source once, retaining publication order and
-    /// avoiding any registry copy or auxiliary allocation during a pause.
+    /// Visit each distinct source in publication order without allocating.
     pub(crate) fn for_each_unique(&self, mut visit: impl FnMut(&dyn ExtraRootSource)) {
-        let sources = self.0.borrow();
-        for (i, &(_, entry)) in sources.entries.iter().enumerate() {
-            if !sources.entries[..i]
-                .iter()
-                .any(|(_, prior)| prior.same_source(&entry))
-            {
-                // SAFETY: the registry borrow prevents removal during this
-                // walk. Each entry is paired with its concrete source type.
-                unsafe { (entry.lend)(entry.data, &mut visit) };
-            }
-        }
-    }
-}
-
-/// Release exactly one owner registration on return or unwind. The
-/// registry storage survives moving or dropping the heap.
-#[must_use = "dropping the guard immediately unregisters the root source"]
-pub(crate) struct ExtraRootsGuard<'a> {
-    source: std::marker::PhantomData<&'a dyn ExtraRootSource>,
-    registry: SourceRegistry,
-    id: u64,
-}
-
-impl Drop for ExtraRootsGuard<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        let mut sources = self.registry.0.borrow_mut();
-        if sources.entries.last().is_some_and(|&(id, _)| id == self.id) {
-            sources.entries.pop();
-        } else if let Ok(index) = sources
-            .entries
-            .binary_search_by_key(&self.id, |&(id, _)| id)
-        {
-            sources.entries.remove(index);
+        for entry in self.0.borrow().iter() {
+            // SAFETY: each publication encloses this synchronous walk and
+            // the registry borrow prevents changes during the callback.
+            unsafe { (entry.lend)(entry.data, &mut visit) };
         }
     }
 }
@@ -345,24 +320,37 @@ mod tests {
             dead: Cell::new(heap.alloc(OpaqueLeaf { payload: 22 }).expect("dead").raw()),
         };
         let composite = Composite(&observations);
-        let _registration = heap.register_test_source(&composite);
-        let _duplicate = heap.register_test_source(&composite);
-        for _ in 0..2 {
-            heap.collect_minor_with_roots(&mut |visitor| visitor.handle(&mut live))
-                .expect("scavenge");
-            assert_eq!(observations.live.get(), live.raw());
-            assert_eq!(observations.dead.get(), RawGc::NULL);
-        }
-        assert_ne!(live, original);
-        heap.collect_full(&mut |visitor| visitor.handle(&mut live))
-            .expect("live full collection");
-        assert_eq!(observations.live.get(), live.raw());
-        heap.start_incremental_mark_phase(&mut |_| {})
-            .expect("split mark");
-        heap.finish_incremental_mark_phase(&mut |_| {})
-            .expect("finish split mark");
-        heap.sweep_phase();
-        assert_eq!(observations.live.get(), RawGc::NULL);
+        GcHeap::with_extra_roots(
+            &mut heap,
+            |h| h,
+            &composite,
+            |heap| {
+                GcHeap::with_extra_roots(
+                    heap,
+                    |h| h,
+                    &composite,
+                    |heap| {
+                        for _ in 0..2 {
+                            heap.collect_minor_with_roots(&mut |visitor| visitor.handle(&mut live))
+                                .expect("scavenge");
+                            assert_eq!(observations.live.get(), live.raw());
+                            assert_eq!(observations.dead.get(), RawGc::NULL);
+                        }
+                        assert_ne!(live, original);
+                        heap.collect_full(&mut |visitor| visitor.handle(&mut live))
+                            .expect("live full collection");
+                        assert_eq!(observations.live.get(), live.raw());
+                        heap.start_incremental_mark_phase(&mut |_| {})
+                            .expect("split mark");
+                        heap.finish_incremental_mark_phase(&mut |_| {})
+                            .expect("finish split mark");
+                        heap.sweep_phase();
+                        assert_eq!(observations.live.get(), RawGc::NULL);
+                    },
+                );
+            },
+        );
+        assert!(!heap.has_extra_roots());
     }
 
     #[test]
@@ -408,45 +396,58 @@ mod tests {
             }
         }
         let composite = Composite(&source);
-        let _first = heap.register_test_source(&composite);
-        let _duplicate = heap.register_test_source(&composite);
-        let mut external = |_visitor: &mut crate::BodyTracer<'_>| {
-            assert!(
-                source.pending.get().is_none(),
-                "prepare before external roots can move"
-            );
-        };
-        heap.collect_minor_with_roots(&mut external)
-            .expect("minor collection");
-        assert_eq!(source.observed.get(), 11);
-        assert_eq!(source.preparations.get(), 1, "one preparation per owner");
-        source.pending.set(Some(
-            heap.alloc(OpaqueLeaf { payload: 22 }).expect("sample"),
-        ));
-        heap.start_incremental_mark_phase(&mut external)
-            .expect("mark start");
-        assert_eq!(source.observed.get(), 22);
-        source.pending.set(Some(
-            heap.alloc(OpaqueLeaf { payload: 30 }).expect("sample"),
-        ));
-        let _ = heap.incremental_mark_step(1);
-        assert_eq!(source.observed.get(), 30);
-        source.pending.set(Some(
-            heap.alloc(OpaqueLeaf { payload: 33 }).expect("sample"),
-        ));
-        heap.finish_incremental_mark_phase(&mut external).unwrap();
-        assert_eq!(source.observed.get(), 33);
-        source.pending.set(Some(
-            heap.alloc_old_diagnostic(OpaqueLeaf { payload: 44 })
-                .expect("sample"),
-        ));
-        heap.sweep_phase();
-        assert_eq!(source.observed.get(), 44);
-        assert!(source.pending.get().is_none());
+        GcHeap::with_extra_roots(
+            &mut heap,
+            |h| h,
+            &composite,
+            |heap| {
+                GcHeap::with_extra_roots(
+                    heap,
+                    |h| h,
+                    &composite,
+                    |heap| {
+                        let mut external = |_visitor: &mut crate::BodyTracer<'_>| {
+                            assert!(
+                                source.pending.get().is_none(),
+                                "prepare before external roots can move"
+                            );
+                        };
+                        heap.collect_minor_with_roots(&mut external)
+                            .expect("minor collection");
+                        assert_eq!(source.observed.get(), 11);
+                        assert_eq!(source.preparations.get(), 1, "one preparation per owner");
+                        source.pending.set(Some(
+                            heap.alloc(OpaqueLeaf { payload: 22 }).expect("sample"),
+                        ));
+                        heap.start_incremental_mark_phase(&mut external)
+                            .expect("mark start");
+                        assert_eq!(source.observed.get(), 22);
+                        source.pending.set(Some(
+                            heap.alloc(OpaqueLeaf { payload: 30 }).expect("sample"),
+                        ));
+                        let _ = heap.incremental_mark_step(1);
+                        assert_eq!(source.observed.get(), 30);
+                        source.pending.set(Some(
+                            heap.alloc(OpaqueLeaf { payload: 33 }).expect("sample"),
+                        ));
+                        heap.finish_incremental_mark_phase(&mut external).unwrap();
+                        assert_eq!(source.observed.get(), 33);
+                        source.pending.set(Some(
+                            heap.alloc_old_diagnostic(OpaqueLeaf { payload: 44 })
+                                .expect("sample"),
+                        ));
+                        heap.sweep_phase();
+                        assert_eq!(source.observed.get(), 44);
+                        assert!(source.pending.get().is_none());
+                    },
+                );
+            },
+        );
+        assert!(!heap.has_extra_roots());
     }
 
     #[test]
-    fn nested_sources_remain_distinct_when_the_first_guard_is_removed() {
+    fn nested_duplicates_share_one_publication_and_unwind_in_order() {
         use std::cell::Cell;
 
         struct Counter(Cell<usize>);
@@ -459,22 +460,24 @@ mod tests {
         let registry = SourceRegistry::default();
         let outer = Counter(Cell::new(0));
         let inner = Counter(Cell::new(0));
-        let first = registry.register(&outer);
-        let _second = registry.register(&inner);
-        let duplicate = registry.register(&outer);
         let walk = || {
             registry.for_each_unique(|source| {
                 source.trace_extra_roots(&mut RootTrace::Mark(&mut |_| {}));
             })
         };
-        walk();
-        assert_eq!((outer.0.get(), inner.0.get()), (1, 1));
-        drop(first);
-        walk();
-        assert_eq!((outer.0.get(), inner.0.get()), (2, 2));
-        drop(duplicate);
-        walk();
-        assert_eq!((outer.0.get(), inner.0.get()), (2, 3));
+        registry.clone().with_source(&outer, || {
+            registry.clone().with_source(&inner, || {
+                registry.clone().with_source(&outer, || {
+                    assert_eq!(registry.0.borrow().len(), 2);
+                    walk();
+                });
+                walk();
+                assert_eq!((outer.0.get(), inner.0.get()), (2, 2));
+            });
+            walk();
+            assert_eq!((outer.0.get(), inner.0.get()), (3, 2));
+        });
+        assert!(registry.is_empty());
     }
 
     #[test]
@@ -482,9 +485,15 @@ mod tests {
         let mut heap = GcHeap::new().expect("heap");
         let source = EmptySource;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _guard = heap.register_test_source(&source);
-            assert!(heap.has_extra_roots());
-            panic!("exercise unwind cleanup");
+            GcHeap::with_extra_roots(
+                &mut heap,
+                |h| h,
+                &source,
+                |heap| {
+                    assert!(heap.has_extra_roots());
+                    panic!("exercise unwind cleanup");
+                },
+            );
         }));
         assert!(result.is_err());
         assert!(!heap.has_extra_roots());
@@ -506,15 +515,26 @@ mod tests {
 
         assert!(!heap.has_extra_root_source(&registered));
         assert!(!heap.has_extra_root_source(&unrelated));
-        let guard = heap.register_test_source(&registered);
-        assert!(heap.has_extra_root_source(&registered));
-        assert!(!heap.has_extra_root_source(&unrelated));
-        let other = heap.register_test_source(&unrelated);
-        let moved = Box::new(heap);
-        drop(guard);
-        assert!(!moved.has_extra_root_source(&registered));
-        assert!(moved.has_extra_root_source(&unrelated));
-        drop(moved);
-        drop(other);
+        let moved = GcHeap::with_extra_roots(
+            &mut heap,
+            |h| h,
+            &registered,
+            |heap| {
+                assert!(heap.has_extra_root_source(&registered));
+                assert!(!heap.has_extra_root_source(&unrelated));
+                GcHeap::with_extra_roots(
+                    heap,
+                    |h| h,
+                    &unrelated,
+                    |heap| {
+                        let moved = std::mem::replace(heap, GcHeap::new().unwrap());
+                        assert!(moved.has_extra_root_source(&unrelated));
+                        assert!(!heap.has_extra_roots());
+                        moved
+                    },
+                )
+            },
+        );
+        assert!(!moved.has_extra_roots());
     }
 }

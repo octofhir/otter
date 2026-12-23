@@ -7,7 +7,7 @@
 //!
 //! # Invariants
 //! - Raw canaries lie strictly outside every published cell, never in headers.
-//! - Live handles are reloaded from embedder roots after moving collection.
+//! - Live handles are reloaded from typed locals after moving collection.
 //! - No test changes nursery capacity or the old-generation budget.
 //!
 //! # See also
@@ -16,7 +16,6 @@
 
 use super::*;
 use crate::FullGcGoal;
-use crate::compressed::cage_base;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::page::PAGE_SIZE;
 use crate::test_support::OpaqueLeaf;
@@ -69,7 +68,8 @@ fn nursery_discard_waits_for_full_sweep_and_preserves_live_survivors_and_capacit
             })
             .unwrap();
         let keep = heap.alloc(OpaqueLeaf { payload: 317 }).unwrap();
-        heap.set_embedder_root(0, keep.raw());
+        let scope = crate::HandleScope::new(heap.handle_stack());
+        let keep = scope.local(keep);
         heap.retire_machine_labs();
         let page = &heap.new_space.from_pages()[0];
         assert!(page.header().bump_cursor < PAGE_SIZE - 1);
@@ -95,14 +95,13 @@ fn nursery_discard_waits_for_full_sweep_and_preserves_live_survivors_and_capacit
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         // SAFETY: a Throughput full sweep retains the unused physical payload.
         assert_eq!(unsafe { canary.read() }, 0xa5);
-        // SAFETY: root zero retained the older leaf through both collections.
-        let older = unsafe { heap.embedder_root(0).cast::<OpaqueLeaf>() };
+        let older = keep.get();
         heap.read_payload(older, |body| assert_eq!(body.payload, 317));
 
         // This new object is young at full-GC entry and must remain a copied
         // nursery survivor while the older root may be promoted.
         let fresh = heap.alloc(OpaqueLeaf { payload: 719 }).unwrap();
-        heap.set_embedder_root(1, fresh.raw());
+        let fresh = scope.local(fresh);
         heap.retire_machine_labs();
         let unused_tails: Vec<_> = heap
             .new_space
@@ -135,14 +134,11 @@ fn nursery_discard_waits_for_full_sweep_and_preserves_live_survivors_and_capacit
             #[cfg(not(unix))]
             assert_eq!(unsafe { tail.read() }, 0xa5);
         }
-        for (root, expected) in [(0, 317), (1, 719)] {
-            // SAFETY: the corresponding embedder slot retained this exact leaf.
-            let leaf = unsafe { heap.embedder_root(root).cast::<OpaqueLeaf>() };
+        for (leaf, expected) in [(keep.get(), 317), (fresh.get(), 719)] {
             heap.read_payload(leaf, |body| assert_eq!(body.payload, expected));
         }
-        // SAFETY: root one holds the fresh live leaf's current header.
-        let young =
-            unsafe { &*(cage_base().add(heap.embedder_root(1).0 as usize) as *const GcHeader) };
+        // SAFETY: the local supplies the current live leaf.
+        let young = unsafe { &*fresh.get().as_header_ptr() };
         assert!(
             young.is_young(),
             "discard must preserve active young payload"

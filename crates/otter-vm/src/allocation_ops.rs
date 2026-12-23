@@ -59,9 +59,9 @@ impl Interpreter {
             }
         }
         self.with_runtime_roots(|vm| {
-            otter_gc::GcHeap::with_detached_frame_roots(
+            otter_gc::GcHeap::with_frame_roots(
                 vm,
-                stack,
+                stack.frame_roots(),
                 |vm| &mut vm.gc_heap,
                 |vm| vm.with_call_roots(&Detached(stack), body),
             )

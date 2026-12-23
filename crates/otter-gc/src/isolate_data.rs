@@ -8,6 +8,7 @@
 //! key strings there.
 //!
 //! # Contents
+//! - [`IsolateRoots`] owns typed roots that can move during a scavenge.
 //! - [`IsolateData`] — the embedder value's contract: its strong old-space
 //!   handles and collection maintenance.
 //! - [`IsolateDataSlot`] — the heap's owned slot: the value plus the type it
@@ -20,21 +21,28 @@
 //!   owns are stable for the heap's life: generated code may embed them.
 //! - A typed read answers only for the type the value was installed as.
 //! - Weak maintenance runs once at the physical sweep boundary, after final marking.
-//! - Strong handles name old-space cells only. Old space never moves, so
+//! - Strong handles in `IsolateData` name old-space cells only. Old space never moves, so
 //!   these handles are visited as roots by every marking and by no scavenge.
 //!   Ephemeral observations may name other cells when the value discards
 //!   them at the preparation boundary.
 //!
 //! # See also
 //! - [`crate::heap::GcHeap::install_isolate_data`]
-//! - [`crate::heap::GcHeap::embedder_root`] — the fixed-slot sibling for
-//!   single handles.
+//! - [`crate::heap::GcHeap::isolate_roots_mut`] for typed root storage.
 
 #![forbid(unsafe_code)]
 
 use std::any::Any;
 
 use crate::compressed::RawGc;
+
+/// One heap-owned collection of typed strong roots. Its layout belongs
+/// to the embedder. Marking observes copies and nursery evacuation updates
+/// the same cells in place. Report every handle exactly once per walk.
+pub trait IsolateRoots: Any {
+    /// Trace the current roots without allocating or reentering the heap.
+    fn trace_roots(&self, trace: &mut crate::RootTrace<'_>);
+}
 
 /// Embedder state a [`crate::heap::GcHeap`] owns for its isolate.
 pub trait IsolateData: Any {

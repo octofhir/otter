@@ -443,28 +443,13 @@ fn try_dense_array_callback_fast_path(
                 let value = value.as_f64()?;
                 mapped.push(Value::number_f64(value * mul + add));
             }
-            let receiver_root = receiver;
-            let target_root = target;
-            let mut external_visit = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                receiver_root.trace_value_slots(visit);
-                target_root.trace_value_slots(visit);
-                for value in args {
-                    value.trace_value_slots(visit);
-                }
-            };
-            let result = crate::array::write_dense_range_with_roots(
-                target_arr,
-                interp.gc_heap_mut(),
-                0,
-                &mapped,
-                &mut external_visit,
-            )
-            // The visitor rewrote `target_root` if the write moved it.
-            .map(|_| target_root)
-            .map_err(|_| NativeError::TypeError {
-                name: "map",
-                reason: "out of memory".to_string(),
-            });
+            let result =
+                crate::array::write_dense_range(target_arr, interp.gc_heap_mut(), 0, &mut mapped)
+                    .map(Value::array)
+                    .map_err(|_| NativeError::TypeError {
+                        name: "map",
+                        reason: "out of memory".to_string(),
+                    });
             Some(result)
         }
         ArrayCallbackFastPath::FilterRemEqZero { divisor } if kind == ArrayCallbackKind::Filter => {
@@ -481,28 +466,13 @@ fn try_dense_array_callback_fast_path(
                     filtered.push(value);
                 }
             }
-            let receiver_root = receiver;
-            let target_root = target;
-            let mut external_visit = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                receiver_root.trace_value_slots(visit);
-                target_root.trace_value_slots(visit);
-                for value in args {
-                    value.trace_value_slots(visit);
-                }
-            };
-            let result = crate::array::write_dense_range_with_roots(
-                target_arr,
-                interp.gc_heap_mut(),
-                0,
-                &filtered,
-                &mut external_visit,
-            )
-            // The visitor rewrote `target_root` if the write moved it.
-            .map(|_| target_root)
-            .map_err(|_| NativeError::TypeError {
-                name: "filter",
-                reason: "out of memory".to_string(),
-            });
+            let result =
+                crate::array::write_dense_range(target_arr, interp.gc_heap_mut(), 0, &mut filtered)
+                    .map(Value::array)
+                    .map_err(|_| NativeError::TypeError {
+                        name: "filter",
+                        reason: "out of memory".to_string(),
+                    });
             Some(result)
         }
         ArrayCallbackFastPath::ReduceAdd if kind.is_reduce() => {
@@ -2829,33 +2799,12 @@ impl Interpreter {
                     cur + args.len(),
                 )
             {
-                let mut new_len = cur;
-                // Each insertion may grow the storage and collect: the array
-                // is traced through this slot and read back before the next.
-                let array_root = Value::array(arr);
-                for (i, &arg) in args.iter().enumerate().rev() {
-                    let rest = &args[..i];
-                    let arr = array_root.as_array().expect("unshift receiver is an Array");
-                    let mut visit = |v: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                        array_root.trace_value_slots(v);
-                        for slice in roots.iter_mut() {
-                            for val in slice.iter_mut() {
-                                val.trace_value_slot_mut(v);
-                            }
-                        }
-                        for val in rest {
-                            val.trace_value_slots(v);
-                        }
-                    };
-                    new_len = crate::array::dense_unshift_with_roots(
-                        arr,
-                        self.gc_heap_mut(),
-                        arg,
-                        &mut visit,
-                    )
+                // Copy the window before a reservation can reenter the GC.
+                // The dense kernel owns relocation for this entire prefix.
+                let mut values = SmallVec::<[Value; 8]>::from_slice(&args);
+                let new_len = crate::array::dense_unshift(arr, self.gc_heap_mut(), &mut values)
                     .map_err(VmError::from)
                     .map_err(CommittedValueError::JavaScript)?;
-                }
                 return Ok(Value::number(NumberValue::from_f64(new_len as f64)));
             }
         }

@@ -18,6 +18,8 @@
 //!
 //! # Invariants
 //!
+//! - Bulk writes borrow pending inputs exclusively until reservation
+//!   finishes. Dense prepend shifts the old prefix only after widening.
 //! - Low, contiguous indices live in one GC-owned element slab.
 //! - Borrowed dense views retain internal holes and end before collection or
 //!   mutation; numeric reads use the existing value-boxing rules.
@@ -405,23 +407,6 @@ fn body_elements_truncate(body: &mut ArrayBody, len: usize) {
     body.truncate_dense(len);
 }
 
-/// Insert one dense element at `index`, shifting the tail up. The slab
-/// must already have room.
-#[inline]
-fn body_elements_insert(body: &mut ArrayBody, index: usize, value: Value) {
-    let len = body.dense_len();
-    debug_assert!(index <= len && len < body.dense_capacity());
-    if index > len || len >= body.dense_capacity() {
-        return;
-    }
-    let slab = body.slab_body_mut().expect("dense insert without a slab");
-    slab.widen_for(dense_kind_for_value(value));
-    slab.move_within(index, index + 1, len - index);
-    slab.set(index, value);
-    body.set_dense_len(len + 1);
-    body.refresh_element_cache();
-}
-
 /// Remove the dense element at `index`, shifting the tail down.
 #[inline]
 fn body_elements_remove(body: &mut ArrayBody, index: usize) -> Value {
@@ -775,14 +760,14 @@ pub(crate) fn is_ordinary_indexed(arr: JsArray, heap: &GcHeap) -> bool {
 pub(crate) fn set_prototype_override(
     arr: JsArray,
     heap: &mut GcHeap,
-    proto: Option<Value>,
+    mut proto: Option<Value>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     // The sidecar allocates, so it is reserved here, outside the payload
     // borrow below. This may move `arr`, which is why the local is `mut`.
     let mut arr = arr;
     let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        if let Some(value) = &proto {
-            value.trace_value_slots(visitor);
+        if let Some(value) = &mut proto {
+            value.trace_value_slot_mut(visitor);
         }
     };
     ensure_exotic(&mut arr, heap, &mut roots)?;
@@ -1669,21 +1654,22 @@ pub fn push(
 pub(crate) fn push_with_roots(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
-    value: Value,
+    mut value: Value,
     reserve_hint: usize,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<usize, otter_gc::OutOfMemory> {
     let target_len = len(arr, heap).saturating_add(1);
     {
+        let kind = dense_kind_for_value(value);
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            value.trace_value_slots(visitor);
+            value.trace_value_slot_mut(visitor);
         };
         reserve_dense_capacity(
             &mut arr,
             heap,
             target_len.max(reserve_hint),
-            dense_kind_for_value(value),
+            kind,
             &mut reserve_roots,
         )?;
     }
@@ -1698,47 +1684,6 @@ pub(crate) fn push_with_roots(
     });
     record_array_write(heap, arr, &value);
     Ok(new_len)
-}
-
-/// Append `values` to the tail with one storage reservation, tracing the
-/// pending values and the caller's roots across it.
-pub(crate) fn extend_with_roots(
-    mut arr: JsArray,
-    heap: &mut otter_gc::GcHeap,
-    values: &[Value],
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<usize, otter_gc::OutOfMemory> {
-    let start = len(arr, heap);
-    let target_len = start.saturating_add(values.len());
-    let kind = if values.is_empty() {
-        DenseElementKind::PackedDouble
-    } else {
-        initial_dense_kind(values)
-    };
-    {
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            for value in values {
-                value.trace_value_slots(visitor);
-            }
-        };
-        reserve_dense_capacity(&mut arr, heap, target_len, kind, &mut reserve_roots)?;
-    }
-    heap.with_payload(arr, |body| {
-        body.refresh_element_cache();
-        while body.dense_len() < start {
-            body.push_dense(Value::hole());
-        }
-        for value in values {
-            body.push_dense(*value);
-        }
-        body.set_length(target_len);
-        body.refresh_dense_own_guard();
-    });
-    for value in values {
-        record_array_write(heap, arr, value);
-    }
-    Ok(target_len)
 }
 
 /// Apply the array's logical length. Shrinking drops own dense and sparse
@@ -2016,50 +1961,37 @@ fn trim_dense_head(arr: JsArray, heap: &mut otter_gc::GcHeap) -> Option<Value> {
     })
 }
 
-/// Insert `value` at the head of a fully dense array, sliding the rest up.
-///
-/// Mirrors [`dense_shift`]; may grow the element buffer, so the receiver
-/// handle is threaded through the reservation and republished.
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] if growing dense storage would exceed the
-/// configured heap cap.
-pub(crate) fn dense_unshift_with_roots(
+/// Prepend to a proven dense receiver with one reservation and one move.
+/// The caller lends exclusive pending values; reservation may relocate them.
+pub(crate) fn dense_unshift(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
-    value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    values: &mut [Value],
 ) -> Result<usize, otter_gc::OutOfMemory> {
-    let barrier_value = value;
-    let target_len = len(arr, heap).saturating_add(1);
-    {
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            value.trace_value_slots(visitor);
-        };
-        reserve_dense_capacity(
-            &mut arr,
-            heap,
-            target_len,
-            dense_kind_for_value(value),
-            &mut reserve_roots,
-        )?;
+    let len = len(arr, heap);
+    if values.is_empty() {
+        return Ok(len);
     }
-    let new_len = heap.with_payload(arr, |body| {
-        debug_assert!(body.exotic.is_null(), "dense unshift over an exotic array");
-        body_elements_insert(body, 0, value);
-        body.set_length(body.dense_len());
+    let count = values.len();
+    let target_len = len + count;
+    let kind = reserve_dense_values(&mut arr, heap, target_len, values)?;
+    heap.with_payload(arr, |body| {
+        debug_assert!(body.exotic.is_null() && body.dense_len() == len);
+        let slab = body.slab_body_mut().expect("reserved dense prefix");
+        slab.widen_for(kind);
+        slab.move_within(0, count, len);
+        slab.set_range(0, values);
+        body.set_dense_len(target_len);
+        body.set_length(target_len);
         body.refresh_element_cache();
-        body.length()
     });
-    record_array_write(heap, arr, &barrier_value);
-    Ok(new_len)
+    record_dense_values(heap, arr, values, kind);
+    Ok(target_len)
 }
 
 /// `true` when the array is dense over its whole logical length with no hole
 /// sentinel — the precondition that makes [`dense_shift`] /
-/// [`dense_unshift_with_roots`] observationally identical to the spec loop.
+/// [`dense_unshift`] observationally identical to the spec loop.
 ///
 /// A hole would make the spec's per-index `Get` read an inherited value off the
 /// prototype chain, and a sparse tail would leave indices the element buffer
@@ -2244,15 +2176,15 @@ pub(crate) fn set_index_accessor(
     mut arr: JsArray,
     heap: &mut GcHeap,
     index: u32,
-    getter: Option<Value>,
-    setter: Option<Value>,
+    mut getter: Option<Value>,
+    mut setter: Option<Value>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        if let Some(value) = &getter {
-            value.trace_value_slots(visitor);
+        if let Some(value) = &mut getter {
+            value.trace_value_slot_mut(visitor);
         }
-        if let Some(value) = &setter {
-            value.trace_value_slots(visitor);
+        if let Some(value) = &mut setter {
+            value.trace_value_slot_mut(visitor);
         }
     };
     ensure_exotic(&mut arr, heap, &mut roots)?;
@@ -2273,10 +2205,10 @@ pub(crate) fn set_index_accessor(
         }
         body.refresh_dense_own_guard();
     });
-    if let Some(value) = &getter {
+    if let Some(value) = &mut getter {
         record_exotic_array_write(heap, arr, value);
     }
-    if let Some(value) = &setter {
+    if let Some(value) = &mut setter {
         record_exotic_array_write(heap, arr, value);
     }
     Ok(())
@@ -2546,32 +2478,17 @@ pub(crate) fn copy_plain_dense(
 /// Write a caller-proven plain dense range with per-element values.
 ///
 /// The caller owns the same spec checks as [`fill_dense_range_with_roots`].
-pub(crate) fn write_dense_range_with_roots(
+pub(crate) fn write_dense_range(
     mut arr: JsArray,
     heap: &mut otter_gc::GcHeap,
     start: usize,
-    values: &[Value],
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<(), otter_gc::OutOfMemory> {
+    values: &mut [Value],
+) -> Result<JsArray, otter_gc::OutOfMemory> {
     if values.is_empty() {
-        return Ok(());
+        return Ok(arr);
     }
     let end = start.saturating_add(values.len());
-    {
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            for value in values {
-                value.trace_value_slots(visitor);
-            }
-        };
-        reserve_dense_capacity(
-            &mut arr,
-            heap,
-            end,
-            initial_dense_kind(values),
-            &mut reserve_roots,
-        )?;
-    }
+    let kind = reserve_dense_values(&mut arr, heap, end, values)?;
     heap.with_payload(arr, |body| {
         body.refresh_element_cache();
         while body.dense_len() < start {
@@ -2592,10 +2509,8 @@ pub(crate) fn write_dense_range_with_roots(
         body.set_length(body.length().max(end));
         body.refresh_dense_own_guard();
     });
-    for value in values {
-        record_array_write(heap, arr, value);
-    }
-    Ok(())
+    record_dense_values(heap, arr, values, kind);
+    Ok(arr)
 }
 
 /// Crate-internal mutable access to the fixed dense element slice.
@@ -2672,6 +2587,32 @@ where
     let slab = heap.read_payload(arr, |body| body.slab);
     if !slab.is_null() {
         heap.record_write(slab, value);
+    }
+}
+
+/// Reserve once while forwarding the actual pending words, not copies.
+fn reserve_dense_values(
+    arr: &mut JsArray,
+    heap: &mut GcHeap,
+    end: usize,
+    values: &mut [Value],
+) -> Result<DenseElementKind, otter_gc::OutOfMemory> {
+    let kind = initial_dense_kind(values);
+    reserve_dense_capacity(arr, heap, end, kind, &mut |visitor| {
+        for value in values.iter_mut() {
+            value.trace_value_slot_mut(visitor);
+        }
+    })?;
+    Ok(kind)
+}
+
+/// Numeric inputs cannot add edges. Tagged inputs update both remembered
+/// owners, including all outgoing edges during incremental marking.
+fn record_dense_values(heap: &mut GcHeap, arr: JsArray, values: &[Value], kind: DenseElementKind) {
+    if kind == DenseElementKind::Tagged {
+        let slab = heap.read_payload(arr, |body| body.slab);
+        heap.record_bulk_writes(arr, values.iter().copied());
+        heap.record_bulk_writes(slab, values.iter().copied());
     }
 }
 

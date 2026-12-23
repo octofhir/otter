@@ -16,6 +16,8 @@
 //!   matches itself.
 //!
 //! # Invariants
+//! - Reservation forwards pending keys and values through exclusive slots.
+//!   Lookup keys and barriers use the post-reservation identities.
 //! - `JsMap::set` / `JsSet::add` preserve insertion order; updating
 //!   an existing key does not change its position.
 //! - A host-frozen [`JsSet`] keeps its insertion snapshot immutable even when
@@ -1413,27 +1415,24 @@ pub fn weak_map_set(
 pub(crate) fn weak_map_set_with_roots(
     map: &mut JsWeakMap,
     heap: &mut otter_gc::GcHeap,
-    key: Value,
-    value: Value,
+    mut key: Value,
+    mut value: Value,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), CollectionError> {
-    let barrier_value = value;
-    let key_root = key;
-    let value_root = value;
-    let key = weak_collection_key(&key, heap)?;
-    let exists = with_weak_map_table(heap, *map, false, |table| table.position(&key).is_some());
+    let lookup = weak_collection_key(&key, heap)?;
+    let exists = with_weak_map_table(heap, *map, false, |table| table.position(&lookup).is_some());
     if !exists {
         let target_len = with_weak_map_table(heap, *map, 0, |table| table.len()).saturating_add(1);
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            key_root.trace_value_slots(visitor);
-            value_root.trace_value_slots(visitor);
+            key.trace_value_slot_mut(visitor);
+            value.trace_value_slot_mut(visitor);
         };
         reserve_weak_map_for_target_len_with_roots(map, heap, target_len, &mut reserve_roots)?;
     }
     // Reservation may have run a moving collection, which relocates the key
     // the weak entry is about to record.
-    let key = weak_collection_key(&key_root, heap)?;
+    let key = weak_collection_key(&key, heap)?;
     with_weak_map_table(heap, *map, (), |table| {
         if let Some(position) = table.position(&key) {
             table.entries_mut()[position].value = value;
@@ -1441,7 +1440,7 @@ pub(crate) fn weak_map_set_with_roots(
             table.push(key, value);
         }
     });
-    record_weak_map_write(heap, *map, &barrier_value);
+    record_weak_map_write(heap, *map, &value);
     Ok(())
 }
 
@@ -1600,23 +1599,22 @@ pub fn weak_set_add(
 pub(crate) fn weak_set_add_with_roots(
     set: &mut JsWeakSet,
     heap: &mut otter_gc::GcHeap,
-    value: Value,
+    mut value: Value,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<(), CollectionError> {
-    let value_root = value;
     let key = weak_collection_key(&value, heap)?;
     let exists = with_weak_set_table(heap, *set, false, |table| table.position(&key).is_some());
     if !exists {
         let target_len = with_weak_set_table(heap, *set, 0, |table| table.len()).saturating_add(1);
         let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
-            value_root.trace_value_slots(visitor);
+            value.trace_value_slot_mut(visitor);
         };
         reserve_weak_set_for_target_len_with_roots(set, heap, target_len, &mut reserve_roots)?;
     }
     // Reservation may have run a moving collection, which relocates the
     // key the weak entry is about to record.
-    let key = weak_collection_key(&value_root, heap)?;
+    let key = weak_collection_key(&value, heap)?;
     with_weak_set_table(heap, *set, (), |table| {
         if table.position(&key).is_none() {
             table.push(key, Value::undefined());

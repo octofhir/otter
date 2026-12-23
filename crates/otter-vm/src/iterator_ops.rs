@@ -2948,13 +2948,14 @@ impl Interpreter {
             }
         }
         let (_, iterable) = operands(stack)?;
-        let values = self.iterator_to_list_sync(context, stack, &iterable)?;
+        let mut values = self.iterator_to_list_sync(context, stack, &iterable)?;
         let array = read_register(&stack[frame_index], array_reg)
             .map_err(CommittedValueError::Fatal)?
             .as_array()
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
         self.with_allocation_roots(stack, |vm| {
-            array::extend_with_roots(array, &mut vm.gc_heap, &values, &mut |_| {})
+            let start = array::len(array, &vm.gc_heap);
+            array::write_dense_range(array, &mut vm.gc_heap, start, &mut values)
                 .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?;
             Ok(())
         })

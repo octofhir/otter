@@ -3936,12 +3936,8 @@ fn array_unshift_alloc_inner(
         {
             return NativeResultPair::miss();
         }
-        let value = roots.value(1);
-        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            roots.value(0).trace_value_slots(visitor);
-            value.trace_value_slots(visitor);
-        };
-        match crate::array::dense_unshift_with_roots(arr, &mut interp.gc_heap, value, &mut visit) {
+        let mut values = [roots.value(1)];
+        match crate::array::dense_unshift(arr, &mut interp.gc_heap, &mut values) {
             Ok(new_len) => NativeResultPair::success(Value::number(crate::NumberValue::from_f64(
                 new_len as f64,
             ))),

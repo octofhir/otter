@@ -1287,17 +1287,7 @@ impl<'rt> NativeCtx<'rt> {
         key: Value,
         value: Value,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let mut map_root = Value::map(*map);
-        let mut key_root = key;
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(
-                visitor,
-                &mut [&mut map_root, &mut key_root, &mut value_root],
-                &mut [],
-            );
-        };
-        collections::map_set_with_roots(map, self.heap_mut(), key, value, &mut external_visit)
+        collections::map_set_with_roots(map, self.heap_mut(), key, value, &mut |_| {})
     }
 
     /// Insert into a `Set` through the native root contract.
@@ -1306,12 +1296,7 @@ impl<'rt> NativeCtx<'rt> {
         set: &mut collections::JsSet,
         value: Value,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let mut set_root = Value::set(*set);
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [&mut set_root, &mut value_root], &mut []);
-        };
-        collections::set_add_with_roots(set, self.heap_mut(), value, &mut external_visit)
+        collections::set_add_with_roots(set, self.heap_mut(), value, &mut |_| {})
     }
 
     /// Seal a host-owned Set snapshot against all JavaScript Set mutators.
@@ -1342,17 +1327,7 @@ impl<'rt> NativeCtx<'rt> {
         key: Value,
         value: Value,
     ) -> Result<(), collections::CollectionError> {
-        let mut map_root = Value::weak_map(*map);
-        let mut key_root = key;
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(
-                visitor,
-                &mut [&mut map_root, &mut key_root, &mut value_root],
-                &mut [],
-            );
-        };
-        collections::weak_map_set_with_roots(map, self.heap_mut(), key, value, &mut external_visit)
+        collections::weak_map_set_with_roots(map, self.heap_mut(), key, value, &mut |_| {})
     }
 
     /// Insert into a `WeakSet` through the native root contract.
@@ -1361,12 +1336,7 @@ impl<'rt> NativeCtx<'rt> {
         set: &mut collections::JsWeakSet,
         value: Value,
     ) -> Result<(), collections::CollectionError> {
-        let mut set_root = Value::weak_set(*set);
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [&mut set_root, &mut value_root], &mut []);
-        };
-        collections::weak_set_add_with_roots(set, self.heap_mut(), value, &mut external_visit)
+        collections::weak_set_add_with_roots(set, self.heap_mut(), value, &mut |_| {})
     }
 
     /// Allocate an array through the native root contract.
@@ -1428,11 +1398,7 @@ impl<'rt> NativeCtx<'rt> {
         index: usize,
         value: Value,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [&mut value_root], &mut []);
-        };
-        array::set_with_roots(array, self.heap_mut(), index, value, &mut external_visit)
+        array::set_with_roots(array, self.heap_mut(), index, value, &mut |_| {})
     }
 
     /// Push an array element through the native root contract.
@@ -1441,11 +1407,7 @@ impl<'rt> NativeCtx<'rt> {
         array: array::JsArray,
         value: Value,
     ) -> Result<usize, otter_gc::OutOfMemory> {
-        let mut value_root = value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, &mut [&mut value_root], &mut []);
-        };
-        array::push_with_roots(array, self.heap_mut(), value, 0, &mut external_visit)
+        array::push_with_roots(array, self.heap_mut(), value, 0, &mut |_| {})
     }
 
     /// The interpreter's host service of type `T`, cloned out so the
@@ -3912,23 +3874,6 @@ pub(crate) fn with_buffer_source_bytes<R>(
     value
         .as_array_buffer()
         .map(|buffer| buffer.with_bytes(heap, f))
-}
-
-/// Trace only the current native operation's local values. The enclosing
-/// RuntimeTurn already owns lazy Interpreter and activation-stack providers.
-pub(crate) fn visit_native_value_roots(
-    visitor: &mut dyn FnMut(*mut RawGc),
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) {
-    for value in value_roots.iter_mut() {
-        value.trace_value_slot_mut(visitor);
-    }
-    for slice in slice_roots.iter_mut() {
-        for value in slice.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    }
 }
 
 #[cfg(test)]

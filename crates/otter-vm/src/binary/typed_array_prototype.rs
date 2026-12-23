@@ -55,6 +55,7 @@ fn range_error(reason: impl Into<String>) -> NativeError {
 
 fn receiver(ctx: &NativeCtx<'_>) -> Result<JsTypedArray, NativeError> {
     ctx.this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| type_error("expected typedarray"))
 }

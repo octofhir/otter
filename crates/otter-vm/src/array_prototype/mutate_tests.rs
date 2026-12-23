@@ -177,19 +177,9 @@ fn mutation_preparation_moves_inputs_and_keeps_exact_aliases_and_root_extent() {
                     } else {
                         raw.as_object().unwrap().offset()
                     };
-                    // SAFETY: these current handles are read without an intervening allocation.
-                    assert!(unsafe {
-                        if dense {
-                            (*raw.as_array().unwrap().as_header_ptr()).is_young()
-                        } else {
-                            (*raw.as_object().unwrap().as_header_ptr()).is_young()
-                        }
-                    });
+                    assert!(scope.local_is_young(source));
                     let before_payload = scope.raw(payload).as_object().unwrap().offset();
-                    // SAFETY: the scoped payload is current and no allocation occurs in this read.
-                    assert!(unsafe {
-                        (*scope.raw(payload).as_object().unwrap().as_header_ptr()).is_young()
-                    });
+                    assert!(scope.local_is_young(payload));
                     let before_gc = scope.context().heap().gc_cycle_counts().1;
                     if dense {
                         scope.with_turn_parts(|interp, _| {

@@ -412,6 +412,7 @@ fn u8_from_hex(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, 
 fn receiver_uint8(ctx: &NativeCtx<'_>, name: &'static str) -> Result<JsTypedArray, NativeError> {
     let t = ctx
         .this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {
             name,

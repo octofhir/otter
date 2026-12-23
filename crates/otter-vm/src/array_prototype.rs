@@ -51,6 +51,8 @@
 //! - Pathological array-like lengths are guarded before any dense
 //!   materialisation.
 
+#![forbid(unsafe_code)]
+
 mod flatten;
 mod join;
 mod mutate;
@@ -696,7 +698,7 @@ fn native_array_method(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let name = tag.name();
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     // §22.1.3 step 1 — every generic `Array.prototype.*` opens with
     // `ToObject(this value)`, which throws a TypeError on `null` /
     // `undefined` (RequireObjectCoercible).
@@ -4321,7 +4323,7 @@ fn array_callback_native_dispatch(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let raw_receiver = *ctx.this_value();
+    let raw_receiver = ctx.this_value().get();
     if raw_receiver.is_null() || raw_receiver.is_undefined() {
         return Err(NativeError::TypeError {
             name: "Array.prototype callback",

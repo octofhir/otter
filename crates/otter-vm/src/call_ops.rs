@@ -371,7 +371,7 @@ impl Interpreter {
             let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
             let mut ctx = NativeCtx::with_native_context(turn, &call_info, context);
             let raw = call.invoke(&mut ctx, args);
-            let rooted_this = *ctx.this_value();
+            let rooted_this = ctx.this_value().get();
             let (interp, _) = ctx.cx.into_parts();
             let result = raw?;
             // The constructor ran under its own realm. A body-slot exotic it

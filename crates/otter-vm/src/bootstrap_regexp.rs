@@ -149,7 +149,7 @@ fn legacy_accessor_getter(
     _args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let ctor = captures.first().unwrap_or(Value::undefined());
     if !values_strict_equal(&this_value, &ctor) {
         return Err(NativeError::TypeError {
@@ -220,7 +220,7 @@ fn legacy_accessor_setter(
     args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let ctor = captures.first().unwrap_or(Value::undefined());
     if !values_strict_equal(&this_value, &ctor) {
         return Err(NativeError::TypeError {
@@ -623,7 +623,7 @@ fn regexp_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
         // RegExpInitialize coerces either to a string. Park the
         // prototype in the handle arena; it is stamped on the compiled
         // RegExp once the coercions and the compile are done.
-        let new_target_value = scope.context().new_target().copied();
+        let new_target_value = scope.context().new_target().map(|input| input.get());
         let new_target_is_realm_regexp = match new_target_value {
             None => true,
             Some(new_target) => new_target.as_native_function().is_some_and(|target| {
@@ -754,7 +754,7 @@ pub(crate) fn proto_exec(
 ) -> Result<Value, NativeError> {
     // A RegExp receiver and a string subject need no coercion: the match
     // roots both before it allocates.
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if receiver.is_regexp()
         && let Some(input) = args.first().and_then(|input| input.as_string(ctx.heap()))
     {
@@ -1029,7 +1029,7 @@ fn proto_to_string(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Va
 /// receivers throw `TypeError`. Otherwise emits the spec's
 /// `EscapeRegExpPattern(src, flags)`.
 fn accessor_source(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
 
     let raw_units = if let Some(re) = receiver.as_regexp() {
         re.pattern_utf16(ctx.heap())
@@ -1156,7 +1156,7 @@ fn flag_bool(
     // §22.2.6.x step 3a: a non-RegExp `this` that is the prototype object
     // itself yields `undefined` (so `RegExp.prototype.flags` reads ""), only
     // any other object without an [[OriginalFlags]] slot throws.
-    let Some(re) = ctx.this_value().as_regexp() else {
+    let Some(re) = ctx.this_value().get().as_regexp() else {
         if this_is_regexp_prototype(ctx) {
             return Ok(Value::undefined());
         }
@@ -1172,7 +1172,7 @@ fn flag_bool(
 /// SameValue(this, %RegExp.prototype%) — used by the flag accessors to
 /// distinguish the prototype object from an arbitrary non-RegExp receiver.
 fn this_is_regexp_prototype(ctx: &mut NativeCtx<'_>) -> bool {
-    let Some(this_obj) = ctx.this_value().as_object() else {
+    let Some(this_obj) = ctx.this_value().get().as_object() else {
         return false;
     };
     matches!(

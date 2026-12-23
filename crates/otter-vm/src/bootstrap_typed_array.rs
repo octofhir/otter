@@ -487,6 +487,7 @@ fn ta_proto_reduce_right(
 fn ta_buffer_getter(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = ctx
         .this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {
             name: "TypedArray.prototype.buffer",
@@ -502,6 +503,7 @@ fn ta_byte_length_getter(
 ) -> Result<Value, NativeError> {
     let t = ctx
         .this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {
             name: "TypedArray.prototype.byteLength",
@@ -520,6 +522,7 @@ fn ta_byte_offset_getter(
 ) -> Result<Value, NativeError> {
     let t = ctx
         .this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {
             name: "TypedArray.prototype.byteOffset",
@@ -551,6 +554,7 @@ pub(crate) fn is_intrinsic_length_getter(getter: Value, heap: &otter_gc::GcHeap)
 fn ta_length_getter(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = ctx
         .this_value()
+        .get()
         .as_typed_array(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {
             name: "TypedArray.prototype.length",
@@ -571,7 +575,7 @@ fn tostring_tag_getter(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let Some(t) = this_value.as_typed_array(ctx.heap()) else {
         return Ok(Value::undefined());
     };
@@ -1152,7 +1156,7 @@ fn ta_species_dispatch(
     args: ValueWindow<'_>,
     method_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let Some(t) = receiver.as_typed_array(ctx.heap()) else {
         return Err(NativeError::TypeError {
             name: method_name,
@@ -1181,7 +1185,7 @@ fn ta_callback_dispatch(
     args: ValueWindow<'_>,
     method_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let Some(t) = receiver.as_typed_array(ctx.heap()) else {
         return Err(NativeError::TypeError {
             name: method_name,

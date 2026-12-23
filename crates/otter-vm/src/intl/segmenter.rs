@@ -71,7 +71,7 @@ fn require_payload(
         name,
         reason: "intrinsic called on a non-Intl.Segmenter receiver".to_string(),
     };
-    let intl = ctx.this_value().as_intl(ctx.heap()).ok_or_else(bad)?;
+    let intl = ctx.this_value().get().as_intl(ctx.heap()).ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::Segmenter(p) => Ok(p),
         _ => Err(bad()),
@@ -254,7 +254,7 @@ fn segments_symbol_iterator(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let (interp, context) = ctx.interp_mut_and_context();
     let Some(context) = context.as_ref() else {
         return Err(NativeError::TypeError {
@@ -271,7 +271,7 @@ fn segments_containing(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    if ctx.this_value().as_array().is_none() {
+    if ctx.this_value().get().as_array().is_none() {
         return Err(NativeError::TypeError {
             name: "containing",
             reason: "intrinsic called on a non-Segments receiver".to_string(),
@@ -304,6 +304,7 @@ fn segments_containing(
     // Index coercion may re-enter JavaScript and relocate the Segments array.
     let arr = ctx
         .this_value()
+        .get()
         .as_array()
         .ok_or_else(|| NativeError::TypeError {
             name: "containing",

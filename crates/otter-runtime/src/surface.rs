@@ -166,7 +166,7 @@ pub fn runtime_this_object(
     name: &'static str,
     expected: &'static str,
 ) -> Result<RuntimeJsObject, RuntimeNativeError> {
-    if let Some(object) = ctx.this_value().as_object() {
+    if let Some(object) = ctx.this_value().get().as_object() {
         Ok(object)
     } else {
         Err(runtime_type_error(

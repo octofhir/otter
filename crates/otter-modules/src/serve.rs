@@ -913,13 +913,13 @@ fn server_stop(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value,
 fn server_ref(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let control = server_control(ctx, "ServeServer.ref")?;
     control.keep_alive.ref_();
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 fn server_unref(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let control = server_control(ctx, "ServeServer.unref")?;
     control.keep_alive.unref();
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 fn parse_options(

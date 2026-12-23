@@ -31,7 +31,7 @@ pub fn make_temporal(
     // (or the plain builtin constructor's own prototype) keeps the
     // per-kind realm default.
     if ctx.is_construct_call()
-        && let Some(nt) = ctx.new_target().copied()
+        && let Some(nt) = ctx.new_target().map(|input| input.get())
         && !nt.is_undefined()
     {
         let proto = get_option_value(ctx, nt, "prototype", "Temporal")?;
@@ -501,7 +501,7 @@ fn require_payload<F, T>(
 where
     F: FnOnce(TemporalPayload) -> Option<T>,
 {
-    let recv = *ctx.this_value();
+    let recv = ctx.this_value().get();
     let t = recv
         .as_temporal(ctx.heap())
         .ok_or_else(|| NativeError::TypeError {

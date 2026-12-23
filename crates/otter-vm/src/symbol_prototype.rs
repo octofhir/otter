@@ -50,7 +50,7 @@ pub fn is_builtin_method(name: &str) -> bool {
 }
 
 fn this_symbol_value(ctx: &NativeCtx<'_>, name: &'static str) -> Result<JsSymbol, NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     if let Some(sym) = this.as_symbol(ctx.heap()) {
         return Ok(sym);
     }

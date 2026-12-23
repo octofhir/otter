@@ -142,6 +142,7 @@ impl Runtime {
             |ctx| {
                 let global = ctx
                     .this_value()
+                    .get()
                     .as_object()
                     .expect("worker event receiver is globalThis");
                 let handler = otter_vm::object::get(global, ctx.heap(), "onmessage")

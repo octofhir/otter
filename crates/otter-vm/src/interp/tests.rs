@@ -5823,7 +5823,7 @@ fn is_callable_recognises_call_shapes() {
 #[test]
 fn native_call_context_receives_method_receiver() {
     fn return_this(ctx: &mut NativeCtx<'_>, _: ValueWindow<'_>) -> Result<Value, NativeError> {
-        Ok(*ctx.this_value())
+        Ok(ctx.this_value().get())
     }
 
     let module = module_with(vec![], 1);
@@ -5867,7 +5867,7 @@ fn native_construct_context_walks_the_live_caller_stack() {
             })?;
         let depth = i32::try_from(ctx.capture_active_frames(&context, usize::MAX).len())
             .unwrap_or(i32::MAX);
-        let receiver = *ctx.this_value();
+        let receiver = ctx.this_value().get();
         ctx.set_value_property(receiver, "callerDepth", Value::number_i32(depth))?;
         Ok(Value::undefined())
     }

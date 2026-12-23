@@ -255,7 +255,7 @@ fn require_collator(
         name,
         reason: "intrinsic called on a non-Intl.Collator receiver".to_string(),
     };
-    let intl = ctx.this_value().as_intl(ctx.heap()).ok_or_else(bad)?;
+    let intl = ctx.this_value().get().as_intl(ctx.heap()).ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::Collator(c) => Ok(c),
         _ => Err(bad()),
@@ -285,7 +285,7 @@ pub(crate) fn collator_compare_getter(
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let _ = require_collator(ctx, "compare")?;
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let captures: smallvec::SmallVec<[Value; 4]> = smallvec::smallvec![this];
     let bound = crate::NativeFunction::with_length_and_captures(
         ctx.heap_mut(),

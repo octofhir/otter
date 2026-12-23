@@ -565,7 +565,7 @@ fn invoke_addon_callback(
 ) -> Result<Value, NativeError> {
     let callback: unsafe extern "C" fn(napi_env, napi_callback_info) -> napi_value =
         unsafe { std::mem::transmute(callback_addr) };
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     with_stable_env(ctx, &state, |env| {
         let this_arg = env.root(this_value);
         let argv = args.iter().map(|value| env.root(value)).collect();

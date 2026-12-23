@@ -35,7 +35,7 @@ pub(crate) fn native_new_target_prototype(
     ctx: &mut NativeCtx<'_>,
     name: &'static str,
 ) -> Result<Option<Value>, NativeError> {
-    let Some(new_target) = ctx.new_target().cloned() else {
+    let Some(new_target) = ctx.new_target().map(|input| input.get()) else {
         return Ok(None);
     };
     if ctx.constructs_itself() {

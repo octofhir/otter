@@ -143,7 +143,7 @@ fn symbol_proto_description_get(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     if let Some(sym) = this.as_symbol(ctx.heap()) {
         return match sym.description() {
             Some(s) => Ok(Value::string(*s)),
@@ -195,7 +195,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         ctx: &mut crate::NativeCtx<'_>,
         _args: ValueWindow<'_>,
     ) -> Result<Value, crate::NativeError> {
-        let this = *ctx.this_value();
+        let this = ctx.this_value().get();
         if let Some(sym) = this.as_symbol(ctx.heap()) {
             return Ok(Value::symbol(sym));
         }
@@ -368,7 +368,7 @@ pub(crate) fn constructor_species_get(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 /// Install the default `get <Ctor>[@@species]` accessor — returns the

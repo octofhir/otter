@@ -44,10 +44,10 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
         validate_typed_array(&view, ctx.heap())?;
         let end = end.min(view.length(ctx.heap()));
         if start >= end {
-            return Ok(*ctx.this_value());
+            return Ok(ctx.this_value().get());
         }
         let value = ctx.cx.interp.iteration_anchor(base);
-        let receiver_value = *ctx.this_value();
+        let receiver_value = ctx.this_value().get();
         let filled = ctx
             .cx
             .interp
@@ -68,6 +68,6 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
                 view.set(ctx.heap_mut(), index, &value);
             }
         }
-        Ok(*ctx.this_value())
+        Ok(ctx.this_value().get())
     })
 }

@@ -35,12 +35,8 @@ fn default_species_shell_returns_current_body_and_preserves_actual_oom() {
         let child_alias = vm.scoped_value(scope, vm.escape_scoped(child));
         let old_source = vm.escape_scoped(source).as_array().unwrap().offset();
         let old_child = vm.escape_scoped(child).as_object().unwrap().offset();
-        assert!(unsafe {
-            (*vm.escape_scoped(source).as_array().unwrap().as_header_ptr()).is_young()
-        });
-        assert!(unsafe {
-            (*vm.escape_scoped(child).as_object().unwrap().as_header_ptr()).is_young()
-        });
+        assert!(vm.local_is_young(source));
+        assert!(vm.local_is_young(child));
         let before = vm.gc_heap.gc_cycle_counts();
         let source_value = vm.escape_scoped(source);
         vm.gc_heap.set_gc_stress(1, false);
@@ -131,7 +127,7 @@ fn actual_native_map_preserves_species_output_and_aliases_across_collecting_call
                             let value = scope.value(args.argument(0));
                             let index = scope.value(args.argument(1));
                             let source = scope.value(args.argument(2));
-                            let this_value = *scope.context().this_value();
+                            let this_value = scope.context().this_value().get();
                             let receiver = scope.value(this_value);
                             scope
                                 .context()
@@ -166,12 +162,8 @@ fn actual_native_map_preserves_species_output_and_aliases_across_collecting_call
                 let method = scope.get(source, "map")?;
                 let before_source = scope.raw(source).as_array().unwrap().offset();
                 let before_child = scope.raw(child).as_object().unwrap().offset();
-                assert!(unsafe {
-                    (*scope.raw(source).as_array().unwrap().as_header_ptr()).is_young()
-                });
-                assert!(unsafe {
-                    (*scope.raw(child).as_object().unwrap().as_header_ptr()).is_young()
-                });
+                assert!(scope.local_is_young(source));
+                assert!(scope.local_is_young(child));
                 let before = scope.context().heap().gc_cycle_counts();
                 scope.context().heap_mut().set_gc_stress(1, false);
                 let result = scope.call(method, source, &[callback, child]);
@@ -294,12 +286,8 @@ fn flat_splice_and_concat_keep_collecting_inputs_and_release_abrupt_species_anch
                         scope.set(depth, "valueOf", second)?;
                         let before_source = scope.raw(source).as_object().unwrap().offset();
                         let before_child = scope.raw(child).as_object().unwrap().offset();
-                        assert!(unsafe {
-                            (*scope.raw(source).as_object().unwrap().as_header_ptr()).is_young()
-                        });
-                        assert!(unsafe {
-                            (*scope.raw(child).as_object().unwrap().as_header_ptr()).is_young()
-                        });
+                        assert!(scope.local_is_young(source));
+                        assert!(scope.local_is_young(child));
                         let result = scope.call(method, source, &[depth])?;
                         assert_eq!(observed.lock().unwrap().as_slice(), &[1, 2]);
                         assert_ne!(
@@ -322,12 +310,8 @@ fn flat_splice_and_concat_keep_collecting_inputs_and_release_abrupt_species_anch
                         scope.set(count, "valueOf", second)?;
                         let before_source = scope.raw(source).as_array().unwrap().offset();
                         let before_child = scope.raw(child).as_object().unwrap().offset();
-                        assert!(unsafe {
-                            (*scope.raw(source).as_array().unwrap().as_header_ptr()).is_young()
-                        });
-                        assert!(unsafe {
-                            (*scope.raw(child).as_object().unwrap().as_header_ptr()).is_young()
-                        });
+                        assert!(scope.local_is_young(source));
+                        assert!(scope.local_is_young(child));
                         let removed = scope.call(method, source, &[start, count, child])?;
                         assert_eq!(observed.lock().unwrap().as_slice(), &[1, 2]);
                         assert_ne!(
@@ -380,12 +364,8 @@ fn flat_splice_and_concat_keep_collecting_inputs_and_release_abrupt_species_anch
                         )?;
                         let before_source = scope.raw(source).as_array().unwrap().offset();
                         let before_child = scope.raw(child).as_object().unwrap().offset();
-                        assert!(unsafe {
-                            (*scope.raw(source).as_array().unwrap().as_header_ptr()).is_young()
-                        });
-                        assert!(unsafe {
-                            (*scope.raw(child).as_object().unwrap().as_header_ptr()).is_young()
-                        });
+                        assert!(scope.local_is_young(source));
+                        assert!(scope.local_is_young(child));
                         for _ in 0..3 {
                             let anchors = scope
                                 .context()

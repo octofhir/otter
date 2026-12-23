@@ -482,7 +482,7 @@ impl ErrorClassRegistry {
             ctx: &mut NativeCtx<'_>,
             _args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            let receiver = *ctx.this_value();
+            let receiver = ctx.this_value().get();
             // §20.5.3.4 step 2 — Type(O) is not Object → TypeError.
             // Every object-typed value qualifies (functions, arrays,
             // proxies), not only plain objects.
@@ -532,7 +532,7 @@ impl ErrorClassRegistry {
             ctx: &mut NativeCtx<'_>,
             _args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            let receiver = *ctx.this_value();
+            let receiver = ctx.this_value().get();
             // step 2 — E is not an Object → TypeError. A Proxy is an
             // Object even though it is not an ordinary `JsObject`.
             if !receiver.is_object_type() {
@@ -603,7 +603,7 @@ impl ErrorClassRegistry {
             }
             let s = JsString::from_str(&rendered, ctx.heap_mut()).map_err(NativeError::from)?;
             // The allocation may have moved the receiver; its rooted slot is live.
-            if let Some(obj) = ctx.this_value().as_object() {
+            if let Some(obj) = ctx.this_value().get().as_object() {
                 crate::object::set_error_stack_string(obj, ctx.heap_mut(), s);
             }
             Ok(Value::string(s))
@@ -612,7 +612,7 @@ impl ErrorClassRegistry {
             ctx: &mut NativeCtx<'_>,
             args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            let receiver = *ctx.this_value();
+            let receiver = ctx.this_value().get();
             let value = args.argument(0);
             // step 2 — E is not an Object → TypeError.
             if !receiver.is_object_type() {

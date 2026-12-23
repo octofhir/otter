@@ -22,7 +22,7 @@ use crate::{NativeCall, NativeCtx, NativeError};
 /// §20.3.3 `thisBooleanValue(value)` — unwrap a primitive boolean or
 /// a Boolean wrapper's `[[BooleanData]]`; otherwise `TypeError`.
 fn this_boolean_value(ctx: &NativeCtx<'_>, name: &'static str) -> Result<bool, NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     if let Some(b) = this.as_boolean() {
         return Ok(b);
     }

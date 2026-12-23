@@ -1226,7 +1226,7 @@ pub fn native_regexp_symbol_replace(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     regexp_symbol_replace(ctx, receiver, args)
 }
 
@@ -1711,7 +1711,7 @@ pub fn native_regexp_symbol_match_all(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     let name = "RegExp.prototype[@@matchAll]";
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if !receiver.is_object_type() {
         return Err(crate::NativeError::TypeError {
             name,
@@ -1863,7 +1863,7 @@ pub fn native_regexp_symbol_split(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     let name = "RegExp.prototype[@@split]";
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if !receiver.is_object_type() {
         return Err(crate::NativeError::TypeError {
             name,

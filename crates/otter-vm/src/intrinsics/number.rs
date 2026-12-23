@@ -146,7 +146,7 @@ pub(crate) fn number_ctor_call(
         result.map_err(|error| error.into_native(ctx.interp_mut(), "Number"))?
     };
     if ctx.is_construct_call() {
-        let this = *ctx.this_value();
+        let this = ctx.this_value().get();
         if let Some(mut obj) = this.as_object() {
             crate::object::set_number_data(&mut obj, ctx.heap_mut(), value)?;
             Ok(Value::object(obj))

@@ -717,7 +717,7 @@ fn install_stdin(scope: &mut NativeScope<'_, '_>, process: Local<'_>) -> Result<
 /// `process.stdin`: the stream standard input deserves, built on first look.
 fn stdin_getter(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let cfg = process_host(ctx)?.cjs;
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let opened = scope.get(process, STDIN_SLOT)?;
@@ -750,7 +750,7 @@ fn stdin_setter(
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
     let stream = args.argument(0);
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let stream = scope.value(stream);
@@ -836,7 +836,7 @@ fn stderr_setter(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
 /// first look.
 fn open_stdio(ctx: &mut NativeCtx<'_>, stream: &StdioStream) -> Result<Value, NativeError> {
     let cfg = process_host(ctx)?.cjs;
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let opened = scope.get(process, stream.slot)?;
@@ -868,7 +868,7 @@ fn replace_stdio(
     stream: &StdioStream,
 ) -> Result<Value, NativeError> {
     let replacement = args.argument(0);
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let replacement = scope.value(replacement);
@@ -1149,7 +1149,7 @@ fn process_exit(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     // `process.exit()` with no argument leaves with whatever
     // `process.exitCode` holds; only an argument overrides it. Node reads
     // the call's arity for this, so `exit(undefined)` still means zero.
@@ -1247,7 +1247,7 @@ fn process_set_source_maps_enabled(
         });
     }
     let enabled = value.as_boolean().unwrap_or(false);
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let enabled = scope.boolean(enabled);
@@ -1289,7 +1289,7 @@ fn exit_code_getter(
     ctx: &mut NativeCtx<'_>,
     _args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let value = scope.get(process, EXIT_CODE_SLOT)?;
@@ -1341,7 +1341,7 @@ fn exit_code_setter(
             });
         }
     }
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let value = scope.value(value);
@@ -1384,7 +1384,7 @@ fn emit_exit_once(
         .get(1)
         .and_then(|value| value.as_boolean())
         .unwrap_or(false);
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let emitted = scope.get(process, EXIT_EMITTED_SLOT)?;
@@ -1656,7 +1656,7 @@ fn process_load_env_file(
     })?;
     let parsed = parse_env_content(&content);
 
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         // `process.env` is a Proxy; writes must run through its trap, so the

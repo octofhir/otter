@@ -851,7 +851,7 @@ pub(crate) fn native_from_async(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let context = match ctx.execution_context().cloned() {
         Some(context) => context,
         None => {

@@ -264,7 +264,7 @@ fn bigint_proto_to_locale_string(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this = ctx.this_value();
+    let this = ctx.this_value().get();
     let name = "BigInt.prototype.toLocaleString";
     let b = if let Some(b) = this.as_big_int() {
         b
@@ -289,7 +289,7 @@ fn bigint_proto_value_of(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this = ctx.this_value();
+    let this = ctx.this_value().get();
     if let Some(b) = this.as_big_int() {
         Ok(Value::big_int(b))
     } else if let Some(obj) = this.as_object() {

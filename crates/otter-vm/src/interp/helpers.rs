@@ -371,7 +371,7 @@ pub(crate) fn string_proto_iterator(
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     const NAME: &str = "String.prototype[Symbol.iterator]";
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     // §22.1.3.34 — RequireObjectCoercible(this), then `S = ?
     // ToString(this)`: the method is generic, so a plain-object
     // receiver runs its own `toString` / `valueOf` / `@@toPrimitive`

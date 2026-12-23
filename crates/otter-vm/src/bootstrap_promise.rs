@@ -122,7 +122,7 @@ pub(crate) fn promise_species_get(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 // ---------------------------------------------------------------
@@ -326,7 +326,7 @@ fn promise_proto_catch(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let on_rejected = args.argument(0);
     promise_dispatch::invoke_then(
         ctx,
@@ -339,7 +339,7 @@ fn promise_proto_finally(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let on_finally = args.argument(0);
     promise_dispatch::method_finally_invoke(ctx, this_value, on_finally)
 }

@@ -18,9 +18,9 @@ use crate::{Interpreter, Value, array};
 
 fn metadata_value<const NEW_TARGET: bool>(ctx: &NativeCtx<'_>) -> Value {
     if NEW_TARGET {
-        *ctx.new_target().expect("constructor metadata slot")
+        ctx.new_target().expect("constructor metadata slot").get()
     } else {
-        *ctx.this_value()
+        ctx.this_value().get()
     }
 }
 

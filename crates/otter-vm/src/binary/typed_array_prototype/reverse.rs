@@ -62,7 +62,7 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Val
         });
         done += batch;
     }
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 #[inline]

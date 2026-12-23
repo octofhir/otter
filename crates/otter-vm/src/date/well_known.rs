@@ -117,7 +117,7 @@ fn date_proto_to_primitive(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     const NAME: &str = "Date.prototype[Symbol.toPrimitive]";
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if !receiver.is_object() {
         return Err(NativeError::TypeError {
             name: NAME,

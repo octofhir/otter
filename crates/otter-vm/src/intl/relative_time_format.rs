@@ -92,7 +92,7 @@ fn require_payload(
         name,
         reason: "intrinsic called on a non-Intl.RelativeTimeFormat receiver".to_string(),
     };
-    let intl = ctx.this_value().as_intl(ctx.heap()).ok_or_else(bad)?;
+    let intl = ctx.this_value().get().as_intl(ctx.heap()).ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::RelativeTimeFormat(p) => Ok(p),
         _ => Err(bad()),

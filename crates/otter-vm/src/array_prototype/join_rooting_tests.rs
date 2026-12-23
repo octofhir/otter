@@ -68,9 +68,7 @@ fn join_abrupt_get_and_coercion_release_roots_after_actual_collection() {
                         scope.set(source, "0", element)?;
                     }
                     let original_source = scope.raw(source).as_object().unwrap().offset();
-                    assert!(unsafe {
-                        (*scope.raw(source).as_object().unwrap().as_header_ptr()).is_young()
-                    });
+                    assert!(scope.local_is_young(source));
                     let before_gc = scope.context().heap().gc_cycle_counts().1;
                     for _ in 0..3 {
                         scope.with_turn_parts(|interp, stack| {

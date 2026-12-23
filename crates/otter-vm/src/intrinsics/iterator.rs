@@ -41,7 +41,7 @@ fn iterator_ctor_call(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let new_target = ctx.new_target().cloned();
+    let new_target = ctx.new_target().map(|input| input.get());
     let Some(new_target) = new_target else {
         return Err(crate::NativeError::TypeError {
             name: "Iterator",
@@ -148,7 +148,7 @@ pub(crate) fn iterator_proto_symbol_iterator(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }
 
 /// §27.1.2.2 `get %Iterator.prototype%.constructor` — `%Iterator%`.
@@ -184,7 +184,7 @@ fn setter_ignoring_prototype_properties(
     key: crate::VmPropertyKey,
     name: &'static str,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if crate::abstract_ops::is_primitive(&this_value) {
         return Err(crate::NativeError::TypeError {
             name,
@@ -461,7 +461,7 @@ fn iterator_receiver(
     ctx: &mut crate::NativeCtx<'_>,
     name: &'static str,
 ) -> Result<crate::IteratorHandle, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if let Some(h) = this_value.as_iterator() {
         return Ok(h);
     }
@@ -497,7 +497,7 @@ fn iterator_receiver(
         let next_method = match outcome {
             crate::VmGetOutcome::Value(v) => v,
             crate::VmGetOutcome::InvokeGetter { getter } => {
-                ctx.call(getter, *ctx.this_value(), ValueWindow::from(&[]))?
+                ctx.call(getter, ctx.this_value().get(), ValueWindow::from(&[]))?
             }
         };
         // Re-read `this` from the rooted call info: the `next` read can
@@ -505,7 +505,7 @@ fn iterator_receiver(
         // allocations move the receiver — the local copy above is stale
         // then, and baking it into the iterator state would hand every
         // later step and close a dead object.
-        let this_value = *ctx.this_value();
+        let this_value = ctx.this_value().get();
         let state = crate::IteratorState::User {
             iterator: this_value,
             next_method: Some(next_method),
@@ -574,7 +574,7 @@ fn iterator_receiver_builtin(
     ctx: &mut crate::NativeCtx<'_>,
     name: &'static str,
 ) -> Result<crate::IteratorHandle, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if let Some(h) = this_value.as_iterator() {
         return Ok(h);
     }
@@ -621,7 +621,7 @@ fn iterator_proto_map(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.map")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.map", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -649,7 +649,7 @@ fn iterator_proto_filter(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.filter")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.filter", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -677,7 +677,7 @@ fn iterator_proto_take(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.take")?;
     let n = match iterator_arg_count_native(ctx, args, "Iterator.prototype.take") {
         Ok(n) => n,
@@ -703,7 +703,7 @@ fn iterator_proto_drop(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.drop")?;
     let n = match iterator_arg_count_native(ctx, args, "Iterator.prototype.drop") {
         Ok(n) => n,
@@ -729,7 +729,7 @@ fn iterator_proto_flat_map(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.flatMap")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.flatMap", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -818,7 +818,7 @@ fn iterator_proto_chunks(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.chunks")?;
     let chunk_size = match iterator_span_size_arg(args, "Iterator.prototype.chunks") {
         Ok(size) => size,
@@ -853,7 +853,7 @@ fn iterator_proto_windows(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.windows")?;
     let window_size = match iterator_span_size_arg(args, "Iterator.prototype.windows") {
         Ok(size) => size,
@@ -1018,7 +1018,7 @@ fn iterator_proto_for_each(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.forEach")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.forEach", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -1087,7 +1087,7 @@ fn iterator_proto_reduce(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.reduce")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.reduce", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -1227,7 +1227,7 @@ fn iterator_proto_find(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.find")?;
     if let Err(err) = require_callable_arg(ctx, args, "Iterator.prototype.find", 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -1362,7 +1362,7 @@ fn iterator_proto_includes(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.includes")?;
     let to_skip = match iterator_skipped_elements_arg(args, "Iterator.prototype.includes") {
         Ok(to_skip) => to_skip,
@@ -1412,7 +1412,7 @@ fn iterator_proto_join(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, "Iterator.prototype.join")?;
     let exec_ctx =
         ctx.execution_context()
@@ -1522,7 +1522,7 @@ fn require_iterator_helper(
     ctx: &mut crate::NativeCtx<'_>,
     name: &'static str,
 ) -> Result<(), crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if let Some(h) = this_value.as_iterator() {
         let is_helper = ctx.cx.interp.gc_heap_for_cx().read_payload(h, |state| {
             matches!(
@@ -1647,7 +1647,7 @@ pub(crate) fn regexp_string_iterator_proto_next(
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     let name = "RegExpStringIteratorPrototype.next";
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let Some(handle) = this_value.as_iterator() else {
         return Err(crate::NativeError::TypeError {
             name,
@@ -1692,7 +1692,7 @@ pub(crate) fn iterator_proto_return(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let handle = iterator_receiver_builtin(ctx, "Iterator.prototype.return")?;
     // §27.1.5.1.3 / §27.1.3.2.2 — `return(value)` ignores its
     // argument. Generator prototypes have their own `return(value)`
@@ -1803,7 +1803,7 @@ fn iterator_predicate_drain(
     short_on_truthy: bool,
     initial: bool,
 ) -> Result<Value, crate::NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     require_object_receiver(&this_value, name)?;
     if let Err(err) = require_callable_arg(ctx, args, name, 0) {
         return Err(close_receiver_on_validation_failure(ctx, this_value, err));
@@ -2781,7 +2781,7 @@ fn iterator_from_native(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     let input = args.argument(0);
-    let receiver_ctor = *ctx.this_value();
+    let receiver_ctor = ctx.this_value().get();
     // §7.4.2 GetIteratorFlattenable — primitives other than String
     // throw TypeError.
     if crate::abstract_ops::is_primitive(&input) && input.as_string(ctx.heap()).is_none() {
@@ -2920,7 +2920,7 @@ fn require_sync_generator(
     ctx: &mut crate::NativeCtx<'_>,
     name: &'static str,
 ) -> Result<(), crate::NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let ok = this
         .as_generator()
         .is_some_and(|g| !g.is_async(ctx.interp_mut().gc_heap()));
@@ -2942,7 +2942,7 @@ fn generator_proto_resume(
     name: &'static str,
     kind: crate::GeneratorResumeKind,
 ) -> Result<Value, crate::NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let g = this
         .as_generator()
         .ok_or_else(|| crate::NativeError::TypeError {
@@ -3007,7 +3007,7 @@ fn async_generator_validate(
     ctx: &mut crate::NativeCtx<'_>,
     name: &'static str,
 ) -> Result<Option<Value>, crate::NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let ok = this
         .as_generator()
         .is_some_and(|g| g.is_async(ctx.interp_mut().gc_heap()));
@@ -3049,7 +3049,7 @@ fn async_generator_resumption(
     if let Some(rejected) = async_generator_validate(ctx, name)? {
         return Ok(rejected);
     }
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let argument = args.argument(0);
     let exec_ctx = ctx.execution_context().cloned();
     let result = ctx.with_turn_parts(|interp, stack| {
@@ -3125,5 +3125,5 @@ pub(crate) fn async_iterator_proto_symbol_async_iterator(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }

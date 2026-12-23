@@ -169,7 +169,7 @@ fn string_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
                 reason: "constructor did not return a string primitive".to_string(),
             });
         };
-        let this = *ctx.this_value();
+        let this = ctx.this_value().get();
         if let Some(mut obj) = this.as_object() {
             crate::object::set_string_data(&mut obj, ctx.heap_mut(), string)?;
             Ok(Value::object(obj))

@@ -717,7 +717,7 @@ fn expand_inner(args: &ClassArgs, class_impl: &mut ItemImpl) -> Result<proc_macr
                             ::otter_vm::__macro_support::Value,
                             ::otter_vm::__macro_support::NativeError,
                         > {
-                            let __this_value = *ctx.this_value();
+                            let __this_value = ctx.this_value().get();
                             let __recv: #self_ty = ctx.scope(|__scope| {
                                 let mut __cx =
                                     ::otter_vm::__macro_support::marshal::MarshalCx::new(__scope);
@@ -807,7 +807,7 @@ fn expand_inner(args: &ClassArgs, class_impl: &mut ItemImpl) -> Result<proc_macr
                     ctx: &mut ::otter_vm::__macro_support::NativeCtx<'_>,
                     args: ::otter_vm::__macro_support::ValueWindow<'_>,
                 ) -> ::core::result::Result<::otter_vm::__macro_support::Value, ::otter_vm::__macro_support::NativeError> {
-                    let __this_value = *ctx.this_value();
+                    let __this_value = ctx.this_value().get();
                     ctx.scope(|__scope| {
                         let mut __cx = ::otter_vm::__macro_support::marshal::MarshalCx::new(__scope);
                         let __this = __cx.park(__this_value);
@@ -912,7 +912,7 @@ fn expand_inner(args: &ClassArgs, class_impl: &mut ItemImpl) -> Result<proc_macr
                 ctx: &mut ::otter_vm::__macro_support::NativeCtx<'_>,
                 args: ::otter_vm::__macro_support::ValueWindow<'_>,
             ) -> ::core::result::Result<::otter_vm::__macro_support::Value, ::otter_vm::__macro_support::NativeError> {
-                let __this_value = *ctx.this_value();
+                let __this_value = ctx.this_value().get();
                 ctx.scope(|__scope| {
                     let mut __cx = ::otter_vm::__macro_support::marshal::MarshalCx::new(__scope);
                     let __this = __cx.park(__this_value);

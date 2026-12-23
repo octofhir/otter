@@ -616,6 +616,7 @@ fn build_worker_object(
     let post_host = host.clone();
     let post: Arc<NativeFn> = Arc::new(move |ctx, args, _captures| {
         ctx.this_value()
+            .get()
             .as_object()
             .ok_or_else(|| type_err("Worker.postMessage", "invalid receiver".to_string()))?;
         let Some(record) = post_host.get(id) else {
@@ -660,6 +661,7 @@ fn build_worker_object(
     let terminate_host = host.clone();
     let terminate: Arc<NativeFn> = Arc::new(move |ctx, _args, _captures| {
         ctx.this_value()
+            .get()
             .as_object()
             .ok_or_else(|| type_err("Worker.terminate", "invalid receiver".to_string()))?;
         if let Some(record) = terminate_host.remove(id) {
@@ -1028,10 +1030,10 @@ fn install_worker_event_methods(
         1,
         smallvec![listeners],
         |ctx, args, captures| {
-            let worker = ctx
-                .this_value()
-                .as_object()
-                .ok_or_else(|| type_err("Worker.dispatchEvent", "invalid receiver".to_string()))?;
+            let worker =
+                ctx.this_value().get().as_object().ok_or_else(|| {
+                    type_err("Worker.dispatchEvent", "invalid receiver".to_string())
+                })?;
             let event = args.argument(0);
             let event_obj = event.as_object().ok_or_else(|| {
                 type_err(
@@ -1052,7 +1054,7 @@ fn install_worker_event_methods(
         2,
         smallvec![listeners],
         |ctx, args, captures| {
-            ctx.this_value().as_object().ok_or_else(|| {
+            ctx.this_value().get().as_object().ok_or_else(|| {
                 type_err("Worker.addEventListener", "invalid receiver".to_string())
             })?;
             let ty = value_to_string(ctx, &args.argument(0))?;
@@ -1076,7 +1078,7 @@ fn install_worker_event_methods(
         2,
         smallvec![listeners],
         |ctx, args, captures| {
-            ctx.this_value().as_object().ok_or_else(|| {
+            ctx.this_value().get().as_object().ok_or_else(|| {
                 type_err("Worker.removeEventListener", "invalid receiver".to_string())
             })?;
             let ty = value_to_string(ctx, &args.argument(0))?;

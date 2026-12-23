@@ -84,7 +84,7 @@ fn object_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
     // arguments get wrapped in their `%X.prototype%` body instead of
     // being silently dropped.
     if ctx.is_construct_call() && !new_target_is_self(ctx) {
-        return Ok(*ctx.this_value());
+        return Ok(ctx.this_value().get());
     }
     let first_is_nullish = args.first().is_none_or(|v| v.is_nullish());
     if first_is_nullish {
@@ -110,7 +110,7 @@ fn object_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
 /// object" check). The active realm retains the canonical callable,
 /// independently of the mutable global Object binding.
 fn new_target_is_self(ctx: &mut NativeCtx<'_>) -> bool {
-    let Some(new_target) = ctx.new_target().copied() else {
+    let Some(new_target) = ctx.new_target().map(|input| input.get()) else {
         return false;
     };
     let interp = ctx.interp_mut();

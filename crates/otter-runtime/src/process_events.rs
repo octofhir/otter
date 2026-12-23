@@ -254,7 +254,7 @@ fn add_listener(
 ) -> Result<Value, NativeError> {
     let event = validate_event(args.argument(0))?;
     let listener = validate_listener(args.argument(1))?;
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let event = scope.value(event);
@@ -325,7 +325,7 @@ fn process_remove_listener(
 ) -> Result<Value, NativeError> {
     let event = validate_event(args.argument(0))?;
     let listener = validate_listener(args.argument(1))?;
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let event = scope.value(event);
@@ -359,7 +359,7 @@ fn process_remove_all_listeners(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let selected = args.first().map(validate_event).transpose()?;
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let selected = selected.map(|event| scope.value(event));
@@ -432,7 +432,7 @@ fn emit_values(
 
 fn process_emit(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let event = args.argument(0);
-    emit_values(ctx, *ctx.this_value(), event, args.tail(1))
+    emit_values(ctx, ctx.this_value().get(), event, args.tail(1))
 }
 
 fn listener_values(
@@ -442,7 +442,7 @@ fn listener_values(
     return_array: bool,
 ) -> Result<Value, NativeError> {
     let event = validate_event(event)?;
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let event = scope.value(event);
@@ -490,7 +490,7 @@ fn process_event_names(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let events = scope.get(process, EVENTS_SLOT)?;
@@ -522,7 +522,7 @@ fn process_set_max_listeners(
         .and_then(|value| value.as_f64())
         .filter(|value| value.is_finite() && *value >= 0.0)
         .ok_or_else(|| invalid_arg("The \"n\" argument must be a non-negative number"))?;
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let value = scope.number(value);
@@ -535,7 +535,7 @@ fn process_get_max_listeners(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let process = *ctx.this_value();
+    let process = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let value = scope.get(process, MAX_LISTENERS_SLOT)?;
@@ -558,7 +558,7 @@ fn process_emit_warning(
     // Node's emitWarning works detached (`const w = process.emitWarning;
     // w(...)`) — its own lib passes it around unbound, so the receiver falls
     // back to the global `process` when the call site supplied none.
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let process = if receiver.is_object() {
         receiver
     } else {

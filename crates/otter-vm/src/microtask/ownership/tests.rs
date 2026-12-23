@@ -1194,7 +1194,7 @@ fn async_from_sync_fatal_promise_lookup_never_starts_iterator_close() {
                 0,
                 &[promise],
                 move |ctx, _, captures| {
-                    let receiver = *ctx.this_value();
+                    let receiver = ctx.this_value().get();
                     ctx.scope(|mut scope| {
                         let receiver = scope.value(receiver);
                         let captured = scope.value(captures.at(0));

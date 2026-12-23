@@ -445,7 +445,7 @@ fn make_locale(ctx: &mut NativeCtx<'_>, canonical: String) -> Result<Value, Nati
 
 fn require_locale(ctx: &NativeCtx<'_>) -> Result<LocalePayload, NativeError> {
     let bad = || type_err("intrinsic called on a non-Intl.Locale receiver");
-    let intl = ctx.this_value().as_intl(ctx.heap()).ok_or_else(bad)?;
+    let intl = ctx.this_value().get().as_intl(ctx.heap()).ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::Locale(p) => Ok(p),
         _ => Err(bad()),

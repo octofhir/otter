@@ -167,7 +167,7 @@ fn data_view_ctor_call(
         let needs_proto_override = scope
             .context()
             .new_target()
-            .is_none_or(|value| !value.is_native_function());
+            .is_none_or(|value| !value.get().is_native_function());
         let proto_override = if needs_proto_override {
             crate::bootstrap::native_new_target_prototype(scope.context(), "DataView")?
                 .map(|value| scope.value(value))
@@ -296,7 +296,7 @@ fn receiver_dv(
     ctx: &NativeCtx<'_>,
     name: &'static str,
 ) -> Result<crate::binary::data_view::JsDataView, NativeError> {
-    if let Some(v) = ctx.this_value().as_data_view() {
+    if let Some(v) = ctx.this_value().get().as_data_view() {
         Ok(v)
     } else {
         Err(NativeError::TypeError {

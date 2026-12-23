@@ -32,7 +32,7 @@ pub(crate) fn native_push(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    if ctx.this_value().is_null() || ctx.this_value().is_undefined() {
+    if ctx.this_value().get().is_null() || ctx.this_value().get().is_undefined() {
         return Err(NativeError::TypeError {
             name: "push",
             reason: "Array.prototype method called on null or undefined".to_string(),

@@ -40,7 +40,7 @@ use crate::{NativeCtx, NativeError, VmError, VmGetOutcome, VmPropertyKey};
 /// extract the `[[DateValue]]` slot. Returns the JsObject handle (for
 /// setters that need to write back) and the current time.
 fn this_handle(ctx: &NativeCtx<'_>, name: &'static str) -> Result<(JsObject, f64), NativeError> {
-    if let Some(o) = ctx.this_value().as_object()
+    if let Some(o) = ctx.this_value().get().as_object()
         && let Some(time) = object::date_data(o, ctx.heap())
     {
         return Ok((o, time));

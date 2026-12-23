@@ -1638,6 +1638,7 @@ fn weak_set_proto_delete(
 
 fn receiver_map(ctx: &NativeCtx<'_>, name: &'static str) -> Result<crate::JsMap, NativeError> {
     ctx.this_value()
+        .get()
         .as_map()
         .ok_or_else(|| NativeError::TypeError {
             name,
@@ -1647,6 +1648,7 @@ fn receiver_map(ctx: &NativeCtx<'_>, name: &'static str) -> Result<crate::JsMap,
 
 fn receiver_set(ctx: &NativeCtx<'_>, name: &'static str) -> Result<crate::JsSet, NativeError> {
     ctx.this_value()
+        .get()
         .as_set()
         .ok_or_else(|| NativeError::TypeError {
             name,
@@ -1659,6 +1661,7 @@ fn receiver_weak_map(
     name: &'static str,
 ) -> Result<crate::JsWeakMap, NativeError> {
     ctx.this_value()
+        .get()
         .as_weak_map()
         .ok_or_else(|| NativeError::TypeError {
             name,
@@ -1671,6 +1674,7 @@ fn receiver_weak_set(
     name: &'static str,
 ) -> Result<crate::JsWeakSet, NativeError> {
     ctx.this_value()
+        .get()
         .as_weak_set()
         .ok_or_else(|| NativeError::TypeError {
             name,

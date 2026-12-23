@@ -31,8 +31,8 @@
 //! - A runtime turn refers to exactly one interpreter and one activation stack.
 //! - Native code never discovers live frames through TLS, globals, locks, or a
 //!   diagnostic raw pointer; it receives the current stack through the turn.
-//! - Native metadata lives in interior-mutable root cells; getter references
-//!   borrow the context only until the next mutable operation.
+//! - Native metadata lives in interior-mutable root cells; NativeInput borrows
+//!   the context until the next mutable operation and reads by copy.
 //! - A native-call root record traces only its call-local slots; the enclosing
 //!   runtime turn owns the single interpreter and activation-root traversal.
 //! - Native allocation helpers never retain a snapshot of runtime slot addresses;
@@ -174,6 +174,21 @@ impl<'rt> RuntimeTurn<'rt> {
     #[must_use]
     pub(crate) fn heap_mut(&mut self) -> &mut otter_gc::GcHeap {
         self.interp.gc_heap_for_cx_mut()
+    }
+}
+
+/// A read-only native metadata slot, borrowed until the next mutable
+/// context operation. Use [`NativeScope::this`] or [`NativeScope::new_target`]
+/// when the input must survive reentry or allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeInput<'ctx>(&'ctx RootCell<Value>);
+
+impl NativeInput<'_> {
+    /// Read the current value for immediate use. The copy is not a root.
+    #[inline]
+    #[must_use]
+    pub fn get(self) -> Value {
+        self.0.get()
     }
 }
 
@@ -607,20 +622,14 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Return the JavaScript receiver for the active native call.
     #[must_use]
-    pub fn this_value(&self) -> &Value {
-        // SAFETY: this reference is tied to the short context borrow, which
-        // excludes mutable context operations (and collection) until last use.
-        unsafe { &*self.call_info.this_value.as_mut_ptr() }
+    pub fn this_value(&self) -> NativeInput<'_> {
+        NativeInput(&self.call_info.this_value)
     }
 
     /// Return `new.target` for constructor calls.
     #[must_use]
-    pub fn new_target(&self) -> Option<&Value> {
-        // SAFETY: as for this_value; a collection requires a mutable context.
-        self.call_info
-            .new_target
-            .as_ref()
-            .map(|slot| unsafe { &*slot.as_mut_ptr() })
+    pub fn new_target(&self) -> Option<NativeInput<'_>> {
+        self.call_info.new_target.as_ref().map(NativeInput)
     }
 
     /// Whether this native call is executing as a constructor.
@@ -1077,13 +1086,9 @@ impl<'rt> NativeCtx<'rt> {
         let byte_offset = typed.byte_offset(self.heap());
         let buffer = typed.buffer(self.heap());
         let data = buffer.with_bytes_mut(self.heap_mut(), |bytes| {
-            if byte_offset > bytes.len() {
-                std::ptr::null_mut()
-            } else {
-                // SAFETY: `byte_offset <= len`; `add(len)` is a valid one-past
-                // pointer for a zero-length view.
-                unsafe { bytes.as_mut_ptr().add(byte_offset) }
-            }
+            bytes
+                .get_mut(byte_offset..)
+                .map_or(std::ptr::null_mut(), <[u8]>::as_mut_ptr)
         });
         Some((kind, length, data, Value::array_buffer(buffer), byte_offset))
     }
@@ -4030,6 +4035,7 @@ mod tests {
                     ctx.cx.interp.collect_minor_tracing_runtime_roots();
                     let current = ctx
                         .this_value()
+                        .get()
                         .as_raw_gc()
                         .expect("rooted receiver remains a heap cell")
                         .0;
@@ -4042,7 +4048,10 @@ mod tests {
                     moved,
                     "native call receiver did not relocate under minor GC"
                 );
-                (*ctx.this_value(), *ctx.new_target().expect("new.target"))
+                (
+                    ctx.this_value().get(),
+                    ctx.new_target().expect("new.target").get(),
+                )
             },
         );
 

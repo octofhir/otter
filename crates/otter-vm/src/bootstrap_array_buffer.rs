@@ -920,7 +920,7 @@ fn receiver_ab(
     ctx: &NativeCtx<'_>,
     name: &'static str,
 ) -> Result<crate::binary::array_buffer::JsArrayBuffer, NativeError> {
-    match ctx.this_value().as_array_buffer() {
+    match ctx.this_value().get().as_array_buffer() {
         // §25.1.5 — every ArrayBuffer.prototype member brand-checks
         // [[ArrayBufferData]] WITHOUT [[ArrayBufferByteLengthData]]
         // being shared; a SharedArrayBuffer receiver is a TypeError.
@@ -937,7 +937,7 @@ fn receiver_sab(
     ctx: &NativeCtx<'_>,
     name: &'static str,
 ) -> Result<crate::binary::array_buffer::JsArrayBuffer, NativeError> {
-    match ctx.this_value().as_array_buffer() {
+    match ctx.this_value().get().as_array_buffer() {
         Some(b) if b.is_shared() => Ok(b),
         _ => Err(NativeError::TypeError {
             name,

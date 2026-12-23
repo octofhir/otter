@@ -320,7 +320,7 @@ fn os_method_to_primitive(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let Some(native) = this.as_native_function() else {
         return string_value(ctx, "");
     };

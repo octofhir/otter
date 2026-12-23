@@ -39,7 +39,7 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
     let end = clamp_relative_index(end, len);
     let count = (end - from).min(len - to).max(0);
     if count == 0 {
-        return Ok(*ctx.this_value());
+        return Ok(ctx.this_value().get());
     }
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;
@@ -76,5 +76,5 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
         });
         copied += batch;
     }
-    Ok(*ctx.this_value())
+    Ok(ctx.this_value().get())
 }

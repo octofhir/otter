@@ -413,7 +413,7 @@ fn impl_to_locale_string(
     // constructed DateTimeFormat so the output matches
     // `new Intl.DateTimeFormat(locales, options).format(this)`.
     let _ = require_plain_year_month(ctx)?;
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     crate::intl::date_time_format::temporal_to_locale_string(
         ctx,
         receiver,

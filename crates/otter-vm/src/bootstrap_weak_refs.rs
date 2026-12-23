@@ -203,6 +203,7 @@ fn fr_proto_unregister(
 
 fn receiver_weak_ref(ctx: &NativeCtx<'_>, name: &'static str) -> Result<JsWeakRef, NativeError> {
     ctx.this_value()
+        .get()
         .as_weak_ref()
         .ok_or_else(|| NativeError::TypeError {
             name,
@@ -215,6 +216,7 @@ fn receiver_finalization_registry(
     name: &'static str,
 ) -> Result<JsFinalizationRegistry, NativeError> {
     ctx.this_value()
+        .get()
         .as_finalization_registry()
         .ok_or_else(|| NativeError::TypeError {
             name,

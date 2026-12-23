@@ -167,3 +167,22 @@ pub fn alloc_bound_function(
         None,
     )
 }
+
+impl crate::Interpreter {
+    /// Resolve the current slot, not a pre-collection offset saved by the test.
+    pub(crate) fn local_is_young(&self, local: crate::Local<'_>) -> bool {
+        let handle = self
+            .escape_scoped(local)
+            .as_raw_gc()
+            .expect("heap-backed local");
+        // SAFETY: the owner-checked local keeps the cell live. No allocation
+        // or reentry occurs between resolving its slot and reading the header.
+        unsafe { (*handle.as_header_ptr()).is_young() }
+    }
+}
+
+impl crate::NativeScope<'_, '_> {
+    pub(crate) fn local_is_young(&mut self, local: crate::Local<'_>) -> bool {
+        self.context().interp_mut().local_is_young(local)
+    }
+}

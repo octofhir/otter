@@ -239,7 +239,7 @@ fn moving_push_case(
                 after.minor_slot_updates > before.minor_slot_updates + CHILDREN as u64,
                 "receiver and every pending child root must be rewritten"
             );
-            *ctx.this_value()
+            ctx.this_value().get()
         },
     );
     assert_ne!(

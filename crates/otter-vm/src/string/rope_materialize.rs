@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Width selection and a single initialized allocation.
+//! - Bounded concatenation of live string parts into a fresh body.
 //! - Range traversal with explicit destination offsets.
 //! - Widening a bounded range into a caller's UTF-16 buffer.
 //!
@@ -146,29 +147,53 @@ pub(crate) fn fits_latin1(root: JsStringHandle, len: u32) -> bool {
     })
 }
 
-/// Copy a complete string directly into its final sequential destination.
-///
-/// # Safety
-/// `root` must be live and have length `len`. The destination must be
-/// disjoint and reserve `len` units at `at` in a compatible encoding.
-pub(crate) unsafe fn copy_string(
-    root: JsStringHandle,
-    len: u32,
+/// A cursor into a fresh sequential allocation. Only the allocating
+/// initializer can create one; callers cannot select an output address.
+pub(crate) struct StringParts<'a> {
+    destination: &'a mut JsStringBody,
     at: u32,
-    destination: &mut JsStringBody,
-) {
-    // SAFETY: the caller proved the exact bounds and destination encoding.
-    unsafe {
-        copy_range(
-            Range {
-                root,
-                start: 0,
-                len,
-                at,
-            },
-            destination,
-        )
-    };
+}
+
+impl StringParts<'_> {
+    /// Append the entire live source, checking the reservation before writing.
+    pub(crate) fn append(&mut self, root: JsStringHandle) {
+        let len = otter_gc::read_payload(root, JsStringBody::len);
+        assert!(
+            len <= self.destination.len() - self.at,
+            "string parts exceed reservation"
+        );
+        let range = Range {
+            root,
+            start: 0,
+            len,
+            at: self.at,
+        };
+        // SAFETY: this unpublished destination cannot alias a live source.
+        // The entire range fits; the initializer selected the output width.
+        unsafe { copy_range(range, self.destination) };
+        self.at += len;
+    }
+}
+
+/// Fill a sequential string without exposing its trailing storage.
+/// The caller selects Latin-1 only when all source units fit in a byte.
+pub(crate) fn alloc_string_parts(
+    heap: &mut GcHeap,
+    latin1: bool,
+    len: u32,
+    fill: impl FnOnce(&mut StringParts<'_>),
+) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
+    heap.alloc_trailing_at_site_with_roots_initialized(
+        JsStringBody::seq(latin1, len),
+        JsStringBody::trailing_bytes(latin1, len as usize),
+        otter_gc::SitePlacement::Young(0),
+        &mut |_| {},
+        |destination| {
+            let mut output = StringParts { destination, at: 0 };
+            fill(&mut output);
+            assert_eq!(output.at, len, "incomplete sequential string");
+        },
+    )
 }
 
 /// # Safety

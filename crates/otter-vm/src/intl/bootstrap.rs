@@ -199,7 +199,7 @@ fn intl_construct(
     // receiver; prototype methods unwrap through the same symbol.
     if !ctx.is_construct_call() && matches!(kind, IntlKind::DateTimeFormat | IntlKind::NumberFormat)
     {
-        let this = *ctx.this_value();
+        let this = ctx.this_value().get();
         // An Intl service instance receiver (its own props live in the
         // identity-keyed exotic bag) chains exactly like an ordinary
         // object inheriting from the class prototype.

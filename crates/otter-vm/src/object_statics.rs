@@ -590,7 +590,7 @@ pub(crate) fn native_prototype_to_string(
             name: "toString",
             reason: "missing execution context".to_string(),
         })?;
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     ctx.with_turn_parts(|interp, stack| {
         interp.ordinary_object_to_string(stack, &exec_ctx, receiver)
     })
@@ -608,7 +608,7 @@ fn object_prototype_to_object(
     ctx: &mut NativeCtx<'_>,
     method_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let (proto_name, setter): (
         &str,
         fn(&mut JsObject, &mut otter_gc::GcHeap, &Value) -> Result<(), otter_gc::OutOfMemory>,
@@ -689,7 +689,7 @@ fn native_prototype_to_locale_string(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if let Some(context) = ctx.execution_context().cloned() {
         let callee_result = ctx.with_turn_parts(|interp, stack| {
             interp.get_property_value_for_call(stack, &context, this_value, "toString")
@@ -714,7 +714,7 @@ pub(crate) fn native_prototype_has_own_property(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     // A string or symbol key on an object whose own lookup is its named
     // slots runs no user code and needs no caller context.
     if let (Some(obj), Some(key)) = (this_value.as_object(), args.first())
@@ -809,7 +809,7 @@ pub(crate) fn native_prototype_has_own_property(
             reason: "cannot convert null or undefined to object".to_string(),
         });
     }
-    let this_kind = *ctx.this_value();
+    let this_kind = ctx.this_value().get();
     let present = if let Some(obj) = this_kind.as_object() {
         let has_result = has_own_property(obj, ctx.heap(), args.first().as_ref());
         has_result.map_err(|err| object_native_error(ctx.cx.interp, "hasOwnProperty", err))?
@@ -839,7 +839,7 @@ fn native_prototype_property_is_enumerable(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if let Some(context) = ctx.execution_context().cloned() {
         // §20.1.3.4 step 1 — ToPropertyKey(V) precedes ToObject(this),
         // so the argument's `toString` / `valueOf` runs (and its abrupt
@@ -870,7 +870,7 @@ fn native_prototype_property_is_enumerable(
             desc.as_ref().is_some_and(PropertyDescriptor::enumerable),
         ));
     }
-    let this_clone = *ctx.this_value();
+    let this_clone = ctx.this_value().get();
     if this_clone.is_nullish() {
         return Err(NativeError::TypeError {
             name: "propertyIsEnumerable",
@@ -928,7 +928,7 @@ fn native_prototype_is_prototype_of(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let target = args.argument(0);
     if !target.is_object_type() {
         return Ok(Value::boolean(false));
@@ -978,7 +978,7 @@ pub fn native_prototype_proto_get(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if this_value.is_nullish() {
         return Err(NativeError::TypeError {
             name: "get __proto__",
@@ -1000,7 +1000,7 @@ pub fn native_prototype_proto_get(
     if let Some(o) = this_value.as_object() {
         return Ok(crate::object::prototype_value(o, ctx.heap()).unwrap_or(Value::null()));
     }
-    let recv = ctx.this_value();
+    let recv = ctx.this_value().get();
     let name = if recv.is_boolean() {
         "Boolean"
     } else if recv.is_number() {
@@ -1037,7 +1037,7 @@ pub fn native_prototype_proto_set(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if this_value.is_nullish() {
         return Err(NativeError::TypeError {
             name: "set __proto__",
@@ -1133,7 +1133,7 @@ fn define_accessor_helper(
     is_setter: bool,
     method_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if this_value.is_nullish() {
         return Err(NativeError::TypeError {
             name: method_name,
@@ -1248,7 +1248,7 @@ fn lookup_accessor_helper(
     lookup_setter: bool,
     method_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     if this_value.is_nullish() {
         return Err(NativeError::TypeError {
             name: method_name,

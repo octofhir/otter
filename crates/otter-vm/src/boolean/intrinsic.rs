@@ -52,7 +52,7 @@ fn pin_boolean_data(
 fn boolean_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let value = args.first().is_some_and(|v| v.to_boolean(ctx.heap()));
     if ctx.is_construct_call() {
-        let this = *ctx.this_value();
+        let this = ctx.this_value().get();
         if let Some(mut obj) = this.as_object() {
             crate::object::set_boolean_data(&mut obj, ctx.heap_mut(), value)?;
             Ok(Value::object(obj))

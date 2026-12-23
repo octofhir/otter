@@ -36,6 +36,7 @@ type Frame = (String, String, Option<(u32, u32)>, u32);
 
 fn frame(ctx: &NativeCtx<'_>, method: &'static str) -> Result<Frame, NativeError> {
     ctx.this_value()
+        .get()
         .as_object()
         .and_then(|obj| crate::object::error_stack_top_frame(obj, ctx.heap()))
         .ok_or_else(|| NativeError::TypeError {

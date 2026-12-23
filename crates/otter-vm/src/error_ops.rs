@@ -209,7 +209,7 @@ fn coded_error_to_string(
     ctx: &mut crate::NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let read = |ctx: &crate::NativeCtx<'_>, key: &str| -> Option<String> {
         let object = this.as_object()?;
         crate::object::get(object, ctx.heap(), key)

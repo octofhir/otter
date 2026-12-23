@@ -519,7 +519,7 @@ fn require_number_format(
         name,
         reason: "intrinsic called on a non-Intl.NumberFormat receiver".to_string(),
     };
-    let intl = crate::intl::helpers::unwrap_legacy_receiver(ctx, *ctx.this_value(), name)?
+    let intl = crate::intl::helpers::unwrap_legacy_receiver(ctx, ctx.this_value().get(), name)?
         .ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::NumberFormat(n) => Ok(n),
@@ -700,7 +700,7 @@ pub(crate) fn number_format_format_getter(
 ) -> Result<Value, NativeError> {
     // Brand check: the receiver must be a NumberFormat instance.
     let _ = require_number_format(ctx, "format")?;
-    let this = *ctx.this_value();
+    let this = ctx.this_value().get();
     let captures: smallvec::SmallVec<[Value; 4]> = smallvec::smallvec![this];
     let bound = crate::NativeFunction::with_length_and_captures(
         ctx.heap_mut(),

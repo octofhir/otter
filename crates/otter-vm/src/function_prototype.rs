@@ -119,7 +119,7 @@ fn throw_restricted_function_property(
     // unsupported non-strict ordinary functions while strict
     // functions, bound functions and natives keep the %ThrowTypeError%
     // poisoning.
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     let fid = receiver.as_function().or_else(|| {
         receiver
             .as_closure(ctx.heap())

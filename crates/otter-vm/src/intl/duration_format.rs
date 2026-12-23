@@ -922,7 +922,7 @@ pub(crate) fn format_to_parts(
 
 fn require_payload(ctx: &NativeCtx<'_>) -> Result<DurationFormatPayload, NativeError> {
     let bad = || type_err("intrinsic called on a non-Intl.DurationFormat receiver");
-    let intl = ctx.this_value().as_intl(ctx.heap()).ok_or_else(bad)?;
+    let intl = ctx.this_value().get().as_intl(ctx.heap()).ok_or_else(bad)?;
     match intl.payload_clone(ctx.heap()) {
         IntlPayload::DurationFormat(p) => Ok(p),
         _ => Err(bad()),

@@ -128,7 +128,7 @@ fn set_uncaught_exception_capture_callback(
     // Rendered from the raw argument before the scope allocates: a handle
     // allocation can move the value this tail describes.
     let received = received_suffix(ctx, candidate);
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let candidate = scope.value(candidate);
@@ -168,7 +168,7 @@ fn has_uncaught_exception_capture_callback(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
         let current = scope.get(process, CAPTURE_SLOT)?;
@@ -272,7 +272,7 @@ fn kill(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
     let signal_value = args.argument(1);
     let signal = resolve_signal(ctx, signal_value)?;
 
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     // The dispatch runs inside a handle scope: reading `_kill` can run a
     // getter and the call itself allocates, either of which moves the
     // receiver.

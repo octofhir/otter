@@ -198,7 +198,7 @@ fn impl_to_locale_string(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     // Brand check before any option processing (§ step 1).
     let is_duration = receiver
         .as_temporal(ctx.heap())

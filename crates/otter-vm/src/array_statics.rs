@@ -72,7 +72,7 @@ pub(crate) fn native_is_array(
 /// observes the `this` constructor `C` (`Construct(C, «len»)` plus the
 /// spec `CreateDataPropertyOrThrow` / `Set(A, "length", …)` protocol).
 fn native_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let exec = ctx
         .execution_context()
         .cloned()
@@ -91,7 +91,7 @@ fn native_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
 /// `Interpreter::array_from_sync` so the iterable / array-like
 /// ladder observes user `@@iterator` / `mapFn` / `thisArg`.
 fn native_from(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let exec = ctx
         .execution_context()
         .cloned()

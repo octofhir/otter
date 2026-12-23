@@ -302,7 +302,7 @@ fn prototype_for_construction<'s>(
     cx: &mut MarshalCx<'_, '_, 's>,
     class_name: &str,
 ) -> Option<Local<'s>> {
-    if let Some(new_target) = cx.ctx().new_target().copied()
+    if let Some(new_target) = cx.ctx().new_target().map(|input| input.get())
         && !cx.ctx().constructs_itself()
     {
         let target_handle = cx.park(new_target);

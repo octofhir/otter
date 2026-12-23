@@ -115,7 +115,7 @@ fn promise_constructor_lookup_reloads_moved_receiver_after_proxy_getmethod() {
                     0,
                     &[promise],
                     move |ctx, _, captures| {
-                        let receiver = *ctx.this_value();
+                        let receiver = ctx.this_value().get();
                         ctx.scope(|mut scope| {
                             let receiver = scope.value(receiver);
                             let promise = scope.value(captures.at(0));

@@ -36,6 +36,7 @@ fn range_bad(reason: &str) -> NativeError {
 
 fn receiver(ctx: &NativeCtx<'_>) -> Result<JsDataView, NativeError> {
     ctx.this_value()
+        .get()
         .as_data_view()
         .ok_or_else(|| bad("receiver is not a DataView"))
 }

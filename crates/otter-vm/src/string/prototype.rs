@@ -1911,7 +1911,7 @@ fn string_replace_spec(
     let name: &'static str = if replace_all { "replaceAll" } else { "replace" };
     // A string subject, a pristine RegExp and a string template: the
     // built-in `@@replace` core, before any handle scope exists.
-    let this_value = *ctx.this_value();
+    let this_value = ctx.this_value().get();
     let search_value = args.argument(0);
     let template_value = args.argument(1);
     if this_value.is_string()
@@ -3019,7 +3019,7 @@ fn native_string_method(
     }
     // A string receiver whose arguments need no coercion reaches the body
     // as is: no handle scope, and no caller context unless the body asks.
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if receiver.is_string() && !crate::method_ops::string_method_args_need_coercion(name, args) {
         let impl_fn = intrinsic_impl(name).ok_or_else(|| NativeError::TypeError {
             name,
@@ -3104,7 +3104,7 @@ fn string_method_entry(
         name,
         "replace" | "replaceAll" | "split" | "match" | "search" | "matchAll"
     );
-    let receiver = *ctx.this_value();
+    let receiver = ctx.this_value().get();
     if !dispatches
         && receiver.is_string()
         && !crate::method_ops::string_method_args_need_coercion(name, args)

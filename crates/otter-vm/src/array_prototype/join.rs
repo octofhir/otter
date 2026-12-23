@@ -22,16 +22,16 @@
 //! - `super::Interpreter::array_to_string` calls the receiver's currently resolved join.
 //! - `super::join_rooting_tests` checks collecting abrupt cleanup.
 
-use crate::array::JsArray;
+use crate::Local;
 use crate::native_abi::CommittedValueError;
 use crate::string::gc_body::{
-    SubstringSource, alloc_flat_string_body_with_roots, copy_string, fits_latin1, visit_chunks,
+    SubstringSource, alloc_flat_string_body_with_roots, alloc_string_parts, fits_latin1,
+    visit_chunks,
 };
 use crate::string::number_strings::NumberStrings;
 use crate::string::{CodeUnits, JsString, JsStringBody, JsStringHandle};
 use crate::{ActivationStack, ExecutionContext, Interpreter, Value};
-use otter_gc::raw::RawGc;
-use otter_gc::{GcHeap, SitePlacement};
+use otter_gc::GcHeap;
 
 use super::{MAX_ARRAY_LIKE_PROBE_LEN, length_of_array_like};
 
@@ -82,9 +82,7 @@ impl Interpreter {
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
                 ));
             }
-            if let Some(array) = interp.escape_scoped(o_root).as_array()
-                && let Some(joined) = join_dense_strings(interp, array, count, separator)
-            {
+            if let Some(joined) = join_dense_strings(interp, o_root, count, separator_root) {
                 return joined;
             }
 
@@ -162,12 +160,13 @@ fn join_part(value: Value) -> Option<Option<JsStringHandle>> {
 
 fn join_dense_strings(
     interp: &mut Interpreter,
-    mut array: JsArray,
+    receiver: Local<'_>,
     count: usize,
-    separator: JsString,
+    separator_root: Local<'_>,
 ) -> Option<Result<Value, CommittedValueError>> {
-    let separator_len = separator.len();
-    let mut separator = separator.handle();
+    let array = interp.escape_scoped(receiver).as_array()?;
+    let separator = interp.escape_scoped(separator_root).as_string_gc()?;
+    let separator_len = otter_gc::read_payload(separator, JsStringBody::len);
     let mut latin1 = fits_latin1(separator, separator_len);
     let total = interp.gc_heap.read_payload(array, |body| {
         if !body.exotic.is_null() {
@@ -190,44 +189,30 @@ fn join_dense_strings(
         return Some(JoinBuffer::default().finish(interp.gc_heap_mut()));
     }
 
-    let array_slot = std::ptr::from_mut(&mut array);
-    let separator_slot = std::ptr::from_mut(&mut separator);
-    let result = interp
-        .gc_heap
-        .alloc_trailing_at_site_with_roots_initialized(
-            JsStringBody::seq(latin1, total),
-            JsStringBody::trailing_bytes(latin1, total as usize),
-            SitePlacement::Young(0),
-            &mut |visitor| {
-                visitor(array_slot.cast::<RawGc>());
-                visitor(separator_slot.cast::<RawGc>());
-            },
-            |destination| {
-                // SAFETY: the two local slots outlive the initializer and have
-                // been forwarded by any collection during allocation.
-                let (array, separator) = unsafe { (array_slot.read(), separator_slot.read()) };
-                otter_gc::read_payload(array, |body| {
-                    let mut at = 0;
-                    for index in 0..count {
-                        if index != 0 {
-                            // SAFETY: the width and full span were proved before
-                            // allocation; collection did not change source units.
-                            unsafe { copy_string(separator, separator_len, at, destination) };
-                            at += separator_len;
-                        }
-                        let value = body.dense_value(index).expect("admitted join slot");
-                        if let Some(string) = join_part(value).expect("admitted join part") {
-                            let len = otter_gc::read_payload(string, JsStringBody::len);
-                            // SAFETY: this distinct live source is the next
-                            // admitted range of the sequential result.
-                            unsafe { copy_string(string, len, at, destination) };
-                            at += len;
-                        }
-                    }
-                    debug_assert_eq!(at, total);
-                });
-            },
-        );
+    // Allocation may move both inputs. Reload the existing locals only
+    // inside the initializer, after the last collecting operation.
+    let arena = &interp.handle_arena;
+    let result = alloc_string_parts(&mut interp.gc_heap, latin1, total, |output| {
+        let array = arena
+            .get(receiver.index())
+            .as_array()
+            .expect("admitted array");
+        let separator = arena
+            .get(separator_root.index())
+            .as_string_gc()
+            .expect("join separator");
+        otter_gc::read_payload(array, |body| {
+            for index in 0..count {
+                if index != 0 {
+                    output.append(separator);
+                }
+                let value = body.dense_value(index).expect("admitted join slot");
+                if let Some(string) = join_part(value).expect("admitted join part") {
+                    output.append(string);
+                }
+            }
+        });
+    });
     Some(
         result
             .map(Value::string_gc)

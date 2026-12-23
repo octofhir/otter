@@ -262,6 +262,12 @@ distinguishes absence from an explicit `undefined`. Iterators read each slot
 on demand. A value already returned by an iterator is not a root.
 A window built from an immutable Rust slice does not register its elements.
 
+For the receiver and constructor target, use `scope.this()` and
+`scope.new_target()`. The lower-level `ctx.this_value()` and `ctx.new_target()`
+lend read-only metadata slots. Their `get()` method reads a copy without
+exposing a reference into mutable storage. The slot borrow must end before
+allocating or reentering through the context.
+
 The host trampoline borrows the incoming argument cells for one call.
 An empty argument list has no backing storage requirement. For `call`,
 `apply` and proxy forwarding, read the receiver again after a getter or

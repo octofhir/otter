@@ -1,4 +1,4 @@
-//! Out-of-line opcode handlers for the interpreter.
+//! Opcode handlers for the interpreter.
 //!
 //! # Contents
 //! - [`OpStep`] — where the dispatch loop continues after one opcode.
@@ -19,7 +19,8 @@
 //! - `OpStep::Dispatch` continues at the next fetch with the activation
 //!   unchanged; `OpStep::Activation` first tests for a staged call and a
 //!   completed activation; `OpStep::Leave` ends the run with its outcome.
-//! - Kept out of line on purpose: one giant function starved the fetch loop
+//! - Only the non-collecting named load probe runs inline. Other handlers
+//!   stay out of line: one giant function starved the fetch loop
 //!   of registers, so every opcode spilled and reloaded the loop's state,
 //!   and one giant handler paid the largest family's prologue on every call.
 //!
@@ -1328,8 +1329,9 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::LoadProperty`.
-    #[inline(never)]
+    /// A named data hit cannot allocate or change the activation. Commit it
+    /// directly in the current window. Only getters and misses need the stack.
+    #[inline(always)]
     pub(super) fn op_load_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
@@ -1337,8 +1339,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let obj_reg = instr.reg(1);
         let name_idx = instr.const_word(2);
@@ -1351,7 +1351,27 @@ impl Interpreter {
                 crate::property_ic::PropertyIcKind::Load,
             )
             .ok_or(VmError::InvalidOperand)?;
-        if match self.drive_load_property(stack, context, dst, obj_reg, key, slot) {
+        slot.record_attempt();
+        let frame = top_frame!(run.top_ptr);
+        let receiver = *read_register(frame, obj_reg)?;
+        slot.record_length_receiver(key.name(), receiver);
+        let hit = receiver
+            .as_object()
+            .and_then(|obj| slot.probe_load_hit(obj, &self.gc_heap));
+        let handled = match hit {
+            Some(crate::property_ic::LoadHit::Value(value)) => {
+                slot.record_hit();
+                frame.registers[usize::from(dst)] = value;
+                frame.advance_pc_fast();
+                return Ok(OpStep::Dispatch);
+            }
+            Some(crate::property_ic::LoadHit::Getter(getter)) => {
+                slot.record_hit();
+                self.drive_getter(run.stack, context, obj_reg, dst, getter)
+            }
+            None => self.drive_uncached_load_property(run.stack, context, dst, obj_reg, key, slot),
+        };
+        if match handled {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1360,7 +1380,7 @@ impl Interpreter {
         } {
             return Ok(OpStep::Activation);
         }
-        (match self.run_load_property_reg(context, &mut *stack, top_idx, dst, obj_reg, key) {
+        (match self.run_load_property_reg(context, run.stack, run.top_idx, dst, obj_reg, key) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {

@@ -40,7 +40,7 @@ use crate::{
 impl Interpreter {
     /// Complete a `LoadProperty` whose inline cache named a getter: call it
     /// with the receiver register as `this`, the result landing in `dst`.
-    fn drive_getter(
+    pub(crate) fn drive_getter(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
@@ -59,28 +59,12 @@ impl Interpreter {
         Ok(true)
     }
 
-    /// Drive one tick of [`Op::LoadProperty`] when the receiver is
-    /// an object and the resolved property is an accessor descriptor.
-    /// Returns `Ok(true)` when an accessor was dispatched (frame
-    /// pushed or undefined written) and the outer loop should
-    /// `continue`; `Ok(false)` when the in-frame fast path should
-    /// run (data slot, non-object receiver, or absent property).
-    ///
-    /// # Algorithm — §10.1.8 OrdinaryGet
-    /// 1. Read the receiver register from the operands decoded by dispatch.
-    /// 2. Probe the receiver's own + prototype chain.
-    ///    - Absent / data slot: hand off to the in-frame fast path.
-    ///    - Accessor with no getter: write `undefined` to `dst`,
-    ///      advance pc, signal handled.
-    ///    - Accessor with a getter: advance pc, push a call to the
-    ///      getter with `this = receiver` and dst = `dst`.
-    /// 3. Class constructors and other special receiver kinds skip
-    ///    accessor handling: their property tables are plain data
-    ///    today, so the in-frame match is authoritative.
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-ordinaryget>
-    pub(crate) fn drive_load_property(
+    /// Complete a named load after the dispatcher's ordinary-object probe.
+    /// The caller has recorded the attempt and receiver. An object here is
+    /// a miss; other receivers still need their projected lookup. Returning
+    /// false leaves the remaining exotic cases to the register handler.
+    #[inline(never)]
+    pub(crate) fn drive_uncached_load_property(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
@@ -89,12 +73,9 @@ impl Interpreter {
         atomized_key: AtomizedPropertyKey<'_>,
         slot: crate::feedback::PropertyFeedbackSlot<'_>,
     ) -> Result<bool, CommittedValueError> {
-        slot.record_attempt();
-        let name = atomized_key.name();
         let top_idx = stack.len() - 1;
         let mut receiver =
             *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
-        slot.record_length_receiver(name, receiver);
         let object = receiver.as_object();
         if object.is_none() {
             match self.projected_load(slot, receiver, atomized_key) {
@@ -113,20 +94,6 @@ impl Interpreter {
                 *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         }
         if let Some(obj) = object {
-            // The site's handlers: one shape compare selects the entry.
-            match slot.probe_load_hit(obj, &self.gc_heap) {
-                Some(LoadHit::Value(value)) => {
-                    slot.record_hit();
-                    Self::finish_property_fast_path_value(&mut stack[top_idx], dst, value)
-                        .map_err(CommittedValueError::Fatal)?;
-                    return Ok(true);
-                }
-                Some(LoadHit::Getter(getter)) => {
-                    slot.record_hit();
-                    return self.drive_getter(stack, context, obj_reg, dst, getter);
-                }
-                None => {}
-            }
             slot.record_miss();
             // Miss bookkeeping can scavenge, relocating the receiver; re-read
             // it from its rooted register before the handler install and the
@@ -271,6 +238,7 @@ impl Interpreter {
             }
             return Ok(true);
         }
+        let name = atomized_key.name();
         if let Some(bound) = receiver.as_bound_function() {
             let bound = &bound;
             match function_metadata::bound_own_property_descriptor(bound, &mut self.gc_heap, name)

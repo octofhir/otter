@@ -5031,6 +5031,72 @@ fn bound_bytecode_construct_receiver_uses_young_allocation_with_frame_roots() {
 }
 
 #[test]
+fn comparison_branch_preserves_destination_and_charges_each_opcode() {
+    use Operand::{Imm32, Register};
+    for (branch, limit, condition, taken) in [
+        (Op::JumpIfFalse, 2, 0, false),
+        (Op::JumpIfFalse, 1, 0, true),
+        (Op::JumpIfTrue, 1, 0, false),
+        (Op::JumpIfTrue, 2, 0, true),
+        // The comparison is true, but the jump reads a different register.
+        (Op::JumpIfFalse, 2, 1, true),
+    ] {
+        let module = module_with(
+            vec![
+                Instruction {
+                    pc: 0,
+                    op: Op::LoadInt32,
+                    operands: vec![Register(2), Imm32(1)],
+                },
+                Instruction {
+                    pc: 1,
+                    op: Op::LoadFalse,
+                    operands: vec![Register(1)],
+                },
+                Instruction {
+                    pc: 2,
+                    op: Op::LessThanImm,
+                    operands: vec![Register(0), Register(2), Imm32(limit)],
+                },
+                Instruction {
+                    pc: 3,
+                    op: branch,
+                    operands: vec![Imm32(1), Register(condition)],
+                },
+                Instruction {
+                    pc: 4,
+                    op: Op::Return,
+                    operands: vec![Register(0)],
+                },
+                Instruction {
+                    pc: 5,
+                    op: Op::ReturnUndefined,
+                    operands: vec![],
+                },
+            ],
+            3,
+        );
+        let mut interp = Interpreter::new().unwrap();
+        let context = interp.link_module(module, Default::default()).unwrap();
+        let expected = if taken {
+            Value::undefined()
+        } else {
+            Value::boolean(limit > 1)
+        };
+        assert_eq!(interp.run(&context).unwrap(), expected);
+        assert_eq!(interp.work_budget_stats().work_units_executed, 5);
+        // Reject immediately before the conditional jump would execute.
+        interp.set_work_budget(WorkBudget {
+            on_exceeded: WorkBudgetExceededAction::Reject,
+            max_work_units_per_turn: Some(3),
+            ..WorkBudget::default()
+        });
+        let err = interp.run(&context).unwrap_err();
+        assert!(matches!(err.error, VmError::BudgetExceeded));
+    }
+}
+
+#[test]
 fn work_budget_stats_record_work_and_budget_observations() {
     let module = module_with(
         vec![

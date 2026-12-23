@@ -857,6 +857,20 @@ mod tests {
     }
 
     #[test]
+    fn empty_frame_has_no_register_storage() {
+        static_assertions::assert_not_impl_any!(RegisterWindow: Clone, Copy);
+        let mut frame = Frame::new(
+            VmFrameHeader::interpreter(7, 0),
+            0,
+            Value::function(7),
+            Value::undefined(),
+        );
+        assert_eq!(frame.register_base(), 0);
+        assert_eq!(frame.registers.first(), None);
+        assert_eq!(frame.registers.first_mut(), None);
+    }
+
+    #[test]
     fn native_frame_publishes_an_actual_window_for_every_call() {
         let mut frame = Frame::new(
             VmFrameHeader::interpreter(7, 3),

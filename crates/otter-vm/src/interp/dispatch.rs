@@ -18,6 +18,8 @@
 //! its wakeup, a compiler completion, or retraining needs a decision.
 //! Retraining charges only fetched interpreter opcodes, never static loop
 //! spans or compiled execution. Activation-local evidence survives staged calls.
+//! The fetch is shared with out-of-line handlers. Register borrows end
+//! before hooks, calls or GC; only a copied value crosses an operation.
 //! Completed terminal semantic failures leave through `DispatchOutcome::Fatal`;
 //! ordinary source errors retain the existing `VmError` handler path.
 //!
@@ -374,7 +376,7 @@ impl Interpreter {
                     "an interpreter run dispatches one activation"
                 );
                 let idx = pc as usize;
-                let Some(instruction) = code.get(idx) else {
+                let Some(instruction) = function.instr_at_index(idx) else {
                     tick.pc = pc;
                     return Err(VmError::MissingReturn);
                 };
@@ -399,13 +401,10 @@ impl Interpreter {
                     }
                 }
                 let word = |index: usize| instruction.inline_word(index);
-                let registers = top_frame!().registers.as_mut_ptr();
-                // SAFETY (both): a schema register operand, bounded by the
-                // build-time verifier against this activation's window.
-                let read = |register: u32| unsafe { *registers.add(register as usize) };
-                let write = |register: u32, value: Value| unsafe {
-                    *registers.add(register as usize) = value
-                };
+                let window: &mut [Value] = &mut top_frame!().registers;
+                let registers = std::cell::Cell::from_mut(window).as_slice_of_cells();
+                let read = |register: u32| registers[register as usize].get();
+                let write = |register: u32, value: Value| registers[register as usize].set(value);
                 // Take the branch at operand 0: a back edge polls for
                 // interruption. A scheduled JIT wakeup publishes source work
                 // and can enter compiled code. Anything apply_branch would
@@ -480,6 +479,23 @@ impl Interpreter {
                                 feedback.record_arith(lhs, rhs);
                             }
                             write(word(0), result);
+                            // A comparison followed by an untaken conditional
+                            // jump needs no second dispatch. Keep the Boolean
+                            // visible and charge both instructions. Taken edges
+                            // still use the normal interrupt and OSR path.
+                            if !has_hooks
+                                && !jit_installed
+                                && let Some(branch) = code.get(idx + 1)
+                                && matches!(branch.op, Op::JumpIfTrue | Op::JumpIfFalse)
+                                && branch.inline_word(1) == word(0)
+                                && result == Value::boolean(branch.op == Op::JumpIfFalse)
+                            {
+                                budget_work.units = budget_work
+                                    .units
+                                    .wrapping_add(u64::from(branch.work_units()));
+                                pc += 2;
+                                continue 'dispatch;
+                            }
                             pc += 1;
                             continue 'dispatch;
                         }
@@ -630,191 +646,215 @@ impl Interpreter {
                 top_frame!().pc = pc;
                 tick.pc = pc;
                 let step = match op {
-                    Op::ReturnValue | Op::Return => self.op_return_value(&mut run, idx),
-                    Op::ReturnUndefined => self.op_return_undefined(&mut run, idx),
-                    Op::ReturnDerived => self.op_return_derived(&mut run, idx),
-                    Op::Call | Op::CallWithThis => self.op_call(&mut run, idx),
-                    Op::TailCall => self.op_tail_call(&mut run, idx),
-                    Op::CallForwardArguments => self.op_call_forward_arguments(&mut run, idx),
-                    Op::CallMethodValue => self.op_call_method_value(&mut run, idx),
-                    Op::CallSpread => self.op_call_spread(&mut run, idx),
-                    Op::New => self.op_new(&mut run, idx),
-                    Op::SuperConstruct => self.op_super_construct(&mut run, idx),
-                    Op::NewSpread => self.op_new_spread(&mut run, idx),
-                    Op::SuperConstructSpread => self.op_super_construct_spread(&mut run, idx),
-                    Op::BindThisValue => self.op_bind_this_value(&mut run, idx),
-                    Op::Throw => self.op_throw(&mut run, idx),
-                    Op::Await => self.op_await(&mut run, idx),
-                    Op::YieldDelegate => self.op_yield_delegate(&mut run, idx),
-                    Op::Yield => self.op_yield(&mut run, idx),
-                    Op::GeneratorStart => self.op_generator_start(&mut run, idx),
-                    Op::ToNumber => self.op_to_number(&mut run, idx),
-                    Op::ToPrimitive => self.op_to_primitive(&mut run, idx),
-                    Op::GetIterator => self.op_get_iterator(&mut run, idx),
-                    Op::GetAsyncIterator => self.op_get_async_iterator(&mut run, idx),
-                    Op::IteratorNext => self.op_iterator_next(&mut run, idx),
-                    Op::IteratorClose => self.op_iterator_close(&mut run, idx),
-                    Op::IteratorCloseThrow => self.op_iterator_close_throw(&mut run, idx),
-                    Op::AsyncIteratorReturn => self.op_async_iterator_return(&mut run, idx),
-                    Op::CheckIteratorResult => self.op_check_iterator_result(&mut run, idx),
-                    Op::HasNamedProperty => self.op_has_named_property(&mut run, idx),
-                    Op::LoadProperty => self.op_load_property(&mut run, idx),
-                    Op::LoadElement => self.op_load_element(&mut run, idx),
-                    Op::LoadSuperProperty => self.op_load_super_property(&mut run, idx),
-                    Op::LoadSuperElement => self.op_load_super_element(&mut run, idx),
-                    Op::SetSuperProperty => self.op_set_super_property(&mut run, idx),
-                    Op::SetSuperElement => self.op_set_super_element(&mut run, idx),
-                    Op::StoreProperty => self.op_store_property(&mut run, idx),
-                    Op::StorePropertyStrict => self.op_store_property_strict(&mut run, idx),
+                    Op::Nop
+                    | Op::LoadUndefined
+                    | Op::LoadHole
+                    | Op::LoadTrue
+                    | Op::LoadFalse
+                    | Op::LoadNull
+                    | Op::LoadInt32
+                    | Op::LoadLocal
+                    | Op::StoreLocal => unreachable!("committed inline"),
+                    Op::ReturnValue | Op::Return => self.op_return_value(&mut run, instruction),
+                    Op::ReturnUndefined => self.op_return_undefined(&mut run, instruction),
+                    Op::ReturnDerived => self.op_return_derived(&mut run, instruction),
+                    Op::Call | Op::CallWithThis => self.op_call(&mut run, instruction),
+                    Op::TailCall => self.op_tail_call(&mut run, instruction),
+                    Op::CallForwardArguments => {
+                        self.op_call_forward_arguments(&mut run, instruction)
+                    }
+                    Op::CallMethodValue => self.op_call_method_value(&mut run, instruction),
+                    Op::CallSpread => self.op_call_spread(&mut run, instruction),
+                    Op::New => self.op_new(&mut run, instruction),
+                    Op::SuperConstruct => self.op_super_construct(&mut run, instruction),
+                    Op::NewSpread => self.op_new_spread(&mut run, instruction),
+                    Op::SuperConstructSpread => {
+                        self.op_super_construct_spread(&mut run, instruction)
+                    }
+                    Op::BindThisValue => self.op_bind_this_value(&mut run, instruction),
+                    Op::Throw => self.op_throw(&mut run, instruction),
+                    Op::Await => self.op_await(&mut run, instruction),
+                    Op::YieldDelegate => self.op_yield_delegate(&mut run, instruction),
+                    Op::Yield => self.op_yield(&mut run, instruction),
+                    Op::GeneratorStart => self.op_generator_start(&mut run, instruction),
+                    Op::ToNumber => self.op_to_number(&mut run, instruction),
+                    Op::ToPrimitive => self.op_to_primitive(&mut run, instruction),
+                    Op::GetIterator => self.op_get_iterator(&mut run, instruction),
+                    Op::GetAsyncIterator => self.op_get_async_iterator(&mut run, instruction),
+                    Op::IteratorNext => self.op_iterator_next(&mut run, instruction),
+                    Op::IteratorClose => self.op_iterator_close(&mut run, instruction),
+                    Op::IteratorCloseThrow => self.op_iterator_close_throw(&mut run, instruction),
+                    Op::AsyncIteratorReturn => self.op_async_iterator_return(&mut run, instruction),
+                    Op::CheckIteratorResult => self.op_check_iterator_result(&mut run, instruction),
+                    Op::HasNamedProperty => self.op_has_named_property(&mut run, instruction),
+                    Op::LoadProperty => self.op_load_property(&mut run, instruction),
+                    Op::LoadElement => self.op_load_element(&mut run, instruction),
+                    Op::LoadSuperProperty => self.op_load_super_property(&mut run, instruction),
+                    Op::LoadSuperElement => self.op_load_super_element(&mut run, instruction),
+                    Op::SetSuperProperty => self.op_set_super_property(&mut run, instruction),
+                    Op::SetSuperElement => self.op_set_super_element(&mut run, instruction),
+                    Op::StoreProperty => self.op_store_property(&mut run, instruction),
+                    Op::StorePropertyStrict => self.op_store_property_strict(&mut run, instruction),
                     Op::StoreElement | Op::StoreElementStrict => {
-                        self.op_store_element(&mut run, idx)
+                        self.op_store_element(&mut run, instruction)
                     }
-                    Op::Instanceof => self.op_instanceof(&mut run, idx),
-                    Op::HasProperty => self.op_has_property(&mut run, idx),
-                    Op::DeleteProperty => self.op_delete_property(&mut run, idx),
-                    Op::DeleteElement => self.op_delete_element(&mut run, idx),
-                    Op::GetPrototype => self.op_get_prototype(&mut run, idx),
-                    Op::SetPrototype => self.op_set_prototype(&mut run, idx),
-                    Op::Eval => self.op_eval(&mut run, idx),
+                    Op::Instanceof => self.op_instanceof(&mut run, instruction),
+                    Op::HasProperty => self.op_has_property(&mut run, instruction),
+                    Op::DeleteProperty => self.op_delete_property(&mut run, instruction),
+                    Op::DeleteElement => self.op_delete_element(&mut run, instruction),
+                    Op::GetPrototype => self.op_get_prototype(&mut run, instruction),
+                    Op::SetPrototype => self.op_set_prototype(&mut run, instruction),
+                    Op::Eval => self.op_eval(&mut run, instruction),
                     Op::LoadArgumentsLength | Op::LoadArgumentsElement => {
-                        self.op_load_arguments_length(&mut run, idx)
+                        self.op_load_arguments_length(&mut run, instruction)
                     }
-                    Op::CollectArguments => self.op_collect_arguments(&mut run, idx),
-                    Op::Nop => self.op_nop(&mut run, idx),
-                    Op::LoadUndefined => self.op_load_undefined(&mut run, idx),
-                    Op::LoadHole => self.op_load_hole(&mut run, idx),
-                    Op::LoadTrue => self.op_load_true(&mut run, idx),
-                    Op::LoadFalse => self.op_load_false(&mut run, idx),
-                    Op::LoadNull => self.op_load_null(&mut run, idx),
-                    Op::LoadInt32 => self.op_load_int32(&mut run, idx),
-                    Op::LoadNumber => self.op_load_number(&mut run, idx),
-                    Op::LoadString => self.op_load_string(&mut run, idx),
-                    Op::LoadLength => self.op_load_length(&mut run, idx),
-                    Op::LogicalNot => self.op_logical_not(&mut run, idx),
-                    Op::ToBoolean => self.op_to_boolean(&mut run, idx),
-                    Op::GetStringIndex => self.op_get_string_index(&mut run, idx),
-                    Op::TypeOf => self.op_type_of(&mut run, idx),
-                    Op::TestTypeOf => self.op_test_type_of(&mut run, idx),
-                    Op::LoadThis => self.op_load_this(&mut run, idx),
-                    Op::LoadNewTarget => self.op_load_new_target(&mut run, idx),
-                    Op::NewObject => self.op_new_object(&mut run, idx),
-                    Op::NewArray => self.op_new_array(&mut run, idx),
-                    Op::NewArrayBoilerplate => self.op_new_array_boilerplate(&mut run, idx),
-                    Op::NewObjectLiteral => self.op_new_object_literal(&mut run, idx),
-                    Op::LoadRegExp => self.op_load_reg_exp(&mut run, idx),
-                    Op::LoadBigInt => self.op_load_big_int(&mut run, idx),
-                    Op::LoadClosureContext => self.op_load_closure_context(&mut run, idx),
-                    Op::LoadSelf => self.op_load_self(&mut run, idx),
-                    Op::CreateContext => self.op_create_context(&mut run, idx),
-                    Op::CopyContext => self.op_copy_context(&mut run, idx),
+                    Op::CollectArguments => self.op_collect_arguments(&mut run, instruction),
+                    Op::LoadNumber => self.op_load_number(&mut run, instruction),
+                    Op::LoadString => self.op_load_string(&mut run, instruction),
+                    Op::LoadLength => self.op_load_length(&mut run, instruction),
+                    Op::LogicalNot => self.op_logical_not(&mut run, instruction),
+                    Op::ToBoolean => self.op_to_boolean(&mut run, instruction),
+                    Op::GetStringIndex => self.op_get_string_index(&mut run, instruction),
+                    Op::TypeOf => self.op_type_of(&mut run, instruction),
+                    Op::TestTypeOf => self.op_test_type_of(&mut run, instruction),
+                    Op::LoadThis => self.op_load_this(&mut run, instruction),
+                    Op::LoadNewTarget => self.op_load_new_target(&mut run, instruction),
+                    Op::NewObject => self.op_new_object(&mut run, instruction),
+                    Op::NewArray => self.op_new_array(&mut run, instruction),
+                    Op::NewArrayBoilerplate => self.op_new_array_boilerplate(&mut run, instruction),
+                    Op::NewObjectLiteral => self.op_new_object_literal(&mut run, instruction),
+                    Op::LoadRegExp => self.op_load_reg_exp(&mut run, instruction),
+                    Op::LoadBigInt => self.op_load_big_int(&mut run, instruction),
+                    Op::LoadClosureContext => self.op_load_closure_context(&mut run, instruction),
+                    Op::LoadSelf => self.op_load_self(&mut run, instruction),
+                    Op::CreateContext => self.op_create_context(&mut run, instruction),
+                    Op::CopyContext => self.op_copy_context(&mut run, instruction),
                     Op::LoadContextSlot | Op::LoadContextSlotChecked => {
-                        self.op_load_context_slot(&mut run, idx)
+                        self.op_load_context_slot(&mut run, instruction)
                     }
                     Op::StoreContextSlot | Op::StoreContextSlotChecked => {
-                        self.op_store_context_slot(&mut run, idx)
+                        self.op_store_context_slot(&mut run, instruction)
                     }
-                    Op::BindThisContextSlot => self.op_bind_this_context_slot(&mut run, idx),
-                    Op::CollectRest => self.op_collect_rest(&mut run, idx),
-                    Op::MakeFunction => self.op_make_function(&mut run, idx),
-                    Op::MakeClass => self.op_make_class(&mut run, idx),
-                    Op::NewError => self.op_new_error(&mut run, idx),
-                    Op::LoadGlobalThis => self.op_load_global_this(&mut run, idx),
-                    Op::LoadGlobalOrThrow => self.op_load_global_or_throw(&mut run, idx),
-                    Op::LoadGlobalOrUndefined => self.op_load_global_or_undefined(&mut run, idx),
-                    Op::DeclareGlobalVar => self.op_declare_global_var(&mut run, idx),
-                    Op::GetTemplateObject => self.op_get_template_object(&mut run, idx),
-                    Op::LoadLookupSlot => self.op_load_lookup_slot(&mut run, idx),
-                    Op::StoreLookupSlot => self.op_store_lookup_slot(&mut run, idx),
-                    Op::DeleteLookupSlot => self.op_delete_lookup_slot(&mut run, idx),
+                    Op::BindThisContextSlot => {
+                        self.op_bind_this_context_slot(&mut run, instruction)
+                    }
+                    Op::CollectRest => self.op_collect_rest(&mut run, instruction),
+                    Op::MakeFunction => self.op_make_function(&mut run, instruction),
+                    Op::MakeClass => self.op_make_class(&mut run, instruction),
+                    Op::NewError => self.op_new_error(&mut run, instruction),
+                    Op::LoadGlobalThis => self.op_load_global_this(&mut run, instruction),
+                    Op::LoadGlobalOrThrow => self.op_load_global_or_throw(&mut run, instruction),
+                    Op::LoadGlobalOrUndefined => {
+                        self.op_load_global_or_undefined(&mut run, instruction)
+                    }
+                    Op::DeclareGlobalVar => self.op_declare_global_var(&mut run, instruction),
+                    Op::GetTemplateObject => self.op_get_template_object(&mut run, instruction),
+                    Op::LoadLookupSlot => self.op_load_lookup_slot(&mut run, instruction),
+                    Op::StoreLookupSlot => self.op_store_lookup_slot(&mut run, instruction),
+                    Op::DeleteLookupSlot => self.op_delete_lookup_slot(&mut run, instruction),
                     Op::LoadLookupGlobal | Op::TypeofLookupGlobal => {
-                        self.op_load_lookup_global(&mut run, idx)
+                        self.op_load_lookup_global(&mut run, instruction)
                     }
-                    Op::StoreLookupGlobal => self.op_store_lookup_global(&mut run, idx),
-                    Op::DeleteLookupGlobal => self.op_delete_lookup_global(&mut run, idx),
-                    Op::ResolveLookupRef => self.op_resolve_lookup_ref(&mut run, idx),
-                    Op::StoreRef => self.op_store_ref(&mut run, idx),
-                    Op::DeclareEvalVar => self.op_declare_eval_var(&mut run, idx),
-                    Op::StoreVarScope => self.op_store_var_scope(&mut run, idx),
-                    Op::NewPrivateName => self.op_new_private_name(&mut run, idx),
-                    Op::DefineGlobalFunction => self.op_define_global_function(&mut run, idx),
-                    Op::DeclareGlobalLex => self.op_declare_global_lex(&mut run, idx),
-                    Op::StoreGlobalBinding => self.op_store_global_binding(&mut run, idx),
-                    Op::InitGlobalLex => self.op_init_global_lex(&mut run, idx),
-                    Op::ClassCheck => self.op_class_check(&mut run, idx),
-                    Op::DefineDataProperty => self.op_define_data_property(&mut run, idx),
-                    Op::SetFunctionName => self.op_set_function_name(&mut run, idx),
-                    Op::PrivateGet => self.op_private_get(&mut run, idx),
-                    Op::PrivateSet => self.op_private_set(&mut run, idx),
-                    Op::ToNumeric => self.op_to_numeric(&mut run, idx),
-                    Op::ToObject => self.op_to_object(&mut run, idx),
-                    Op::ToPropertyKey => self.op_to_property_key(&mut run, idx),
-                    Op::PrivateBrandCheck => self.op_private_brand_check(&mut run, idx),
-                    Op::Increment => self.op_increment(&mut run, idx),
-                    Op::ValidateGlobalDecl => self.op_validate_global_decl(&mut run, idx),
-                    Op::DefineGlobalVar => self.op_define_global_var(&mut run, idx),
-                    Op::ImportNamespace => self.op_import_namespace(&mut run, idx),
-                    Op::ImportNamespaceDeferred => self.op_import_namespace_deferred(&mut run, idx),
-                    Op::ModuleNamespaceObject => self.op_module_namespace_object(&mut run, idx),
-                    Op::LoadImportBinding => self.op_load_import_binding(&mut run, idx),
-                    Op::EvaluateModule => self.op_evaluate_module(&mut run, idx),
-                    Op::MarkModuleEvaluated => self.op_mark_module_evaluated(&mut run, idx),
-                    Op::ImportMetaResolve => self.op_import_meta_resolve(&mut run, idx),
-                    Op::PromiseFulfilledOf => self.op_promise_fulfilled_of(&mut run, idx),
-                    Op::ArrayPush => self.op_array_push(&mut run, idx),
-                    Op::SpreadAppend => self.op_spread_append(&mut run, idx),
-                    Op::NewWeakRef => self.op_new_weak_ref(&mut run, idx),
-                    Op::NewFinalizationRegistry => self.op_new_finalization_registry(&mut run, idx),
-                    Op::NewCollection => self.op_new_collection(&mut run, idx),
-                    Op::SymbolLoad => self.op_symbol_load(&mut run, idx),
-                    Op::TemporalLoad => self.op_temporal_load(&mut run, idx),
-                    Op::GlobalBindingExists => self.op_global_binding_exists(&mut run, idx),
-                    Op::StoreGlobalChecked => self.op_store_global_checked(&mut run, idx),
-                    Op::Jump => self.op_jump(&mut run, idx),
-                    Op::JumpIfTrue => self.op_jump_if_true(&mut run, idx),
-                    Op::JumpIfFalse => self.op_jump_if_false(&mut run, idx),
-                    Op::JumpIfNullish => self.op_jump_if_nullish(&mut run, idx),
-                    Op::LoadLocal => self.op_load_local(&mut run, idx),
-                    Op::StoreLocal => self.op_store_local(&mut run, idx),
-                    Op::TdzError => self.op_tdz_error(&mut run, idx),
-                    Op::Add => self.op_add(&mut run, idx),
-                    Op::AddImm => self.op_add_imm(&mut run, idx),
-                    Op::SubImm => self.op_sub_imm(&mut run, idx),
-                    Op::BitwiseAndImm => self.op_bitwise_and_imm(&mut run, idx),
-                    Op::LessThanImm => self.op_less_than_imm(&mut run, idx),
-                    Op::EqualImm => self.op_equal_imm(&mut run, idx),
-                    Op::NotEqualImm => self.op_not_equal_imm(&mut run, idx),
-                    Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Pow => self.op_sub(&mut run, idx),
-                    Op::BitwiseAnd => self.op_bitwise_and(&mut run, idx),
-                    Op::BitwiseOr => self.op_bitwise_or(&mut run, idx),
-                    Op::BitwiseXor => self.op_bitwise_xor(&mut run, idx),
-                    Op::Shl => self.op_shl(&mut run, idx),
-                    Op::Shr => self.op_shr(&mut run, idx),
+                    Op::StoreLookupGlobal => self.op_store_lookup_global(&mut run, instruction),
+                    Op::DeleteLookupGlobal => self.op_delete_lookup_global(&mut run, instruction),
+                    Op::ResolveLookupRef => self.op_resolve_lookup_ref(&mut run, instruction),
+                    Op::StoreRef => self.op_store_ref(&mut run, instruction),
+                    Op::DeclareEvalVar => self.op_declare_eval_var(&mut run, instruction),
+                    Op::StoreVarScope => self.op_store_var_scope(&mut run, instruction),
+                    Op::NewPrivateName => self.op_new_private_name(&mut run, instruction),
+                    Op::DefineGlobalFunction => {
+                        self.op_define_global_function(&mut run, instruction)
+                    }
+                    Op::DeclareGlobalLex => self.op_declare_global_lex(&mut run, instruction),
+                    Op::StoreGlobalBinding => self.op_store_global_binding(&mut run, instruction),
+                    Op::InitGlobalLex => self.op_init_global_lex(&mut run, instruction),
+                    Op::ClassCheck => self.op_class_check(&mut run, instruction),
+                    Op::DefineDataProperty => self.op_define_data_property(&mut run, instruction),
+                    Op::SetFunctionName => self.op_set_function_name(&mut run, instruction),
+                    Op::PrivateGet => self.op_private_get(&mut run, instruction),
+                    Op::PrivateSet => self.op_private_set(&mut run, instruction),
+                    Op::ToNumeric => self.op_to_numeric(&mut run, instruction),
+                    Op::ToObject => self.op_to_object(&mut run, instruction),
+                    Op::ToPropertyKey => self.op_to_property_key(&mut run, instruction),
+                    Op::PrivateBrandCheck => self.op_private_brand_check(&mut run, instruction),
+                    Op::Increment => self.op_increment(&mut run, instruction),
+                    Op::ValidateGlobalDecl => self.op_validate_global_decl(&mut run, instruction),
+                    Op::DefineGlobalVar => self.op_define_global_var(&mut run, instruction),
+                    Op::ImportNamespace => self.op_import_namespace(&mut run, instruction),
+                    Op::ImportNamespaceDeferred => {
+                        self.op_import_namespace_deferred(&mut run, instruction)
+                    }
+                    Op::ModuleNamespaceObject => {
+                        self.op_module_namespace_object(&mut run, instruction)
+                    }
+                    Op::LoadImportBinding => self.op_load_import_binding(&mut run, instruction),
+                    Op::EvaluateModule => self.op_evaluate_module(&mut run, instruction),
+                    Op::MarkModuleEvaluated => self.op_mark_module_evaluated(&mut run, instruction),
+                    Op::ImportMetaResolve => self.op_import_meta_resolve(&mut run, instruction),
+                    Op::PromiseFulfilledOf => self.op_promise_fulfilled_of(&mut run, instruction),
+                    Op::ArrayPush => self.op_array_push(&mut run, instruction),
+                    Op::SpreadAppend => self.op_spread_append(&mut run, instruction),
+                    Op::NewWeakRef => self.op_new_weak_ref(&mut run, instruction),
+                    Op::NewFinalizationRegistry => {
+                        self.op_new_finalization_registry(&mut run, instruction)
+                    }
+                    Op::NewCollection => self.op_new_collection(&mut run, instruction),
+                    Op::SymbolLoad => self.op_symbol_load(&mut run, instruction),
+                    Op::TemporalLoad => self.op_temporal_load(&mut run, instruction),
+                    Op::GlobalBindingExists => self.op_global_binding_exists(&mut run, instruction),
+                    Op::StoreGlobalChecked => self.op_store_global_checked(&mut run, instruction),
+                    Op::Jump => self.op_jump(&mut run, instruction),
+                    Op::JumpIfTrue => self.op_jump_if_true(&mut run, instruction),
+                    Op::JumpIfFalse => self.op_jump_if_false(&mut run, instruction),
+                    Op::JumpIfNullish => self.op_jump_if_nullish(&mut run, instruction),
+                    Op::TdzError => self.op_tdz_error(&mut run, instruction),
+                    Op::Add => self.op_add(&mut run, instruction),
+                    Op::AddImm => self.op_add_imm(&mut run, instruction),
+                    Op::SubImm => self.op_sub_imm(&mut run, instruction),
+                    Op::BitwiseAndImm => self.op_bitwise_and_imm(&mut run, instruction),
+                    Op::LessThanImm => self.op_less_than_imm(&mut run, instruction),
+                    Op::EqualImm => self.op_equal_imm(&mut run, instruction),
+                    Op::NotEqualImm => self.op_not_equal_imm(&mut run, instruction),
+                    Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Pow => {
+                        self.op_sub(&mut run, instruction)
+                    }
+                    Op::BitwiseAnd => self.op_bitwise_and(&mut run, instruction),
+                    Op::BitwiseOr => self.op_bitwise_or(&mut run, instruction),
+                    Op::BitwiseXor => self.op_bitwise_xor(&mut run, instruction),
+                    Op::Shl => self.op_shl(&mut run, instruction),
+                    Op::Shr => self.op_shr(&mut run, instruction),
                     Op::LessThan | Op::LessEq | Op::GreaterThan | Op::GreaterEq => {
-                        self.op_less_than(&mut run, idx)
+                        self.op_less_than(&mut run, instruction)
                     }
-                    Op::Ushr => self.op_ushr(&mut run, idx),
-                    Op::Neg => self.op_neg(&mut run, idx),
-                    Op::BitwiseNot => self.op_bitwise_not(&mut run, idx),
+                    Op::Ushr => self.op_ushr(&mut run, instruction),
+                    Op::Neg => self.op_neg(&mut run, instruction),
+                    Op::BitwiseNot => self.op_bitwise_not(&mut run, instruction),
                     Op::Equal
                     | Op::NotEqual
                     | Op::LooseEqual
                     | Op::LooseNotEqual
-                    | Op::SameValue => self.op_equal(&mut run, idx),
-                    Op::ArrayLength => self.op_array_length(&mut run, idx),
-                    Op::IsEvalIntrinsic => self.op_is_eval_intrinsic(&mut run, idx),
-                    Op::MakeClosure => self.op_make_closure(&mut run, idx),
-                    Op::ArrayBufferCall => self.op_array_buffer_call(&mut run, idx),
-                    Op::SharedArrayBufferCall => self.op_shared_array_buffer_call(&mut run, idx),
-                    Op::BigIntCall | Op::DataViewCall => self.op_big_int_call(&mut run, idx),
-                    Op::ForInKeys => self.op_for_in_keys(&mut run, idx),
-                    Op::CopyDataProperties => self.op_copy_data_properties(&mut run, idx),
-                    Op::StarReexport => self.op_star_reexport(&mut run, idx),
-                    Op::DefineOwnProperty => self.op_define_own_property(&mut run, idx),
-                    Op::DefineMember => self.op_define_member(&mut run, idx),
-                    Op::PromiseNew => self.op_promise_new(&mut run, idx),
-                    Op::PromiseCall => self.op_promise_call(&mut run, idx),
-                    Op::ImportNamespaceDynamic => self.op_import_namespace_dynamic(&mut run, idx),
-                    Op::BindFunction => self.op_bind_function(&mut run, idx),
+                    | Op::SameValue => self.op_equal(&mut run, instruction),
+                    Op::ArrayLength => self.op_array_length(&mut run, instruction),
+                    Op::IsEvalIntrinsic => self.op_is_eval_intrinsic(&mut run, instruction),
+                    Op::MakeClosure => self.op_make_closure(&mut run, instruction),
+                    Op::ArrayBufferCall => self.op_array_buffer_call(&mut run, instruction),
+                    Op::SharedArrayBufferCall => {
+                        self.op_shared_array_buffer_call(&mut run, instruction)
+                    }
+                    Op::BigIntCall | Op::DataViewCall => {
+                        self.op_big_int_call(&mut run, instruction)
+                    }
+                    Op::ForInKeys => self.op_for_in_keys(&mut run, instruction),
+                    Op::CopyDataProperties => self.op_copy_data_properties(&mut run, instruction),
+                    Op::StarReexport => self.op_star_reexport(&mut run, instruction),
+                    Op::DefineOwnProperty => self.op_define_own_property(&mut run, instruction),
+                    Op::DefineMember => self.op_define_member(&mut run, instruction),
+                    Op::PromiseNew => self.op_promise_new(&mut run, instruction),
+                    Op::PromiseCall => self.op_promise_call(&mut run, instruction),
+                    Op::ImportNamespaceDynamic => {
+                        self.op_import_namespace_dynamic(&mut run, instruction)
+                    }
+                    Op::BindFunction => self.op_bind_function(&mut run, instruction),
                 }?;
                 match step {
                     super::dispatch_ops::OpStep::Dispatch => pc = top_frame!().pc,

@@ -1,4 +1,4 @@
-//! Every opcode's full semantics, out of the interpreter's hot loop.
+//! Out-of-line opcode handlers for the interpreter.
 //!
 //! # Contents
 //! - [`OpStep`] — where the dispatch loop continues after one opcode.
@@ -11,6 +11,8 @@
 //!   function, so each prologue saves only what its family uses.
 //!
 //! # Invariants
+//! - Each handler receives the instruction already fetched by the loop.
+//!   Pure register moves and successful numeric folds never enter a handler.
 //! - The fetch loop in [`super::dispatch`] publishes the frame's PC before
 //!   calling a handler and reloads it after; a handler reads and advances
 //!   the frame's PC exactly as the single-function loop did.
@@ -67,14 +69,12 @@ impl Interpreter {
     pub(super) fn op_return_value(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let depth: usize = run.depth;
         let floor: ActivationFloor = run.floor;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let src = instr.reg(0);
         let value = top_frame!(top_ptr)
             .registers
@@ -92,7 +92,7 @@ impl Interpreter {
     pub(super) fn op_return_undefined(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        _idx: usize,
+        _instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
@@ -112,13 +112,11 @@ impl Interpreter {
     pub(super) fn op_return_derived(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (value_reg, ctx_reg) = (instr.reg(0), instr.reg(1));
         let coord = otter_bytecode::ContextCoord::from_imm32(instr.imm(2))
             .ok_or(VmError::InvalidOperand)?;
@@ -137,15 +135,13 @@ impl Interpreter {
     pub(super) fn op_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         // Both forms already own the loaded callable. Record its
         // exact native identity before execution can collect;
@@ -209,14 +205,12 @@ impl Interpreter {
     pub(super) fn op_tail_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -258,15 +252,13 @@ impl Interpreter {
     pub(super) fn op_call_forward_arguments(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 let frame = &(*top_frame!(top_ptr));
@@ -314,7 +306,7 @@ impl Interpreter {
     pub(super) fn op_call_method_value(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
@@ -322,8 +314,6 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let function_id: u32 = run.function_id;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         if jit_installed {
             self.record_call_attempt_feedback(function, instr.instruction_pc);
         }
@@ -441,14 +431,12 @@ impl Interpreter {
     pub(super) fn op_call_spread(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -480,15 +468,13 @@ impl Interpreter {
     pub(super) fn op_new(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -560,15 +546,13 @@ impl Interpreter {
     pub(super) fn op_super_construct(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -639,14 +623,12 @@ impl Interpreter {
     pub(super) fn op_new_spread(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -714,14 +696,12 @@ impl Interpreter {
     pub(super) fn op_super_construct_spread(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let native_target = jit_installed
             .then(|| {
                 function
@@ -789,12 +769,10 @@ impl Interpreter {
     pub(super) fn op_bind_this_value(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let src = instr.reg(0);
         self.run_bind_this_value_reg(stack, top_idx, src)?;
         Ok(OpStep::Activation)
@@ -805,14 +783,12 @@ impl Interpreter {
     pub(super) fn op_throw(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let src = instr.reg(0);
         let value = top_frame!(top_ptr)
             .registers
@@ -844,14 +820,12 @@ impl Interpreter {
     pub(super) fn op_await(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let awaited = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -897,13 +871,11 @@ impl Interpreter {
     pub(super) fn op_yield_delegate(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (kind_dst, value_dst, src) = instr.reg3();
         let yielded = *read_register(&(*top_frame!(top_ptr)), src)?;
         let owner = self
@@ -951,13 +923,11 @@ impl Interpreter {
     pub(super) fn op_yield(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (kind_dst, value_dst, src) = instr.reg3();
         let yielded = *read_register(&(*top_frame!(top_ptr)), src)?;
         let owner = self
@@ -1002,7 +972,7 @@ impl Interpreter {
     pub(super) fn op_generator_start(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        _idx: usize,
+        _instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
@@ -1038,13 +1008,11 @@ impl Interpreter {
     pub(super) fn op_to_number(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         (match self.run_to_number_regs(context, stack, top_idx, dst, src) {
@@ -1070,14 +1038,12 @@ impl Interpreter {
     pub(super) fn op_to_primitive(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         // Hot fast path: an already-primitive source (the dominant
         // case — numeric loop operands) is its own ToPrimitive
         // result. Skip the hint-token decode and the parked-ladder
@@ -1110,13 +1076,11 @@ impl Interpreter {
     pub(super) fn op_get_iterator(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         match self.drive_get_iterator(stack, context, operands) {
             Ok(()) => {}
@@ -1133,13 +1097,11 @@ impl Interpreter {
     pub(super) fn op_get_async_iterator(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         (match self.run_get_async_iterator_regs(context, &mut *stack, top_idx, dst, src) {
@@ -1161,15 +1123,13 @@ impl Interpreter {
     pub(super) fn op_iterator_next(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         // §7.4.8 IteratorStepValue — a throw out of `next` or out
         // of the result's getters sets the record's [[Done]], so
         // a handler's IteratorClose leaves it alone.
@@ -1178,7 +1138,8 @@ impl Interpreter {
         if cursor != crate::iterator_record::RecordCursor::Generic {
             if let crate::iterator_record::RecordCursor::Fast(_) = cursor {
                 let array = *read_register(&(*top_frame!(top_ptr)), iter_reg)?;
-                if let Some(feedback) = function.feedback_recorder_at(idx) {
+                if let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
+                {
                     feedback.record_element_family(self.element_family_of(array));
                 }
             }
@@ -1226,14 +1187,12 @@ impl Interpreter {
     pub(super) fn op_iterator_close(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         match self.close_iterator_record(context, stack, top_idx, instr.reg(0), false) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -1251,14 +1210,12 @@ impl Interpreter {
     pub(super) fn op_iterator_close_throw(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         match self.close_iterator_record(context, stack, top_idx, instr.reg(0), true) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -1275,13 +1232,11 @@ impl Interpreter {
     pub(super) fn op_async_iterator_return(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let result_reg = instr.reg(0);
         let called_reg = instr.reg(1);
         let iter_reg = instr.reg(2);
@@ -1315,11 +1270,9 @@ impl Interpreter {
     pub(super) fn op_check_iterator_result(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let value_reg = instr.reg(0);
         let value = *read_register(&(*top_frame!(top_ptr)), value_reg)?;
         // §7.4.11 step 8 — the awaited `return` result is an
@@ -1344,14 +1297,12 @@ impl Interpreter {
     pub(super) fn op_has_named_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let key = context
             .property_atom(instr.const_word(2))
             .ok_or(VmError::InvalidOperand)?;
@@ -1382,14 +1333,12 @@ impl Interpreter {
     pub(super) fn op_load_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let obj_reg = instr.reg(1);
         let name_idx = instr.const_word(2);
@@ -1426,7 +1375,7 @@ impl Interpreter {
     pub(super) fn op_load_element(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
@@ -1435,8 +1384,6 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let function_id: u32 = run.function_id;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, recv_reg, key_reg) = instr.reg3();
         let frame = &(*top_frame!(top_ptr));
         let (recv, key) = match (
@@ -1448,7 +1395,9 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        if jit_installed && let Some(feedback) = function.feedback_recorder_at(idx) {
+        if jit_installed
+            && let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
+        {
             self.record_element_access_feedback(feedback, instr.op, recv, key);
         }
         if recv.as_object().is_some() {
@@ -1497,14 +1446,12 @@ impl Interpreter {
     pub(super) fn op_load_super_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let home_reg = instr.reg(1);
         let name_idx = instr.const_word(2);
@@ -1535,14 +1482,12 @@ impl Interpreter {
     pub(super) fn op_load_super_element(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, home_reg, key_reg) = instr.reg3();
         let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
         let key_raw = *read_register(&(*top_frame!(top_ptr)), key_reg)?;
@@ -1568,14 +1513,12 @@ impl Interpreter {
     pub(super) fn op_set_super_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let home_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
         let value_reg = instr.reg(2);
@@ -1609,14 +1552,12 @@ impl Interpreter {
     pub(super) fn op_set_super_element(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (home_reg, key_reg, value_reg) = instr.reg3();
         let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
         let key_raw = *read_register(&(*top_frame!(top_ptr)), key_reg)?;
@@ -1648,14 +1589,12 @@ impl Interpreter {
     pub(super) fn op_store_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         if match self.drive_store_property(stack, context, operands, false) {
             Ok(value) => value,
@@ -1689,14 +1628,12 @@ impl Interpreter {
     pub(super) fn op_store_property_strict(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         if match self.drive_store_property(stack, context, operands, true) {
             Ok(value) => value,
@@ -1730,15 +1667,13 @@ impl Interpreter {
     pub(super) fn op_store_element(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let strict = instr.op == Op::StoreElementStrict;
         let (recv_reg, idx_reg, src_reg) = instr.reg3();
         let read_operands = |frame: &Frame| -> Result<_, VmError> {
@@ -1750,7 +1685,9 @@ impl Interpreter {
         };
         let function_id = run.function_id;
         let (mut receiver, mut key, mut value) = read_operands(&(*top_frame!(top_ptr)))?;
-        if jit_installed && let Some(feedback) = function.feedback_recorder_at(idx) {
+        if jit_installed
+            && let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
+        {
             feedback.record_arith(value, value);
             self.record_element_access_feedback(feedback, instr.op, receiver, key);
         }
@@ -1799,13 +1736,11 @@ impl Interpreter {
     pub(super) fn op_instanceof(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, lhs, rhs) = instr.reg3();
         let lhs = *read_register(&(*top_frame!(top_ptr)), lhs)?;
         let rhs = *read_register(&(*top_frame!(top_ptr)), rhs)?;
@@ -1835,13 +1770,11 @@ impl Interpreter {
     pub(super) fn op_has_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, lhs, rhs) = instr.reg3();
         let lhs = *read_register(&(*top_frame!(top_ptr)), lhs)?;
         let rhs = *read_register(&(*top_frame!(top_ptr)), rhs)?;
@@ -1869,14 +1802,12 @@ impl Interpreter {
     pub(super) fn op_delete_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         if match self.drive_delete_property_proxy(stack, context, operands) {
             Ok(value) => value,
@@ -1926,15 +1857,13 @@ impl Interpreter {
     pub(super) fn op_delete_element(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         if match self.drive_delete_element_proxy(stack, context, operands) {
             Ok(value) => value,
@@ -1984,13 +1913,11 @@ impl Interpreter {
     pub(super) fn op_get_prototype(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -2018,13 +1945,11 @@ impl Interpreter {
     pub(super) fn op_set_prototype(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let obj_reg = instr.reg(0);
         let proto_reg = instr.reg(1);
         let object = *read_register(&(*top_frame!(top_ptr)), obj_reg)?;
@@ -2055,13 +1980,11 @@ impl Interpreter {
     pub(super) fn op_eval(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         self.run_eval_operands(context, stack, operands)?;
         Ok(OpStep::Activation)
@@ -2072,14 +1995,12 @@ impl Interpreter {
     pub(super) fn op_load_arguments_length(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let dst = instr.reg(0);
         let key = (op == Op::LoadArgumentsElement)
@@ -2102,131 +2023,14 @@ impl Interpreter {
     pub(super) fn op_collect_arguments(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         self.run_collect_arguments_reg(context, stack, top_idx, dst, ctx)?;
         Ok(OpStep::Activation)
-    }
-
-    /// `Op::Nop`.
-    #[inline(never)]
-    pub(super) fn op_nop(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        _idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        top_frame!(top_ptr).advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadUndefined`.
-    #[inline(never)]
-    pub(super) fn op_load_undefined(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::undefined())?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadHole`.
-    #[inline(never)]
-    pub(super) fn op_load_hole(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::hole())?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadTrue`.
-    #[inline(never)]
-    pub(super) fn op_load_true(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::boolean(true))?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadFalse`.
-    #[inline(never)]
-    pub(super) fn op_load_false(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::boolean(false))?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadNull`.
-    #[inline(never)]
-    pub(super) fn op_load_null(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::null())?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::LoadInt32`.
-    #[inline(never)]
-    pub(super) fn op_load_int32(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let imm = instr.imm(1);
-        let frame = &mut (*top_frame!(top_ptr));
-        write_register(frame, dst, Value::number(NumberValue::Smi(imm)))?;
-        frame.advance_pc()?;
-        Ok(OpStep::Dispatch)
     }
 
     /// `Op::LoadNumber`.
@@ -2234,12 +2038,10 @@ impl Interpreter {
     pub(super) fn op_load_number(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let bits = context
@@ -2257,12 +2059,10 @@ impl Interpreter {
     pub(super) fn op_load_string(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let value = self.load_string_constant_value(context, idx)?;
@@ -2277,13 +2077,11 @@ impl Interpreter {
     pub(super) fn op_load_length(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -2312,11 +2110,9 @@ impl Interpreter {
     pub(super) fn op_logical_not(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2331,11 +2127,9 @@ impl Interpreter {
     pub(super) fn op_to_boolean(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2350,11 +2144,9 @@ impl Interpreter {
     pub(super) fn op_get_string_index(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, recv, idx) = instr.reg3();
         let frame = &mut (*top_frame!(top_ptr));
         self.run_get_string_index_regs(frame, dst, recv, idx)?;
@@ -2366,13 +2158,11 @@ impl Interpreter {
     pub(super) fn op_type_of(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -2401,12 +2191,10 @@ impl Interpreter {
     pub(super) fn op_test_type_of(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let test = function
@@ -2429,11 +2217,9 @@ impl Interpreter {
     pub(super) fn op_load_this(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
         self.frame_load_this(&mut frame, dst)?;
@@ -2446,13 +2232,11 @@ impl Interpreter {
     pub(super) fn op_load_new_target(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let new_target = top_frame!(top_ptr).new_target();
         let result = match self.scalar_value(
@@ -2480,12 +2264,10 @@ impl Interpreter {
     pub(super) fn op_new_object(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         self.run_new_object_reg(&mut *stack, top_idx, dst)?;
         Ok(OpStep::Activation)
@@ -2496,15 +2278,14 @@ impl Interpreter {
     pub(super) fn op_new_array(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
-        let placement = self.literal_site_placement(function.allocation_site_at(idx));
+        let placement =
+            self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
         self.run_new_array_operands(&mut *stack, top_idx, placement, operands)?;
         Ok(OpStep::Activation)
     }
@@ -2514,16 +2295,15 @@ impl Interpreter {
     pub(super) fn op_new_array_boilerplate(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let boilerplate = instr.const_word(1);
-        let placement = self.literal_site_placement(function.allocation_site_at(idx));
+        let placement =
+            self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
         let frame = &mut (*top_frame!(top_ptr));
         self.run_new_array_boilerplate_reg(context, frame, dst, boilerplate, placement)?;
         Ok(OpStep::Activation)
@@ -2534,16 +2314,15 @@ impl Interpreter {
     pub(super) fn op_new_object_literal(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
-        let placement = self.literal_site_placement(function.allocation_site_at(idx));
+        let placement =
+            self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
         self.run_new_object_literal_operands(&mut *stack, top_idx, context, placement, operands)?;
         Ok(OpStep::Activation)
     }
@@ -2553,12 +2332,10 @@ impl Interpreter {
     pub(super) fn op_load_reg_exp(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2571,12 +2348,10 @@ impl Interpreter {
     pub(super) fn op_load_big_int(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2589,11 +2364,9 @@ impl Interpreter {
     pub(super) fn op_load_closure_context(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
         self.frame_load_closure_context(&mut frame, dst)?;
@@ -2606,11 +2379,9 @@ impl Interpreter {
     pub(super) fn op_load_self(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
         self.frame_load_self(&mut frame, dst)?;
@@ -2623,12 +2394,10 @@ impl Interpreter {
     pub(super) fn op_create_context(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, parent) = (instr.reg(0), instr.reg(1));
         let scope = instr.imm(2) as u32;
         let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
@@ -2642,11 +2411,9 @@ impl Interpreter {
     pub(super) fn op_copy_context(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, src) = (instr.reg(0), instr.reg(1));
         let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
         self.frame_copy_context(&mut frame, dst, src)?;
@@ -2659,12 +2426,10 @@ impl Interpreter {
     pub(super) fn op_load_context_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
@@ -2685,12 +2450,10 @@ impl Interpreter {
     pub(super) fn op_store_context_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
@@ -2712,11 +2475,9 @@ impl Interpreter {
     pub(super) fn op_bind_this_context_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2731,14 +2492,12 @@ impl Interpreter {
     pub(super) fn op_collect_rest(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         self.collect_rest(&mut *stack, top_idx, function.param_count, dst)?;
         top_frame!(top_ptr).advance_pc()?;
@@ -2750,12 +2509,10 @@ impl Interpreter {
     pub(super) fn op_make_function(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -2768,13 +2525,11 @@ impl Interpreter {
     pub(super) fn op_make_class(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = function.reg(instr, 0);
         let ctor_reg = function.reg(instr, 1);
         let proto_reg = function.reg(instr, 2);
@@ -2799,13 +2554,11 @@ impl Interpreter {
     pub(super) fn op_new_error(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let kind_idx = instr.const_word(1);
         let msg_reg = instr.reg(2);
@@ -2824,11 +2577,9 @@ impl Interpreter {
     pub(super) fn op_load_global_this(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let frame = &mut (*top_frame!(top_ptr));
         self.run_load_global_this_reg(frame, dst)?;
@@ -2840,13 +2591,11 @@ impl Interpreter {
     pub(super) fn op_load_global_or_throw(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
         (match self.run_load_global_or_throw_reg(context, stack, top_idx, dst, name_idx) {
@@ -2864,13 +2613,11 @@ impl Interpreter {
     pub(super) fn op_load_global_or_undefined(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
         (match self.run_load_global_or_undefined_reg(context, stack, top_idx, dst, name_idx) {
@@ -2888,13 +2635,11 @@ impl Interpreter {
     pub(super) fn op_declare_global_var(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let name_idx = instr.const_word(0);
         let configurable = function.imm32(instr, 1).unwrap_or(0) != 0;
         let frame = &mut (*top_frame!(top_ptr));
@@ -2908,13 +2653,11 @@ impl Interpreter {
     pub(super) fn op_get_template_object(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let site_idx = instr.const_word(1);
         self.run_get_template_object_reg(context, stack, top_idx, dst, site_idx)?;
@@ -2929,13 +2672,11 @@ impl Interpreter {
     pub(super) fn op_load_lookup_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, coord) = (instr.const_word(2), instr.imm(3));
         let frame = &mut (*top_frame!(top_ptr));
@@ -2956,14 +2697,12 @@ impl Interpreter {
     pub(super) fn op_store_lookup_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let value_reg = function.reg(instr, 0);
         let ctx = function.reg(instr, 1);
         let name_idx = function
@@ -2994,13 +2733,11 @@ impl Interpreter {
     pub(super) fn op_delete_lookup_slot(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
         let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
@@ -3016,14 +2753,12 @@ impl Interpreter {
     pub(super) fn op_load_lookup_global(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
@@ -3059,14 +2794,12 @@ impl Interpreter {
     pub(super) fn op_store_lookup_global(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
         let frame = &(*top_frame!(top_ptr));
@@ -3098,13 +2831,11 @@ impl Interpreter {
     pub(super) fn op_delete_lookup_global(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
         let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
@@ -3122,13 +2853,11 @@ impl Interpreter {
     pub(super) fn op_resolve_lookup_ref(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, target_imm) = (instr.const_word(2), instr.imm(3));
         let frame = &mut (*top_frame!(top_ptr));
@@ -3149,14 +2878,12 @@ impl Interpreter {
     pub(super) fn op_store_ref(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (value_reg, reference_reg) = (instr.reg(0), instr.reg(1));
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
         let frame = &(*top_frame!(top_ptr));
@@ -3189,13 +2916,11 @@ impl Interpreter {
     pub(super) fn op_declare_eval_var(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let ctx = instr.reg(0);
         let (name_idx, var_depth) = (instr.const_word(1), instr.imm(2));
         let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
@@ -3209,13 +2934,11 @@ impl Interpreter {
     pub(super) fn op_store_var_scope(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, var_depth) = (instr.const_word(2), instr.imm(3));
         let frame = &(*top_frame!(top_ptr));
@@ -3235,13 +2958,11 @@ impl Interpreter {
     pub(super) fn op_new_private_name(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let desc_idx = instr.const_word(1);
         self.run_new_private_name_reg(context, stack, top_idx, dst, desc_idx)?;
@@ -3253,13 +2974,11 @@ impl Interpreter {
     pub(super) fn op_define_global_function(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let name_idx = instr.const_word(0);
         let value_reg = instr.reg(1);
         let deletable = function.imm32(instr, 2).unwrap_or(0) != 0;
@@ -3273,13 +2992,11 @@ impl Interpreter {
     pub(super) fn op_declare_global_lex(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let name_idx = instr.const_word(0);
         let is_const = function.imm32(instr, 1).unwrap_or(0) != 0;
         let frame = &mut (*top_frame!(top_ptr));
@@ -3292,14 +3009,12 @@ impl Interpreter {
     pub(super) fn op_store_global_binding(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let value_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
         let strict = function.imm32(instr, 2).unwrap_or(0) != 0;
@@ -3320,12 +3035,10 @@ impl Interpreter {
     pub(super) fn op_init_global_lex(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let value_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -3339,14 +3052,12 @@ impl Interpreter {
     pub(super) fn op_class_check(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let kind = function.imm32(instr, 0).unwrap_or(0);
         let reg = instr.reg(1);
         self.run_class_check_reg(context, stack, top_idx, kind as u32, reg)?;
@@ -3360,14 +3071,12 @@ impl Interpreter {
     pub(super) fn op_define_data_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (obj_reg, key_reg, value_reg) = instr.reg3();
         (match self
             .run_define_data_property_regs(context, stack, top_idx, obj_reg, key_reg, value_reg)
@@ -3388,13 +3097,11 @@ impl Interpreter {
     pub(super) fn op_set_function_name(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let fn_reg = instr.reg(0);
         let key_reg = instr.reg(1);
         let prefix_idx = instr.const_word(2);
@@ -3409,13 +3116,11 @@ impl Interpreter {
     pub(super) fn op_private_get(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (dst, obj_reg, key_reg) = instr.reg3();
         (match self.run_private_get_reg(context, stack, top_idx, dst, obj_reg, key_reg) {
             Ok(value) => value,
@@ -3434,13 +3139,11 @@ impl Interpreter {
     pub(super) fn op_private_set(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (obj_reg, key_reg, value_reg) = instr.reg3();
         (match self.run_private_set_reg(context, stack, top_idx, obj_reg, key_reg, value_reg) {
             Ok(value) => value,
@@ -3460,13 +3163,11 @@ impl Interpreter {
     pub(super) fn op_to_numeric(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let value = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -3495,13 +3196,11 @@ impl Interpreter {
     pub(super) fn op_to_object(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -3532,13 +3231,11 @@ impl Interpreter {
     pub(super) fn op_to_property_key(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -3571,13 +3268,11 @@ impl Interpreter {
     pub(super) fn op_private_brand_check(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let obj_reg = instr.reg(0);
         let brand_reg = instr.reg(1);
         (match self.run_private_brand_check_reg(context, stack, top_idx, obj_reg, brand_reg) {
@@ -3596,41 +3291,21 @@ impl Interpreter {
     pub(super) fn op_increment(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let delta = function.imm32(instr, 2).unwrap_or(1);
-        let value = register!(src);
-        if let Some(result) = crate::arithmetic_dispatch::step_number(value, delta) {
-            if let Some(feedback) = feedback {
-                feedback.record_arith(value, Value::number_i32(delta));
-                feedback.record_arith(result, result);
-            }
-            let frame = top_frame!(top_ptr);
-            // SAFETY: `dst` is a schema register.
-            unsafe { write_register_unchecked(frame, dst, result) };
-            frame.advance_pc_fast();
-            return Ok(OpStep::Dispatch);
-        }
         (match self.run_increment_regs(stack, context, top_ptr, dst, src, delta, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -3646,13 +3321,11 @@ impl Interpreter {
     pub(super) fn op_validate_global_decl(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let name_idx = instr.const_word(0);
         let kind = function.imm32(instr, 1).unwrap_or(0);
         let frame = &mut (*top_frame!(top_ptr));
@@ -3665,13 +3338,11 @@ impl Interpreter {
     pub(super) fn op_define_global_var(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let name_idx = instr.const_word(0);
         let value_reg = instr.reg(1);
         (match self.run_define_global_var_reg(context, stack, top_idx, name_idx, value_reg) {
@@ -3689,13 +3360,11 @@ impl Interpreter {
     pub(super) fn op_import_namespace(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
         self.run_import_namespace_reg(context, stack, top_idx, dst, spec_idx)?;
@@ -3707,13 +3376,11 @@ impl Interpreter {
     pub(super) fn op_import_namespace_deferred(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
         self.run_import_namespace_deferred_reg(context, stack, top_idx, dst, spec_idx)?;
@@ -3725,13 +3392,11 @@ impl Interpreter {
     pub(super) fn op_module_namespace_object(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
         self.run_module_namespace_object_reg(context, stack, top_idx, dst, spec_idx)?;
@@ -3743,13 +3408,11 @@ impl Interpreter {
     pub(super) fn op_load_import_binding(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let url_idx = instr.const_word(1);
         let name_idx = instr.const_word(2);
@@ -3762,13 +3425,11 @@ impl Interpreter {
     pub(super) fn op_evaluate_module(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let url_idx = instr.const_word(1);
         self.run_evaluate_module_const(context, stack, top_idx, dst, url_idx)?;
@@ -3780,13 +3441,11 @@ impl Interpreter {
     pub(super) fn op_mark_module_evaluated(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let url_idx = instr.const_word(0);
         self.run_mark_module_evaluated_const(context, stack, top_idx, url_idx)?;
         Ok(OpStep::Activation)
@@ -3797,13 +3456,11 @@ impl Interpreter {
     pub(super) fn op_import_meta_resolve(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let spec_reg = instr.reg(1);
         self.run_import_meta_resolve_regs(context, stack, top_idx, dst, spec_reg)?;
@@ -3815,13 +3472,11 @@ impl Interpreter {
     pub(super) fn op_promise_fulfilled_of(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         self.run_promise_fulfilled_of_regs(context, stack, top_idx, dst, src)?;
@@ -3833,12 +3488,10 @@ impl Interpreter {
     pub(super) fn op_array_push(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let arr_reg = instr.reg(0);
         let value_reg = instr.reg(1);
         self.run_array_push_regs(&mut *stack, top_idx, arr_reg, value_reg)?;
@@ -3850,14 +3503,12 @@ impl Interpreter {
     pub(super) fn op_spread_append(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let (array_reg, iterable_reg) = (instr.reg(0), instr.reg(1));
         match self.spread_append(context, stack, top_idx, array_reg, iterable_reg) {
             Ok(()) => {}
@@ -3875,12 +3526,10 @@ impl Interpreter {
     pub(super) fn op_new_weak_ref(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let target_reg = instr.reg(1);
         self.run_new_weak_ref_regs(&mut *stack, top_idx, dst, target_reg)?;
@@ -3892,13 +3541,11 @@ impl Interpreter {
     pub(super) fn op_new_finalization_registry(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let callback_reg = instr.reg(1);
         self.run_new_finalization_registry_regs(context, &mut *stack, top_idx, dst, callback_reg)?;
@@ -3910,13 +3557,11 @@ impl Interpreter {
     pub(super) fn op_new_collection(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let kind_idx = instr.const_word(1);
         let iter_reg = instr.reg(2);
@@ -3929,12 +3574,10 @@ impl Interpreter {
     pub(super) fn op_symbol_load(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -3947,12 +3590,10 @@ impl Interpreter {
     pub(super) fn op_temporal_load(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
         let frame = &mut (*top_frame!(top_ptr));
@@ -3965,14 +3606,12 @@ impl Interpreter {
     pub(super) fn op_global_binding_exists(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
         (match self.run_global_binding_exists_reg(context, stack, top_idx, dst, name_idx) {
@@ -3990,14 +3629,12 @@ impl Interpreter {
     pub(super) fn op_store_global_checked(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let value_reg = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
         let exists_reg = instr.reg(2);
@@ -4018,7 +3655,7 @@ impl Interpreter {
     pub(super) fn op_jump(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
@@ -4026,8 +3663,6 @@ impl Interpreter {
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let offset = instr.imm(0);
         // `top_idx` is `stack.len() - 1` this tick and no frame was
         // pushed, so the top frame is the executing one.
@@ -4049,7 +3684,7 @@ impl Interpreter {
     pub(super) fn op_jump_if_true(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
@@ -4057,10 +3692,9 @@ impl Interpreter {
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -4069,8 +3703,7 @@ impl Interpreter {
         // SAFETY: live top frame (see the `is_at_floor` guard); it is
         // the executing frame this tick.
         let frame = top_frame!(top_ptr);
-        // `cond` is a schema register; SAFETY: see `read_register_unchecked`.
-        let taken = unsafe { read_register_unchecked(frame, cond) }.to_boolean(&self.gc_heap);
+        let taken = read_register(frame, cond)?.to_boolean(&self.gc_heap);
         if jit_installed && let Some(cell) = feedback {
             cell.record_branch(taken);
         }
@@ -4095,7 +3728,7 @@ impl Interpreter {
     pub(super) fn op_jump_if_false(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
@@ -4103,10 +3736,9 @@ impl Interpreter {
         let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -4115,8 +3747,7 @@ impl Interpreter {
         // SAFETY: live top frame (see the `is_at_floor` guard); it is
         // the executing frame this tick.
         let frame = top_frame!(top_ptr);
-        // `cond` is a schema register; SAFETY: see `read_register_unchecked`.
-        let taken = !unsafe { read_register_unchecked(frame, cond) }.to_boolean(&self.gc_heap);
+        let taken = !read_register(frame, cond)?.to_boolean(&self.gc_heap);
         if jit_installed && let Some(cell) = feedback {
             cell.record_branch(taken);
         }
@@ -4141,18 +3772,15 @@ impl Interpreter {
     pub(super) fn op_jump_if_nullish(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let offset = instr.imm(0);
         let cond = instr.reg(1);
         // SAFETY: live top frame (see the `is_at_floor` guard); it is
         // the executing frame this tick.
         let frame = top_frame!(top_ptr);
-        // SAFETY: see `read_register_unchecked`.
-        if unsafe { read_register_unchecked(frame, cond) }.is_nullish() {
+        if read_register(frame, cond)?.is_nullish() {
             apply_branch(frame, offset, &self.interrupt)?;
         } else {
             frame.advance_pc_fast();
@@ -4160,65 +3788,13 @@ impl Interpreter {
         Ok(OpStep::Dispatch)
     }
 
-    /// `Op::LoadLocal`.
-    #[inline(never)]
-    pub(super) fn op_load_local(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let dst = instr.reg(0);
-        let idx = instr.imm(1) as u16;
-        // SAFETY: live top frame (see the `is_at_floor` guard); it is
-        // the executing frame this tick.
-        let frame = top_frame!(top_ptr);
-        // Both operands are schema registers (the `Imm32` is a local
-        // index), bounded by the build-time verifier.
-        // SAFETY: see `read_register_unchecked`.
-        unsafe {
-            let value = read_register_unchecked(frame, idx);
-            write_register_unchecked(frame, dst, value);
-        }
-        frame.advance_pc_fast();
-        Ok(OpStep::Dispatch)
-    }
-
-    /// `Op::StoreLocal`.
-    #[inline(never)]
-    pub(super) fn op_store_local(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
-    ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let src = instr.reg(0);
-        let idx = instr.imm(1) as u16;
-        // SAFETY: live top frame (see the `is_at_floor` guard); it is
-        // the executing frame this tick.
-        let frame = top_frame!(top_ptr);
-        // SAFETY: see `Op::LoadLocal`.
-        unsafe {
-            let value = read_register_unchecked(frame, src);
-            write_register_unchecked(frame, idx, value);
-        }
-        frame.advance_pc_fast();
-        Ok(OpStep::Dispatch)
-    }
-
     /// `Op::TdzError`.
     #[inline(never)]
     pub(super) fn op_tdz_error(
         &mut self,
-        run: &mut OpRun<'_, '_>,
-        idx: usize,
+        _run: &mut OpRun<'_, '_>,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let local_index = instr.imm(0) as u32;
         Err(VmError::TemporalDeadZone { local_index })
     }
@@ -4228,46 +3804,18 @@ impl Interpreter {
     pub(super) fn op_add(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_add_regs(stack, context, top_ptr, dst, lhs, rhs, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -4283,46 +3831,19 @@ impl Interpreter {
     pub(super) fn op_add_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, Op::Add, dst, register!(lhs), Value::number_i32(imm), false);
         (match self.run_add_imm(stack, context, top_ptr, dst, lhs, imm, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -4338,46 +3859,19 @@ impl Interpreter {
     pub(super) fn op_sub_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, Op::Sub, dst, register!(lhs), Value::number_i32(imm), false);
         (match self.run_numeric_imm(
             stack,
             context,
@@ -4403,46 +3897,19 @@ impl Interpreter {
     pub(super) fn op_bitwise_and_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, Op::BitwiseAnd, dst, register!(lhs), Value::number_i32(imm), false);
         (match self.run_numeric_imm(
             stack,
             context,
@@ -4468,46 +3935,19 @@ impl Interpreter {
     pub(super) fn op_less_than_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::compare_numbers, Op::LessThan, dst, register!(lhs), Value::number_i32(imm), false);
         (match self.run_less_than_imm(stack, context, top_ptr, dst, lhs, imm, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -4523,13 +3963,12 @@ impl Interpreter {
     pub(super) fn op_equal_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -4545,13 +3984,12 @@ impl Interpreter {
     pub(super) fn op_not_equal_imm(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -4567,46 +4005,19 @@ impl Interpreter {
     pub(super) fn op_sub(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         let operation = otter_bytecode::scalar_semantics::numeric_binary_semantics(op)
             .expect("numeric dispatch group has shared semantics")
             .operation;
@@ -4632,46 +4043,18 @@ impl Interpreter {
     pub(super) fn op_bitwise_and(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_numeric_regs(
             stack,
             context,
@@ -4697,46 +4080,18 @@ impl Interpreter {
     pub(super) fn op_bitwise_or(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_numeric_regs(
             stack,
             context,
@@ -4762,46 +4117,18 @@ impl Interpreter {
     pub(super) fn op_bitwise_xor(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_numeric_regs(
             stack,
             context,
@@ -4827,46 +4154,18 @@ impl Interpreter {
     pub(super) fn op_shl(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_numeric_regs(
             stack,
             context,
@@ -4892,46 +4191,18 @@ impl Interpreter {
     pub(super) fn op_shr(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
-        let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::fold_numbers, op, dst, register!(lhs), register!(rhs), true);
         (match self.run_numeric_regs(
             stack,
             context,
@@ -4957,46 +4228,19 @@ impl Interpreter {
     pub(super) fn op_less_than(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
-        macro_rules! register {
-            ($index:expr) => {{
-                let frame: &Frame = top_frame!(top_ptr);
-                // SAFETY: see `read_register_unchecked`.
-                unsafe { read_register_unchecked(frame, $index) }
-            }};
-        }
-        macro_rules! commit_number_fold {
-            ($next:lifetime, $feedback:expr, $fold:path, $op:expr, $dst:expr, $lhs:expr, $rhs:expr, $records_result:expr) => {{
-                let (lhs, rhs): (Value, Value) = ($lhs, $rhs);
-                if let Some(result) = $fold($op, lhs, rhs) {
-                    if let Some(feedback) = $feedback {
-                        feedback.record_arith(lhs, rhs);
-                        if $records_result {
-                            feedback.record_arith(result, result);
-                        }
-                    }
-                    let frame = top_frame!(top_ptr);
-                    // SAFETY: `dst` is a schema register.
-                    unsafe { write_register_unchecked(frame, $dst, result) };
-                    frame.advance_pc_fast();
-                    return Ok(OpStep::Dispatch);
-                }
-            }};
-        }
         let (dst, lhs, rhs) = instr.reg3();
-        commit_number_fold!('dispatch, feedback, crate::arithmetic_dispatch::compare_numbers, op, dst, register!(lhs), register!(rhs), false);
         (match self.run_compare_regs(stack, context, top_ptr, dst, lhs, rhs, op, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
@@ -5012,15 +4256,14 @@ impl Interpreter {
     pub(super) fn op_ushr(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -5040,15 +4283,14 @@ impl Interpreter {
     pub(super) fn op_neg(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -5069,13 +4311,11 @@ impl Interpreter {
     pub(super) fn op_bitwise_not(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         (match self.run_bitwise_not_regs(stack, context, top_ptr, dst, src) {
@@ -5093,16 +4333,15 @@ impl Interpreter {
     pub(super) fn op_equal(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
-            run.function.feedback_recorder_at(idx)
+            run.function
+                .feedback_recorder_at(instr.instruction_pc as usize)
         } else {
             None
         };
@@ -5175,13 +4414,11 @@ impl Interpreter {
     pub(super) fn op_array_length(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let source = *read_register(&(*top_frame!(top_ptr)), src)?;
@@ -5210,12 +4447,10 @@ impl Interpreter {
     pub(super) fn op_is_eval_intrinsic(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let src = instr.reg(1);
         self.run_is_eval_intrinsic_reg(stack, top_idx, dst, src)?;
@@ -5227,12 +4462,10 @@ impl Interpreter {
     pub(super) fn op_make_closure(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let dst = instr.reg(0);
         let function_index = instr.const_word(1);
         let ctx = instr.reg(2);
@@ -5246,12 +4479,10 @@ impl Interpreter {
     pub(super) fn op_array_buffer_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         self.run_array_buffer_static_call_operands(stack, operands)?;
         Ok(OpStep::Activation)
@@ -5262,12 +4493,10 @@ impl Interpreter {
     pub(super) fn op_shared_array_buffer_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         self.run_shared_array_buffer_static_call_operands(stack, operands)?;
         Ok(OpStep::Activation)
@@ -5278,13 +4507,11 @@ impl Interpreter {
     pub(super) fn op_big_int_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_ptr: *mut Frame = run.top_ptr;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let op = run.function.op(instr);
         let operands = function.operand_view(instr);
         let frame = &mut (*top_frame!(top_ptr));
@@ -5297,13 +4524,11 @@ impl Interpreter {
     pub(super) fn op_for_in_keys(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.run_for_in_keys_operands(context, stack, operands) {
             Ok(value) => value,
@@ -5320,13 +4545,11 @@ impl Interpreter {
     pub(super) fn op_copy_data_properties(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.run_copy_data_properties_operands(context, stack, operands) {
             Ok(value) => value,
@@ -5343,13 +4566,11 @@ impl Interpreter {
     pub(super) fn op_star_reexport(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.run_star_reexport_operands(context, stack, operands) {
             Ok(value) => value,
@@ -5366,13 +4587,11 @@ impl Interpreter {
     pub(super) fn op_define_own_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.run_define_own_property_operands(context, stack, operands) {
             Ok(value) => value,
@@ -5389,14 +4608,12 @@ impl Interpreter {
     pub(super) fn op_define_member(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let definition = function
             .imm32(instr, 3)
             .and_then(otter_bytecode::MemberDefinition::from_imm32)
@@ -5424,13 +4641,11 @@ impl Interpreter {
     pub(super) fn op_promise_new(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         self.run_promise_new_operands(context, stack, operands)?;
         Ok(OpStep::Activation)
@@ -5441,13 +4656,11 @@ impl Interpreter {
     pub(super) fn op_promise_call(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         match self.run_promise_call_operands(context, stack, operands) {
             Ok(()) => {}
@@ -5464,14 +4677,12 @@ impl Interpreter {
     pub(super) fn op_import_namespace_dynamic(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.run_import_namespace_dynamic_operands(context, stack, top_idx, operands) {
             Ok(value) => value,
@@ -5488,13 +4699,11 @@ impl Interpreter {
     pub(super) fn op_bind_function(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        idx: usize,
+        instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let stack: &mut ActivationStack = &mut *run.stack;
-        // SAFETY: the loop fetched this index.
-        let instr = unsafe { run.function.instr_at_index(idx).unwrap_unchecked() };
         let operands = function.operand_view(instr);
         (match self.drive_bind_function(stack, context, operands) {
             Ok(value) => value,

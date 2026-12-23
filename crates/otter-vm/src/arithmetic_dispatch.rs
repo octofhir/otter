@@ -487,7 +487,8 @@ impl Interpreter {
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
         // SAFETY: `frame` is the live activation; `lhs` is a verified register.
-        let lval = unsafe { crate::interp::helpers::read_register_unchecked(&*frame, lhs) };
+        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+            .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
@@ -517,7 +518,8 @@ impl Interpreter {
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
         // SAFETY: see `run_add_imm`.
-        let lval = unsafe { crate::interp::helpers::read_register_unchecked(&*frame, lhs) };
+        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+            .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
@@ -552,7 +554,8 @@ impl Interpreter {
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
         // SAFETY: see `run_add_imm`.
-        let lval = unsafe { crate::interp::helpers::read_register_unchecked(&*frame, lhs) };
+        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+            .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
@@ -581,8 +584,7 @@ impl Interpreter {
         negate: bool,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), VmError> {
-        // SAFETY: `lhs` is a verified register; the caller passes the top frame.
-        let lval = unsafe { crate::interp::helpers::read_register_unchecked(frame, lhs) };
+        let lval = *crate::interp::helpers::read_register(frame, lhs)?;
         let rhs = Value::number_i32(imm);
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, rhs);
@@ -1234,15 +1236,8 @@ fn binop_values(
     lhs: u16,
     rhs: u16,
 ) -> Result<(u16, Value, Value), VmError> {
-    // Binary-op operands are schema registers, so the build-time verifier
-    // already proved them in range against this frame's window.
-    // SAFETY: see `read_register_unchecked`.
-    let (l, r) = unsafe {
-        (
-            crate::interp::helpers::read_register_unchecked(frame, lhs),
-            crate::interp::helpers::read_register_unchecked(frame, rhs),
-        )
-    };
+    let l = *crate::interp::helpers::read_register(frame, lhs)?;
+    let r = *crate::interp::helpers::read_register(frame, rhs)?;
     Ok((dst, l, r))
 }
 
@@ -1363,9 +1358,7 @@ fn compare_value(
 }
 
 fn commit_frame_result(frame: &mut Frame, dst: u16, result: Value) -> Result<(), VmError> {
-    // `dst` is a schema register; the build-time verifier bounded it.
-    // SAFETY: see `write_register_unchecked`.
-    unsafe { crate::interp::helpers::write_register_unchecked(frame, dst, result) };
+    crate::interp::helpers::write_register(frame, dst, result)?;
     frame.advance_pc_fast();
     Ok(())
 }

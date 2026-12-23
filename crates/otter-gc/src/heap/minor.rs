@@ -148,7 +148,10 @@ impl GcHeap {
                 &self.trace_table,
                 |visit| {
                     strong.relocate(&mut *visit);
-                    self.frame_root_providers.relocate(visit);
+                    self.frame_root_providers.for_each_unique(|source| {
+                        source
+                            .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));
+                    });
                     self.extra_roots.for_each_unique(|source| {
                         source
                             .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));

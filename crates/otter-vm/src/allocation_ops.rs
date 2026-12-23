@@ -59,16 +59,12 @@ impl Interpreter {
             }
         }
         self.with_runtime_roots(|vm| {
-            // SAFETY: this synchronous allocation uses the same interpreter
-            // heap throughout, and the borrowed stack stays in place.
-            unsafe {
-                otter_gc::GcHeap::with_detached_frame_roots(
-                    vm,
-                    stack,
-                    |vm| &mut vm.gc_heap,
-                    |vm| vm.with_call_roots(&Detached(stack), body),
-                )
-            }
+            otter_gc::GcHeap::with_detached_frame_roots(
+                vm,
+                stack,
+                |vm| &mut vm.gc_heap,
+                |vm| vm.with_call_roots(&Detached(stack), body),
+            )
         })
     }
 

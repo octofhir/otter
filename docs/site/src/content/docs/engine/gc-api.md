@@ -243,9 +243,15 @@ the scavenger borrows one `Cell` at a time and updates it before returning.
 Weak handles are not strong roots: resolve them only after the ephemeron
 fixpoint.
 
-`FrameRoots::mark` reports a `GcEdge` by value. For relocation,
-`FrameRoots::relocate` receives a `RootRelocator` and updates the actual
-registers or queued inputs. A copied value is not a writable root.
+Frame and runtime sources implement `ExtraRootSource`. A frame source
+reports queued inputs by value through `RootTrace::Mark` and borrows
+their storage exclusively for `RootTrace::Relocate`. Minor collections
+forward queued inputs before runtime roots. Full marking visits them last.
+Only runtime sources receive weak and observation callbacks.
+
+Each scoped registration releases its own entry from the original registry
+on return or unwind. Detached inputs stay borrowed throughout allocation.
+An active dispatch still requires a stationary interpreter and stack.
 
 Pending and in-flight microtasks stay in queue-owned storage. The collector
 borrows each generation exclusively during relocation. Release read guards

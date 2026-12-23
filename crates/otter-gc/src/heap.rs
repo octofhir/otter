@@ -102,7 +102,6 @@ use crate::ephemeron::EphemeronRegistry;
 use crate::external::SharedExternalState;
 use crate::extra_roots::SourceRegistry;
 use crate::finalize::WeakFinalizationRegistry;
-use crate::frame_roots::FrameRootProviders;
 use crate::handle::{GlobalHandleTable, HandleStack};
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
@@ -434,7 +433,8 @@ pub struct GcHeap {
     /// re-registered by a nested scope) are skipped via
     /// the registered address and dispatch function.
     extra_roots: SourceRegistry,
-    frame_root_providers: FrameRootProviders,
+    /// Strong-only queued inputs, forwarded before runtime roots.
+    frame_root_providers: SourceRegistry,
     ephemerons: EphemeronRegistry,
     weak_finalization: WeakFinalizationRegistry,
     /// Weak-semantics pass installed by the owning VM; see [`PostMarkProcessor`].
@@ -628,7 +628,7 @@ impl GcHeap {
             embedder_roots: Default::default(),
             isolate_data: None,
             extra_roots: SourceRegistry::default(),
-            frame_root_providers: FrameRootProviders::new(),
+            frame_root_providers: SourceRegistry::default(),
             ephemerons: EphemeronRegistry::default(),
             weak_finalization: WeakFinalizationRegistry::default(),
             post_mark: None,

@@ -526,8 +526,17 @@ impl ActivationStack {
     }
 }
 
-impl otter_gc::FrameRoots for ActivationStack {
-    fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+impl otter_gc::ExtraRootSource for ActivationStack {
+    fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        match trace {
+            otter_gc::RootTrace::Mark(visit) => self.mark_inputs(*visit),
+            otter_gc::RootTrace::Relocate(pass) => self.relocate_inputs(pass),
+        }
+    }
+}
+
+impl ActivationStack {
+    fn mark_inputs(&self, visit: &mut dyn FnMut(GcEdge)) {
         let inputs = self.inputs.borrow();
         if let Some(call) = inputs.pending.as_ref() {
             call.mark(visit);
@@ -546,7 +555,7 @@ impl otter_gc::FrameRoots for ActivationStack {
         }
     }
 
-    fn relocate(&self, relocator: &mut RootRelocator<'_>) {
+    fn relocate_inputs(&self, relocator: &mut RootRelocator<'_>) {
         let mut inputs = self.inputs.borrow_mut();
         if let Some(call) = inputs.pending.as_mut() {
             call.relocate(relocator);
@@ -665,7 +674,10 @@ mod tests {
         stack.stage_call(value, value, Some(value), [value; 12], None);
         stack.staged_request_mut().unwrap().arguments_object = original;
         let mut edges = Vec::new();
-        otter_gc::FrameRoots::mark(&stack, &mut |edge| edges.push(edge));
+        otter_gc::ExtraRootSource::trace_extra_roots(
+            &stack,
+            &mut otter_gc::RootTrace::Mark(&mut |edge| edges.push(edge)),
+        );
         assert_eq!(edges, vec![GcEdge::from_gc(original).unwrap(); 16]);
         vm.with_allocation_roots(&stack, |vm| {
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap()

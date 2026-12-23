@@ -190,21 +190,6 @@ impl SourceRegistry {
         }
     }
 
-    pub(crate) fn checkpoint(&self) -> u64 {
-        self.0.borrow().serial
-    }
-
-    pub(crate) fn restore(&self, checkpoint: u64) {
-        let mut sources = self.0.borrow_mut();
-        while sources
-            .entries
-            .last()
-            .is_some_and(|&(id, _)| id > checkpoint)
-        {
-            sources.entries.pop();
-        }
-    }
-
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.borrow().entries.is_empty()

@@ -2077,9 +2077,10 @@ impl Value {
             if value != original {
                 cell.set(value);
             }
-            // SAFETY: the paused collector exclusively visits this compressed
-            // low word. Shared windows only load the cell outside the visit.
-            unsafe { visitor.compressed(&mut *cell.as_ptr().cast::<otter_gc::raw::RawGc>()) };
+            // SAFETY: Value is transparent over u64. The cell test and
+            // image rebase above establish a live offset under the cage
+            // prefix. Forwarding changes only that offset.
+            unsafe { visitor.tagged_word(cell, value.0) };
         }
     }
 }
@@ -2190,6 +2191,42 @@ mod tests {
             });
         };
         assert_eq!(visited, 1);
+    }
+
+    #[test]
+    fn tagged_body_lends_only_the_real_cell_offset() {
+        use std::cell::Cell;
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        let first = crate::object::alloc_object_old_for_fixture(&mut heap).unwrap();
+        let second = crate::object::alloc_object_old_for_fixture(&mut heap).unwrap();
+        let cell = Cell::new(Value::object(first));
+        let mut count = 0;
+        Value::trace_body_cell(
+            &cell,
+            &mut otter_gc::raw::body_tracer(&mut |slot| {
+                assert_eq!(slot, cell.as_ptr().cast());
+                count += 1;
+                // SAFETY: this test owns the paused cell and both targets are
+                // live object offsets in the same cage.
+                unsafe { *slot = otter_gc::raw::RawGc(second.offset()) };
+            }),
+        );
+        assert_eq!(count, 1);
+        assert_eq!(cell.get(), Value::object(second));
+
+        for value in [
+            Value::number_i32(first.offset() as i32),
+            Value::double(-0.0),
+            Value::null(),
+            Value::undefined(),
+        ] {
+            cell.set(value);
+            Value::trace_body_cell(
+                &cell,
+                &mut otter_gc::raw::body_tracer(&mut |_| panic!("immediate")),
+            );
+            assert_eq!(cell.get().to_bits(), value.to_bits());
+        }
     }
 
     #[test]

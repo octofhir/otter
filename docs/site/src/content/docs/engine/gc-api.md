@@ -161,6 +161,13 @@ loses that update. For a tagged `Value` use `PeltField::pelt_trace`.
 
 Marking, snapshot inspection and allocation barriers consume target copies.
 Evacuation and image relocation can update the lent field synchronously.
+
+A tagged `Value` occupies eight bytes in the VM and generated code. A
+`Gc<T>` field occupies four. After classifying a tagged word, marking uses
+the offset from that same load. On little-endian targets relocation visits
+the low four bytes of the actual cell, not a temporary, preserving the
+upper bits. Neither representation removes tag or bounds checks.
+
 The allocator visits its pending payload by mutable borrow before moving
 it into the heap. Override `trace_pending_slots_safe` for variable layouts:
 visit all fixed strong fields but never read trailing storage before it exists.

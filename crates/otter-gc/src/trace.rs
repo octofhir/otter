@@ -66,7 +66,12 @@ pub type SlotVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
 /// }
 /// ```
 pub struct BodyTracer<'a> {
-    visit: &'a mut SlotVisitor<'a>,
+    target: TraceTarget<'a>,
+}
+
+enum TraceTarget<'a> {
+    Edges(&'a mut dyn FnMut(RawGc)),
+    Slots(&'a mut SlotVisitor<'a>),
 }
 
 impl BodyTracer<'_> {
@@ -74,7 +79,10 @@ impl BodyTracer<'_> {
     #[inline]
     pub fn handle<T: ?Sized>(&mut self, field: &mut crate::Gc<T>) {
         if !field.is_null() {
-            (self.visit)(std::ptr::from_mut(field).cast());
+            match &mut self.target {
+                TraceTarget::Edges(visit) => visit(field.raw()),
+                TraceTarget::Slots(visit) => visit(std::ptr::from_mut(field).cast()),
+            }
         }
     }
 
@@ -85,7 +93,30 @@ impl BodyTracer<'_> {
     /// or an arbitrary integer. The caller must maintain any enclosing tag.
     #[inline]
     pub unsafe fn compressed(&mut self, field: &mut RawGc) {
-        (self.visit)(field);
+        match &mut self.target {
+            TraceTarget::Edges(visit) => visit(*field),
+            TraceTarget::Slots(visit) => visit(field),
+        }
+    }
+
+    /// Reuse a classified 64-bit word for observation. Only a slot walk
+    /// needs the address of the embedded offset, never an exclusive Rust
+    /// reference to half of a shared cell.
+    ///
+    /// # Safety
+    /// `T` must be transparent over a u64. `bits` is the current cell word
+    /// after any image rebase. Its low 32 bits must be a live compressed
+    /// edge; replacing them with a forwarded offset must preserve the tag.
+    #[inline]
+    pub unsafe fn tagged_word<T>(&mut self, cell: &std::cell::Cell<T>, bits: u64) {
+        const {
+            assert!(size_of::<T>() == 8 && align_of::<T>() == 8);
+            assert!(cfg!(target_endian = "little"));
+        }
+        match &mut self.target {
+            TraceTarget::Edges(visit) => visit(RawGc(bits as u32)),
+            TraceTarget::Slots(visit) => visit(cell.as_ptr().cast()),
+        }
     }
 }
 
@@ -94,17 +125,18 @@ impl BodyTracer<'_> {
 #[doc(hidden)]
 #[inline]
 pub fn body_tracer<'a>(visit: &'a mut SlotVisitor<'_>) -> BodyTracer<'a> {
-    BodyTracer { visit }
+    BodyTracer {
+        target: TraceTarget::Slots(visit),
+    }
 }
 
 /// Run a body walk with a consumer that sees only copied edge words.
 /// No caller can retain a field reference or use it for relocation.
 #[inline]
 pub(crate) fn observe_edges(walk: impl FnOnce(&mut BodyTracer<'_>), mut visit: impl FnMut(RawGc)) {
-    walk(&mut body_tracer(&mut |slot| {
-        // SAFETY: BodyTracer lends an initialized field synchronously.
-        visit(unsafe { *slot });
-    }));
+    walk(&mut BodyTracer {
+        target: TraceTarget::Edges(&mut visit),
+    });
 }
 
 /// Read-only concurrent marking consumes one already classified offset.

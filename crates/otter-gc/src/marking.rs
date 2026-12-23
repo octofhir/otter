@@ -301,13 +301,19 @@ impl MarkingState {
         }
         let job = ParallelMark {
             trace_table,
-            initial: Mutex::new(self.worklist.drain(..).map(|h| h as usize).collect()),
             pool: WorkPool::new(),
             live_bytes: AtomicUsize::new(0),
         };
-        // SAFETY: `mark_worker` keeps workers apart through the pool and the
-        // atomic shading; `job` outlives the call.
-        unsafe { threads.run(mark_worker, (&raw const job).cast()) };
+        threads.run(
+            // SAFETY: STW; only the collector borrows the original gray list.
+            || unsafe { mark_worker(&job, &mut self.worklist) },
+            || {
+                job.pool.join();
+                // SAFETY: STW; helpers take gray headers from the pool
+                // and atomic shading prevents duplicate visits.
+                unsafe { mark_worker(&job, &mut Vec::new()) };
+            },
+        );
         self.live_bytes += job.live_bytes.into_inner();
     }
 
@@ -586,40 +592,24 @@ unsafe fn account_live(header: *mut GcHeader) -> usize {
 }
 
 /// One parallel drain.
-struct ParallelMark {
-    trace_table: *const TraceTable,
-    /// The collecting thread's worklist, taken by worker 0.
-    initial: Mutex<Vec<usize>>,
+struct ParallelMark<'a> {
+    trace_table: &'a TraceTable,
     pool: WorkPool<usize>,
     live_bytes: AtomicUsize,
 }
-
-// SAFETY: the trace table is only read; everything else is locked or atomic.
-unsafe impl Sync for ParallelMark {}
 
 /// One worker of a parallel drain.
 ///
 /// # Safety
 ///
-/// `context` is a live [`ParallelMark`] whose worklist holds gray headers of
-/// live objects; the mutator is stopped.
-unsafe fn mark_worker(context: *const (), index: usize) {
-    // SAFETY: per docstring.
-    let job = unsafe { &*context.cast::<ParallelMark>() };
-    let mut local: Vec<*mut GcHeader> = if index == 0 {
-        std::mem::take(&mut *job.initial.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_iter()
-            .map(|h| h as *mut GcHeader)
-            .collect()
-    } else {
-        job.pool.join();
-        Vec::new()
-    };
+/// The mutator is stopped. Local and shared work consists of gray headers
+/// of live objects whose trace callbacks are object-local.
+unsafe fn mark_worker(job: &ParallelMark<'_>, local: &mut Vec<*mut GcHeader>) {
     let mut live = 0usize;
     loop {
         while let Some(header) = local.pop() {
             // SAFETY: entries are gray headers of live objects.
-            live += unsafe { mark_one(header, &*job.trace_table, &mut local) };
+            live += unsafe { mark_one(header, job.trace_table, local) };
             if local.len() > SHARE_THRESHOLD && job.pool.has_idle() {
                 let half = local.len() / 2;
                 job.pool
@@ -627,7 +617,7 @@ unsafe fn mark_worker(context: *const (), index: usize) {
             }
         }
         match job.pool.take(|| true) {
-            Some(chunk) => local = chunk.into_iter().map(|h| h as *mut GcHeader).collect(),
+            Some(chunk) => local.extend(chunk.into_iter().map(|h| h as *mut GcHeader)),
             None => break,
         }
     }

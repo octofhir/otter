@@ -266,8 +266,6 @@ pub struct Page {
 unsafe impl Send for Page {}
 
 impl Page {
-    /// Carve a fresh page out of the cage and initialise its
-    /// header for the given space.
     /// Carve a region of `span_pages` consecutive cage pages.
     ///
     /// One body larger than a single page lives here; the header sits at
@@ -425,19 +423,6 @@ impl Page {
     pub fn page_base_of(ptr: *const u8) -> *mut u8 {
         let addr = ptr as usize;
         (addr & !(PAGE_SIZE - 1)) as *mut u8
-    }
-
-    /// Return a shared reference to the page header containing
-    /// the given pointer.
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must point inside a live cage page.
-    #[inline]
-    pub unsafe fn header_of<'a>(ptr: *const u8) -> &'a PageHeader {
-        let base = Self::page_base_of(ptr);
-        // SAFETY: caller guarantees ptr is inside a live page.
-        unsafe { &*(base as *const PageHeader) }
     }
 
     /// The space owning the page that contains `ptr`, read without forming

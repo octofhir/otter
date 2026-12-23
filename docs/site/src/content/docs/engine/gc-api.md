@@ -188,6 +188,20 @@ page from a locked iterator and then allocates without locking until the page
 fills. Promotion into old space remains serialized. Workers borrow the trace
 table for the collection; no worker owns the heap.
 
+## Parallel pauses
+
+A synchronous collection lends two closures to `GcThreads::run`. Only the
+collecting thread can use the first closure, so it can drain the original
+marking worklist in place. The second closure is shared and must be `Sync`.
+Helpers join while the job is open. The collector closes admission and waits
+for joined helpers before either borrow expires. The collector must be able
+to finish without any helper. Background marking and sweeping outlive the
+posting call and require their own explicit join.
+
+Run `cargo run --release -p otter-gc --example parallel_mark` without stress
+to time full collections with 96,000 live old objects. Each CSV row includes
+root scanning and sweeping, not just marking.
+
 ## Internal Only
 
 `StrongRoots` walks local, persistent and embedder roots in that order.

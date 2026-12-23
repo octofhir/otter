@@ -387,16 +387,23 @@ pub unsafe fn scavenge(
 
     // 2) Remembered parents and every copied body, on every worker.
     if workers > 1 {
-        let phase = Phase {
-            shared: &shared,
-            main: &mut main,
-        };
-        // SAFETY: `trace_phase` keeps distinct workers apart: index 0 is the
-        // collecting thread's `main`, every helper builds its own worker, and
-        // shared state is atomic or locked. `phase` outlives the call.
-        unsafe {
-            threads.run(trace_phase, (&raw const phase).cast());
-        }
+        threads.run(
+            // SAFETY: STW; only the collecting thread can borrow main.
+            || unsafe { main.drain() },
+            || {
+                shared.pool.join();
+                let mut worker = Worker::new(&shared);
+                // SAFETY: STW; each helper owns its worker and takes
+                // distinct work from the shared pool.
+                unsafe { worker.drain() };
+                let output = worker.finish();
+                shared
+                    .finished
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(output);
+            },
+        );
     } else {
         // SAFETY: STW; the collecting thread is the only worker.
         unsafe { main.drain() };
@@ -457,39 +464,6 @@ pub unsafe fn scavenge(
     stats.reclaimed_bytes = allocated_nursery_bytes.saturating_sub(retained_nursery_bytes);
 
     Ok(stats)
-}
-
-/// Context of the parallel tracing phase.
-struct Phase<'s, 'heap> {
-    shared: &'s Shared<'heap>,
-    /// The collecting thread's worker, driven only by index 0.
-    main: *mut Worker<'s, 'heap>,
-}
-
-/// One worker's part of the parallel tracing phase.
-///
-/// # Safety
-///
-/// `context` is a live [`Phase`]; index 0 runs only on the collecting thread.
-unsafe fn trace_phase(context: *const (), index: usize) {
-    // SAFETY: per docstring; `GcThreads::run` keeps the phase alive.
-    unsafe {
-        let phase = &*context.cast::<Phase<'_, '_>>();
-        if index == 0 {
-            (*phase.main).drain();
-        } else {
-            phase.shared.pool.join();
-            let mut worker = Worker::new(phase.shared);
-            worker.drain();
-            let output = worker.finish();
-            phase
-                .shared
-                .finished
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(output);
-        }
-    }
 }
 
 /// Run reclamation hooks for every tracked young body that was not
@@ -1403,7 +1377,7 @@ mod tests {
 
         let moved_header = unsafe { cage_base().add(root.0 as usize).cast::<GcHeader>() };
         assert_eq!(
-            unsafe { Page::header_of(moved_header.cast()).space },
+            unsafe { Page::space_of(moved_header.cast()) },
             SpaceKind::Old
         );
         assert!(

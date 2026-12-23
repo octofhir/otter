@@ -51,7 +51,8 @@ struct Job {
 }
 
 // SAFETY: a job's context outlives every call made through it, because
-// `GcThreads::run` returns only after all helpers have finished the job.
+// synchronous jobs are joined in run and background callers must keep
+// their context alive through join_background.
 unsafe impl Send for Job {}
 
 #[derive(Default)]
@@ -112,28 +113,30 @@ impl GcThreads {
         self.threads.len() + 1
     }
 
-    /// Run `work(context, 0)` on the calling thread and `work(context, index)`
-    /// on every helper that joins before that returns, and return when the
-    /// joined helpers have finished.
-    ///
-    /// # Safety
-    /// `work` must be safe to run concurrently with itself for distinct
-    /// indices below [`Self::workers`] over the same `context`, which must
-    /// stay valid until this returns, and must complete the job whichever
-    /// helpers run it.
-    pub(crate) unsafe fn run(&mut self, work: unsafe fn(*const (), usize), context: *const ()) {
-        debug_assert!(!self.background, "a background job holds the helpers");
-        let helpers = !self.threads.is_empty();
-        if helpers {
-            self.post(Job { work, context });
+    /// Run the collector's private work and lend a shared callback to helpers
+    /// until the collector finishes. Correctness cannot depend on helpers joining.
+    pub(crate) fn run<F: Fn() + Sync>(&mut self, main: impl FnOnce(), helper: F) {
+        unsafe fn invoke<F: Fn() + Sync>(context: *const (), _: usize) {
+            // SAFETY: run posts a shared reference to F and waits for every
+            // joined helper before dropping F. Only this thunk reads it.
+            unsafe { (&*context.cast::<F>())() }
         }
+
+        assert!(!self.background, "a background job holds the helpers");
+        if self.threads.is_empty() {
+            abort_on_panic(main);
+            return;
+        }
+        let job = Job {
+            work: invoke::<F>,
+            context: std::ptr::from_ref(&helper).cast(),
+        };
+        // Nothing may unwind past the borrow while the job is published.
         abort_on_panic(|| {
-            // SAFETY: forwarded from the caller.
-            unsafe { work(context, 0) }
-        });
-        if helpers {
+            self.post(job);
+            main();
             self.close_and_wait();
-        }
+        });
     }
 
     /// Run `work(context, index)` on the helpers, indices from 1, and return
@@ -141,7 +144,8 @@ impl GcThreads {
     /// none.
     ///
     /// # Safety
-    /// As [`Self::run`] for the helpers' indices; `context` must stay valid
+    /// `work` must allow concurrent calls for distinct helper indices over
+    /// the same context. The context must remain valid
     /// until [`Self::join_background`] returns, and `work` must return once
     /// the caller asks it to through `context`.
     pub(crate) unsafe fn start_background(
@@ -228,7 +232,7 @@ fn help(shared: &Shared, index: usize) {
             }
         };
         abort_on_panic(|| {
-            // SAFETY: `GcThreads::run` keeps the context alive until this
+            // SAFETY: both posting paths keep the context alive until this
             // helper reports completion below.
             unsafe { (job.work)(job.context, index) }
         });
@@ -326,5 +330,32 @@ impl<T> WorkPool<T> {
             state.idle -= 1;
             self.idle.store(state.idle, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_jobs_keep_private_state_on_the_collector() {
+        let mut threads = GcThreads::default();
+        let workers = threads.workers();
+        let mut private = Vec::new();
+        for generation in 0..64 {
+            let calls = AtomicUsize::new(0);
+            let record = || {
+                calls.fetch_add(1, Ordering::Relaxed);
+            };
+            threads.run(
+                || {
+                    private.push(std::cell::Cell::new(generation));
+                    record();
+                },
+                record,
+            );
+            assert!((1..=workers).contains(&calls.into_inner()));
+        }
+        assert_eq!(private.last().unwrap().get(), 63);
     }
 }

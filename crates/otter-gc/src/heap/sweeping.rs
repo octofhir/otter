@@ -161,7 +161,6 @@ impl GcHeap {
         let Some(mut cycle) = self.sweeping.take() else {
             return;
         };
-        let context: *const () = (&raw const *cycle.sweep).cast();
         // SAFETY: as in `help_old_sweep`; the cycle outlives either job.
         unsafe {
             if cycle.background {
@@ -170,7 +169,10 @@ impl GcHeap {
             } else if cycle.sweep.page_count() >= PARALLEL_SWEEP_MIN_PAGES
                 && self.gc_threads.workers() > 1
             {
-                self.gc_threads.run(sweep::sweep_background, context);
+                let sweep = || {
+                    cycle.sweep.sweep_pages(usize::MAX);
+                };
+                self.gc_threads.run(sweep, sweep);
             } else {
                 cycle.sweep.sweep_pages(usize::MAX);
             }

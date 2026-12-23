@@ -15,6 +15,8 @@
 //! The trampoline classified the callee; these bodies dispatch only on the
 //! host kind it wrote into `header.function_id`. Every input is a traced slot
 //! of the published frame and is re-read after each allocation or reentry.
+//! The host turn borrows the initialized argument cells once. A zero count
+//! permits a null ABI base; it becomes an empty slice without dereferencing it.
 //! A host body that must run JavaScript next stores the child's callee,
 //! receiver and actuals in its own frame, records its resumption state in
 //! `header.pc` and returns `Continue`; it never executes a bytecode callee
@@ -42,6 +44,7 @@ use crate::{
     runtime_cx::NativeContext,
 };
 use smallvec::SmallVec;
+use std::cell::Cell;
 
 /// Resumption states stored in a host frame's `header.pc`.
 const HOST_START: u32 = 0;
@@ -71,6 +74,8 @@ struct HostTurn<'a> {
     stack: &'a mut ActivationStack,
     context: Option<&'a ExecutionContext>,
     frame: *mut Frame,
+    // The trampoline keeps this span published until the host entry returns.
+    actuals: &'a [Cell<Value>],
 }
 
 impl HostTurn<'_> {
@@ -96,30 +101,12 @@ impl HostTurn<'_> {
         let _ = self.frame_mut().registers.set(index, value);
     }
 
-    fn actuals_ptr(&self) -> *const Value {
-        self.frame().actuals
+    fn actual(&self, index: usize) -> Value {
+        self.actuals.get(index).map_or(Value::UNDEFINED, Cell::get)
     }
 
-    /// The frame's actuals in place. The published frame traces them, so a
-    /// collection rewrites them where this slice reads them.
-    fn frame_actuals<'s>(&self) -> ValueWindow<'s> {
-        let count = self.frame().argument_count as usize;
-        if count == 0 {
-            return ValueWindow::EMPTY;
-        }
-        // SAFETY: the trampoline initialized `argument_count` actual slots,
-        // which stay in this frame's window while the host body runs; the
-        // frame traces them in place.
-        unsafe { ValueWindow::from_raw_parts(self.actuals_ptr(), count) }
-    }
-
-    fn actuals(&self) -> SmallVec<[Value; 8]> {
-        let count = self.frame().argument_count as usize;
-        // SAFETY: the trampoline initialized `argument_count` actual slots.
-        unsafe { std::slice::from_raw_parts(self.actuals_ptr(), count) }
-            .iter()
-            .copied()
-            .collect()
+    fn copy_actuals(&self) -> SmallVec<[Value; 8]> {
+        self.actuals.iter().map(Cell::get).collect()
     }
 
     fn is_construct(&self) -> bool {
@@ -263,7 +250,21 @@ fn with_turn(
     if frame.is_null() {
         return NativeResultPair::fatal_internal();
     }
+    // SAFETY: this entry owns the published descriptor. Its initialized
+    // arguments remain live through the callback, including on reentry.
+    let (base, count) = unsafe { ((*frame).actuals, (*frame).argument_count as usize) };
+    let actuals = if count == 0 {
+        &[][..]
+    } else {
+        if base.is_null() || !base.is_aligned() {
+            return NativeResultPair::fatal_internal();
+        }
+        // SAFETY: the trampoline supplies count initialized tagged words.
+        // Overlapping argument and register windows share Cell storage.
+        unsafe { std::slice::from_raw_parts(base.cast::<Cell<Value>>(), count) }
+    };
     let mut turn = HostTurn {
+        actuals,
         vm,
         stack,
         context: unsafe { activation.context.as_ref() },
@@ -503,13 +504,6 @@ fn stage_argument_list(
     Ok((pointer, staged as usize))
 }
 
-/// The frame's actual at `index`, when the caller passed one.
-fn frame_actual(turn: &HostTurn<'_>, index: usize) -> Option<Value> {
-    let count = turn.frame().argument_count as usize;
-    // SAFETY: `index` is below the initialized actual count.
-    (index < count).then(|| unsafe { *turn.actuals_ptr().add(index) })
-}
-
 /// §20.2.3.1 `Function.prototype.apply`: the receiver is the target, the
 /// first actual its receiver, and the second an array-like whose elements
 /// become its actuals. The list is staged on the stack and entered as this
@@ -521,13 +515,14 @@ fn forward_apply(
     if !turn.vm.is_callable_runtime(&turn.frame().this_value()) {
         return Err(CommittedValueError::JavaScript(VmError::NotCallable));
     }
-    let (arguments, argument_count) = match frame_actual(turn, 1).filter(|list| !list.is_nullish())
-    {
-        None => (turn.actuals_ptr(), 0),
-        Some(list) => stage_argument_list(turn, list)?,
+    let list = turn.actual(1);
+    let (arguments, argument_count) = if list.is_nullish() {
+        (turn.actuals.as_ptr().cast(), 0)
+    } else {
+        stage_argument_list(turn, list)?
     };
     let target = turn.frame().this_value();
-    let receiver = frame_actual(turn, 0).unwrap_or(Value::UNDEFINED);
+    let receiver = turn.actual(0);
     request_child(
         ctx,
         turn,
@@ -547,11 +542,11 @@ fn forward_reflect_apply(
     turn: &mut HostTurn<'_>,
     ctx: &mut JitCtx,
 ) -> Result<HostStep, CommittedValueError> {
-    let target = frame_actual(turn, 0).unwrap_or(Value::UNDEFINED);
+    let target = turn.actual(0);
     if !turn.vm.is_callable_runtime(&target) {
         return Err(CommittedValueError::JavaScript(VmError::NotCallable));
     }
-    let list = frame_actual(turn, 2).unwrap_or(Value::UNDEFINED);
+    let list = turn.actual(2);
     if !list.is_object_type() {
         return Err(CommittedValueError::JavaScript(turn.vm.err_type(
             "Reflect.apply: the argument list is not an object".into(),
@@ -560,8 +555,8 @@ fn forward_reflect_apply(
     let (arguments, argument_count) = stage_argument_list(turn, list)?;
     // The list's getters may have run: read the target and receiver from
     // this frame's actuals again.
-    let target = frame_actual(turn, 0).unwrap_or(Value::UNDEFINED);
-    let receiver = frame_actual(turn, 1).unwrap_or(Value::UNDEFINED);
+    let target = turn.actual(0);
+    let receiver = turn.actual(1);
     request_child(
         ctx,
         turn,
@@ -589,27 +584,16 @@ fn native_call(
             if !turn.vm.is_callable_runtime(&target) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
-            let count = turn.frame().argument_count as usize;
-            let receiver = if count == 0 {
-                Value::UNDEFINED
-            } else {
-                // SAFETY: at least one initialized actual.
-                unsafe { *turn.actuals_ptr() }
-            };
-            let (arguments, count) = if count == 0 {
-                (turn.actuals_ptr(), 0)
-            } else {
-                // SAFETY: the span starts inside the initialized window.
-                (unsafe { turn.actuals_ptr().add(1) }, count - 1)
-            };
+            let receiver = turn.actual(0);
+            let rest = turn.actuals.get(1..).unwrap_or_default();
             return request_child(
                 ctx,
                 turn,
                 target,
                 receiver,
                 None,
-                arguments,
-                count,
+                rest.as_ptr().cast(),
+                rest.len(),
                 HOST_FORWARD_CHILD,
             );
         }
@@ -620,7 +604,7 @@ fn native_call(
             return forward_reflect_apply(turn, ctx);
         }
         let receiver = turn.frame().this_value();
-        let args = turn.actuals();
+        let args = turn.copy_actuals();
         let realm_global = turn.vm.native_target_realm_global(&native);
         let caller = CallerContext::new(turn);
         let context = caller
@@ -647,7 +631,7 @@ fn native_call(
         .map_err(CommittedValueError::Fatal)?;
     let realm_global = turn.vm.native_target_realm_global(&native);
     let receiver = turn.frame().this_value();
-    let args = turn.frame_actuals();
+    let args = ValueWindow::from_cells(turn.actuals);
     let caller = CallerContext::new(turn);
     let (vm, stack) = (&mut *turn.vm, &mut *turn.stack);
     let invoke = |vm: &mut Interpreter| {
@@ -770,7 +754,7 @@ fn invoke_native_construct(
 ) -> Result<HostStep, VmError> {
     turn.vm.record_runtime_native_call()?;
     let realm_global = turn.vm.native_target_realm_global(&native);
-    let args = turn.frame_actuals();
+    let args = ValueWindow::from_cells(turn.actuals);
     let caller = CallerContext::new(turn);
     let (vm, stack) = (&mut *turn.vm, &mut *turn.stack);
     let mut invoke = |vm: &mut Interpreter| {
@@ -823,7 +807,7 @@ fn other_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
         .map_err(CommittedValueError::Fatal)?;
     let realm_global = turn.vm.native_target_realm_global(&native);
     let receiver = turn.frame().this_value();
-    let args = turn.frame_actuals();
+    let args = ValueWindow::from_cells(turn.actuals);
     let caller = CallerContext::new(turn);
     let (vm, stack) = (&mut *turn.vm, &mut *turn.stack);
     let invoke = |vm: &mut Interpreter| {
@@ -906,11 +890,11 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     };
     if trap.is_nullish() {
         let target = turn.register(PROXY_TARGET_REGISTER);
-        let count = turn.frame().argument_count as usize;
+        let count = turn.actuals.len();
         let receiver = turn.frame().this_value();
         // §10.5.13 step 7: `new.target` is forwarded unchanged.
         let new_target = construct.then(|| turn.frame().new_target());
-        let arguments = turn.actuals_ptr();
+        let arguments = turn.actuals.as_ptr().cast();
         let origin = if construct {
             std::mem::replace(&mut turn.frame_mut().super_origin, 0)
         } else {
@@ -945,7 +929,7 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     let receiver = turn.frame().this_value();
     turn.set_register(TRAP_ARGUMENTS_REGISTER + 1, receiver);
     turn.frame_mut().set_this_value(trap);
-    let args = turn.actuals();
+    let args = turn.copy_actuals();
     let argv = turn
         .vm
         .alloc_stack_array(

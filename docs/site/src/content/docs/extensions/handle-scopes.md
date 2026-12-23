@@ -255,6 +255,11 @@ persistent entry keeps a typed `JsWeakRef` cell alive, not its target.
 Resolving the entry after the last strong reference disappears can return
 `None` even while the entry's key is still valid.
 
+The host trampoline borrows the incoming argument cells for one call.
+An empty argument list has no backing storage requirement. For `call`,
+`apply` and proxy forwarding, read the receiver again after a getter or
+other operation that can move it.
+
 An interpreter frame is different: the trampoline keeps its address stable,
 not the addresses of objects in its registers. `DispatchFrame` lends the
 frame or the stack for a short borrow. End register borrows before calling

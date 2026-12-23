@@ -634,19 +634,11 @@ impl Interpreter {
         self.with_handle_scope(|vm, scope| {
             let root = vm.scoped_value(scope, Value::array(array));
             let prototype = vm.current_array_prototype_override();
-            let array = vm
-                .handle_arena
-                .get(root.index())
-                .as_array()
-                .expect("rooted array");
+            let array = vm.escape_scoped(root).as_array().expect("rooted array");
             crate::array::set_prototype_override(array, &mut vm.gc_heap, prototype)?;
             // Sidecar allocation can relocate the shell: return the arena's
             // rewritten value, never the raw pre-allocation handle.
-            Ok(vm
-                .handle_arena
-                .get(root.index())
-                .as_array()
-                .expect("rooted array"))
+            Ok(vm.escape_scoped(root).as_array().expect("rooted array"))
         })
     }
 

@@ -558,11 +558,11 @@ impl Interpreter {
                     .zip(scalar_fields)
                     .map(|(field, scalar)| match *field {
                         crate::deopt::VirtualMaterializationValue::Value(_) => scalar
-                            .map(|root| interp.handle_arena.get(root.index()))
+                            .map(|root| interp.escape_scoped(root))
                             .ok_or(VmError::InvalidOperand),
                         crate::deopt::VirtualMaterializationValue::VirtualObject(object) => roots
                             .get(object.0 as usize)
-                            .map(|root: &crate::Local<'_>| interp.handle_arena.get(root.index()))
+                            .map(|root: &crate::Local<'_>| interp.escape_scoped(*root))
                             .ok_or(VmError::InvalidOperand),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -618,7 +618,7 @@ impl Interpreter {
             }
             Ok(roots
                 .iter()
-                .map(|root| interp.handle_arena.get(root.index()))
+                .map(|root| interp.escape_scoped(*root))
                 .collect())
         })
     }

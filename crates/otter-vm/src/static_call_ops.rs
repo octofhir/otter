@@ -1847,42 +1847,20 @@ fn assign_copy_source_keys(
     // reentry can collect: park the source, target, excluded keys, and
     // the whole ownKeys list in the handle arena and re-read them per
     // step — raw `Vec<Value>` entries and stack locals are not roots.
-    let base = interp.json_root_push(*source);
-    let target_root = interp.json_root_push(*target_value);
-    let excluded_base = interp.json_root_push(Value::undefined()) + 1;
-    for candidate in excluded {
-        interp.json_root_push(*candidate);
-    }
-    // `[[OwnPropertyKeys]]` allocates strings even for an ordinary object.
-    // Park every carried value before entering it: the stack frame is traced,
-    // but these copied Rust locals are not rewritten by a moving collection.
-    let source = interp.json_root_get(base);
-    let keys = match interp.own_property_keys_value(stack, context, &source) {
-        Ok(keys) => keys,
-        Err(error) => {
-            interp.json_root_pop_to(base);
-            return Err(error);
-        }
-    };
-    let keys_base = interp.json_root_push(Value::undefined()) + 1;
-    for key in &keys {
-        interp.json_root_push(*key);
-    }
-    let key_count = keys.len();
-    let excluded_count = excluded.len();
-    drop(keys);
-    let result = (|| {
-        for index in 0..key_count {
-            let key_value = interp.json_root_get(keys_base + index);
+    interp.with_handle_scope(|interp, scope| {
+        let source_root = interp.scoped_value(scope, *source);
+        let target_root = interp.scoped_value(scope, *target_value);
+        let excluded = interp.scoped_values(scope, excluded);
+        let source = interp.escape_scoped(source_root);
+        let keys = interp.own_property_keys_value(stack, context, &source)?;
+        let key_roots = interp.scoped_values(scope, &keys);
+        drop(keys);
+        for key_root in key_roots {
+            let key_value = interp.escape_scoped(key_root);
             let key = if let Some(s) = key_value.as_string(interp.gc_heap()) {
                 VmPropertyKey::OwnedString(s.to_key_spelling(interp.gc_heap()))
-            } else if key_value.as_symbol(interp.gc_heap()).is_some() {
-                VmPropertyKey::Symbol(
-                    interp
-                        .json_root_get(keys_base + index)
-                        .as_symbol(interp.gc_heap())
-                        .expect("symbol key remains a symbol"),
-                )
+            } else if let Some(symbol) = key_value.as_symbol(interp.gc_heap()) {
+                VmPropertyKey::Symbol(symbol)
             } else {
                 return Err(CommittedValueError::JavaScript(interp.err_type(
                     ("Object.assign source ownKeys returned non-property key".to_string()).into(),
@@ -1893,9 +1871,9 @@ fn assign_copy_source_keys(
             // it. Excluded entries are ToPropertyKey results, but a
             // numeric key survives as a number value; compare through its
             // canonical string spelling.
-            let is_excluded = (0..excluded_count).any(|j| {
-                let candidate = interp.json_root_get(excluded_base + j);
-                let key_value = interp.json_root_get(keys_base + index);
+            let is_excluded = excluded.clone().any(|candidate| {
+                let candidate = interp.escape_scoped(candidate);
+                let key_value = interp.escape_scoped(key_root);
                 if let (Some(a), Some(b)) = (
                     candidate.as_symbol(interp.gc_heap()),
                     key_value.as_symbol(interp.gc_heap()),
@@ -1916,7 +1894,7 @@ fn assign_copy_source_keys(
             if is_excluded {
                 continue;
             }
-            let source = interp.json_root_get(base);
+            let source = interp.escape_scoped(source_root);
             let desc = interp.ordinary_get_own_property_descriptor_value(
                 stack,
                 Some(context),
@@ -1935,13 +1913,13 @@ fn assign_copy_source_keys(
             let key = match key {
                 VmPropertyKey::Symbol(_) => VmPropertyKey::Symbol(
                     interp
-                        .json_root_get(keys_base + index)
+                        .escape_scoped(key_root)
                         .as_symbol(interp.gc_heap())
                         .expect("symbol key remains a symbol"),
                 ),
                 other => other,
             };
-            let source = interp.json_root_get(base);
+            let source = interp.escape_scoped(source_root);
             let value =
                 match interp.ordinary_get_value(stack, Some(context), source, source, &key, 0)? {
                     crate::VmGetOutcome::Value(value) => value,
@@ -1950,17 +1928,17 @@ fn assign_copy_source_keys(
                             stack,
                             Some(context),
                             &getter,
-                            interp.json_root_get(base),
+                            interp.escape_scoped(source_root),
                             SmallVec::new(),
                         )
                         .map_err(CommittedValueError::completed_call)?,
                 };
-            let target_value = interp.json_root_get(target_root);
+            let target_value = interp.escape_scoped(target_root);
             let target_object = target_value.as_object();
             match &key {
                 VmPropertyKey::Symbol(_) => {
                     let sym = interp
-                        .json_root_get(keys_base + index)
+                        .escape_scoped(key_root)
                         .as_symbol(interp.gc_heap())
                         .expect("symbol key remains a symbol");
                     assign_set_symbol(
@@ -1988,9 +1966,7 @@ fn assign_copy_source_keys(
             }
         }
         Ok(())
-    })();
-    interp.json_root_pop_to(base);
-    result
+    })
 }
 
 /// `Object.assign` value-level write helper. Routes string-keyed

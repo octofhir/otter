@@ -100,16 +100,12 @@ impl Interpreter {
         placement: SitePlacement,
     ) -> Result<Value, VmError> {
         self.with_handle_scope(|vm, scope| {
-            let handles = values
-                .iter()
-                .map(|value| vm.scoped_value(scope, *value))
-                .collect::<Vec<_>>();
+            let handles = vm.scoped_values(scope, values);
             let allocate = |vm: &mut Self| {
                 let layout =
                     vm.object_literal_layout(context, function_id, first_key, handles.len())?;
                 let mut values = handles
-                    .iter()
-                    .map(|local| vm.handle_arena.get(local.index()))
+                    .map(|local| vm.escape_scoped(local))
                     .collect::<Vec<_>>();
                 vm.allocate_object_with_layout(layout, &mut values, placement)
             };
@@ -416,7 +412,7 @@ mod tests {
                     let result = vm.scoped_value(scope, result);
                     vm.gc_heap.set_gc_stress(0, false);
                     vm.with_host_realm(realm, |vm| {
-                        let object = vm.handle_arena.get(result.index()).as_object().unwrap();
+                        let object = vm.escape_scoped(result).as_object().unwrap();
                         assert_eq!(
                             crate::object::prototype(object, &vm.gc_heap),
                             vm.object_prototype_object_opt()
@@ -450,7 +446,7 @@ mod tests {
                     vm.gc_heap
                         .collect_full(&mut |_| {})
                         .expect("full collection");
-                    let object = vm.handle_arena.get(result.index()).as_object().unwrap();
+                    let object = vm.escape_scoped(result).as_object().unwrap();
                     let last = crate::object::layout_slot(object, &vm.gc_heap, COUNT - 1);
                     let child = last
                         .as_raw_gc()
@@ -523,16 +519,8 @@ mod tests {
                 let array = vm.scoped_value(scope, array);
                 assert_eq!(vm.active_realm_id, 0);
                 vm.with_host_realm(realm, |vm| {
-                    let object = vm
-                        .handle_arena
-                        .get(object.index())
-                        .as_object()
-                        .expect("rooted object");
-                    let array = vm
-                        .handle_arena
-                        .get(array.index())
-                        .as_array()
-                        .expect("rooted array");
+                    let object = vm.escape_scoped(object).as_object().expect("rooted object");
+                    let array = vm.escape_scoped(array).as_array().expect("rooted array");
                     assert_eq!(
                         crate::object::prototype(object, &vm.gc_heap),
                         vm.object_prototype_object_opt()

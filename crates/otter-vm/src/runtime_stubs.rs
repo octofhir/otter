@@ -4687,7 +4687,7 @@ mod tests {
                     let result = vm.scoped_value(scope, probe_value(result).unwrap());
                     vm.gc_heap.set_gc_stress(0, false);
                     vm.with_host_realm(realm, |vm| {
-                        let array = vm.handle_arena.get(result.index()).as_array().unwrap();
+                        let array = vm.escape_scoped(result).as_array().unwrap();
                         assert_eq!(crate::array::len(array, &vm.gc_heap), 8);
                         assert_eq!(
                             crate::array::prototype_override(array, &vm.gc_heap),

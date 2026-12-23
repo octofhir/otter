@@ -99,7 +99,7 @@ impl Interpreter {
         scope: &'s HandleScope,
         value: Local<'_>,
     ) -> Result<Local<'s>, VmError> {
-        let value = self.handle_arena.get(value.index());
+        let value = self.escape_scoped(value);
         self.scoped_promise_settled(scope, value, true, None)
     }
 
@@ -111,7 +111,7 @@ impl Interpreter {
         reason: Local<'_>,
         context: Option<&ExecutionContext>,
     ) -> Result<Local<'s>, VmError> {
-        let reason = self.handle_arena.get(reason.index());
+        let reason = self.escape_scoped(reason);
         self.scoped_promise_settled(scope, reason, false, context)
     }
 
@@ -150,7 +150,7 @@ impl Interpreter {
         context: Option<&ExecutionContext>,
         iterable: Local<'_>,
     ) -> Result<Vec<Local<'s>>, crate::CommittedValueError> {
-        let value = self.handle_arena.get(iterable.index());
+        let value = self.escape_scoped(iterable);
         let Some(context) = context else {
             let Some(array) = value.as_array() else {
                 return Err(crate::CommittedValueError::JavaScript(

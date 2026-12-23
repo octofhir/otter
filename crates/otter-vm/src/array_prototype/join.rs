@@ -193,12 +193,9 @@ fn join_dense_strings(
     // inside the initializer, after the last collecting operation.
     let arena = &interp.handle_arena;
     let result = alloc_string_parts(&mut interp.gc_heap, latin1, total, |output| {
-        let array = arena
-            .get(receiver.index())
-            .as_array()
-            .expect("admitted array");
+        let array = arena.resolve(receiver).as_array().expect("admitted array");
         let separator = arena
-            .get(separator_root.index())
+            .resolve(separator_root)
             .as_string_gc()
             .expect("join separator");
         otter_gc::read_payload(array, |body| {

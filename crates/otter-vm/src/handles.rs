@@ -120,7 +120,7 @@ impl Default for HandleOwner {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LocalIndex {
+struct LocalIndex {
     owner: HandleOwner,
     slot: u32,
 }
@@ -152,7 +152,7 @@ impl HandleArena {
 
     /// Park `v` and return its stable slot index for the lifetime of the
     /// owning scope.
-    pub(crate) fn push(&mut self, v: Value) -> LocalIndex {
+    fn push(&mut self, v: Value) -> LocalIndex {
         let idx = u32::try_from(self.slots.len()).expect("scope slot capacity exceeded");
         self.slots.push(RootCell::new(v));
         LocalIndex {
@@ -177,21 +177,18 @@ impl HandleArena {
         value.idx.owner == self.owner
     }
 
-    pub(crate) fn stack_get(&self, idx: usize) -> Value {
-        self.slots[idx].get()
-    }
-
-    pub(crate) fn stack_set(&mut self, idx: usize, value: Value) {
-        self.slots[idx].set(value);
+    /// Resolve a scoped local while the collector borrows the heap separately.
+    pub(crate) fn resolve(&self, local: Local<'_>) -> Value {
+        self.get(local.idx)
     }
 
     /// Read the (possibly relocated) value parked at `idx`.
-    pub(crate) fn get(&self, idx: LocalIndex) -> Value {
+    fn get(&self, idx: LocalIndex) -> Value {
         assert_eq!(
             self.owner, idx.owner,
             "local belongs to a different interpreter"
         );
-        self.stack_get(idx.slot as usize)
+        self.slots[idx.slot as usize].get()
     }
 
     /// Overwrite the value parked at `idx`.
@@ -199,17 +196,17 @@ impl HandleArena {
     /// Internal spec algorithms use this to advance a fixed rooted cursor
     /// along a prototype chain without opening one handle scope per hop.
     /// The slot remains collector-visible throughout the enclosing scope.
-    pub(crate) fn set(&mut self, idx: LocalIndex, v: Value) {
+    fn set(&mut self, idx: LocalIndex, v: Value) {
         assert_eq!(
             self.owner, idx.owner,
             "local belongs to a different interpreter"
         );
-        self.stack_set(idx.slot as usize, v);
+        self.slots[idx.slot as usize].set(v);
     }
 
     /// Drop every slot at or above `base`, restoring the arena to the state a
     /// scope found on entry.
-    pub(crate) fn truncate(&mut self, base: usize) {
+    fn truncate(&mut self, base: usize) {
         self.slots.truncate(base);
     }
 
@@ -374,7 +371,7 @@ pub struct Local<'s> {
 
 impl Local<'_> {
     /// The arena slot index this handle resolves through.
-    pub(crate) fn index(self) -> LocalIndex {
+    fn index(self) -> LocalIndex {
         self.idx
     }
 }
@@ -694,6 +691,32 @@ impl Interpreter {
     /// [`Local`] handle to it.
     pub(crate) fn scoped_value<'s>(&mut self, scope: &'s HandleScope, value: Value) -> Local<'s> {
         self.handle_arena.park(scope, value)
+    }
+
+    /// Park a batch in a single contiguous range. The iterator carries only
+    /// the scope lifetime and slot identities, so callbacks may grow the arena
+    /// and move values between reads without invalidating the remaining keys.
+    pub(crate) fn scoped_values<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        values: &[Value],
+    ) -> impl ExactSizeIterator<Item = Local<'s>> + Clone + use<'s> {
+        let arena = &mut self.handle_arena;
+        assert_eq!(scope.owner, arena.owner, "foreign handle scope");
+        assert_eq!(scope.depth, arena.depth, "inactive handle scope");
+        let start = arena.len();
+        let end = start
+            .checked_add(values.len())
+            .and_then(|n| u32::try_from(n).ok())
+            .expect("scope slot capacity exceeded");
+        arena
+            .slots
+            .extend(values.iter().copied().map(RootCell::new));
+        let owner = arena.owner;
+        (start as u32..end).map(move |slot| Local {
+            idx: LocalIndex { owner, slot },
+            _scope: PhantomData,
+        })
     }
 
     /// Replace a value in an existing local slot.
@@ -1456,7 +1479,7 @@ impl Interpreter {
             .get(obj.index())
             .as_object()
             .ok_or(VmError::TypeMismatch)?;
-        let prototype = prototype.map(|handle| self.handle_arena.get(handle.index()));
+        let prototype = prototype.map(|handle| self.handle_arena.resolve(handle));
         let mut object = object;
         if self.set_ordinary_prototype(&mut object, prototype)? {
             Ok(())
@@ -1522,7 +1545,7 @@ impl Interpreter {
     /// hand-off across the scope boundary (returning to the VM, or storing into
     /// an already-rooted object). Valid until the next allocation.
     pub(crate) fn escape_scoped(&self, handle: Local<'_>) -> Value {
-        self.handle_arena.get(handle.index())
+        self.handle_arena.resolve(handle)
     }
 }
 

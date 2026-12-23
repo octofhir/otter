@@ -961,54 +961,35 @@ impl Interpreter {
             None
         };
 
-        // Park the entry promise on the scratch root stack: once the
-        // async entry frame settles and is popped, nothing else roots
-        // the handle, so the microtask drain's allocations would leave
-        // a bare local pointing at the promise body's vacated slot.
-        let entry_promise_root = entry_promise.map(|p| self.json_root_push(Value::promise(p)));
-
-        let dispatch_result = self.dispatch_loop(context, &mut stack);
-        match dispatch_result {
-            Ok(value) => {
-                if let Some(root_idx) = entry_promise_root {
-                    // Drain microtasks until the entry promise
-                    // settles. The settled value (or rejection)
-                    // becomes the program's completion value.
-                    if let Err(err) = self.drain_microtasks(|_, _| Ok(false)) {
-                        self.json_root_pop_to(root_idx);
-                        // The drain already owns the exact completed detail.
-                        // run_inner returns the existing scalar/frames tuple;
-                        // run takes this sole pending owner into its RunError.
-                        *self.pending_error_detail.borrow_mut() = err.detail;
-                        return Err((err.error, err.frames));
-                    }
-                    let promise = self
-                        .json_root_get(root_idx)
-                        .as_promise()
-                        .expect("entry promise stays a promise across the drain");
-                    let state = promise.state(&self.gc_heap);
-                    self.json_root_pop_to(root_idx);
-                    match state {
-                        crate::promise::PromiseState::Fulfilled(v) => return Ok(v),
-                        crate::promise::PromiseState::Rejected(reason) => {
-                            return Err((
-                                self.err_uncaught((self.render_thrown(&reason)).into()),
-                                Vec::new(),
-                            ));
-                        }
-                        crate::promise::PromiseState::Pending => return Ok(Value::undefined()),
-                    }
-                }
-                Ok(value)
+        // A settled entry can lose its last frame before draining jobs.
+        // Only asynchronous entries need a handle across that boundary.
+        let mut dispatch = |vm: &mut Self| {
+            vm.dispatch_loop(context, &mut stack)
+                .map_err(|err| (err, vm.take_uncaught_frames_or_snapshot(Some(context))))
+        };
+        let Some(promise) = entry_promise else {
+            return dispatch(self);
+        };
+        self.with_handle_scope(|vm, scope| {
+            let entry = vm.scoped_value(scope, Value::promise(promise));
+            dispatch(vm)?;
+            if let Err(err) = vm.drain_microtasks(|_, _| Ok(false)) {
+                *vm.pending_error_detail.borrow_mut() = err.detail;
+                return Err((err.error, err.frames));
             }
-            Err(err) => {
-                if let Some(root_idx) = entry_promise_root {
-                    self.json_root_pop_to(root_idx);
-                }
-                let frames = self.take_uncaught_frames_or_snapshot(Some(context));
-                Err((err, frames))
+            let promise = vm
+                .escape_scoped(entry)
+                .as_promise()
+                .expect("entry promise stays a promise across the drain");
+            match promise.state(&vm.gc_heap) {
+                crate::promise::PromiseState::Fulfilled(value) => Ok(value),
+                crate::promise::PromiseState::Rejected(reason) => Err((
+                    vm.err_uncaught((vm.render_thrown(&reason)).into()),
+                    Vec::new(),
+                )),
+                crate::promise::PromiseState::Pending => Ok(Value::undefined()),
             }
-        }
+        })
     }
 
     /// Open a rooted runtime turn and drive the complete activation stack.

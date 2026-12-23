@@ -16,8 +16,8 @@
 //! # Invariants
 //! - Plain reviver objects and stringify wrappers use the canonical handle
 //!   scope; their incoming leaves are parked before collecting preparation.
-//! - **Cycle / depth guard.** `state.stack` holds the identity
-//!   root index of every container currently being serialised.
+//! - **Cycle / depth guard.** The active path holds a scoped handle
+//!   for every container currently being serialised.
 //!   Revisiting one raises a `TypeError`; exceeding
 //!   [`MAX_NESTING_DEPTH`] does too, which also bounds host-stack
 //!   recursion.
@@ -28,7 +28,10 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-json.stringify>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
+use crate::handles::{HandleScope, Local};
 use crate::native_abi::CommittedValueError;
 use smallvec::{SmallVec, smallvec};
 
@@ -53,20 +56,37 @@ enum WrapperKind {
 }
 
 /// Mutable serialisation state threaded through the recursion.
-#[derive(Default)]
-struct JsonState {
-    /// Existing traced holder slots, including across reentrant moving GC.
-    stack: SmallVec<[usize; 8]>,
+struct JsonState<'s> {
+    scope: &'s HandleScope,
+    /// One reusable property slot per level. Only the prefix below depth
+    /// belongs to active containers and participates in cycle checks.
+    path: SmallVec<[Local<'s>; 8]>,
+    depth: usize,
     /// `gap` — the indent unit (§25.5.2.1 steps 6–9).
     gap: Vec<u16>,
     /// Current cumulative indentation.
     indent: Vec<u16>,
     /// `PropertyList` from an array replacer (§25.5.2.1 step 5).
     property_list: Option<Vec<String>>,
-    /// Scratch-root index of the `ReplacerFunction` (when the replacer
-    /// is callable). Held on the interpreter's root stack rather than
-    /// inline so a scavenge during traversal can't strand it.
-    replacer_root: Option<usize>,
+    replacer_root: Option<Local<'s>>,
+}
+
+impl<'s> JsonState<'s> {
+    fn cursor(&mut self, vm: &mut Interpreter, value: Value) -> Local<'s> {
+        if let Some(&slot) = self.path.get(self.depth) {
+            vm.set_scoped(slot, value);
+            return slot;
+        }
+        let slot = vm.scoped_value(self.scope, value);
+        self.path.push(slot);
+        slot
+    }
+
+    fn contains(&self, vm: &Interpreter, value: Value) -> bool {
+        self.path[..self.depth]
+            .iter()
+            .any(|&slot| vm.escape_scoped(slot) == value)
+    }
 }
 
 /// Resolved enumerable member list for one object container.
@@ -123,57 +143,57 @@ impl Interpreter {
         let replacer = args.argument(1);
         let space = args.argument(2);
 
-        let mut state = JsonState::default();
-
-        // Park the input value across replacer classification and gap
-        // derivation — both can allocate (and a property-list replacer
-        // or a `space` wrapper's `valueOf` can scavenge). `value_root`
-        // is the bottom of this call's scratch-root region.
-        let value_root = self.json_root_push(value);
-        let space_root = self.json_root_push(space);
-        let result: Result<(bool, JsonOutput), CommittedValueError> = (|| {
-            // §25.5.2.1 steps 4–5 — classify the replacer argument.
-            if replacer.is_object_type() {
-                if replacer.is_callable() {
-                    state.replacer_root = Some(self.json_root_push(replacer));
-                } else if self
-                    .is_array(&replacer)
-                    .map_err(CommittedValueError::JavaScript)?
-                {
-                    state.property_list =
-                        Some(self.json_build_property_list(stack, context, &replacer)?);
+        let (wrote, buffer) =
+            self.with_handle_scope(|vm, scope| -> Result<_, CommittedValueError> {
+                let mut state = JsonState {
+                    scope,
+                    path: SmallVec::new(),
+                    depth: 0,
+                    gap: Vec::new(),
+                    indent: Vec::new(),
+                    property_list: None,
+                    replacer_root: None,
+                };
+                let value_root = state.cursor(vm, value);
+                let space_root = vm.scoped_value(scope, space);
+                // §25.5.2.1 steps 4–5 — classify the replacer argument.
+                if replacer.is_object_type() {
+                    if replacer.is_callable() {
+                        state.replacer_root = Some(vm.scoped_value(scope, replacer));
+                    } else if vm
+                        .is_array(&replacer)
+                        .map_err(CommittedValueError::JavaScript)?
+                    {
+                        state.property_list =
+                            Some(vm.json_build_property_list(stack, context, &replacer)?);
+                    }
                 }
-            }
 
-            // §25.5.2.1 steps 6–9 — derive `gap` from `space`.
-            state.gap = self.json_gap(stack, context, &self.json_root_get(space_root))?;
+                // §25.5.2.1 steps 6–9 — derive `gap` from `space`.
+                state.gap = vm.json_gap(stack, context, &vm.escape_scoped(space_root))?;
 
-            // Only the replacer function can observe the top-level holder as
-            // its receiver. Its own data property already contains the input.
-            let holder_root = if state.replacer_root.is_some() {
-                let wrapper = self
-                    .json_make_wrapper(self.json_root_get(value_root))
-                    .map_err(CommittedValueError::JavaScript)?;
-                Some(self.json_root_push(Value::object(wrapper)))
-            } else {
-                None
-            };
-            let mut buffer = JsonOutput::with_capacity(self.json_stringify_capacity_hint);
-            let wrote = self.serialize_json_property_rooted_into(
-                stack,
-                context,
-                &mut state,
-                "",
-                holder_root,
-                value_root,
-                &mut buffer,
-            )?;
-            Ok((wrote, buffer))
-        })();
-        // Release this call's scratch roots (value + any replacer) on
-        // success and every abrupt completion.
-        self.json_root_pop_to(value_root);
-        let (wrote, buffer) = result?;
+                // Only the replacer function can observe the top-level holder as
+                // its receiver. Its own data property already contains the input.
+                let holder_root = if state.replacer_root.is_some() {
+                    let wrapper = vm
+                        .json_make_wrapper(vm.escape_scoped(value_root))
+                        .map_err(CommittedValueError::JavaScript)?;
+                    Some(vm.scoped_value(scope, Value::object(wrapper)))
+                } else {
+                    None
+                };
+                let mut buffer = JsonOutput::with_capacity(vm.json_stringify_capacity_hint);
+                let wrote = vm.serialize_json_property_rooted_into(
+                    stack,
+                    context,
+                    &mut state,
+                    "",
+                    holder_root,
+                    value_root,
+                    &mut buffer,
+                )?;
+                Ok((wrote, buffer))
+            })?;
 
         if wrote {
             // Pre-size the next stringify from this one's output length so a
@@ -201,13 +221,13 @@ impl Interpreter {
         reviver: Value,
         source: Option<&crate::json::parse::SourceNode>,
     ) -> Result<Value, CommittedValueError> {
-        let base_root = self.json_root_push(unfiltered);
-        let reviver_root = self.json_root_push(reviver);
-        let result = (|| {
-            let root = self
-                .json_make_wrapper(self.json_root_get(base_root))
+        self.with_handle_scope(|vm, scope| {
+            let base_root = vm.scoped_value(scope, unfiltered);
+            let reviver_root = vm.scoped_value(scope, reviver);
+            let root = vm
+                .json_make_wrapper(vm.escape_scoped(base_root))
                 .map_err(CommittedValueError::JavaScript)?;
-            self.internalize_json_property(
+            vm.internalize_json_property(
                 stack,
                 context,
                 Value::object(root),
@@ -215,9 +235,7 @@ impl Interpreter {
                 reviver_root,
                 source,
             )
-        })();
-        self.json_root_pop_to(base_root);
-        result
+        })
     }
 
     /// §25.5.1.1 InternalizeJSONProperty(holder, name, reviver).
@@ -227,37 +245,37 @@ impl Interpreter {
         context: &ExecutionContext,
         holder: Value,
         name: &str,
-        reviver_root: usize,
+        reviver_root: Local<'_>,
         source: Option<&crate::json::parse::SourceNode>,
     ) -> Result<Value, CommittedValueError> {
-        // `holder` and `value` are parked on the scratch root stack: every
+        // `holder` and `value` are held by scoped locals: every
         // recursive revive, the reviver context build, the key-argument
         // string, and the reviver call below can scavenge, and reading or
         // writing through a moved handle would touch freed heap. Each step
         // re-reads from the slot.
-        let holder_root = self.json_root_push(holder);
-        let result = (|| {
-            let value0 = self.get_property_value_for_call(
+        self.with_handle_scope(|vm, scope| {
+            let holder_root = vm.scoped_value(scope, holder);
+            let value0 = vm.get_property_value_for_call(
                 stack,
                 context,
-                self.json_root_get(holder_root),
+                vm.escape_scoped(holder_root),
                 name,
             )?;
-            let value_root = self.json_root_push(value0);
+            let value_root = vm.scoped_value(scope, value0);
 
-            if self.json_root_get(value_root).is_object_type() {
-                if self
-                    .is_array(&self.json_root_get(value_root))
+            if vm.escape_scoped(value_root).is_object_type() {
+                if vm
+                    .is_array(&vm.escape_scoped(value_root))
                     .map_err(CommittedValueError::JavaScript)?
                 {
-                    let len = self.json_length(stack, context, &self.json_root_get(value_root))?;
+                    let len = vm.json_length(stack, context, &vm.escape_scoped(value_root))?;
                     for index in 0..len {
                         let key = index.to_string();
                         let child = source.and_then(|s| s.array_child(index));
-                        self.internalize_one(
+                        vm.internalize_one(
                             stack,
                             context,
-                            self.json_root_get(value_root),
+                            vm.escape_scoped(value_root),
                             &key,
                             reviver_root,
                             child,
@@ -267,17 +285,17 @@ impl Interpreter {
                     // EnumerableOwnPropertyNames is snapshotted up front so
                     // a reviver mutating later siblings cannot perturb the
                     // key set already chosen (§25.5.1.1 step 2.c.i).
-                    let keys = self.json_enumerable_string_keys(
+                    let keys = vm.json_enumerable_string_keys(
                         stack,
                         context,
-                        &self.json_root_get(value_root),
+                        &vm.escape_scoped(value_root),
                     )?;
                     for key in keys {
                         let child = source.and_then(|s| s.object_child(&key));
-                        self.internalize_one(
+                        vm.internalize_one(
                             stack,
                             context,
-                            self.json_root_get(value_root),
+                            vm.escape_scoped(value_root),
                             &key,
                             reviver_root,
                             child,
@@ -290,26 +308,24 @@ impl Interpreter {
             // own `source` property is present only for primitive leaves. Park
             // every reviver argument so a later argument's allocation cannot
             // dangle an earlier one before the call assembles them.
-            let name_arg = self
+            let name_arg = vm
                 .json_key_value(name)
                 .map_err(CommittedValueError::JavaScript)?;
-            let name_root = self.json_root_push(name_arg);
-            let context_obj = self
-                .json_make_reviver_context(self.json_root_get(value_root), source)
+            let name_root = vm.scoped_value(scope, name_arg);
+            let context_obj = vm
+                .json_make_reviver_context(vm.escape_scoped(value_root), source)
                 .map_err(CommittedValueError::JavaScript)?;
-            let context_root = self.json_root_push(context_obj);
+            let context_root = vm.scoped_value(scope, context_obj);
             let args: SmallVec<[Value; 8]> = smallvec![
-                self.json_root_get(name_root),
-                self.json_root_get(value_root),
-                self.json_root_get(context_root),
+                vm.escape_scoped(name_root),
+                vm.escape_scoped(value_root),
+                vm.escape_scoped(context_root),
             ];
-            let holder = self.json_root_get(holder_root);
-            let reviver = self.json_root_get(reviver_root);
-            self.run_callable_sync_rooted(stack, Some(context), &reviver, holder, args)
+            let holder = vm.escape_scoped(holder_root);
+            let reviver = vm.escape_scoped(reviver_root);
+            vm.run_callable_sync_rooted(stack, Some(context), &reviver, holder, args)
                 .map_err(CommittedValueError::completed_call)
-        })();
-        self.json_root_pop_to(holder_root);
-        result
+        })
     }
 
     /// Build the reviver `context` object: a plain `%Object.prototype%`
@@ -322,38 +338,36 @@ impl Interpreter {
     ) -> Result<Value, VmError> {
         // Root the leaf before allocating the context object; that first
         // allocation can itself collect.
-        let value_root = self.json_root_push(value);
-        let result = (|| {
-            let obj = self.json_make_plain_object()?;
-            let obj_root = self.json_root_push(Value::object(obj));
-            if !self.json_root_get(value_root).is_object_type()
+        self.with_handle_scope(|vm, scope| {
+            let value_root = vm.scoped_value(scope, value);
+            let obj = vm.json_make_plain_object()?;
+            let obj_root = vm.scoped_value(scope, Value::object(obj));
+            if !vm.escape_scoped(value_root).is_object_type()
                 && let Some(src) = source.and_then(|s| s.source())
             {
                 // The `source` text applies only while the leaf still holds
                 // its originally parsed value; a reviver that forward-
                 // replaces a slot makes the new value source-less. Compare
                 // against the re-parsed token via SameValue.
-                let still_original = match crate::json::parse::parse(src, self.gc_heap_mut()) {
+                let still_original = match crate::json::parse::parse(src, vm.gc_heap_mut()) {
                     Ok(parsed) => {
-                        let leaf = self.json_root_get(value_root);
-                        crate::abstract_ops::same_value(&leaf, &parsed, self.gc_heap())
+                        let leaf = vm.escape_scoped(value_root);
+                        crate::abstract_ops::same_value(&leaf, &parsed, vm.gc_heap())
                     }
                     Err(crate::json::ParseError::OutOfMemory(error)) => return Err(error.into()),
                     Err(crate::json::ParseError::Syntax { .. }) => false,
                 };
                 if still_original {
-                    let js = JsString::from_str(src, self.gc_heap_mut())?;
-                    let mut obj_now = self
-                        .json_root_get(obj_root)
+                    let js = JsString::from_str(src, vm.gc_heap_mut())?;
+                    let mut obj_now = vm
+                        .escape_scoped(obj_root)
                         .as_object()
                         .expect("rooted reviver context object");
-                    self.create_data_property(&mut obj_now, "source", Value::string(js))?;
+                    vm.create_data_property(&mut obj_now, "source", Value::string(js))?;
                 }
             }
-            Ok(self.json_root_get(obj_root))
-        })();
-        self.json_root_pop_to(value_root);
-        result
+            Ok(vm.escape_scoped(obj_root))
+        })
     }
 
     /// Allocate an empty `%Object.prototype%`-backed object.
@@ -375,42 +389,40 @@ impl Interpreter {
         context: &ExecutionContext,
         holder: Value,
         key: &str,
-        reviver_root: usize,
+        reviver_root: Local<'_>,
         source: Option<&crate::json::parse::SourceNode>,
     ) -> Result<(), CommittedValueError> {
         // The recursive revive moves the heap; root `holder` so the define /
         // delete below targets the live object, not a stale handle.
-        let holder_root = self.json_root_push(holder);
-        let result = (|| {
-            let new_element = self.internalize_json_property(
+        self.with_handle_scope(|vm, scope| {
+            let holder_root = vm.scoped_value(scope, holder);
+            let new_element = vm.internalize_json_property(
                 stack,
                 context,
-                self.json_root_get(holder_root),
+                vm.escape_scoped(holder_root),
                 key,
                 reviver_root,
                 source,
             )?;
             let property_key = crate::VmPropertyKey::OwnedString(key.to_string());
             if new_element.is_undefined() {
-                let holder = self.json_root_get(holder_root);
-                self.ordinary_delete_value(stack, context, holder, &property_key, 0)?;
+                let holder = vm.escape_scoped(holder_root);
+                vm.ordinary_delete_value(stack, context, holder, &property_key, 0)?;
             } else {
                 // Park the revived value across the define's transition allocation.
-                let elem_root = self.json_root_push(new_element);
-                let holder = self.json_root_get(holder_root);
+                let elem_root = vm.scoped_value(scope, new_element);
+                let holder = vm.escape_scoped(holder_root);
                 let descriptor = object::PartialPropertyDescriptor {
-                    value: Some(self.json_root_get(elem_root)),
+                    value: Some(vm.escape_scoped(elem_root)),
                     writable: Some(true),
                     enumerable: Some(true),
                     configurable: Some(true),
                     ..object::PartialPropertyDescriptor::default()
                 };
-                self.define_own_property_value(stack, context, &holder, &property_key, descriptor)?;
+                vm.define_own_property_value(stack, context, &holder, &property_key, descriptor)?;
             }
             Ok(())
-        })();
-        self.json_root_pop_to(holder_root);
-        result
+        })
     }
 
     /// §25.5.2.2 SerializeJSONProperty(key, holder).
@@ -423,54 +435,25 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        state: &mut JsonState,
+        state: &mut JsonState<'_>,
         key: &str,
-        holder: Value,
+        holder_root: Local<'_>,
         out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
-        // step 1 — value = ? Get(holder, key).
-        // `holder` and the evolving `value` are parked on the scratch
-        // root stack so the JS-string allocations below (key arguments,
-        // `[[OwnPropertyKeys]]` names) — or a user getter / `toJSON` /
-        // replacer — can trigger a scavenge without leaving us
-        // dereferencing a moved object. Each step re-reads from the slot.
-        let holder_root = self.json_root_push(holder);
-        let rendered = (|| {
-            let value0 = self.get_property_value_for_call(
-                stack,
-                context,
-                self.json_root_get(holder_root),
-                key,
-            )?;
-            let value_root = self.json_root_push(value0);
-            self.serialize_json_property_rooted_into(
-                stack,
-                context,
-                state,
-                key,
-                Some(holder_root),
-                value_root,
-                out,
-            )
-        })();
-        // Restore the strict-stack invariant regardless of outcome.
-        self.json_root_pop_to(holder_root);
-        rendered
+        let holder = self.escape_scoped(holder_root);
+        let value = self.get_property_value_for_call(stack, context, holder, key)?;
+        self.serialize_json_known_value_into(stack, context, state, key, holder_root, value, out)
     }
 
-    /// Fast-path SerializeJSONProperty when the step-1 value is already in
-    /// hand (read directly from the holder's data slot under a validated
-    /// shape), skipping the `Get(holder, key)`. `holder_root` is the holder's
-    /// scratch-root index (used only if a replacer is active — never on this
-    /// path, but threaded for parity). Behaviour is otherwise identical to
-    /// [`Self::serialize_json_property_into`].
+    /// Serialize a property after a direct slot read or an observable getter.
+    /// The scoped holder is the receiver for a callable replacer.
     fn serialize_json_known_value_into(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        state: &mut JsonState,
+        state: &mut JsonState<'_>,
         key: &str,
-        holder_root: usize,
+        holder_root: Local<'_>,
         value: Value,
         out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
@@ -479,7 +462,7 @@ impl Interpreter {
         {
             return Ok(rendered);
         }
-        let value_root = self.json_root_push(value);
+        let value_root = state.cursor(self, value);
         let rendered = self.serialize_json_property_rooted_into(
             stack,
             context,
@@ -489,27 +472,25 @@ impl Interpreter {
             value_root,
             out,
         );
-        self.json_root_pop_to(value_root);
+        self.set_scoped(value_root, Value::undefined());
         rendered
     }
 
     /// Body of SerializeJSONProperty once `holder` (`holder_root`) and
-    /// the step-1 value (`value_root`) are parked on the scratch root
-    /// stack. Reads both back through their slots after every call that
-    /// can allocate, so a mid-serialization scavenge never strands a
-    /// stale copy.
+    /// the step-1 value (`value_root`) are scoped. Read both handles again
+    /// after each callback that can move them.
     fn serialize_json_property_rooted_into(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        state: &mut JsonState,
+        state: &mut JsonState<'_>,
         key: &str,
-        holder_root: Option<usize>,
-        value_root: usize,
+        holder_root: Option<Local<'_>>,
+        value_root: Local<'_>,
         out: &mut JsonOutput,
     ) -> Result<bool, CommittedValueError> {
         // step 2 — invoke `toJSON` when present and callable.
-        let value = self.json_root_get(value_root);
+        let value = self.escape_scoped(value_root);
         if state.replacer_root.is_none()
             && state.property_list.is_none()
             && state.gap.is_empty()
@@ -521,18 +502,18 @@ impl Interpreter {
         if value.is_object_type() || value.is_big_int() {
             let to_json = self.get_property_value_for_call(stack, context, value, "toJSON")?;
             if to_json.is_callable() {
-                let to_json_root = self.json_root_push(to_json);
-                let key_arg = self
-                    .json_key_value(key)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let args: SmallVec<[Value; 8]> = smallvec![key_arg];
-                let receiver = self.json_root_get(value_root);
-                let to_json = self.json_root_get(to_json_root);
-                let next = self
-                    .run_callable_sync_rooted(stack, Some(context), &to_json, receiver, args)
-                    .map_err(CommittedValueError::completed_call)?;
-                self.json_root_pop_to(to_json_root);
-                self.json_root_set(value_root, next);
+                let next = self.with_handle_scope(|vm, scope| {
+                    let to_json_root = vm.scoped_value(scope, to_json);
+                    let key_arg = vm
+                        .json_key_value(key)
+                        .map_err(CommittedValueError::JavaScript)?;
+                    let args: SmallVec<[Value; 8]> = smallvec![key_arg];
+                    let receiver = vm.escape_scoped(value_root);
+                    let to_json = vm.escape_scoped(to_json_root);
+                    vm.run_callable_sync_rooted(stack, Some(context), &to_json, receiver, args)
+                        .map_err(CommittedValueError::completed_call)
+                })?;
+                self.set_scoped(value_root, next);
             }
         }
 
@@ -541,16 +522,16 @@ impl Interpreter {
             let key_arg = self
                 .json_key_value(key)
                 .map_err(CommittedValueError::JavaScript)?;
-            let args: SmallVec<[Value; 8]> = smallvec![key_arg, self.json_root_get(value_root)];
-            let holder = self.json_root_get(holder_root.expect("root holder for the replacer"));
-            let replacer = self.json_root_get(replacer_root);
+            let args: SmallVec<[Value; 8]> = smallvec![key_arg, self.escape_scoped(value_root)];
+            let holder = self.escape_scoped(holder_root.expect("root holder for the replacer"));
+            let replacer = self.escape_scoped(replacer_root);
             let next = self
                 .run_callable_sync_rooted(stack, Some(context), &replacer, holder, args)
                 .map_err(CommittedValueError::completed_call)?;
-            self.json_root_set(value_root, next);
+            self.set_scoped(value_root, next);
         }
 
-        let mut value = self.json_root_get(value_root);
+        let mut value = self.escape_scoped(value_root);
 
         // step 4 — unwrap Number / String / Boolean / BigInt wrappers.
         // [[NumberData]] / [[StringData]] coerce through ToNumber /
@@ -625,19 +606,14 @@ impl Interpreter {
     fn serialize_plain_record(
         &mut self,
         obj: object::JsObject,
-        state: &JsonState,
+        state: &JsonState<'_>,
         out: &mut JsonOutput,
     ) -> bool {
         let Some(members) = self.plain_json_members(obj) else {
             return false;
         };
         let heap = &self.gc_heap;
-        if state.stack.len() >= MAX_NESTING_DEPTH
-            || state
-                .stack
-                .iter()
-                .any(|&root| self.json_root_get(root) == Value::object(obj))
-        {
+        if state.depth >= MAX_NESTING_DEPTH || state.contains(self, Value::object(obj)) {
             return false;
         }
         object::plain_record::with_slots(obj, heap, |read| render_record(&members, read, heap, out))
@@ -669,14 +645,14 @@ impl Interpreter {
     /// array borrow. The general loop continues at the first observable element.
     fn serialize_record_prefix(
         &mut self,
-        state: &JsonState,
+        state: &JsonState<'_>,
         array: crate::JsArray,
         out: &mut JsonOutput,
     ) -> usize {
         if state.replacer_root.is_some()
             || state.property_list.is_some()
             || !state.gap.is_empty()
-            || state.stack.len() >= MAX_NESTING_DEPTH
+            || state.depth >= MAX_NESTING_DEPTH
         {
             return 0;
         }
@@ -696,11 +672,7 @@ impl Interpreter {
                 let Some(obj) = value.as_object() else {
                     break;
                 };
-                if state
-                    .stack
-                    .iter()
-                    .any(|&root| self.json_root_get(root) == value)
-                {
+                if state.contains(self, value) {
                     break;
                 }
                 let mark = out.len();
@@ -731,7 +703,7 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        state: &mut JsonState,
+        state: &mut JsonState<'_>,
         value: Value,
         out: &mut JsonOutput,
     ) -> Result<(), CommittedValueError> {
@@ -757,7 +729,7 @@ impl Interpreter {
             let keys: KeySource = match &state.property_list {
                 Some(list) => KeySource::Slow(list.clone()),
                 None => {
-                    let v = self.json_root_get(value_root);
+                    let v = self.escape_scoped(value_root);
                     let heap = self.gc_heap();
                     let fast = v.as_object().filter(|obj| {
                         v.as_proxy().is_none()
@@ -795,7 +767,7 @@ impl Interpreter {
             let mut any = false;
             for entry_idx in 0..key_count {
                 let (key, fast_slot) = keys.entry(entry_idx);
-                let holder = self.json_root_get(value_root);
+                let holder = self.escape_scoped(value_root);
                 // Tentatively write this member's separator + key prefix, then
                 // its value; if the property is omitted, rewind `out` to undo
                 // the prefix so no stray comma/key survives.
@@ -832,9 +804,9 @@ impl Interpreter {
                     Some(value) => self.serialize_json_known_value_into(
                         stack, context, state, key, value_root, value, out,
                     )?,
-                    None => {
-                        self.serialize_json_property_into(stack, context, state, key, holder, out)?
-                    }
+                    None => self.serialize_json_property_into(
+                        stack, context, state, key, value_root, out,
+                    )?,
                 };
                 if rendered {
                     any = true;
@@ -851,8 +823,7 @@ impl Interpreter {
         })();
 
         state.indent = stepback;
-        self.json_root_pop_to(value_root);
-        state.stack.pop();
+        state.depth -= 1;
         result
     }
 
@@ -861,7 +832,7 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        state: &mut JsonState,
+        state: &mut JsonState<'_>,
         value: Value,
         out: &mut JsonOutput,
     ) -> Result<(), CommittedValueError> {
@@ -873,14 +844,14 @@ impl Interpreter {
         let stepback = state.indent.clone();
         let result = (|| {
             let len = {
-                let v = self.json_root_get(value_root);
+                let v = self.escape_scoped(value_root);
                 self.json_length(stack, context, &v)?
             };
             state.indent.extend_from_slice(&state.gap);
 
             out.push_ascii(b'[');
             let prefix = self
-                .json_root_get(value_root)
+                .escape_scoped(value_root)
                 .as_array()
                 .map_or(0, |array| self.serialize_record_prefix(state, array, out));
             for index in prefix..len {
@@ -893,7 +864,7 @@ impl Interpreter {
                 }
                 let mut index_buf = itoa::Buffer::new();
                 let key = index_buf.format(index);
-                let holder = self.json_root_get(value_root);
+                let holder = self.escape_scoped(value_root);
                 // Fast path: read the element straight from the dense vector,
                 // skipping the per-index `Get(holder, ToString(index))` string-keyed
                 // property lookup. `own_data_element_without_accessors` returns the
@@ -914,9 +885,9 @@ impl Interpreter {
                         stack, context, state, key, value_root, value, out,
                     )?,
                     // §25.5.2.5 — an omitted element serialises as `null`.
-                    None => {
-                        self.serialize_json_property_into(stack, context, state, key, holder, out)?
-                    }
+                    None => self.serialize_json_property_into(
+                        stack, context, state, key, value_root, out,
+                    )?,
                 };
                 if !rendered {
                     out.push_str("null");
@@ -931,27 +902,26 @@ impl Interpreter {
         })();
 
         state.indent = stepback;
-        self.json_root_pop_to(value_root);
-        state.stack.pop();
+        state.depth -= 1;
         result
     }
 
     /// Keep the current container in the same traced slot used to read its
     /// children. A getter or nested replacer may move any ancestor.
-    fn json_enter(&mut self, state: &mut JsonState, value: Value) -> Result<usize, VmError> {
-        if state.stack.len() >= MAX_NESTING_DEPTH {
+    fn json_enter<'s>(
+        &mut self,
+        state: &mut JsonState<'s>,
+        value: Value,
+    ) -> Result<Local<'s>, VmError> {
+        if state.depth >= MAX_NESTING_DEPTH {
             return Err(self
                 .err_type((format!("JSON nesting exceeded {MAX_NESTING_DEPTH} levels.")).into()));
         }
-        if state
-            .stack
-            .iter()
-            .any(|&root| self.json_root_get(root) == value)
-        {
+        if state.contains(self, value) {
             return Err(self.err_type((CYCLIC_MESSAGE.to_string()).into()));
         }
-        let root = self.json_root_push(value);
-        state.stack.push(root);
+        let root = state.path[state.depth];
+        state.depth += 1;
         Ok(root)
     }
 
@@ -1005,38 +975,34 @@ impl Interpreter {
         // `JsString` per key (which can scavenge), so the container is
         // parked and re-read from its root slot before each descriptor
         // lookup instead of dereferencing a possibly-moved copy.
-        let value_root = self.json_root_push(*value);
-        let result = (|| {
+        self.with_handle_scope(|vm, scope| {
+            let value_root = vm.scoped_value(scope, *value);
             let keys = {
-                let v = self.json_root_get(value_root);
-                self.own_property_keys_value(stack, context, &v)?
+                let v = vm.escape_scoped(value_root);
+                vm.own_property_keys_value(stack, context, &v)?
             };
-            let key_roots: Vec<usize> = keys
-                .into_iter()
-                .map(|key| self.json_root_push(key))
-                .collect();
+            let key_roots = vm.scoped_values(scope, &keys);
+            drop(keys);
             let mut out = Vec::with_capacity(key_roots.len());
             for key_root in key_roots {
-                if self.json_root_get(key_root).is_symbol() {
+                if vm.escape_scoped(key_root).is_symbol() {
                     continue;
                 }
-                let holder = self.json_root_get(value_root);
-                let key = self.json_root_get(key_root);
+                let holder = vm.escape_scoped(value_root);
+                let key = vm.escape_scoped(key_root);
                 let desc =
-                    self.get_own_property_descriptor_for_value(stack, context, holder, Some(&key))?;
+                    vm.get_own_property_descriptor_for_value(stack, context, holder, Some(&key))?;
                 if desc.is_some_and(|d| d.enumerable()) {
-                    let key = self.json_root_get(key_root);
+                    let key = vm.escape_scoped(key_root);
                     let s = key
-                        .as_string(self.gc_heap())
-                        .map(|js| js.to_key_spelling(self.gc_heap()))
-                        .unwrap_or_else(|| key.display_string(self.gc_heap()));
+                        .as_string(vm.gc_heap())
+                        .map(|js| js.to_key_spelling(vm.gc_heap()))
+                        .unwrap_or_else(|| key.display_string(vm.gc_heap()));
                     out.push(s);
                 }
             }
             Ok(out)
-        })();
-        self.json_root_pop_to(value_root);
-        result
+        })
     }
 
     /// Build the deduplicated `PropertyList` from an array replacer
@@ -1048,28 +1014,26 @@ impl Interpreter {
         context: &ExecutionContext,
         replacer: &Value,
     ) -> Result<Vec<String>, CommittedValueError> {
-        let replacer_root = self.json_root_push(*replacer);
-        let result = (|| {
-            let len = self.json_length(stack, context, &self.json_root_get(replacer_root))?;
+        self.with_handle_scope(|vm, scope| {
+            let replacer_root = vm.scoped_value(scope, *replacer);
+            let len = vm.json_length(stack, context, &vm.escape_scoped(replacer_root))?;
             let mut list: Vec<String> = Vec::new();
             for index in 0..len {
                 let key = index.to_string();
-                let item = self.get_property_value_for_call(
+                let item = vm.get_property_value_for_call(
                     stack,
                     context,
-                    self.json_root_get(replacer_root),
+                    vm.escape_scoped(replacer_root),
                     &key,
                 )?;
-                if let Some(entry) = self.json_property_list_entry(stack, context, &item)?
+                if let Some(entry) = vm.json_property_list_entry(stack, context, &item)?
                     && !list.contains(&entry)
                 {
                     list.push(entry);
                 }
             }
             Ok(list)
-        })();
-        self.json_root_pop_to(replacer_root);
-        result
+        })
     }
 
     /// Coerce one array-replacer item to its key string per §25.5.2.1

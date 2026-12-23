@@ -1617,33 +1617,6 @@ impl Interpreter {
             .as_ref()
             .map(|slot| crate::symbol::JsSymbol::from_handle(&self.gc_heap, slot.get()))
     }
-
-    /// Push `value` into JSON's strict-stack range in the shared handle arena,
-    /// returning its stable index. The collector traces and rewrites the slot on
-    /// a move, so the caller re-reads the relocated value after an allocating
-    /// sub-call without a second root store.
-    pub(crate) fn json_root_push(&mut self, value: Value) -> usize {
-        let idx = self.handle_arena.len();
-        self.handle_arena.push(value);
-        idx
-    }
-
-    /// Read the (possibly relocated) value parked at `idx`.
-    pub(crate) fn json_root_get(&self, idx: usize) -> Value {
-        self.handle_arena.stack_get(idx)
-    }
-
-    /// Overwrite the parked value at `idx` (the serializer reassigns
-    /// `value` as `toJSON` / the replacer / wrapper unwrapping run).
-    pub(crate) fn json_root_set(&mut self, idx: usize, value: Value) {
-        self.handle_arena.stack_set(idx, value);
-    }
-
-    /// Pop JSON's handle range back down to `idx`, preserving handles owned by
-    /// an enclosing native scope.
-    pub(crate) fn json_root_pop_to(&mut self, idx: usize) {
-        self.handle_arena.truncate(idx);
-    }
 }
 
 impl otter_gc::ExtraRootSource for Interpreter {

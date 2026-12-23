@@ -52,6 +52,8 @@
 //!   summary fires the shape's subscribers of that kind before returning.
 //! - Append descendants share each ancestor's data-field summary. Its scalar
 //!   shape identities are historical and require stable targets for a proof.
+//! - Shape reads borrow the payload only within a callback. Neither a chain
+//!   walk nor a watcher notification retains a reference across callbacks.
 //! - Transition/cache mutation belongs to the heap-owned shape interner.
 //!   A shape names its key table at
 //!   allocation and never changes it; the table grows in place only past
@@ -70,11 +72,13 @@
 //! - <https://tc39.es/ecma262/#sec-ordinary-object-internal-methods-and-internal-slots-ownpropertykeys>
 //! - Architecture plan §4.1 (hidden classes).
 
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::{RootSlotVisitor, read_payload};
 use otter_gc::raw::RawGc;
 
 use crate::code_dependencies::{ShapeFact, ShapeWatchers};
@@ -362,14 +366,15 @@ impl ShapeBody {
                 0
             );
         } else {
-            let parent = body_of(self.parent);
-            assert_eq!(self.inline_capacity, parent.inline_capacity);
-            assert_eq!(self.state, parent.state);
-            assert_eq!(
-                self.own_field.logical_slot(self.inline_capacity as usize),
-                parent.property_count
-            );
-            assert_eq!(self.property_count, parent.property_count + 1);
+            read_payload(self.parent, |parent| {
+                assert_eq!(self.inline_capacity, parent.inline_capacity);
+                assert_eq!(self.state, parent.state);
+                assert_eq!(
+                    self.own_field.logical_slot(self.inline_capacity as usize),
+                    parent.property_count
+                );
+                assert_eq!(self.property_count, parent.property_count + 1);
+            });
             assert!(!self.is_dictionary());
         }
     }
@@ -602,8 +607,12 @@ const NULL_ROOT_SLOT: usize = 0;
 /// variant need not describe an ordinary newly allocated object.
 #[must_use]
 pub(crate) fn null_root_head(heap: &GcHeap) -> ShapeHandle {
-    // SAFETY: only set_null_root fills this slot, and only with a shape.
-    unsafe { heap.embedder_root(NULL_ROOT_SLOT).cast() }
+    let raw = heap.embedder_root(NULL_ROOT_SLOT);
+    if raw.is_null() {
+        return ShapeHandle::null();
+    }
+    heap.cast_raw_if_type(raw)
+        .expect("null root must be a registered shape")
 }
 
 /// Initial ordinary allocation root of the null-prototype lineage.
@@ -616,11 +625,11 @@ pub(crate) fn null_root_head(heap: &GcHeap) -> ShapeHandle {
 pub(crate) fn null_root(heap: &GcHeap) -> ShapeHandle {
     let mut root = null_root_head(heap);
     while !root.is_null() {
-        let body = body_of(root);
-        let previous = body.previous_layout_root;
+        let (previous, state) =
+            heap.read_payload(root, |body| (body.previous_layout_root, body.state()));
         if previous.is_null() {
             assert_eq!(
-                body.state(),
+                state,
                 super::ShapeState::ORDINARY,
                 "the initial null allocation root is ordinary"
             );
@@ -639,54 +648,57 @@ pub(crate) fn set_null_root(heap: &GcHeap, root: ShapeHandle) {
 /// Inline capacity of this exact shape and its lineage.
 #[must_use]
 pub(crate) fn inline_capacity_of(shape: ShapeHandle) -> usize {
-    body_of(shape).inline_capacity as usize
+    read_payload(shape, |body| body.inline_capacity as usize)
 }
 
 /// Immutable state of one live shape.
 #[must_use]
 pub(crate) fn state_of(shape: ShapeHandle) -> ShapeState {
-    body_of(shape).state()
+    read_payload(shape, ShapeBody::state)
 }
 
 /// Parent of a live shape, retained by this node's strong GC edge.
 pub(crate) fn parent_of(shape: ShapeHandle) -> ShapeHandle {
-    body_of(shape).parent
+    read_payload(shape, |body| body.parent)
 }
 
 pub(super) fn field_owner(shape: ShapeHandle, logical_slot: u32) -> Option<ShapeHandle> {
     if shape.is_null() {
         return None;
     }
-    let first = body_of(shape);
-    if first.is_dictionary() || logical_slot >= first.property_count {
-        return None;
-    }
-    // A key table names each slot's owner: one read instead of a walk past
-    // every later key.
-    if !first.keys.is_null() {
-        let (owner, is_accessor) = super::shape_keys::owner_of(first.keys, logical_slot);
-        if !owner.is_null() {
-            debug_assert_eq!(
-                Some(owner),
-                walk_field_owner(shape, logical_slot).map(|(owner, _)| owner),
-                "a key table names the slot's defining shape"
-            );
-            return (!is_accessor).then_some(owner);
+    read_payload(shape, |first| {
+        if first.is_dictionary() || logical_slot >= first.property_count {
+            return None;
         }
-    }
-    walk_field_owner(shape, logical_slot)
-        .and_then(|(owner, is_accessor)| (!is_accessor).then_some(owner))
+        // A key table names each slot's owner: one read instead of a walk past
+        // every later key.
+        if !first.keys.is_null() {
+            let (owner, is_accessor) = super::shape_keys::owner_of(first.keys, logical_slot);
+            if !owner.is_null() {
+                debug_assert_eq!(
+                    Some(owner),
+                    walk_field_owner(shape, logical_slot).map(|(owner, _)| owner),
+                    "a key table names the slot's defining shape"
+                );
+                return (!is_accessor).then_some(owner);
+            }
+        }
+        walk_field_owner(shape, logical_slot)
+            .and_then(|(owner, is_accessor)| (!is_accessor).then_some(owner))
+    })
 }
 
 /// The ancestor of `shape` whose transition added `logical_slot`, and
 /// whether that slot is an accessor, found by walking the chain.
 fn walk_field_owner(mut shape: ShapeHandle, logical_slot: u32) -> Option<(ShapeHandle, bool)> {
     loop {
-        let body = body_of(shape);
-        if body.own_offset() == logical_slot {
-            return Some((shape, body.own_is_accessor));
+        let (offset, accessor, parent) = read_payload(shape, |body| {
+            (body.own_offset(), body.own_is_accessor, body.parent)
+        });
+        if offset == logical_slot {
+            return Some((shape, accessor));
         }
-        shape = body.parent;
+        shape = parent;
         if shape.is_null() {
             return None;
         }
@@ -709,71 +721,80 @@ pub(crate) fn field_location(
 
 /// Current summary of the data field introduced by this shape.
 pub(super) fn field_type_snapshot(shape: ShapeHandle) -> u64 {
-    let body = body_of(shape);
-    debug_assert!(!body.is_root() && !body.own_is_accessor && !body.is_dictionary());
-    body.field_type.load(Ordering::Relaxed)
+    read_payload(shape, |body| {
+        debug_assert!(!body.is_root() && !body.own_is_accessor && !body.is_dictionary());
+        body.field_type.load(Ordering::Relaxed)
+    })
 }
 
 /// Publish a widening through the defining field's existing watch owner.
 pub(super) fn set_field_type_snapshot(shape: ShapeHandle, value: u64) {
-    let body = body_of(shape);
-    debug_assert!(!body.is_root() && !body.own_is_accessor && !body.is_dictionary());
-    body.field_type.store(value, Ordering::Relaxed);
-    if body.watched.load(Ordering::Relaxed) & ShapeFact::FieldType as u8 != 0 {
+    let watched = read_payload(shape, |body| {
+        debug_assert!(!body.is_root() && !body.own_is_accessor && !body.is_dictionary());
+        body.field_type.store(value, Ordering::Relaxed);
+        body.watched.load(Ordering::Relaxed) & ShapeFact::FieldType as u8 != 0
+    });
+    if watched {
         crate::code_dependencies::fire(shape, ShapeFact::FieldType);
     }
 }
 
 /// An object is leaving `shape` for another: `shape` is stable no more.
 pub(crate) fn note_left(shape: ShapeHandle) {
-    if !shape.is_null() {
-        // Only the mutator clears the byte, so a plain load decides whether
-        // this is the shape's first departure.
-        let body = body_of(shape);
-        if body.stable.load(Ordering::Relaxed) != 0 {
-            body.stable.store(0, Ordering::Relaxed);
-            if body.watched.load(Ordering::Relaxed) & ShapeFact::Stable as u8 != 0 {
-                crate::code_dependencies::fire(shape, ShapeFact::Stable);
-            }
+    if shape.is_null() {
+        return;
+    }
+    let watched = read_payload(shape, |body| {
+        // Only the mutator clears the byte.
+        if body.stable.load(Ordering::Relaxed) == 0 {
+            return false;
         }
+        body.stable.store(0, Ordering::Relaxed);
+        body.watched.load(Ordering::Relaxed) & ShapeFact::Stable as u8 != 0
+    });
+    if watched {
+        crate::code_dependencies::fire(shape, ShapeFact::Stable);
     }
 }
 
 /// Only the mutator changes subscriptions. Extending a list needs just the
 /// incoming fact's bit, even when thousands of generations share a shape.
 pub(crate) fn add_watcher(shape: ShapeHandle, fact: ShapeFact, list: *const ShapeWatchers) {
-    let body = body_of(shape);
-    body.watchers.store(list.cast_mut(), Ordering::Relaxed);
-    let bits = body.watched.load(Ordering::Relaxed);
-    body.watched.store(bits | fact as u8, Ordering::Relaxed);
+    read_payload(shape, |body| {
+        body.watchers.store(list.cast_mut(), Ordering::Relaxed);
+        let bits = body.watched.load(Ordering::Relaxed);
+        body.watched.store(bits | fact as u8, Ordering::Relaxed);
+    });
 }
 
 /// Publish `shape`'s subscriptions: their kinds and their list.
 pub(crate) fn set_watchers(shape: ShapeHandle, bits: u8, list: *const ShapeWatchers) {
-    let body = body_of(shape);
-    body.watchers.store(list.cast_mut(), Ordering::Relaxed);
-    body.watched.store(bits, Ordering::Relaxed);
+    read_payload(shape, |body| {
+        body.watchers.store(list.cast_mut(), Ordering::Relaxed);
+        body.watched.store(bits, Ordering::Relaxed);
+    });
 }
 
 /// The kinds `shape`'s remaining subscriptions name, after a fire.
 pub(crate) fn set_watch_bits(shape: ShapeHandle, bits: u8) {
-    body_of(shape).watched.store(bits, Ordering::Relaxed);
+    read_payload(shape, |body| body.watched.store(bits, Ordering::Relaxed));
 }
 
 /// `shape`'s subscription list, or null.
 pub(crate) fn watchers(shape: ShapeHandle) -> *const ShapeWatchers {
-    body_of(shape).watchers.load(Ordering::Relaxed)
+    read_payload(shape, |body| body.watchers.load(Ordering::Relaxed))
 }
 
 /// Whether `shape`'s defining field summary still has the low byte a
 /// generation captured.
 pub(crate) fn field_type_low_byte_is(shape: ShapeHandle, expected: u8) -> bool {
-    !shape.is_null() && body_of(shape).field_type.load(Ordering::Relaxed) as u8 == expected
+    !shape.is_null()
+        && read_payload(shape, |body| body.field_type.load(Ordering::Relaxed) as u8) == expected
 }
 
 /// Whether no object has ever left `shape`.
 pub(crate) fn is_stable(shape: ShapeHandle) -> bool {
-    !shape.is_null() && body_of(shape).stable.load(Ordering::Relaxed) != 0
+    !shape.is_null() && read_payload(shape, |body| body.stable.load(Ordering::Relaxed)) != 0
 }
 
 /// Find the exact prototype/capacity/state root in an immutable root chain.
@@ -784,11 +805,16 @@ pub(crate) fn root_for_layout(
     state: ShapeState,
 ) -> Option<ShapeHandle> {
     while !root.is_null() {
-        let body = body_of(root);
-        if body.inline_capacity as usize == capacity && body.state == state {
+        let (matches, previous) = read_payload(root, |body| {
+            (
+                body.inline_capacity as usize == capacity && body.state == state,
+                body.previous_layout_root,
+            )
+        });
+        if matches {
             return Some(root);
         }
-        root = body.previous_layout_root;
+        root = previous;
     }
     None
 }
@@ -796,15 +822,16 @@ pub(crate) fn root_for_layout(
 /// Whether `shape` keys any slot by a symbol.
 #[must_use]
 pub(crate) fn has_symbol_keys(shape: ShapeHandle) -> bool {
-    body_of(shape).symbol_keys
+    read_payload(shape, |body| body.symbol_keys)
 }
 
 /// The root of a live, non-null `shape`'s lineage.
 #[must_use]
 pub(crate) fn lineage_root_of(heap: &GcHeap, shape: ShapeHandle) -> ShapeHandle {
-    let body = body_of(shape);
-    if body.is_dictionary() {
-        return body.dictionary;
+    if let Some(root) = heap.read_payload(shape, |body| {
+        body.is_dictionary().then_some(body.dictionary)
+    }) {
+        return root;
     }
     let mut current = shape;
     loop {
@@ -947,20 +974,7 @@ pub(crate) fn shape_offset_of_key(
 ) -> Option<u32> {
     let key = ShapeKey::string(key);
     while !shape.is_null() {
-        debug_assert_eq!(
-            unsafe { (*shape.as_header_ptr()).type_tag() },
-            SHAPE_BODY_TYPE_TAG,
-            "shape handle does not point at ShapeBody: shape={:?} swept={}",
-            shape,
-            unsafe { (*shape.as_header_ptr()).is_swept() }
-        );
-        debug_assert_eq!(
-            unsafe { (*shape.as_header_ptr()).size_bytes() },
-            (std::mem::size_of::<otter_gc::GcHeader>() + std::mem::size_of::<ShapeBody>()) as u32,
-            "shape handle points at wrong-sized cell: shape={:?} swept={}",
-            shape,
-            unsafe { (*shape.as_header_ptr()).is_swept() }
-        );
+        debug_assert_eq!(heap.debug_header_tag(shape), Some(SHAPE_BODY_TYPE_TAG));
         let (parent, transition_key, own_offset) = heap.read_payload(shape, |body| {
             (body.parent(), body.transition_key(), body.own_offset())
         });
@@ -1014,55 +1028,31 @@ pub(crate) fn shape_property_count(
 #[inline]
 #[must_use]
 pub(crate) fn id_of(shape: ShapeHandle) -> ShapeId {
-    debug_assert!(!shape.is_null());
-    // SAFETY: a non-null shape handle decompresses to a live ShapeBody cell;
-    // its payload follows the header.
-    unsafe {
-        (*(shape
-            .as_header_ptr()
-            .cast::<u8>()
-            .add(otter_gc::header::HEADER_SIZE)
-            .cast::<ShapeBody>()))
-        .id
-    }
+    read_payload(shape, ShapeBody::id)
 }
 
 /// Check a resident shape while the mutator owns its stable handles.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_verify_field_locations(shape: ShapeHandle) {
-    body_of(shape).debug_verify_field_locations();
-}
-
-/// The live, non-null `shape`'s body, read without the heap.
-fn body_of<'a>(shape: ShapeHandle) -> &'a ShapeBody {
-    debug_assert!(!shape.is_null());
-    // SAFETY: a non-null shape handle decompresses to a live ShapeBody cell
-    // in non-moving old space; its immutable payload follows the header.
-    unsafe {
-        &*(shape
-            .as_header_ptr()
-            .cast::<u8>()
-            .add(otter_gc::header::HEADER_SIZE)
-            .cast::<ShapeBody>())
-    }
+    read_payload(shape, ShapeBody::debug_verify_field_locations);
 }
 
 /// The `[[Prototype]]` a live, non-null `shape` fixes, read without the heap.
 #[must_use]
 pub(crate) fn prototype_of(shape: ShapeHandle) -> ShapePrototype {
-    body_of(shape).prototype()
+    read_payload(shape, ShapeBody::prototype)
 }
 
 /// `true` when a live, non-null `shape` is a dictionary shape.
 #[must_use]
 pub(crate) fn is_dictionary_of(shape: ShapeHandle) -> bool {
-    body_of(shape).is_dictionary()
+    read_payload(shape, ShapeBody::is_dictionary)
 }
 
 /// The dictionary shape of a live, non-null `shape`'s lineage.
 #[must_use]
 pub(crate) fn dictionary_of(shape: ShapeHandle) -> ShapeHandle {
-    body_of(shape).dictionary(shape)
+    read_payload(shape, |body| body.dictionary(shape))
 }
 
 /// The property count of a live, non-null `shape`, read without the heap.
@@ -1074,24 +1064,14 @@ pub(crate) fn dictionary_of(shape: ShapeHandle) -> ShapeHandle {
 #[inline]
 #[must_use]
 pub(crate) fn property_count_of(shape: ShapeHandle) -> u32 {
-    debug_assert!(!shape.is_null());
-    // SAFETY: a non-null shape handle decompresses to a live ShapeBody cell;
-    // its payload follows the header.
-    unsafe {
-        (*(shape
-            .as_header_ptr()
-            .cast::<u8>()
-            .add(otter_gc::header::HEADER_SIZE)
-            .cast::<ShapeBody>()))
-        .property_count
-    }
+    read_payload(shape, ShapeBody::property_count)
 }
 
 /// Validate the immutable ordinary append geometry accepted by generated stores.
 /// The storage location of the property a non-root `shape` appended.
 #[must_use]
 pub(crate) fn own_field_of(shape: ShapeHandle) -> super::FieldLocation {
-    body_of(shape).own_field
+    read_payload(shape, |body| body.own_field)
 }
 
 pub(crate) fn append_geometry_matches(
@@ -1102,16 +1082,18 @@ pub(crate) fn append_geometry_matches(
     if parent.is_null() || target.is_null() {
         return false;
     }
-    let source = body_of(parent);
-    let child = body_of(target);
-    source.state == ShapeState::ORDINARY
-        && child.state == ShapeState::ORDINARY
-        && child.parent == parent
-        && child.inline_capacity == source.inline_capacity
-        && child.property_count == source.property_count + 1
-        && child.own_field == field
-        && !child.own_is_accessor
-        && child.own_flags == PropertyFlags::data_default()
+    read_payload(parent, |source| {
+        read_payload(target, |child| {
+            source.state == ShapeState::ORDINARY
+                && child.state == ShapeState::ORDINARY
+                && child.parent == parent
+                && child.inline_capacity == source.inline_capacity
+                && child.property_count == source.property_count + 1
+                && child.own_field == field
+                && child.own_flags == PropertyFlags::data_default()
+                && !child.own_is_accessor
+        })
+    })
 }
 
 /// Return the transition key installed at `offset`, if the shape contains one.
@@ -1319,11 +1301,12 @@ pub(super) fn visit_string_atoms(
     }
     let mut reversed = smallvec::SmallVec::<[(AtomId, u32); 8]>::new();
     while !shape.is_null() {
-        let body = body_of(shape);
-        if body.transition_atom.is_string() {
-            reversed.push((body.transition_atom, body.own_offset()));
-        }
-        shape = body.parent;
+        shape = heap.read_payload(shape, |body| {
+            if body.transition_atom.is_string() {
+                reversed.push((body.transition_atom, body.own_offset()));
+            }
+            body.parent
+        });
     }
     for (atom, slot) in reversed.into_iter().rev() {
         visit(atom, slot);
@@ -1343,14 +1326,15 @@ fn keys_of(shape: ShapeHandle) -> Option<(super::shape_keys::ShapeKeysHandle, u3
     if shape.is_null() {
         return None;
     }
-    let body = body_of(shape);
-    (!body.keys.is_null()).then_some((body.keys, body.property_count))
+    read_payload(shape, |body| {
+        (!body.keys.is_null()).then_some((body.keys, body.property_count))
+    })
 }
 
 /// A live, non-null `shape`'s cached `for-in` keys, or `undefined`.
 #[must_use]
 pub(crate) fn enum_cache_of(shape: ShapeHandle) -> crate::Value {
-    body_of(shape).enum_cache
+    read_payload(shape, |body| body.enum_cache)
 }
 
 /// Fill a live `shape`'s `for-in` key cache, once.
@@ -1371,13 +1355,14 @@ pub(crate) fn set_enum_cache(heap: &mut GcHeap, shape: ShapeHandle, keys: crate:
 pub(crate) fn shape_enumerable_keys(heap: &GcHeap, mut shape: ShapeHandle) -> Vec<JsStringHandle> {
     let mut reversed = Vec::new();
     while !shape.is_null() {
-        let body = body_of(shape);
-        if let Some(key) = body.transition_key.as_string()
-            && body.own_flags.enumerable()
-        {
-            reversed.push(key);
-        }
-        shape = body.parent;
+        shape = heap.read_payload(shape, |body| {
+            if let Some(key) = body.transition_key.as_string()
+                && body.own_flags.enumerable()
+            {
+                reversed.push(key);
+            }
+            body.parent
+        });
     }
     let mut indices = Vec::new();
     let mut names = Vec::with_capacity(reversed.len());

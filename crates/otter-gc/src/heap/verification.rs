@@ -1,7 +1,7 @@
 //! Heap liveness traps and exhaustive optional edge verification.
 //!
 //! # Contents
-//! - Stale-handle validation and remembered-edge coverage.
+//! - Payload layout, handle liveness, and remembered-edge coverage.
 //! - Post-mark closure checks and bounded failure provenance.
 //!
 //! # Invariants
@@ -31,8 +31,9 @@ mod verification_index;
 /// old-space cells after a full GC, so it is gated behind `OTTER_GC_VERIFY=1`
 /// alongside the other opt-in scavenge diagnostics.
 ///
-/// Compiled out entirely in release builds. Type-tag mismatch is left to the
-/// existing per-payload asserts; this only checks liveness.
+/// Live cells must match the requested tag and fit the fixed part of the
+/// payload. Variable-size cells may have a larger trailing region.
+/// Compiled out entirely in release builds.
 #[inline]
 pub(super) fn debug_assert_handle_live<T: SafeTraceable>(handle: Gc<T>, context: &str) {
     if cfg!(debug_assertions) && !handle.is_null() {
@@ -46,13 +47,25 @@ pub(super) fn debug_assert_handle_live<T: SafeTraceable>(handle: Gc<T>, context:
                 std::any::type_name::<T>(),
                 header.type_tag(),
             );
-            if gc_verify_use_after_free_enabled() {
+            if header.is_swept() {
                 debug_assert!(
-                    !header.is_swept(),
+                    !gc_verify_use_after_free_enabled(),
                     "use-after-free: {context} on a swept {} cell (tag={:#x}) — the handle \
                      outlived a full collection that finalized and dropped the payload",
                     std::any::type_name::<T>(),
                     header.type_tag(),
+                );
+            } else {
+                debug_assert_eq!(
+                    header.type_tag(),
+                    T::TYPE_TAG,
+                    "{context}: wrong tag for {}",
+                    std::any::type_name::<T>(),
+                );
+                debug_assert!(
+                    header.payload_size() as usize >= size_of::<T>(),
+                    "{context}: cell too small for {}",
+                    std::any::type_name::<T>(),
                 );
             }
         }

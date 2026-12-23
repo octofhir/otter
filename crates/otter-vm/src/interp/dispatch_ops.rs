@@ -316,7 +316,7 @@ impl Interpreter {
                     .and_then(|f| f.registers.get(r as usize))
             });
         let mut receiver = receiver_value.filter(|_| capture);
-        let name_idx = const_operand(function.operand(instr, 2)).ok();
+        let name_idx = receiver.and_then(|_| const_operand(function.operand(instr, 2)).ok());
         if let (Some(recv), Some(name_idx), Some(site)) = (receiver, name_idx, feedback_site)
             && let Ok(argc) = const_operand(function.operand(instr, 3))
             && self

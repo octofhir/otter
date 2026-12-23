@@ -31,6 +31,8 @@
 //! - [`crate::call_ops`]
 //! - [`crate::executable`]
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
@@ -179,20 +181,18 @@ impl MethodOperands<'_> {
     }
 }
 
-/// The receiver and actuals of the `CallMethodValue` at `top_idx`, read from
+/// The receiver and actuals of the `CallMethodValue` in the caller frame, read from
 /// their registers.
 ///
 /// Method resolution can allocate (cache installs) or run user code (getters,
 /// proxy traps, coercions), either of which may move them. The registers are
 /// their roots, so every dispatch after resolution reads them here.
 fn read_method_call_values(
-    stack: &ActivationStack,
-    top_idx: usize,
+    frame: &crate::Frame,
+    receiver_register: u16,
     operands: MethodOperands<'_>,
     argc: usize,
 ) -> Result<(Value, SmallVec<[Value; 8]>), VmError> {
-    let frame = &stack[top_idx];
-    let receiver_register = operands.register(1).ok_or(VmError::InvalidOperand)?;
     let receiver = read_register(frame, receiver_register)?;
     let mut arguments = SmallVec::with_capacity(argc);
     for index in 0..argc {
@@ -442,33 +442,31 @@ impl Interpreter {
             .const_index(3)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)? as usize;
-        let top_idx = stack.len() - 1;
         if let Some(result) = self.continue_pending_bind_function(stack, context, dst) {
             return result;
         }
-        let (recv_value, mut arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-            .map_err(CommittedValueError::Fatal)?;
+        let caller = stack.last_mut().expect("method call requires a caller");
+        let (recv_value, mut arg_values) =
+            read_method_call_values(caller, recv_reg, operands, argc)
+                .map_err(CommittedValueError::Fatal)?;
         if recv_value.is_nullish() {
             // The method's name is the call site's own constant, so it is
             // known without running anything: `x.y()` on an undefined `x`
             // says it was reading `y`.
             let name = context
-                .string_constant_str_for_function(stack[top_idx].function_id, name_idx)
+                .string_constant_str_for_function(caller.function_id, name_idx)
                 .map(str::to_owned);
             return Err(CommittedValueError::JavaScript(
                 self.nullish_read_error(&recv_value, name.as_deref()),
             ));
         }
-        // Resolving the call-site IC id here installs the same cache the JIT
-        // method-call stub reads (shared site space).
-        let method_site = context
-            .property_ic_site(stack[top_idx].function_id, stack[top_idx].pc)
-            .unwrap_or(usize::MAX);
-        let property_slot = context.property_feedback_slot(
-            stack[top_idx].function_id,
-            stack[top_idx].pc,
-            PropertyIcKind::Load,
-        );
+        // Verified instructions already carry the shared method cache site.
+        let method_site = match operands {
+            MethodOperands::Execution { instruction, .. } => instruction.property_ic_site(),
+            #[cfg(test)]
+            MethodOperands::Decoded(_) => context.property_ic_site(caller.function_id, caller.pc),
+        }
+        .unwrap_or(usize::MAX);
         // Fast monomorphic ordinary-method call: the callee is an own data slot
         // whose receiver shape was cached on the first resolution below. The hot
         // guard is a single shape compare plus a slab read — no property-atom
@@ -481,9 +479,7 @@ impl Interpreter {
                     crate::object::load_own_data_slot_by_shape(obj, &self.gc_heap, hit)
                 && self.is_callable_runtime(&method)
             {
-                stack[top_idx]
-                    .advance_pc()
-                    .map_err(CommittedValueError::Fatal)?;
+                caller.advance_pc().map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 return self
                     .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -494,6 +490,9 @@ impl Interpreter {
             // which reinstalls only while the site stays monomorphic.
             self.method_feedback_mut().clear_method_ic(method_site);
         }
+        let property_slot =
+            context.property_feedback_slot(caller.function_id, caller.pc, PropertyIcKind::Load);
+        let top_idx = stack.len() - 1;
         // Method-resolution inline cache. An ordinary object's method is a data
         // slot on its own object or its prototype, so the receiver shape keys
         // the resolved method exactly like a `LoadProperty`. On a hit (or a
@@ -527,8 +526,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -575,8 +575,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -638,8 +639,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -672,7 +674,7 @@ impl Interpreter {
                     .advance_pc()
                     .map_err(CommittedValueError::Fatal)?;
                 let (recv_value, arg_values) =
-                    read_method_call_values(stack, top_idx, operands, argc)
+                    read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                         .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 return self
@@ -692,8 +694,9 @@ impl Interpreter {
         // resume helper drives a sub-dispatch until the next Yield
         // or completion.
         // <https://tc39.es/ecma262/#sec-generator-objects>
-        let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-            .map_err(CommittedValueError::Fatal)?;
+        let (recv_value, arg_values) =
+            read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                .map_err(CommittedValueError::Fatal)?;
         if let Some(g) = recv_value.as_generator() {
             let kind = match name {
                 "next" => Some(GeneratorResumeKind::Next(
@@ -752,7 +755,7 @@ impl Interpreter {
                     .advance_pc()
                     .map_err(CommittedValueError::Fatal)?;
                 let (recv_value, arg_values) =
-                    read_method_call_values(stack, top_idx, operands, argc)
+                    read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                         .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 self.invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -772,8 +775,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -840,7 +844,7 @@ impl Interpreter {
                         .advance_pc()
                         .map_err(CommittedValueError::Fatal)?;
                     let (recv_value, arg_values) =
-                        read_method_call_values(stack, top_idx, operands, argc)
+                        read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                             .map_err(CommittedValueError::Fatal)?;
                     self.record_method_native_call(operands, method, recv_value);
                     return self
@@ -881,7 +885,7 @@ impl Interpreter {
                         .advance_pc()
                         .map_err(CommittedValueError::Fatal)?;
                     let (recv_value, arg_values) =
-                        read_method_call_values(stack, top_idx, operands, argc)
+                        read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                             .map_err(CommittedValueError::Fatal)?;
                     self.record_method_native_call(operands, method, recv_value);
                     return self
@@ -898,8 +902,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -916,8 +921,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -934,8 +940,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -976,7 +983,7 @@ impl Interpreter {
                         .advance_pc()
                         .map_err(CommittedValueError::Fatal)?;
                     let (recv_value, arg_values) =
-                        read_method_call_values(stack, top_idx, operands, argc)
+                        read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                             .map_err(CommittedValueError::Fatal)?;
                     self.record_method_native_call(operands, method, recv_value);
                     return self
@@ -990,8 +997,9 @@ impl Interpreter {
             // callback-capable implementation. The coercion runs user code
             // and the coerced string allocates, so the receiver and the
             // actuals are read from their registers only afterwards.
-            let (_, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (_, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             let needs_coerce = !arg_values.first().is_some_and(|v| v.is_string());
             let mut coerced_search = None;
             if needs_coerce {
@@ -1053,7 +1061,7 @@ impl Interpreter {
                 ));
             }
             let (recv_value, mut coerced_args) =
-                read_method_call_values(stack, top_idx, operands, argc)
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                     .map_err(CommittedValueError::Fatal)?;
             let recv_value = if recv_value.is_string() {
                 recv_value
@@ -1099,7 +1107,7 @@ impl Interpreter {
                     )
                 {
                     let (recv_value, arg_values) =
-                        read_method_call_values(stack, top_idx, operands, argc)
+                        read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                             .map_err(CommittedValueError::Fatal)?;
                     self.record_method_native_call(operands, method, recv_value);
                     return self.dispatch_function_method(
@@ -1115,7 +1123,7 @@ impl Interpreter {
                     .advance_pc()
                     .map_err(CommittedValueError::Fatal)?;
                 let (recv_value, arg_values) =
-                    read_method_call_values(stack, top_idx, operands, argc)
+                    read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                         .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 return self
@@ -1141,8 +1149,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1157,8 +1166,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1172,8 +1182,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1203,8 +1214,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1227,8 +1239,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1239,8 +1252,9 @@ impl Interpreter {
             && !recv_value.is_proxy()
             && function_prototype_intrinsic_name(name)
         {
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             return self.dispatch_function_method(
                 stack,
                 context,
@@ -1275,7 +1289,7 @@ impl Interpreter {
                 )
             {
                 let (recv_value, arg_values) =
-                    read_method_call_values(stack, top_idx, operands, argc)
+                    read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
                         .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 return self.dispatch_function_method(
@@ -1290,8 +1304,9 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             self.record_method_native_call(operands, method, recv_value);
             return self
                 .invoke(stack, context, &method, recv_value, arg_values, dst)
@@ -1304,8 +1319,9 @@ impl Interpreter {
         if matches!(name, "call" | "apply" | "bind" | "toString")
             && self.is_callable_runtime(&recv_value)
         {
-            let (recv_value, arg_values) = read_method_call_values(stack, top_idx, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
+            let (recv_value, arg_values) =
+                read_method_call_values(&stack[top_idx], recv_reg, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
             return self.dispatch_function_method(
                 stack,
                 context,

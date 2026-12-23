@@ -364,8 +364,8 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     if fresh_entry
         && !tier_completion
         && resume_error.is_none()
-        && !stack.has_prepared_call()
         && vm.jit_hook.is_some()
+        && !stack.has_prepared_call()
     {
         match vm.prepare_compiled_entry(stack, context) {
             Ok(Some(entry)) => return tier_request(ctx, entry),

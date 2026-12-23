@@ -15,6 +15,8 @@
 //! linkage. Queued input and cold records stay rooted before native entry.
 //! Turn exit restores the enclosing context and root ownership on unwind.
 //! A turn publishes the owned input queue independently of the stack address.
+//! Dispatch polls only the presence bits on the stack. The queue owns all
+//! GC edges. Marking and relocation never change which entries are present.
 //! Marking borrows queued inputs read-only. Evacuation borrows them
 //! exclusively; staging cannot collect while it fills the argument span.
 //!
@@ -118,7 +120,17 @@ impl<'a> DispatchFrame<'a> {
 pub struct ActivationStack {
     context: *mut JitCtx,
     inputs: FrameRoots<QueuedInputs>,
+    ready: ReadyInputs,
     runtime_root_owner: Option<usize>,
+}
+
+/// Mutator-only dispatch state. A handed-off argument span stays rooted
+/// until the trampoline copies it, independently of prepared continuations.
+#[derive(Debug, Default)]
+struct ReadyInputs {
+    prepared: bool,
+    request: bool,
+    span: bool,
 }
 
 /// One borrow covers the request and its argument span. The trampoline
@@ -189,6 +201,7 @@ impl ActivationStack {
         Self {
             context: std::ptr::null_mut(),
             inputs: FrameRoots::default(),
+            ready: ReadyInputs::default(),
             runtime_root_owner: None,
         }
     }
@@ -226,13 +239,22 @@ impl ActivationStack {
         self.inputs.update(|inputs| inputs.pending.as_mut().map(f))
     }
 
+    #[inline]
     pub(crate) fn has_pending_call(&self) -> bool {
-        self.inputs
-            .read(|inputs| inputs.pending.is_some() || inputs.request.is_some())
+        debug_assert_eq!(
+            self.ready.request,
+            self.inputs.read(|q| q.request.is_some())
+        );
+        self.ready.request || self.has_prepared_call()
     }
 
+    #[inline]
     pub(crate) fn has_prepared_call(&self) -> bool {
-        self.inputs.read(|inputs| inputs.pending.is_some())
+        debug_assert_eq!(
+            self.ready.prepared,
+            self.inputs.read(|q| q.pending.is_some())
+        );
+        self.ready.prepared
     }
 
     /// Queue an ordinary `[[Call]]` (or `[[Construct]]` when `new_target` is
@@ -266,11 +288,12 @@ impl ActivationStack {
         return_register: Option<u16>,
         fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<(), E>,
     ) -> Result<(), E> {
+        assert!(
+            !self.has_pending_call(),
+            "one pending call per execution boundary"
+        );
         self.inputs.update(|inputs| {
-            assert!(
-                inputs.pending.is_none() && inputs.request.is_none(),
-                "one pending call per execution boundary"
-            );
+            self.ready.span = false;
             inputs.staged.clear();
             if let Err(error) = fill(&mut inputs.staged) {
                 inputs.staged.clear();
@@ -286,6 +309,7 @@ impl ActivationStack {
                 );
             }
             request.return_destination = return_register.map_or(u32::MAX, u32::from);
+            self.ready.request = true;
             Ok(())
         })
     }
@@ -305,6 +329,7 @@ impl ActivationStack {
             let staged = &mut inputs.staged;
             staged.clear();
             staged.extend(arguments);
+            self.ready.span = !staged.is_empty();
             Some((staged.as_ptr(), u32::try_from(staged.len()).ok()?))
         })
     }
@@ -328,6 +353,8 @@ impl ActivationStack {
     pub(crate) fn take_request(&mut self) -> Option<crate::native_abi::CallRequest> {
         self.inputs.update(|inputs| {
             let mut request = inputs.request.take()?;
+            self.ready.request = false;
+            self.ready.span = !inputs.staged.is_empty();
             request.arguments = inputs.staged.as_ptr();
             request.argument_count = u32::try_from(inputs.staged.len()).ok()?;
             Some(request)
@@ -347,6 +374,8 @@ impl ActivationStack {
             };
             *slot = *request;
             inputs.request = None;
+            self.ready.request = false;
+            self.ready.span = count != 0;
             slot.arguments = inputs.staged.as_ptr();
             slot.argument_count = count;
             true
@@ -355,11 +384,10 @@ impl ActivationStack {
 
     #[inline]
     pub(crate) fn clear_staged(&mut self) {
-        self.inputs.update(|inputs| {
-            if inputs.request.is_none() && !inputs.staged.is_empty() {
-                inputs.staged.clear();
-            }
-        })
+        if self.ready.span {
+            self.inputs.update(|inputs| inputs.staged.clear());
+            self.ready.span = false;
+        }
     }
     pub(crate) fn pending_packet(&self) -> Option<crate::native_abi::CallRequest> {
         self.inputs
@@ -369,6 +397,7 @@ impl ActivationStack {
         self.inputs.update(|inputs| {
             if let Some(mut call) = inputs.pending.take() {
                 inputs.pending = call.child.take().map(|child| *child);
+                self.ready.prepared = inputs.pending.is_some();
                 call.resume
             } else {
                 crate::prepared_call::ResumeInput::Normal
@@ -376,7 +405,9 @@ impl ActivationStack {
         })
     }
     pub(crate) fn take_pending(&mut self) -> Option<PreparedCall> {
-        self.inputs.update(|inputs| inputs.pending.take())
+        let call = self.inputs.update(|inputs| inputs.pending.take());
+        self.ready.prepared = false;
+        call
     }
     pub(crate) fn push(&mut self, call: PreparedCall) {
         self.inputs.update(|inputs| {
@@ -385,6 +416,7 @@ impl ActivationStack {
                 "one pending call per execution boundary"
             );
             inputs.pending = Some(call);
+            self.ready.prepared = true;
         })
     }
     fn top_pointer(&self) -> *mut Frame {
@@ -654,6 +686,36 @@ mod tests {
             assert_ne!(iterator.as_raw_gc().unwrap(), original);
             vm.cold_frames.release(index);
         })
+    }
+
+    #[test]
+    fn dispatch_readiness_tracks_handoff_and_span_release() {
+        let mut stack = ActivationStack::new();
+        let value = crate::Value::undefined();
+        for count in [0, 1, 12, 0] {
+            for into in [true, false] {
+                stack.stage_call(value, value, None, std::iter::repeat_n(value, count), None);
+                assert!(stack.has_pending_call());
+                stack.clear_staged();
+                let mut packet = crate::native_abi::CallRequest::EMPTY;
+                if into {
+                    assert!(stack.take_request_into(&mut packet));
+                } else {
+                    packet = stack.take_request().unwrap();
+                }
+                assert_eq!(packet.argument_count as usize, count);
+                assert!(!stack.has_pending_call());
+                assert_eq!(stack.inputs.read(|q| q.staged.len()), count);
+                stack.clear_staged();
+                assert!(stack.inputs.read(|q| q.staged.is_empty()));
+            }
+            stack
+                .stage_arguments(std::iter::repeat_n(value, count))
+                .unwrap();
+            assert!(!stack.has_pending_call());
+            stack.clear_staged();
+            assert!(stack.inputs.read(|q| q.staged.is_empty()));
+        }
     }
 
     #[test]

@@ -427,7 +427,7 @@ pub struct GcHeap {
     /// unreachable through the outer scope's Rust-local handles.
     /// Every live entry is traced; duplicates (the same interpreter
     /// re-registered by a nested scope) are skipped via
-    /// [`crate::ExtraRoots::same_source`].
+    /// the registered address and dispatch function.
     extra_roots: SourceRegistry,
     frame_root_providers: FrameRootProviders,
     ephemerons: EphemeronRegistry,

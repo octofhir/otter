@@ -14,8 +14,8 @@
 //! caller's depth and are skipped: they are physical, not logical, activations. Iteration never changes
 //! linkage. Queued input and cold records stay rooted before native entry.
 //! Turn exit restores the enclosing context and root ownership on unwind.
-//! Staged arguments expose interior-mutable slots to the collector; staging
-//! itself never enters the VM or collects while it borrows the span.
+//! Marking borrows queued inputs read-only. Evacuation borrows them
+//! exclusively; staging cannot collect while it fills the argument span.
 //!
 //! # See also
 //! - [`crate::native_abi::call_trampoline`] for stack storage and dispatch.
@@ -26,8 +26,8 @@ use crate::{
     native_abi::{Frame, JitCtx},
     runtime_cx::RuntimeTurn,
 };
-use otter_gc::raw::RawGc;
-use std::cell::UnsafeCell;
+use otter_gc::{GcEdge, GcStore, RootRelocator};
+use std::cell::RefCell;
 
 /// First frame at or below `frame` that is a JavaScript activation. Host
 /// frames carry their caller's depth and are not logical activations.
@@ -116,15 +116,17 @@ impl<'a> DispatchFrame<'a> {
 #[derive(Debug)]
 pub struct ActivationStack {
     context: *mut JitCtx,
-    pending: Option<PreparedCall>,
-    /// Classify request awaiting the trampoline; its span is `staged`.
-    request: Option<crate::native_abi::CallRequest>,
-    /// Actual arguments of `request`, copied by the trampoline before any
-    /// allocation. Cleared by the next execution turn.
-    /// A shared root walk may rewrite these words between noncollecting
-    /// staging operations, including when the values live inline.
-    staged: UnsafeCell<smallvec::SmallVec<[crate::Value; 8]>>,
+    inputs: RefCell<QueuedInputs>,
     runtime_root_owner: Option<usize>,
+}
+
+/// One borrow covers the request and its argument span. The trampoline
+/// copies the span before collection or the next staging operation.
+#[derive(Debug, Default)]
+struct QueuedInputs {
+    pending: Option<PreparedCall>,
+    request: Option<crate::native_abi::CallRequest>,
+    staged: smallvec::SmallVec<[crate::Value; 8]>,
 }
 
 /// Where an activation's PC stands when a throw starts unwinding it.
@@ -185,9 +187,7 @@ impl ActivationStack {
     pub fn new() -> Self {
         Self {
             context: std::ptr::null_mut(),
-            pending: None,
-            request: None,
-            staged: UnsafeCell::new(smallvec::SmallVec::new()),
+            inputs: RefCell::default(),
             runtime_root_owner: None,
         }
     }
@@ -215,16 +215,17 @@ impl ActivationStack {
         self.context
     }
     pub(crate) fn pending_mut(&mut self) -> Option<&mut PreparedCall> {
-        self.pending.as_mut()
+        self.inputs.get_mut().pending.as_mut()
     }
 
     pub(crate) fn has_pending_call(&self) -> bool {
-        self.pending.is_some() || self.request.is_some()
+        let inputs = self.inputs.borrow();
+        inputs.pending.is_some() || inputs.request.is_some()
     }
 
     /// Whether owned inputs for a VM-selected entry are queued.
     pub(crate) fn has_prepared_call(&self) -> bool {
-        self.pending.is_some()
+        self.inputs.borrow().pending.is_some()
     }
 
     /// Queue an ordinary `[[Call]]` (or `[[Construct]]` when `new_target` is
@@ -243,7 +244,7 @@ impl ActivationStack {
             !self.has_pending_call(),
             "one pending call per execution boundary"
         );
-        let staged = self.staged.get_mut();
+        let staged = &mut self.inputs.get_mut().staged;
         staged.clear();
         staged.extend(arguments);
         self.stage_request(callee, receiver, new_target, return_register);
@@ -265,7 +266,7 @@ impl ActivationStack {
             !self.has_pending_call(),
             "one pending call per execution boundary"
         );
-        let staged = self.staged.get_mut();
+        let staged = &mut self.inputs.get_mut().staged;
         staged.clear();
         fill(staged)?;
         self.stage_request(callee, receiver, new_target, return_register);
@@ -281,7 +282,11 @@ impl ActivationStack {
         new_target: Option<crate::Value>,
         return_register: Option<u16>,
     ) {
-        let request = self.request.insert(crate::native_abi::CallRequest::EMPTY);
+        let request = self
+            .inputs
+            .get_mut()
+            .request
+            .insert(crate::native_abi::CallRequest::EMPTY);
         request.callee = callee;
         request.receiver = receiver;
         if let Some(new_target) = new_target {
@@ -301,10 +306,10 @@ impl ActivationStack {
         arguments: impl IntoIterator<Item = crate::Value>,
     ) -> Option<(*const crate::Value, u32)> {
         assert!(
-            self.request.is_none(),
+            self.inputs.get_mut().request.is_none(),
             "one pending call per execution boundary"
         );
-        let staged = self.staged.get_mut();
+        let staged = &mut self.inputs.get_mut().staged;
         staged.clear();
         staged.extend(arguments);
         Some((staged.as_ptr(), u32::try_from(staged.len()).ok()?))
@@ -312,14 +317,14 @@ impl ActivationStack {
 
     /// The staged classify request, if any.
     pub(crate) fn staged_request_mut(&mut self) -> Option<&mut crate::native_abi::CallRequest> {
-        self.request.as_mut()
+        self.inputs.get_mut().request.as_mut()
     }
 
     /// Hand the staged request to the trampoline. Its span stays valid until
     /// the next staging or [`Self::clear_staged`].
     pub(crate) fn take_request(&mut self) -> Option<crate::native_abi::CallRequest> {
-        let mut request = self.request.take()?;
-        let staged = self.staged.get_mut();
+        let mut request = self.inputs.get_mut().request.take()?;
+        let staged = &mut self.inputs.get_mut().staged;
         request.arguments = staged.as_ptr();
         request.argument_count = u32::try_from(staged.len()).ok()?;
         Some(request)
@@ -329,15 +334,16 @@ impl ActivationStack {
     /// mailbox `slot`: one copy of the request instead of a value moved
     /// through the caller. `false` when nothing is staged.
     pub(crate) fn take_request_into(&mut self, slot: &mut crate::native_abi::CallRequest) -> bool {
-        let Some(request) = self.request.as_ref() else {
+        let inputs = self.inputs.get_mut();
+        let Some(request) = inputs.request.as_ref() else {
             return false;
         };
-        let staged = self.staged.get_mut();
+        let staged = &mut inputs.staged;
         let Ok(argument_count) = u32::try_from(staged.len()) else {
             return false;
         };
         *slot = *request;
-        self.request = None;
+        inputs.request = None;
         slot.arguments = staged.as_ptr();
         slot.argument_count = argument_count;
         true
@@ -346,31 +352,36 @@ impl ActivationStack {
     /// Drop a consumed request span so it retains no values.
     #[inline]
     pub(crate) fn clear_staged(&mut self) {
-        let staged = self.staged.get_mut();
-        if self.request.is_none() && !staged.is_empty() {
+        let inputs = self.inputs.get_mut();
+        let staged = &mut inputs.staged;
+        if inputs.request.is_none() && !staged.is_empty() {
             staged.clear();
         }
     }
     pub(crate) fn pending_packet(&self) -> Option<crate::native_abi::CallRequest> {
-        self.pending.as_ref().map(PreparedCall::packet)
+        self.inputs
+            .borrow()
+            .pending
+            .as_ref()
+            .map(PreparedCall::packet)
     }
     pub(crate) fn consume_pending(&mut self) -> crate::prepared_call::ResumeInput {
-        if let Some(mut call) = self.pending.take() {
-            self.pending = call.child.take().map(|child| *child);
+        if let Some(mut call) = self.inputs.get_mut().pending.take() {
+            self.inputs.get_mut().pending = call.child.take().map(|child| *child);
             call.resume
         } else {
             crate::prepared_call::ResumeInput::Normal
         }
     }
     pub(crate) fn take_pending(&mut self) -> Option<PreparedCall> {
-        self.pending.take()
+        self.inputs.get_mut().pending.take()
     }
     pub(crate) fn push(&mut self, call: PreparedCall) {
         assert!(
-            self.pending.is_none(),
+            self.inputs.get_mut().pending.is_none(),
             "one pending call per execution boundary"
         );
-        self.pending = Some(call);
+        self.inputs.get_mut().pending = Some(call);
     }
     fn top_pointer(&self) -> *mut Frame {
         if self.context.is_null() {
@@ -503,41 +514,41 @@ impl ActivationStack {
 }
 
 impl otter_gc::FrameRoots for ActivationStack {
-    fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        if let Some(call) = &self.pending {
-            call.trace_slots(visitor);
+    fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+        let inputs = self.inputs.borrow();
+        if let Some(call) = inputs.pending.as_ref() {
+            call.mark(visit);
         }
-        if let Some(request) = &self.request {
-            for value in [
-                &request.callee,
-                &request.receiver,
-                &request.new_target,
-                &request.construct_receiver,
-            ] {
-                value.trace_value_slots(visitor);
-            }
-            if !request.construct_layout.is_null() {
-                visitor(
-                    std::ptr::addr_of!(request.construct_layout)
-                        .cast_mut()
-                        .cast(),
-                );
-            }
-            if !request.derived_this_context.is_null() {
-                visitor(
-                    std::ptr::addr_of!(request.derived_this_context)
-                        .cast_mut()
-                        .cast(),
-                );
-            }
+        if let Some(request) = inputs.request.as_ref() {
+            request.callee.visit_gc_edges(visit);
+            request.receiver.visit_gc_edges(visit);
+            request.new_target.visit_gc_edges(visit);
+            request.construct_receiver.visit_gc_edges(visit);
+            request.arguments_object.visit_gc_edges(visit);
+            request.construct_layout.visit_gc_edges(visit);
+            request.derived_this_context.visit_gc_edges(visit);
         }
-        // SAFETY: the isolate has one mutator, and collector root walks run
-        // with staging stopped. Staging borrows are noncollecting and cannot
-        // overlap this walk; the span stays stationary until staging resumes.
-        // UnsafeCell permits rewrites through this shared activation owner.
-        let staged = unsafe { &mut *self.staged.get() };
-        for value in staged.iter_mut() {
-            value.trace_value_slot_mut(visitor);
+        for value in inputs.staged.iter() {
+            value.visit_gc_edges(visit);
+        }
+    }
+
+    fn relocate(&self, relocator: &mut RootRelocator<'_>) {
+        let mut inputs = self.inputs.borrow_mut();
+        if let Some(call) = inputs.pending.as_mut() {
+            call.relocate(relocator);
+        }
+        if let Some(request) = inputs.request.as_mut() {
+            request.callee.relocate_root(relocator);
+            request.receiver.relocate_root(relocator);
+            request.new_target.relocate_root(relocator);
+            request.construct_receiver.relocate_root(relocator);
+            request.arguments_object.relocate_root(relocator);
+            request.construct_layout.relocate_root(relocator);
+            request.derived_this_context.relocate_root(relocator);
+        }
+        for value in inputs.staged.iter_mut() {
+            value.relocate_root(relocator);
         }
     }
 }
@@ -630,6 +641,37 @@ mod tests {
     }
 
     #[test]
+    fn detached_request_and_spilled_arguments_follow_the_same_cell() {
+        let mut vm = Interpreter::new().unwrap();
+        vm.gc_heap.set_gc_stress(0, false);
+        let mut stack = ActivationStack::new();
+        let original =
+            crate::object::alloc_fixture_object_with_roots(&mut vm.gc_heap, &mut |_| {}).unwrap();
+        let value = crate::Value::object(original);
+        stack.stage_call(value, value, Some(value), [value; 12], None);
+        stack.staged_request_mut().unwrap().arguments_object = original;
+        let mut edges = Vec::new();
+        otter_gc::FrameRoots::mark(&stack, &mut |edge| edges.push(edge));
+        assert_eq!(edges, vec![GcEdge::from_gc(original).unwrap(); 16]);
+        vm.with_allocation_roots(&stack, |vm| {
+            vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap()
+        });
+        assert!(!vm.gc_heap.has_frame_root_providers());
+        let request = stack.take_request().unwrap();
+        assert_ne!(request.callee, value);
+        assert_eq!(request.receiver, request.callee);
+        assert_eq!(
+            crate::Value::object(request.arguments_object),
+            request.callee
+        );
+        assert_eq!(request.new_target, request.callee);
+        assert_eq!(
+            stack.inputs.get_mut().staged.as_slice(),
+            &[request.callee; 12]
+        );
+    }
+
+    #[test]
     fn nested_turn_unwind_restores_outer_roots_and_depth() {
         let mut vm = Interpreter::new().unwrap();
         vm.gc_heap.set_gc_stress(0, false);
@@ -662,10 +704,10 @@ mod tests {
             assert!(!inner.is_runtime_rooted_by(vm));
             assert!(vm.gc_heap.has_extra_roots());
             assert!(vm.gc_heap.has_frame_root_providers());
-            let moved = stack.staged.get_mut()[0].as_raw_gc().unwrap();
+            let moved = stack.inputs.get_mut().staged[0].as_raw_gc().unwrap();
             assert_ne!(moved, original);
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
-            assert_ne!(stack.staged.get_mut()[0].as_raw_gc().unwrap(), moved);
+            assert_ne!(stack.inputs.get_mut().staged[0].as_raw_gc().unwrap(), moved);
             Err::<(), _>("early return")
         });
         assert_eq!(result, Err("early return"));

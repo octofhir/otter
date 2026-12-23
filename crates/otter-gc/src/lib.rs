@@ -123,7 +123,7 @@ pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_
 pub use external::{ExternalMemory, SharedExternalMemory};
 pub use external_refs::{ExternalRefTable, NO_EXTERNAL_REF};
 pub use extra_roots::{ExtraRootSource, RootSet};
-pub use frame_roots::{FrameRootProviders, FrameRoots};
+pub use frame_roots::{FrameRootProviders, FrameRoots, RootRelocator};
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};
 pub use heap::{

@@ -13,7 +13,7 @@
 
 use super::{GcHeap, RootSlotVisitor};
 use crate::compressed::RawGc;
-use crate::extra_roots::{ExtraRoots, RootSet};
+use crate::extra_roots::RootSet;
 use crate::frame_roots::FrameRoots;
 use crate::handle::{GlobalHandleTable, HandleStack};
 use crate::marking::MarkingState;
@@ -25,6 +25,21 @@ struct OwnerRoots<'a, O> {
     heap: fn(&mut O) -> &mut GcHeap,
     frames: crate::frame_roots::Checkpoint,
     extra: u64,
+}
+
+impl<'a, O> OwnerRoots<'a, O> {
+    #[inline]
+    fn new(owner: &'a mut O, heap: fn(&mut O) -> &mut GcHeap) -> Self {
+        let gc = heap(owner);
+        let frames = gc.frame_root_providers.checkpoint();
+        let extra = gc.extra_roots.checkpoint();
+        Self {
+            owner,
+            heap,
+            frames,
+            extra,
+        }
+    }
 }
 
 impl<O> Drop for OwnerRoots<'_, O> {
@@ -49,21 +64,13 @@ impl GcHeap {
         heap: fn(&mut O) -> &mut GcHeap,
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
-        let source = ExtraRoots::new(owner);
-        let gc = heap(owner);
-        if gc.extra_roots.contains(source) {
+        let registry = heap(owner).extra_roots.clone();
+        if registry.contains(owner) {
             return body(owner);
         }
-        let frames = gc.frame_root_providers.checkpoint();
-        let extra = gc.extra_roots.checkpoint();
-        let guard = OwnerRoots {
-            owner,
-            heap,
-            frames,
-            extra,
-        };
-        let _source = heap(guard.owner).extra_roots.register(source);
-        body(guard.owner)
+        let guard = OwnerRoots::new(owner, heap);
+        // SAFETY: the owner stays stationary for this scoped entry.
+        unsafe { registry.with_owner(guard.owner, body) }
     }
 
     /// Publish one active frame stack and its interpreter for a dispatch.
@@ -74,7 +81,7 @@ impl GcHeap {
     /// `heap` must always project the same heap without panicking. The body
     /// must keep the owner, heap and stack in place and preserve enclosing
     /// registrations. During a synchronous root walk no conflicting references
-    /// may be used and both tracers must supply valid, writable GC slots.
+    /// may be used. The stack must report the same edges in both phases.
     #[inline]
     pub unsafe fn with_frame_roots<O: crate::ExtraRootSource, S: FrameRoots + 'static, R>(
         owner: &mut O,
@@ -82,25 +89,29 @@ impl GcHeap {
         heap: fn(&mut O) -> &mut GcHeap,
         body: impl FnOnce(&mut O, &mut S) -> R,
     ) -> R {
-        let gc = heap(owner);
-        let frames = gc.frame_root_providers.checkpoint();
-        let extra = gc.extra_roots.checkpoint();
-        let guard = OwnerRoots {
-            owner,
-            heap,
-            frames,
-            extra,
-        };
-        let source = ExtraRoots::new(guard.owner);
+        let guard = OwnerRoots::new(owner, heap);
+
         let gc = heap(guard.owner);
         gc.frame_root_providers.push(stack);
-        let _source = gc.extra_roots.register(source);
-        body(guard.owner, stack)
+        // SAFETY: the active interpreter outlives this dispatch guard.
+        let registry = gc.extra_roots.clone();
+        unsafe { registry.with_owner(guard.owner, |owner| body(owner, stack)) }
     }
 
-    /// Visit every active interpreter frame-stack root provider.
-    pub fn trace_frame_root_providers(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.frame_root_providers.trace(visitor);
+    /// Publish the queued inputs of a stack borrowed outside dispatch.
+    ///
+    /// # Safety
+    /// The heap projection must be stable and non-panicking until the
+    /// callback returns, including during unwinding.
+    pub unsafe fn with_detached_frame_roots<O, S: FrameRoots + 'static, R>(
+        owner: &mut O,
+        stack: &S,
+        heap: fn(&mut O) -> &mut GcHeap,
+        body: impl FnOnce(&mut O) -> R,
+    ) -> R {
+        let guard = OwnerRoots::new(owner, heap);
+        heap(guard.owner).frame_root_providers.push(stack);
+        body(guard.owner)
     }
 
     /// `true` when an active interpreter frame stack is registered.
@@ -176,15 +187,15 @@ impl GcHeap {
         source: &S,
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
-        let _registration = heap(owner).extra_roots.register(ExtraRoots::new(source));
+        let _registration = heap(owner).extra_roots.register(source);
         body(owner)
     }
 
     #[cfg(test)]
-    pub(crate) fn register_test_source(
+    pub(crate) fn register_test_source<'a, S: crate::ExtraRootSource>(
         &mut self,
-        roots: ExtraRoots,
-    ) -> crate::extra_roots::ExtraRootsGuard {
+        roots: &'a S,
+    ) -> crate::extra_roots::ExtraRootsGuard<'a> {
         self.extra_roots.register(roots)
     }
 
@@ -206,7 +217,7 @@ impl GcHeap {
     /// types do not alias.
     #[must_use]
     pub fn has_extra_root_source<S: crate::ExtraRootSource>(&self, source: &S) -> bool {
-        self.extra_roots.contains(ExtraRoots::new(source))
+        self.extra_roots.contains(source)
     }
 
     /// Reference to the active old-generation marking state.
@@ -241,11 +252,11 @@ impl GcHeap {
         if let Some(data) = &self.isolate_data {
             data.visit_old_roots(&mut mark);
         }
-        // SAFETY: external and frame slots follow the same stopped contract.
+        // SAFETY: external slots follow the same stopped contract.
         let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
         external_visit(&mut shade);
         self.extra_roots
-            .for_each_unique(|source| source.visit(RootSet::All, &mut shade));
-        self.frame_root_providers.trace(&mut shade);
+            .for_each_unique(|source| source.visit_extra_roots(RootSet::All, &mut shade));
+        self.frame_root_providers.mark(&mut |edge| mark(edge.raw()));
     }
 }

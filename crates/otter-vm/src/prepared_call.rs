@@ -17,12 +17,14 @@
 //! - [`crate::activation_stack::ActivationStack`] for request publication.
 //! - [`crate::frame_state::ParkedFrameState`] for suspended ownership.
 
+#![forbid(unsafe_code)]
+
 use crate::{
     CodeBlock, JsObject, Value, VmError,
     cold_frame::ColdFrameIdx,
     native_abi::{CallRequest, NativeFrameFlags, VmFrameHeader},
 };
-use otter_gc::raw::SlotVisitor;
+use otter_gc::{GcEdge, GcStore, RootRelocator};
 use smallvec::SmallVec;
 
 #[derive(Debug, Default)]
@@ -130,37 +132,44 @@ impl PreparedCall {
         );
     }
 
-    fn trace_inputs(&self, visitor: &mut SlotVisitor<'_>) {
-        match &self.resume {
-            ResumeInput::Throw(value) => value.trace_value_slots(visitor),
-            ResumeInput::Normal => {}
-        }
-        self.self_value.trace_value_slots(visitor);
-        self.this_value.trace_value_slots(visitor);
-        self.new_target_value.trace_value_slots(visitor);
-        self.construct_receiver.trace_value_slots(visitor);
-        if !self.derived_this_context.is_null() {
-            visitor(
-                std::ptr::addr_of!(self.derived_this_context)
-                    .cast_mut()
-                    .cast(),
-            );
-        }
-        if !self.construct_layout.is_null() {
-            visitor(std::ptr::addr_of!(self.construct_layout).cast_mut().cast());
-        }
-        for value in self.arguments.iter().chain(self.initial_registers.iter()) {
-            value.trace_value_slots(visitor);
-        }
-        if !self.arguments_object.is_null() {
-            visitor(std::ptr::addr_of!(self.arguments_object).cast_mut().cast());
+    /// Walk the child chain iteratively so resuming deep stacks stays bounded.
+    pub(crate) fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+        let mut next = Some(self);
+        while let Some(call) = next {
+            if let ResumeInput::Throw(value) = &call.resume {
+                value.visit_gc_edges(visit);
+            }
+            call.self_value.visit_gc_edges(visit);
+            call.this_value.visit_gc_edges(visit);
+            call.new_target_value.visit_gc_edges(visit);
+            call.construct_receiver.visit_gc_edges(visit);
+            call.derived_this_context.visit_gc_edges(visit);
+            call.construct_layout.visit_gc_edges(visit);
+            call.arguments_object.visit_gc_edges(visit);
+            for value in call.arguments.iter().chain(&call.initial_registers) {
+                value.visit_gc_edges(visit);
+            }
+            next = call.child.as_deref();
         }
     }
-    pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let mut call = Some(self);
-        while let Some(current) = call {
-            current.trace_inputs(visitor);
-            call = current.child.as_deref();
+
+    pub(crate) fn relocate(&mut self, relocator: &mut RootRelocator<'_>) {
+        let mut next = Some(self);
+        while let Some(call) = next {
+            if let ResumeInput::Throw(value) = &mut call.resume {
+                value.relocate_root(relocator);
+            }
+            call.self_value.relocate_root(relocator);
+            call.this_value.relocate_root(relocator);
+            call.new_target_value.relocate_root(relocator);
+            call.construct_receiver.relocate_root(relocator);
+            call.derived_this_context.relocate_root(relocator);
+            call.construct_layout.relocate_root(relocator);
+            call.arguments_object.relocate_root(relocator);
+            for value in call.arguments.iter_mut().chain(&mut call.initial_registers) {
+                value.relocate_root(relocator);
+            }
+            next = call.child.as_deref_mut();
         }
     }
 }
@@ -174,11 +183,5 @@ impl std::ops::Deref for PreparedCall {
 impl std::ops::DerefMut for PreparedCall {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.header
-    }
-}
-
-impl otter_gc::ExtraRootSource for PreparedCall {
-    fn visit_extra_roots(&self, _roots: otter_gc::RootSet, visitor: &mut SlotVisitor<'_>) {
-        self.trace_slots(visitor);
     }
 }

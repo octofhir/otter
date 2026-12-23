@@ -62,10 +62,20 @@ impl Interpreter {
                 for frame in self.0.iter() {
                     frame.trace_frame_slots(visitor);
                 }
-                otter_gc::FrameRoots::trace(self.0, visitor);
             }
         }
-        self.with_runtime_roots(|vm| vm.with_call_roots(&Detached(stack), body))
+        self.with_runtime_roots(|vm| {
+            // SAFETY: this synchronous allocation uses the same interpreter
+            // heap throughout, and the borrowed stack stays in place.
+            unsafe {
+                otter_gc::GcHeap::with_detached_frame_roots(
+                    vm,
+                    stack,
+                    |vm| &mut vm.gc_heap,
+                    |vm| vm.with_call_roots(&Detached(stack), body),
+                )
+            }
+        })
     }
 
     pub(crate) fn alloc_runtime_rooted_object_with_roots(

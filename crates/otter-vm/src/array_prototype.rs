@@ -4771,12 +4771,8 @@ fn array_callback_native_dispatch(
                 }
                 let callback = interp.iteration_anchor(anchor_base + A_CALLBACK);
                 let cb_this = interp.iteration_anchor(anchor_base + A_CB_THIS);
-                // This loop always runs nested under the forEach/map/... native,
-                // which `run_callable_sync` reached after pushing its own
-                // `ExtraRoots` — so the per-element runtime-global root set is
-                // already live. Use the already-rooted re-entry to drop a redundant
-                // `ExtraRoots` Vec push/truncate per element (the duplicate the
-                // heap's `same_source` walk would skip anyway).
+                // The enclosing native keeps the interpreter registered.
+                // Reenter without publishing the same owner per element.
                 let acc_now = if reduce_kind {
                     interp.iteration_anchor(anchor_base + A_ACC)
                 } else {

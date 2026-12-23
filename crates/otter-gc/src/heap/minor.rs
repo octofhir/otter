@@ -133,8 +133,7 @@ impl GcHeap {
         let mut combined = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
             self.extra_roots
-                .for_each_unique(|source| source.visit(RootSet::Young, visitor));
-            self.frame_root_providers.trace(visitor);
+                .for_each_unique(|source| source.visit_extra_roots(RootSet::Young, visitor));
         };
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
             self.global_handles.process_weak(resolve);
@@ -153,7 +152,10 @@ impl GcHeap {
                 &mut self.new_space,
                 &mut self.old_space,
                 &self.trace_table,
-                |visit| strong.relocate(visit),
+                |visit| {
+                    strong.relocate(&mut *visit);
+                    self.frame_root_providers.relocate(visit);
+                },
                 &mut combined,
                 self.ephemerons.handles_mut(),
                 &mut self.weak_finalization,

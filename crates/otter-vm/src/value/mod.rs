@@ -1159,6 +1159,14 @@ impl Value {
         }
     }
 
+    /// Refresh a queued activation word without lending its address to the GC.
+    #[inline]
+    pub(crate) fn relocate_root(&mut self, relocator: &mut otter_gc::RootRelocator<'_>) {
+        if let Some(edge) = self.as_raw_gc().and_then(otter_gc::GcEdge::from_raw) {
+            *self = Self::from_cell_offset(relocator.forward(edge));
+        }
+    }
+
     /// Read the underlying `GcHeader::type_tag`. `None` if the value
     /// is not a pointer-tagged variant or the payload is null.
     #[inline]

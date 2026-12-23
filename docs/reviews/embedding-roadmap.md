@@ -105,7 +105,9 @@ The collector keeps its erased registrations and their guards private.
 
 Temporary VM roots live in typed handle scopes, not in registered Rust
 stack slots. Reload a local after every allocating or reentrant operation.
-Frame providers still expose raw slots during a collection.
+Queued calls report copies of strong edges to the marker. Only nursery
+evacuation borrows their storage mutably, and it forwards one edge at a
+time. Native frame chains and other runtime sources still use slot visitors.
 Native contributors should use `NativeCtx::scope` and its typed builders.
 
 Measure warm schema lookups with

@@ -1229,8 +1229,8 @@ impl Interpreter {
     /// caller continues at the next instruction.
     ///
     /// The constructor body runs through
-    /// [`Self::run_construct_sync_rooted`] (the caller already holds an
-    /// `ExtraRoots` registration): it may allocate, re-enter arbitrary JS, and
+    /// [`Self::run_construct_sync_rooted`] (the caller already holds a
+    /// runtime root registration): it may allocate, re-enter arbitrary JS, and
     /// invalidate the caller's body — the entry anchor keeps the mapping alive.
     /// Register windows live in the native activation extent, so `caller_regs`
     /// stays valid across the nested dispatch; the callee and argument handles

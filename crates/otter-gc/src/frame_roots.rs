@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`FrameRoots`] — safe trait implemented by VM-owned frame-stack tracers.
+//! - [`RootRelocator`] forwards typed roots without exposing their addresses.
 //! - [`FrameRootProviders`] — LIFO registry of active dispatch-loop stacks.
 //!
 //! # Invariants
@@ -14,12 +15,35 @@
 //! # See also
 //! - [`crate::heap::GcHeap::with_frame_roots`]
 
+use crate::GcEdge;
 use crate::compressed::RawGc;
+use std::cell::Cell;
 
 /// Safe callback surface for VM-owned active frame stacks.
 pub trait FrameRoots {
-    /// Visit every mutable raw root slot reachable from this active frame stack.
-    fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc));
+    /// Report copies of strong edges without lending storage to the marker.
+    fn mark(&self, visit: &mut dyn FnMut(GcEdge));
+
+    /// Reload and replace the same roots under exclusive storage borrows.
+    fn relocate(&self, relocator: &mut RootRelocator<'_>);
+}
+
+/// A synchronous nursery forwarding pass. Only the collector can create one.
+/// The worker sees a temporary cell, never the owner's slot or tagged word.
+pub struct RootRelocator<'a> {
+    visit: &'a mut dyn FnMut(&Cell<RawGc>),
+}
+
+impl RootRelocator<'_> {
+    /// Return the current offset of a classified strong edge. Typed handles
+    /// and VM tagged words rebuild their own representations from this copy.
+    #[doc(hidden)]
+    #[inline]
+    pub fn forward(&mut self, edge: GcEdge) -> u32 {
+        let target = Cell::new(edge.raw());
+        (self.visit)(&target);
+        target.get().0
+    }
 }
 
 /// Registry of active frame stacks.
@@ -40,7 +64,7 @@ impl FrameRootProviders {
         Self::default()
     }
 
-    pub(crate) fn push(&mut self, provider: &mut (dyn FrameRoots + 'static)) {
+    pub(crate) fn push(&mut self, provider: &(dyn FrameRoots + 'static)) {
         self.providers.push(provider);
     }
 
@@ -54,12 +78,24 @@ impl FrameRootProviders {
         self.providers.truncate(checkpoint.frames);
     }
 
-    /// Visit registered frame stacks.
-    pub fn trace(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for provider in &self.providers {
+    fn active(&self) -> impl Iterator<Item = &dyn FrameRoots> {
+        self.providers.iter().map(|provider| {
             // SAFETY: the dispatch guard bounds the lifetime of every
             // registered stack, and tracing is synchronous during a pause.
-            unsafe { (&**provider).trace(visitor) };
+            unsafe { &**provider }
+        })
+    }
+
+    pub(crate) fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+        for stack in self.active() {
+            stack.mark(visit);
+        }
+    }
+
+    pub(crate) fn relocate(&self, visit: &mut dyn FnMut(&Cell<RawGc>)) {
+        let mut relocator = RootRelocator { visit };
+        for stack in self.active() {
+            stack.relocate(&mut relocator);
         }
     }
 
@@ -91,7 +127,8 @@ mod tests {
     #[derive(Default)]
     struct Frames(Cell<usize>);
     impl FrameRoots for Frames {
-        fn trace(&self, _: &mut dyn FnMut(*mut RawGc)) {
+        fn mark(&self, _: &mut dyn FnMut(GcEdge)) {}
+        fn relocate(&self, _: &mut RootRelocator<'_>) {
             self.0.set(self.0.get() + 1);
         }
     }
@@ -115,14 +152,14 @@ mod tests {
                             &mut inner,
                             |o| &mut o.0,
                             |owner, _| {
-                                owner.0.trace_frame_root_providers(&mut |_| {});
+                                owner.0.collect_minor(crate::EmptyRoots).unwrap();
                                 panic!("inner");
                             },
                         );
                     }));
                     assert!(result.is_err());
                     assert!(owner.0.has_extra_roots());
-                    owner.0.trace_frame_root_providers(&mut |_| {});
+                    owner.0.collect_minor(crate::EmptyRoots).unwrap();
                 },
             );
         }

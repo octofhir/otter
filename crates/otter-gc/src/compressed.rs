@@ -269,6 +269,15 @@ impl<T: ?Sized> Gc<T> {
         RawGc(self.offset)
     }
 
+    /// Update a strong root in place without exposing its storage or type
+    /// to the nursery worker. Null handles do not represent edges.
+    #[inline]
+    pub fn relocate_root(&mut self, relocator: &mut crate::RootRelocator<'_>) {
+        if let Some(edge) = crate::GcEdge::from_gc(*self) {
+            self.offset = relocator.forward(edge);
+        }
+    }
+
     /// Reinterprets a raw offset as `Gc<T>`.
     ///
     /// # Safety

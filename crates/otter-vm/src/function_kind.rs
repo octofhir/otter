@@ -15,6 +15,8 @@
 //! # Invariants
 //! - Cached objects are allocated after `%Function.prototype%` exists.
 //! - All cached object handles are traced as interpreter roots.
+//! - Constructor and prototype pairs share their initial shapes and stay
+//!   in typed locals until both sides of each link are installed.
 //! - Snapshot restore only accepts handles relocated from its captured image;
 //!   it never rebuilds this graph under the restoring heap cap.
 //! - The default ordinary function kind is represented by `None`;
@@ -24,11 +26,14 @@
 //! - <https://tc39.es/ecma262/#sec-generatorfunction-objects>
 //! - <https://tc39.es/ecma262/#sec-async-function-objects>
 
-use crate::rooting::RootScopeExt;
+#![forbid(unsafe_code)]
+
+use crate::js_surface::{Attr, ObjectBuilder};
 use crate::{
     ExecutionContext, Interpreter, JsObject, JsString, Value, gc_trace::GcTrace,
     js_surface::JsSurfaceError, native_function::NativeFunction, object, symbol::WellKnown,
 };
+use otter_gc::HandleScope;
 use otter_gc::raw::{RawGc, SlotVisitor};
 
 #[derive(Default)]
@@ -94,222 +99,89 @@ impl FunctionKindPrototypes {
         function_ctor: Option<Value>,
         well_known: &crate::symbol::WellKnownSymbols,
     ) -> Result<Self, JsSurfaceError> {
-        let mut function_proto_value = Value::object(function_proto);
-        let mut function_ctor_value = function_ctor.unwrap_or_else(Value::undefined);
-        let mut generator_ctor_root = Value::undefined();
-        let mut generator_proto_root = Value::undefined();
-        let mut async_ctor_root = Value::undefined();
-        let mut async_proto_root = Value::undefined();
-        let mut async_generator_ctor_root = Value::undefined();
-        let mut async_generator_proto_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: every canonical slot is declared before the scope and stays
-        // stationary until the completed cache is returned.
-        unsafe {
-            roots.add_value(&mut function_proto_value);
-            roots.add_value(&mut function_ctor_value);
-            roots.add_value(&mut generator_ctor_root);
-            roots.add_value(&mut generator_proto_root);
-            roots.add_value(&mut async_ctor_root);
-            roots.add_value(&mut async_proto_root);
-            roots.add_value(&mut async_generator_ctor_root);
-            roots.add_value(&mut async_generator_proto_root);
-        }
-        let tag_sym = well_known.get(WellKnown::ToStringTag);
-        let mut make = |tag: &'static str,
-                        call: crate::native_function::NativeFastFn|
-         -> Result<(JsObject, JsObject), JsSurfaceError> {
-            let mut proto_root = Value::undefined();
-            let mut ctor_root = Value::undefined();
-            let mut native_root = Value::undefined();
-            let mut name_root = Value::undefined();
-            let mut local_roots = otter_gc::RootScope::new(heap);
-            // SAFETY: all four slots precede the nested scope and remain live
-            // through the complete constructor/prototype build.
-            unsafe {
-                local_roots.add_value(&mut proto_root);
-                local_roots.add_value(&mut ctor_root);
-                local_roots.add_value(&mut native_root);
-                local_roots.add_value(&mut name_root);
-            }
-            proto_root = Value::object({
-                let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    function_proto_value.trace_value_slots(visitor);
-                };
-                let root = object::root_for_prototype(
-                    heap,
-                    function_proto_value.as_object(),
-                    object::ShapeState::ORDINARY,
-                    &mut visit,
-                )
-                .map_err(JsSurfaceError::from)?;
-                object::alloc_object_with_shape_roots(heap, root, &mut visit)
-                    .map_err(JsSurfaceError::from)?
-            });
-            let tag_sym_root = tag_sym;
-            let tag_string = {
-                let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    function_proto_value.trace_value_slots(visitor);
-                    tag_sym_root.trace_value_slots(visitor);
-                };
-                JsString::from_str_with_roots(tag, heap, &mut visit)
-                    .map_err(JsSurfaceError::from)?
-            };
-            let mut proto = proto_root
-                .as_object()
-                .expect("function-kind prototype stays rooted after tag allocation");
+        let scope = HandleScope::new(heap.handle_stack());
+        let parent = scope.local(function_proto);
+        let ctor_shape = scope.local(object::root_for_prototype_value(
+            heap,
+            Some(function_ctor.unwrap_or_else(|| Value::object(parent.get()))),
+            object::ShapeState::ORDINARY,
+            &mut |_| {},
+        )?);
+        let proto_shape = scope.local(object::root_for_prototype(
+            heap,
+            Some(parent.get()),
+            object::ShapeState::ORDINARY,
+            &mut |_| {},
+        )?);
+        let mut make = |tag: &'static str, call: crate::native_function::NativeFastFn| {
+            let proto = scope.local(object::alloc_object_with_shape_roots(
+                heap,
+                proto_shape.get(),
+                &mut |_| {},
+            )?);
+            let name = scope.local(JsString::from_str(tag, heap)?.handle());
+            let mut receiver = proto.get();
+            let descriptor = object::PropertyDescriptor::data(
+                Value::string(JsString::from_handle(name.get(), heap)),
+                false,
+                false,
+                true,
+            );
             if !object::define_own_symbol_property_partial(
-                &mut proto,
+                &mut receiver,
                 heap,
-                tag_sym_root,
-                object::PartialPropertyDescriptor {
-                    value: Some(Value::string(tag_string)),
-                    writable: Some(false),
-                    enumerable: Some(false),
-                    configurable: Some(true),
-                    ..Default::default()
-                },
+                well_known.get(WellKnown::ToStringTag),
+                object::PartialPropertyDescriptor::from_full(&descriptor),
             )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-            };
-
-            ctor_root = Value::object({
-                let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    function_proto_value.trace_value_slots(visitor);
-                    proto_root.trace_value_slots(visitor);
-                };
-                let root = object::shape_body::null_root(heap);
-                object::alloc_object_with_shape_roots(heap, root, &mut visit)
-                    .map_err(JsSurfaceError::from)?
-            });
-            let mut ctor = ctor_root
-                .as_object()
-                .expect("function-kind constructor stays rooted");
-            // §27.4.2 / §27.3.2 / §27.7.2 — the constructor's
-            // [[Prototype]] is %Function% itself (these are Function
-            // subclasses), falling back to %Function.prototype% in a
-            // pre-bootstrap realm without a global Function binding.
-            if function_ctor_value.is_undefined() {
-                let function_proto = function_proto_value
-                    .as_object()
-                    .expect("Function.prototype stays rooted");
-                if !object::set_prototype(&mut ctor, heap, Some(function_proto))? {
-                    return Err(JsSurfaceError::DefinePropertyFailed(
-                        "function-kind [[Prototype]]",
-                    ));
-                }
-            } else {
-                if !object::set_prototype_value(&mut ctor, heap, Some(function_ctor_value))? {
-                    return Err(JsSurfaceError::DefinePropertyFailed(
-                        "function-kind [[Prototype]]",
-                    ));
-                }
+                return Err(JsSurfaceError::DefinePropertyFailed("@@toStringTag"));
             }
-            if !object::define_own_property_in_place(
-                &mut ctor,
+            let ctor = scope.local(object::alloc_object_with_shape_roots(
                 heap,
+                ctor_shape.get(),
+                &mut |_| {},
+            )?);
+            ObjectBuilder::from_object(heap, ctor.get()).property(
                 "prototype",
-                object::PropertyDescriptor::data(proto_root, false, false, false),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            ctor_root = Value::object(ctor);
-            let mut proto = proto_root
-                .as_object()
-                .expect("function-kind prototype after constructor publication");
-            // §27.3.3.1 / §27.4.3.1 / §27.7.3.1 — { [[Writable]]:
-            // false, [[Enumerable]]: false, [[Configurable]]: true }.
-            if !object::define_own_property_in_place(
-                &mut proto,
-                heap,
+                Value::object(proto.get()),
+                Attr::read_only(),
+            )?;
+            let metadata = Attr::new(false, false, true);
+            ObjectBuilder::from_object(heap, proto.get()).property(
                 "constructor",
-                object::PropertyDescriptor::data(ctor_root, false, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            proto_root = Value::object(proto);
-            native_root = Value::native_function({
-                let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    function_proto_value.trace_value_slots(visitor);
-                    ctor_root.trace_value_slots(visitor);
-                    proto_root.trace_value_slots(visitor);
-                };
-                NativeFunction::new_constructor_static_with_roots(heap, tag, 1, call, &mut visit)
-                    .map_err(JsSurfaceError::from)?
-            });
-            ctor = ctor_root
-                .as_object()
-                .expect("function-kind constructor stays rooted");
-            object::set_constructor_native(&mut ctor, heap, native_root);
-            // §27.3.2 / §27.4.2 / §27.7.2 — the constructor carries
-            // `length = 1` and `name = tag`, both non-writable,
-            // non-enumerable, configurable. Defined on the carrier
-            // object since property reads resolve against it.
-            name_root = Value::string({
-                let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    function_proto_value.trace_value_slots(visitor);
-                    ctor_root.trace_value_slots(visitor);
-                    proto_root.trace_value_slots(visitor);
-                };
-                JsString::from_str_with_roots(tag, heap, &mut visit)
-                    .map_err(JsSurfaceError::from)?
-            });
-            ctor = ctor_root
-                .as_object()
-                .expect("function-kind constructor stays rooted after name allocation");
-            if !object::define_own_property_in_place(
-                &mut ctor,
-                heap,
+                Value::object(ctor.get()),
+                metadata,
+            )?;
+            let native = NativeFunction::new_constructor_static(heap, tag, 1, call)?;
+            let mut receiver = ctor.get();
+            object::set_constructor_native(&mut receiver, heap, Value::native_function(native))?;
+            ObjectBuilder::from_object(heap, ctor.get()).property(
                 "length",
-                object::PropertyDescriptor::data(Value::number_i32(1), false, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            ctor_root = Value::object(ctor);
-            if !object::define_own_property_in_place(
-                &mut ctor,
-                heap,
-                "name",
-                object::PropertyDescriptor::data(name_root, false, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            ctor_root = Value::object(ctor);
-            Ok((
-                ctor_root
-                    .as_object()
-                    .expect("function-kind constructor stays rooted"),
-                proto_root
-                    .as_object()
-                    .expect("function-kind prototype stays rooted"),
-            ))
+                Value::number_i32(1),
+                metadata,
+            )?;
+            let name = Value::string(JsString::from_handle(name.get(), heap));
+            ObjectBuilder::from_object(heap, ctor.get()).property("name", name, metadata)?;
+            Ok::<_, JsSurfaceError>((ctor, proto))
         };
-
         let (generator_constructor, generator_prototype) = make(
             "GeneratorFunction",
             crate::intrinsics::function::generator_function_ctor_call,
         )?;
-        generator_ctor_root = Value::object(generator_constructor);
-        generator_proto_root = Value::object(generator_prototype);
         let (async_constructor, async_prototype) = make(
             "AsyncFunction",
             crate::intrinsics::function::async_function_ctor_call,
         )?;
-        async_ctor_root = Value::object(async_constructor);
-        async_proto_root = Value::object(async_prototype);
         let (async_generator_constructor, async_generator_prototype) = make(
             "AsyncGeneratorFunction",
             crate::intrinsics::function::async_generator_function_ctor_call,
         )?;
-        async_generator_ctor_root = Value::object(async_generator_constructor);
-        async_generator_proto_root = Value::object(async_generator_prototype);
         Ok(Self {
-            generator_constructor: generator_ctor_root.as_object(),
-            generator_prototype: generator_proto_root.as_object(),
-            async_constructor: async_ctor_root.as_object(),
-            async_prototype: async_proto_root.as_object(),
-            async_generator_constructor: async_generator_ctor_root.as_object(),
-            async_generator_prototype: async_generator_proto_root.as_object(),
+            generator_constructor: Some(generator_constructor.get()),
+            generator_prototype: Some(generator_prototype.get()),
+            async_constructor: Some(async_constructor.get()),
+            async_prototype: Some(async_prototype.get()),
+            async_generator_constructor: Some(async_generator_constructor.get()),
+            async_generator_prototype: Some(async_generator_prototype.get()),
             generator_object_prototype: None,
             async_generator_object_prototype: None,
         })
@@ -391,38 +263,21 @@ impl Interpreter {
     /// function's own `.prototype` object inherits from it.
     fn install_shared_generator_object_prototypes(&mut self) -> Result<(), JsSurfaceError> {
         use crate::intrinsics::iterator as iter_natives;
-        let mut iterator_parent_root = self
+        let scope = HandleScope::new(self.gc_heap.handle_stack());
+        let parent = self
             .constructor_prototype_value("Iterator")
             .ok()
-            .unwrap_or_else(Value::undefined);
-        let mut async_iterator_parent_root = Value::undefined();
-        let mut sync_kind_root = self
+            .and_then(|value| value.as_object())
+            .map(|obj| scope.local(obj));
+        let sync = self
             .function_kind_prototypes
             .generator_prototype
-            .map(Value::object)
-            .unwrap_or_else(Value::undefined);
-        let mut async_kind_root = self
+            .map(|obj| scope.local(obj));
+        let async_kind = self
             .function_kind_prototypes
             .async_generator_prototype
-            .map(Value::object)
-            .unwrap_or_else(Value::undefined);
-        let mut sync_shared_root = Value::undefined();
-        let mut async_shared_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: all construction slots precede the scope and remain live
-        // until the finished prototypes are installed in interpreter fields.
-        unsafe {
-            roots.add_value(&mut iterator_parent_root);
-            roots.add_value(&mut async_iterator_parent_root);
-            roots.add_value(&mut sync_kind_root);
-            roots.add_value(&mut async_kind_root);
-            roots.add_value(&mut sync_shared_root);
-            roots.add_value(&mut async_shared_root);
-        }
-        // §27.1.3 %AsyncIteratorPrototype% — `[[Prototype]]` is
-        // %Object.prototype%; carries `@@asyncIterator` returning the
-        // receiver. %AsyncGeneratorPrototype% inherits from it.
-        async_iterator_parent_root = Value::object(self.build_async_iterator_prototype()?);
+            .map(|obj| scope.local(obj));
+        let async_parent = scope.local(self.build_async_iterator_prototype()?);
         type Methods = [(&'static str, crate::native_function::NativeFastFn); 3];
         let sync_methods: Methods = [
             ("next", iter_natives::generator_proto_next),
@@ -434,178 +289,77 @@ impl Interpreter {
             ("return", iter_natives::async_generator_proto_return),
             ("throw", iter_natives::async_generator_proto_throw),
         ];
-        let tag_sym = self.well_known_symbols.get(WellKnown::ToStringTag);
-        for index in 0..2 {
-            let (mut kind_value, mut parent_value, tag, methods) = if index == 0 {
-                (
-                    sync_kind_root,
-                    iterator_parent_root,
-                    "Generator",
-                    sync_methods,
-                )
-            } else {
-                (
-                    async_kind_root,
-                    async_iterator_parent_root,
-                    "AsyncGenerator",
-                    async_methods,
-                )
+        let mut build = |parent,
+                         kind: Option<otter_gc::Local<'_, object::ObjectBody>>,
+                         tag: &str,
+                         methods: Methods| {
+            let Some(kind) = kind else {
+                return Ok::<_, JsSurfaceError>(None);
             };
-            if kind_value.as_object().is_none() {
-                continue;
-            }
-            let mut shared_value = Value::undefined();
-            let mut iteration_roots = otter_gc::RootScope::new(&mut self.gc_heap);
-            // SAFETY: these per-iteration canonical slots precede the scope and
-            // are never borrowed across a GC safepoint. The collector may
-            // rewrite them in place; each use below reloads the current value.
-            unsafe {
-                iteration_roots.add_value(&mut kind_value);
-                iteration_roots.add_value(&mut parent_value);
-                iteration_roots.add_value(&mut shared_value);
-            }
-            let shared = self
-                .object_root(
-                    parent_value.as_object(),
-                    crate::object::DEFAULT_INLINE_CAPACITY,
-                    object::ShapeState::ORDINARY,
-                )
-                .and_then(|root| {
-                    let mut visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-                    object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut visit)
-                })?;
-            shared_value = Value::object(shared);
-            // §27.5.1.2-5 / §27.6.1.2-4 — own `next` / `return` /
-            // `throw`, each with `length = 1`, { [[Writable]]: true,
-            // [[Enumerable]]: false, [[Configurable]]: true }.
+            let root = self.object_root(
+                parent,
+                object::DEFAULT_INLINE_CAPACITY,
+                object::ShapeState::ORDINARY,
+            )?;
+            let shared = scope.local(object::alloc_object_with_shape_roots(
+                &mut self.gc_heap,
+                root,
+                &mut |_| {},
+            )?);
+            let mut builder = ObjectBuilder::from_object(&mut self.gc_heap, shared.get());
             for (name, call) in methods {
-                let native = crate::intrinsics::shared::native_static_with_value_roots(
-                    &mut self.gc_heap,
+                builder.method(
                     name,
                     1,
-                    call,
-                    &mut [],
+                    crate::NativeCall::Static(call),
+                    Attr::builtin_function(),
                 )?;
-                let shared = shared_value
-                    .as_object()
-                    .expect("shared generator prototype stays rooted");
-                if !object::define_own_property(
-                    shared,
-                    &mut self.gc_heap,
-                    name,
-                    object::PropertyDescriptor::data(
-                        Value::native_function(native),
-                        true,
-                        false,
-                        true,
-                    ),
-                )? {
-                    return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-                };
             }
-            let tag_string = JsString::from_str(tag, &mut self.gc_heap)?;
-            let mut shared = shared_value
-                .as_object()
-                .expect("shared generator prototype stays rooted");
-            if !object::define_own_symbol_property_partial(
-                &mut shared,
-                &mut self.gc_heap,
-                tag_sym,
-                object::PartialPropertyDescriptor {
-                    value: Some(Value::string(tag_string)),
-                    writable: Some(false),
-                    enumerable: Some(false),
-                    configurable: Some(true),
-                    ..Default::default()
-                },
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-            };
-            if !object::define_own_property(
-                shared,
-                &mut self.gc_heap,
-                "constructor",
-                object::PropertyDescriptor::data(kind_value, false, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            let kind_proto = kind_value
-                .as_object()
-                .expect("function-kind prototype stays rooted");
-            if !object::define_own_property(
-                kind_proto,
-                &mut self.gc_heap,
+            let attrs = Attr::new(false, false, true);
+            builder.to_string_tag(&self.well_known_symbols, tag)?;
+            builder.property("constructor", Value::object(kind.get()), attrs)?;
+            ObjectBuilder::from_object(&mut self.gc_heap, kind.get()).property(
                 "prototype",
-                object::PropertyDescriptor::data(shared_value, false, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            if index == 0 {
-                sync_shared_root = shared_value;
-            } else {
-                async_shared_root = shared_value;
-            }
-        }
-        self.function_kind_prototypes.generator_object_prototype = sync_shared_root.as_object();
+                Value::object(shared.get()),
+                attrs,
+            )?;
+            Ok(Some(shared))
+        };
+        let sync = build(parent.map(|p| p.get()), sync, "Generator", sync_methods)?;
+        let asynchronous = build(
+            Some(async_parent.get()),
+            async_kind,
+            "AsyncGenerator",
+            async_methods,
+        )?;
+        self.function_kind_prototypes.generator_object_prototype = sync.map(|p| p.get());
         self.function_kind_prototypes
-            .async_generator_object_prototype = async_shared_root.as_object();
+            .async_generator_object_prototype = asynchronous.map(|p| p.get());
         Ok(())
     }
 
     /// §27.1.3 — allocate `%AsyncIteratorPrototype%` with its
     /// `@@asyncIterator` self-returner.
     fn build_async_iterator_prototype(&mut self) -> Result<JsObject, JsSurfaceError> {
-        let mut object_proto_root = self
-            .object_prototype_object_opt()
-            .map(Value::object)
-            .unwrap_or_else(Value::undefined);
-        let mut proto_root = Value::undefined();
-        let mut native_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: every slot precedes the scope and remains live until return.
-        unsafe {
-            roots.add_value(&mut object_proto_root);
-            roots.add_value(&mut proto_root);
-            roots.add_value(&mut native_root);
-        }
-        proto_root = Value::object({
-            let root = self.object_root(
-                object_proto_root.as_object(),
-                crate::object::DEFAULT_INLINE_CAPACITY,
-                object::ShapeState::ORDINARY,
-            )?;
-            let mut visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-            object::alloc_object_with_shape_roots(&mut self.gc_heap, root, &mut visit)?
-        });
-        native_root =
-            Value::native_function(crate::intrinsics::shared::native_static_with_value_roots(
-                &mut self.gc_heap,
-                "[Symbol.asyncIterator]",
-                0,
-                crate::intrinsics::iterator::async_iterator_proto_symbol_async_iterator,
-                &mut [&mut proto_root],
-            )?);
-        let async_iter_sym = self.well_known_symbols.get(WellKnown::AsyncIterator);
-        let mut proto = proto_root
-            .as_object()
-            .expect("rooted async iterator prototype");
-        if !object::define_own_symbol_property_partial(
-            &mut proto,
+        let root = self.object_root(
+            self.object_prototype_object_opt(),
+            object::DEFAULT_INLINE_CAPACITY,
+            object::ShapeState::ORDINARY,
+        )?;
+        let scope = HandleScope::new(self.gc_heap.handle_stack());
+        let proto = scope.local(object::alloc_object_with_shape_roots(
             &mut self.gc_heap,
-            async_iter_sym,
-            object::PartialPropertyDescriptor {
-                value: Some(native_root),
-                writable: Some(true),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
-        )? {
-            return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-        };
-        Ok(proto_root
-            .as_object()
-            .expect("rooted async iterator prototype"))
+            root,
+            &mut |_| {},
+        )?);
+        ObjectBuilder::from_object(&mut self.gc_heap, proto.get()).symbol_method(
+            &self.well_known_symbols,
+            WellKnown::AsyncIterator,
+            "[Symbol.asyncIterator]",
+            0,
+            crate::intrinsics::iterator::async_iterator_proto_symbol_async_iterator,
+        )?;
+        Ok(proto.get())
     }
 
     /// Shared `%GeneratorPrototype%` / `%AsyncGeneratorPrototype%` for

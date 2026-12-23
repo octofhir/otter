@@ -5,13 +5,12 @@
 //! `any` / `withResolvers`) and a prototype carrying `then` /
 //! `catch` / `finally`. The constructor delegates to the existing
 //! [`crate::promise_dispatch`] dispatcher; the prototype is linked
-//! to `%Object.prototype%` and gets `@@toStringTag = "Promise"`
-//! installed in
+//! to `%Object.prototype%`. The constructor's `@@species` getter is installed in
 //! [`install_promise_well_knowns_post_bootstrap`].
 //!
 //! # Contents
 //! - [`install_promise`] — bootstrap entry point.
-//! - [`install_promise_well_knowns_post_bootstrap`] — `@@toStringTag`
+//! - [`install_promise_well_knowns_post_bootstrap`] — `@@species`
 //!   fixup that runs once the per-realm `WellKnownSymbols` table
 //!   exists.
 //!
@@ -29,6 +28,8 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-promise-constructor>
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-promise-prototype-object>
+
+#![forbid(unsafe_code)]
 
 use crate::ValueWindow;
 use otter_bytecode::method_id::PromiseMethod;
@@ -86,16 +87,15 @@ pub fn install_promise_well_knowns_post_bootstrap(
     else {
         return Ok(());
     };
-    let mut global_root = Value::object(global);
-    let mut ctor_root = Value::native_function(ctor);
-    let species_getter = crate::bootstrap::native_static_with_value_roots(
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner = scope.local(ctor.handle());
+    let species_getter = crate::native_function::NativeFunction::new_static(
         heap,
         "get [Symbol.species]",
         0,
         promise_species_get,
-        &mut [&mut global_root, &mut ctor_root],
-    )
-    .map_err(JsSurfaceError::from)?;
+    )?;
+    let ctor = crate::native_function::NativeFunction::from_gc(owner.get());
     if !ctor.define_own_symbol_property(
         heap,
         well_known.get(WellKnown::Species),

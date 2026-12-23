@@ -28,28 +28,6 @@ use crate::js_surface::{Attr, JsSurfaceError, ObjectBuilder};
 use crate::object::{self, JsObject, PropertyDescriptor};
 use crate::{NativeCtx, NativeError, Value, VmGetOutcome, VmPropertyKey, descriptor_value};
 
-/// Allocate a static function with borrowed pending values.
-pub fn native_static_with_value_roots(
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeFastFn,
-    value_roots: &mut [&mut Value],
-) -> Result<crate::native_function::NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    crate::native_function::NativeFunction::new_static_with_roots(
-        heap,
-        name,
-        length,
-        call,
-        &mut external_visit,
-    )
-}
-
 /// Resolve `new.target.prototype` for a native constructor — used by
 /// every builtin whose `[[Construct]]` allocates via
 /// `OrdinaryCreateFromConstructor`.

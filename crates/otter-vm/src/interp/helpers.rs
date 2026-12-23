@@ -442,34 +442,15 @@ pub(crate) fn install_string_iterator_post_bootstrap(
     } else {
         None
     };
-    let Some(mut prototype) = prototype else {
-        return Ok(());
-    };
-    let mut global_root = Value::object(global);
-    let mut prototype_root = Value::object(prototype);
-    let getter = crate::bootstrap::native_static_with_value_roots(
-        heap,
-        "[Symbol.iterator]",
-        0,
-        string_proto_iterator,
-        &mut [&mut global_root, &mut prototype_root],
-    )
-    .map_err(crate::js_surface::JsSurfaceError::from)?;
-    let sym = well_known.get(symbol::WellKnown::Iterator);
-    if !crate::object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(Value::native_function(getter)),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
+    if let Some(prototype) = prototype {
+        crate::js_surface::ObjectBuilder::from_object(heap, prototype).symbol_method(
+            well_known,
+            symbol::WellKnown::Iterator,
+            "[Symbol.iterator]",
+            0,
+            string_proto_iterator,
+        )?;
+    }
     Ok(())
 }
 

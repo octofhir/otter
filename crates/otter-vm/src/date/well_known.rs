@@ -26,9 +26,10 @@
 //! - <https://tc39.es/ecma262/#sec-date.prototype-@@toprimitive>
 //! - <https://tc39.es/ecma262/#sec-ordinarytoprimitive>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::abstract_ops::ToPrimitiveHint;
-use crate::bootstrap::native_static_with_value_roots;
 use crate::js_surface::JsSurfaceError;
 use crate::object::{self, JsObject, PartialPropertyDescriptor};
 use crate::symbol::WellKnown;
@@ -76,18 +77,14 @@ pub fn install_date_well_knowns_post_bootstrap(
         return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
     };
 
-    let mut global_root = Value::object(global);
-    let mut date_ctor_root = date_ctor_value;
-    let mut prototype_root = Value::object(prototype);
-    let to_prim_fn = native_static_with_value_roots(
-        heap,
-        "[Symbol.toPrimitive]",
-        1,
-        date_proto_to_primitive,
-        &mut [&mut global_root, &mut date_ctor_root, &mut prototype_root],
-    )
-    .map_err(JsSurfaceError::from)?;
-
+    let to_prim_fn = object::with_rooted_receiver(&mut prototype, heap, |heap, _| {
+        crate::native_function::NativeFunction::new_static(
+            heap,
+            "[Symbol.toPrimitive]",
+            1,
+            date_proto_to_primitive,
+        )
+    })?;
     let to_primitive_sym = well_known.get(WellKnown::ToPrimitive);
     if !object::define_own_symbol_property_partial(
         &mut prototype,

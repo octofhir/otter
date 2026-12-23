@@ -39,7 +39,7 @@ use crate::{
 // Per-intrinsic installer helpers live in `crate::intrinsics::shared`;
 // re-exported here so per-intrinsic modules + bootstrap call sites can
 // import either path.
-pub use crate::intrinsics::shared::{define_global_value, native_static_with_value_roots};
+pub use crate::intrinsics::shared::define_global_value;
 pub(crate) use crate::intrinsics::shared::{install_placeholder, native_new_target_prototype};
 
 /// Bootstrap feature/capability bitset.

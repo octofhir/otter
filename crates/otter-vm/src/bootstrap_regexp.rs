@@ -23,18 +23,20 @@
 //! - Prototype accessor getters throw `TypeError` when `this` is
 //!   not a RegExp (exception: `RegExp.prototype` itself returns
 //!   `"(?:)"` for `source` and `""` for `flags`).
-//! - Legacy static accessor constructors, captures, getters, and setters stay
-//!   in one canonical root scope across every paired native allocation.
+//! - Installation keeps the constructor or prototype in a typed local.
+//!   Each accessor pair or symbol method is published before building the next.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-regexp-constructor>
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-regexp-prototype-object>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::js_surface::JsSurfaceError;
+use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject, PropertyDescriptor};
 use crate::regexp::{JsRegExp, RegExpFlags};
-use crate::rooting::RootScopeExt;
 use crate::string::JsString;
 use crate::{NativeCtx, NativeError, Value};
 
@@ -70,12 +72,8 @@ otter_macros::couch! {
 
 /// §B.2.4 RegExp legacy static accessors — `RegExp.input`, `$_`,
 /// `lastMatch`, `$&`, `lastParen`, `$+`, `leftContext`, `` $` ``,
-/// `rightContext`, `$'`, plus `$1`..`$9`. Each is an accessor
-/// pair installed on the `%RegExp%` constructor with `[[Enumerable]]
-/// = false`, `[[Configurable]] = true`. The getters / setters
-/// validate that `this` is `%RegExp%` per `GetLegacyRegExpStaticProperty`
-/// / `SetLegacyRegExpStaticProperty` and otherwise return empty
-/// strings (we don't yet track per-realm last-match state).
+/// `rightContext`, `$'`, and the nine numbered captures. Only input and its alias have setters.
+/// Accessors validate the constructor identity captured at installation.
 ///
 /// # See also
 /// - <https://tc39.es/ecma262/#sec-additional-properties-of-the-regexp.prototype-object>
@@ -84,131 +82,68 @@ fn install_regexp_legacy_accessors(
     _global: JsObject,
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
-    use crate::native_function::NativeFunction;
-
-    fn install_get_only(
-        heap: &mut otter_gc::GcHeap,
-        ctor: Value,
-        name: &'static str,
-        getter_name: &'static str,
-    ) -> Result<(), JsSurfaceError> {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner = scope.local(ctor.handle());
+    let ctor = || NativeFunction::from_gc(owner.get());
+    for (name, getter_name, setter_name) in [
+        ("input", "get input", Some("set input")),
+        ("$_", "get $_", Some("set $_")),
+        ("lastMatch", "get lastMatch", None),
+        ("$&", "get $&", None),
+        ("lastParen", "get lastParen", None),
+        ("$+", "get $+", None),
+        ("leftContext", "get leftContext", None),
+        ("$`", "get $`", None),
+        ("rightContext", "get rightContext", None),
+        ("$'", "get $'", None),
+        ("$1", "get $1", None),
+        ("$2", "get $2", None),
+        ("$3", "get $3", None),
+        ("$4", "get $4", None),
+        ("$5", "get $5", None),
+        ("$6", "get $6", None),
+        ("$7", "get $7", None),
+        ("$8", "get $8", None),
+        ("$9", "get $9", None),
+    ] {
         let property = crate::regexp_legacy::LegacyRegExpProperty::from_accessor_name(name)
             .ok_or(JsSurfaceError::DefinePropertyFailed(name))?;
-        let mut ctor_root = ctor;
-        let mut getter_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: both canonical slots precede the scope and are reloaded
-        // after the getter allocation before descriptor installation.
-        unsafe {
-            roots.add_value(&mut ctor_root);
-            roots.add_value(&mut getter_root);
-        }
-        let captures: smallvec::SmallVec<[Value; 4]> =
-            smallvec::smallvec![ctor_root, Value::number_i32(property.code())];
-        getter_root = Value::native_function(
-            NativeFunction::with_length_and_captures(
-                heap,
-                getter_name,
-                0,
-                legacy_accessor_getter,
-                captures,
-            )
-            .map_err(JsSurfaceError::from)?,
-        );
-        let ctor = ctor_root
-            .as_native_function()
-            .expect("RegExp constructor remains rooted");
-        let desc = PropertyDescriptor::accessor(Some(getter_root), None, false, true);
-        if !ctor.define_own_property(heap, name, desc)? {
-            return Err(JsSurfaceError::DefinePropertyFailed(name));
-        }
-        Ok(())
-    }
-
-    fn install_get_set(
-        heap: &mut otter_gc::GcHeap,
-        ctor: Value,
-        name: &'static str,
-        getter_name: &'static str,
-        setter_name: &'static str,
-    ) -> Result<(), JsSurfaceError> {
-        let property = crate::regexp_legacy::LegacyRegExpProperty::from_accessor_name(name)
-            .ok_or(JsSurfaceError::DefinePropertyFailed(name))?;
-        let mut ctor_root = ctor;
-        let mut getter_root = Value::undefined();
-        let mut setter_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the canonical slots precede the scope and no references to
-        // them are retained across the getter/setter allocation safepoints.
-        unsafe {
-            roots.add_value(&mut ctor_root);
-            roots.add_value(&mut getter_root);
-            roots.add_value(&mut setter_root);
-        }
-        let g_captures: smallvec::SmallVec<[Value; 4]> =
-            smallvec::smallvec![ctor_root, Value::number_i32(property.code())];
-        getter_root = Value::native_function(
-            NativeFunction::with_length_and_captures(
-                heap,
-                getter_name,
-                0,
-                legacy_accessor_getter,
-                g_captures,
-            )
-            .map_err(JsSurfaceError::from)?,
-        );
-        let s_captures: smallvec::SmallVec<[Value; 4]> = smallvec::smallvec![ctor_root];
-        setter_root = Value::native_function(
-            NativeFunction::with_length_and_captures(
+        let getter = NativeFunction::with_length_and_captures(
+            heap,
+            getter_name,
+            0,
+            legacy_accessor_getter,
+            smallvec::smallvec![
+                Value::native_function(ctor()),
+                Value::number_i32(property.code())
+            ],
+        )?;
+        let (getter, setter) = if let Some(setter_name) = setter_name {
+            let pair = otter_gc::HandleScope::new(heap.handle_stack());
+            let getter = pair.local(getter.handle());
+            let setter = NativeFunction::with_length_and_captures(
                 heap,
                 setter_name,
                 1,
                 legacy_accessor_setter,
-                s_captures,
+                smallvec::smallvec![Value::native_function(ctor())],
+            )?;
+            (
+                NativeFunction::from_gc(getter.get()),
+                Some(Value::native_function(setter)),
             )
-            .map_err(JsSurfaceError::from)?,
-        );
-        let ctor = ctor_root
-            .as_native_function()
-            .expect("RegExp constructor remains rooted");
-        let desc = PropertyDescriptor::accessor(Some(getter_root), Some(setter_root), false, true);
-        if !ctor.define_own_property(heap, name, desc)? {
+        } else {
+            (getter, None)
+        };
+        let desc =
+            PropertyDescriptor::accessor(Some(Value::native_function(getter)), setter, false, true);
+        if !ctor().define_own_property(heap, name, desc)? {
             return Err(JsSurfaceError::DefinePropertyFailed(name));
         }
-        Ok(())
     }
-
-    let mut ctor_root = Value::native_function(ctor);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the constructor slot precedes the scope and stays live until all
-    // legacy accessor pairs have been installed.
-    unsafe { roots.add_value(&mut ctor_root) };
-    install_get_set(heap, ctor_root, "input", "get input", "set input")?;
-    install_get_set(heap, ctor_root, "$_", "get $_", "set $_")?;
-    install_get_only(heap, ctor_root, "lastMatch", "get lastMatch")?;
-    install_get_only(heap, ctor_root, "$&", "get $&")?;
-    install_get_only(heap, ctor_root, "lastParen", "get lastParen")?;
-    install_get_only(heap, ctor_root, "$+", "get $+")?;
-    install_get_only(heap, ctor_root, "leftContext", "get leftContext")?;
-    install_get_only(heap, ctor_root, "$`", "get $`")?;
-    install_get_only(heap, ctor_root, "rightContext", "get rightContext")?;
-    install_get_only(heap, ctor_root, "$'", "get $'")?;
-    install_get_only(heap, ctor_root, "$1", "get $1")?;
-    install_get_only(heap, ctor_root, "$2", "get $2")?;
-    install_get_only(heap, ctor_root, "$3", "get $3")?;
-    install_get_only(heap, ctor_root, "$4", "get $4")?;
-    install_get_only(heap, ctor_root, "$5", "get $5")?;
-    install_get_only(heap, ctor_root, "$6", "get $6")?;
-    install_get_only(heap, ctor_root, "$7", "get $7")?;
-    install_get_only(heap, ctor_root, "$8", "get $8")?;
-    install_get_only(heap, ctor_root, "$9", "get $9")?;
     Ok(())
 }
 
-/// §B.2.4.1 `GetLegacyRegExpStaticProperty` — verify `this` is the
-/// `%RegExp%` constructor, otherwise raise `TypeError`. We don't yet
-/// maintain per-realm last-match state, so the getter returns the
-/// empty string (spec-permitted "no prior match" sentinel).
 fn legacy_accessor_getter(
     ctx: &mut NativeCtx<'_>,
     _args: ValueWindow<'_>,
@@ -377,9 +312,7 @@ fn values_strict_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Install `@@toStringTag` (no longer set on every RegExp — it
-/// lives on the prototype) and the Symbol-keyed methods
-/// (`@@match`, `@@replace`, `@@search`, `@@split`, `@@matchAll`).
+/// Install the symbol methods in observable own-key order.
 pub fn install_regexp_well_knowns_post_bootstrap(
     heap: &mut otter_gc::GcHeap,
     global: JsObject,
@@ -399,156 +332,44 @@ pub fn install_regexp_well_knowns_post_bootstrap(
         Some(p) => p,
         None => return Ok(()),
     };
-    // §22.2.6.{8,10,11} `RegExp.prototype[@@match]` /
-    // `RegExp.prototype[@@search]` / `RegExp.prototype[@@replace]` —
-    // install native functions so user calls like
-    // `re[Symbol.match]("…")` resolve through the spec-mandated
-    // algorithm.
-    let mut prototype_root = Value::object(prototype);
-    let mut match_root = Value::undefined();
-    let mut search_root = Value::undefined();
-    let mut replace_root = Value::undefined();
-    let mut split_root = Value::undefined();
-    let mut match_all_root = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: all canonical slots precede the scope and remain stationary until
-    // every native is allocated and installed on the prototype.
-    unsafe {
-        roots.add_value(&mut prototype_root);
-        roots.add_value(&mut match_root);
-        roots.add_value(&mut search_root);
-        roots.add_value(&mut replace_root);
-        roots.add_value(&mut split_root);
-        roots.add_value(&mut match_all_root);
-    }
-    let match_sym = well_known.get(WellKnown::Match);
-    let search_sym = well_known.get(WellKnown::Search);
-    let replace_sym = well_known.get(WellKnown::Replace);
-    let split_sym = well_known.get(WellKnown::Split);
-    let match_all_sym = well_known.get(WellKnown::MatchAll);
-    match_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
+    use crate::native_function::NativeFastFn;
+    use crate::regexp_prototype as methods;
+    let mut builder = crate::js_surface::ObjectBuilder::from_object(heap, prototype);
+    let specs: [(WellKnown, &str, u8, NativeFastFn); 5] = [
+        (
+            WellKnown::Match,
             "[Symbol.match]",
             1,
-            crate::regexp_prototype::native_regexp_symbol_match,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    search_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
+            methods::native_regexp_symbol_match,
+        ),
+        (
+            WellKnown::Search,
             "[Symbol.search]",
             1,
-            crate::regexp_prototype::native_regexp_symbol_search,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    replace_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
+            methods::native_regexp_symbol_search,
+        ),
+        (
+            WellKnown::Replace,
             "[Symbol.replace]",
             2,
-            crate::regexp_prototype::native_regexp_symbol_replace,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    split_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
+            methods::native_regexp_symbol_replace,
+        ),
+        (
+            WellKnown::Split,
             "[Symbol.split]",
             2,
-            crate::regexp_prototype::native_regexp_symbol_split,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    match_all_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
+            methods::native_regexp_symbol_split,
+        ),
+        (
+            WellKnown::MatchAll,
             "[Symbol.matchAll]",
             1,
-            crate::regexp_prototype::native_regexp_symbol_match_all,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    let mut prototype = prototype_root
-        .as_object()
-        .expect("RegExp.prototype remains rooted during symbol bootstrap");
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        match_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(match_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        search_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(search_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        replace_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(replace_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        split_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(split_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        match_all_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(match_all_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
+            methods::native_regexp_symbol_match_all,
+        ),
+    ];
+    for (symbol, name, length, call) in specs {
+        builder.symbol_method(well_known, symbol, name, length, call)?;
+    }
     Ok(())
 }
 

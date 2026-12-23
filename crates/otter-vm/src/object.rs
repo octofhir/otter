@@ -4630,18 +4630,23 @@ pub fn call_native(obj: JsObject, heap: &otter_gc::GcHeap) -> Option<Value> {
 /// Store the internal native `[[Construct]]` slot for constructor-shaped
 /// builtin objects. Current builtin constructor objects are callable
 /// too, so this also installs the same callback as `[[Call]]`.
-pub fn set_constructor_native(obj: &mut JsObject, heap: &mut otter_gc::GcHeap, native: Value) {
+pub fn set_constructor_native(
+    obj: &mut JsObject,
+    heap: &mut otter_gc::GcHeap,
+    native: Value,
+) -> Result<(), otter_gc::OutOfMemory> {
     // The sidecar allocation may move both the object and the value;
     // the caller's handle is updated in place and the value rides the
     // pending-root list.
     let mut pending = [native];
-    ensure_exotic_with_pending_values(obj, heap, &mut pending).expect("exotic sidecar");
+    ensure_exotic_with_pending_values(obj, heap, &mut pending)?;
     let native = pending[0];
     heap.with_payload(*obj, |body| {
         body.exotic_mut().call_native = Some(native);
         body.exotic_mut().constructor_native = Some(native);
     });
     record_exotic_write(heap, *obj, &native);
+    Ok(())
 }
 
 /// Read the internal native `[[Construct]]` slot.

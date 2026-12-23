@@ -334,6 +334,31 @@ impl<'rt> ObjectBuilder<'rt> {
         self.property(name, Value::native_function(native), attrs)
     }
 
+    /// Publish one well-known symbol method before allocating another.
+    pub(crate) fn symbol_method(
+        &mut self,
+        symbols: &crate::symbol::WellKnownSymbols,
+        symbol: crate::symbol::WellKnown,
+        name: &'static str,
+        length: u8,
+        call: crate::native_function::NativeFastFn,
+    ) -> Result<&mut Self, JsSurfaceError> {
+        let native = object::with_rooted_receiver(&mut self.object, self.heap, |heap, _| {
+            NativeFunction::new_static(heap, name, length, call)
+        })?;
+        let descriptor =
+            PropertyDescriptor::data(Value::native_function(native), true, false, true);
+        if !object::define_own_symbol_property_partial(
+            &mut self.object,
+            self.heap,
+            symbols.get(symbol),
+            object::PartialPropertyDescriptor::from_full(&descriptor),
+        )? {
+            return Err(JsSurfaceError::DefinePropertyFailed(name));
+        }
+        Ok(self)
+    }
+
     /// Define a method from a static spec.
     pub fn method_from_spec(&mut self, spec: &MethodSpec) -> Result<&mut Self, JsSurfaceError> {
         self.method(spec.name, spec.length, spec.call.clone(), spec.attrs)

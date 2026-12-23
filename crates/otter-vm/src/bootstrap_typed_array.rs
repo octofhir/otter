@@ -39,6 +39,8 @@
 //! - <https://tc39.es/ecma262/#sec-typedarray-constructors>
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-%25typedarrayprototype%25-object>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use otter_bytecode::method_id::TypedArrayMethod;
 use smallvec::SmallVec;
@@ -59,7 +61,11 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
 ) -> Result<(), JsSurfaceError> {
     use crate::symbol::WellKnown;
 
-    let tag_sym = well_known.get(WellKnown::ToStringTag);
+    use crate::js_surface::{AccessorSpec, Attr, ObjectBuilder};
+    use crate::native_function::{NativeFastFn, NativeFunction};
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let prototype = get_abstract_typed_array_prototype(global.get(), heap).map(|p| scope.local(p));
 
     // §22.2.3.{6-11,13,14,15,17,18,21,22} callback prototype
     // methods — install NativeFunction wrappers so reflective
@@ -70,89 +76,57 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
     // method-call fast path. The wrappers below cover the
     // `Function.prototype.call` / explicit-invoke fallback by
     // re-entering the same callback loop in the wrapper body.
-    if let Some(abstract_proto) = get_abstract_typed_array_prototype(global, heap) {
-        let mut abstract_proto_root = Value::object(abstract_proto);
-        let mut install_method = |heap: &mut otter_gc::GcHeap,
-                                  name: &'static str,
-                                  length: u8,
-                                  call: crate::native_function::NativeFastFn|
-         -> Result<(), JsSurfaceError> {
-            let f = crate::bootstrap::native_static_with_value_roots(
-                heap,
+    if let Some(proto) = &prototype {
+        let mut builder = ObjectBuilder::from_object(heap, proto.get());
+        let methods: [(&str, u8, NativeFastFn); 11] = [
+            ("forEach", 1, ta_proto_for_each),
+            ("map", 1, ta_proto_map),
+            ("filter", 1, ta_proto_filter),
+            ("find", 1, ta_proto_find),
+            ("findIndex", 1, ta_proto_find_index),
+            ("findLast", 1, ta_proto_find_last),
+            ("findLastIndex", 1, ta_proto_find_last_index),
+            ("every", 1, ta_proto_every),
+            ("some", 1, ta_proto_some),
+            ("reduce", 1, ta_proto_reduce),
+            ("reduceRight", 1, ta_proto_reduce_right),
+        ];
+        for (name, length, call) in methods {
+            builder.method(
                 name,
                 length,
-                call,
-                &mut [&mut abstract_proto_root],
-            )
-            .map_err(JsSurfaceError::from)?;
-            if !object::define_own_property(
-                abstract_proto,
-                heap,
+                crate::NativeCall::Static(call),
+                Attr::builtin_function(),
+            )?;
+        }
+        let getters: [(&str, &str, NativeFastFn); 4] = [
+            ("buffer", "get buffer", ta_buffer_getter),
+            ("byteLength", "get byteLength", ta_byte_length_getter),
+            ("byteOffset", "get byteOffset", ta_byte_offset_getter),
+            ("length", "get length", ta_length_getter),
+        ];
+        for (name, get_name, getter) in getters {
+            builder.accessor_from_spec(&AccessorSpec {
                 name,
-                PropertyDescriptor::data(Value::native_function(f), true, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            Ok(())
-        };
-        install_method(heap, "forEach", 1, ta_proto_for_each)?;
-        install_method(heap, "map", 1, ta_proto_map)?;
-        install_method(heap, "filter", 1, ta_proto_filter)?;
-        install_method(heap, "find", 1, ta_proto_find)?;
-        install_method(heap, "findIndex", 1, ta_proto_find_index)?;
-        install_method(heap, "findLast", 1, ta_proto_find_last)?;
-        install_method(heap, "findLastIndex", 1, ta_proto_find_last_index)?;
-        install_method(heap, "every", 1, ta_proto_every)?;
-        install_method(heap, "some", 1, ta_proto_some)?;
-        install_method(heap, "reduce", 1, ta_proto_reduce)?;
-        install_method(heap, "reduceRight", 1, ta_proto_reduce_right)?;
-    }
-
-    // §22.2.6.{1-4} — instance accessor getters live on
-    // `%TypedArray%.prototype` (not the per-kind prototypes).
-    // Each getter validates the receiver carries a TypedArray
-    // internal slot and reads the corresponding field. The
-    // setter side is undefined per spec.
-    if let Some(abstract_proto) = get_abstract_typed_array_prototype(global, heap) {
-        let mut abstract_proto_root = Value::object(abstract_proto);
-        let mut install_accessor = |heap: &mut otter_gc::GcHeap,
-                                    name: &'static str,
-                                    getter_name: &'static str,
-                                    getter: crate::native_function::NativeFastFn|
-         -> Result<(), JsSurfaceError> {
-            let f = crate::bootstrap::native_static_with_value_roots(
-                heap,
-                getter_name,
-                0,
-                getter,
-                &mut [&mut abstract_proto_root],
-            )
-            .map_err(JsSurfaceError::from)?;
-            if !object::define_own_property(
-                abstract_proto,
-                heap,
-                name,
-                PropertyDescriptor::accessor(Some(Value::native_function(f)), None, false, true),
-            )? {
-                return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-            };
-            Ok(())
-        };
-        install_accessor(heap, "buffer", "get buffer", ta_buffer_getter)?;
-        install_accessor(heap, "byteLength", "get byteLength", ta_byte_length_getter)?;
-        install_accessor(heap, "byteOffset", "get byteOffset", ta_byte_offset_getter)?;
-        install_accessor(heap, "length", "get length", ta_length_getter)?;
+                get_name,
+                set_name: "",
+                get: Some(crate::NativeCall::Static(getter)),
+                set: None,
+                attrs: Attr::new(false, false, true),
+            })?;
+        }
     }
 
     // §23.2.2 — the abstract constructor's observable `name` is
     // "TypedArray"; the global slot key keeps the hidden `@@` form.
     if let Some(ctor) =
-        object::get(global, heap, ABSTRACT_CTOR_SLOT).and_then(|v| v.as_native_function())
+        object::get(global.get(), heap, ABSTRACT_CTOR_SLOT).and_then(|v| v.as_native_function())
     {
+        let ctor = scope.local(ctor.handle());
         let name_val = Value::string(
             crate::string::JsString::from_str("TypedArray", heap).map_err(JsSurfaceError::from)?,
         );
-        ctor.define_own_property(
+        NativeFunction::from_gc(ctor.get()).define_own_property(
             heap,
             "name",
             PropertyDescriptor::data(name_val, false, false, true),
@@ -165,10 +139,10 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
     // `undefined` for non-TypedArray receivers. Per-kind
     // prototypes inherit the accessor; per-instance access walks
     // up to %TypedArray%.prototype and triggers the getter.
-    if let Some(mut abstract_proto) = get_abstract_typed_array_prototype(global, heap) {
+    if let Some(proto) = &prototype {
         // §23.2.3.34 — %TypedArray%.prototype.toString is the SAME
         // function object as %Array.prototype.toString%.
-        let array_to_string = object::get(global, heap, "Array")
+        let array_to_string = object::get(global.get(), heap, "Array")
             .and_then(|ctor| {
                 if let Some(obj) = ctor.as_object() {
                     object::get(obj, heap, "prototype")
@@ -186,7 +160,7 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
             .and_then(|proto| object::get(proto, heap, "toString"));
         if let Some(fun) = array_to_string
             && !object::define_own_property(
-                abstract_proto,
+                proto.get(),
                 heap,
                 "toString",
                 PropertyDescriptor::data(fun, true, false, true),
@@ -194,15 +168,10 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
         {
             return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
         };
-        let mut abstract_proto_root = Value::object(abstract_proto);
-        let getter = crate::bootstrap::native_static_with_value_roots(
-            heap,
-            "get [Symbol.toStringTag]",
-            0,
-            tostring_tag_getter,
-            &mut [&mut abstract_proto_root],
-        )
-        .map_err(JsSurfaceError::from)?;
+        let getter =
+            NativeFunction::new_static(heap, "get [Symbol.toStringTag]", 0, tostring_tag_getter)?;
+        let mut abstract_proto = proto.get();
+        let tag_sym = well_known.get(WellKnown::ToStringTag);
         if !object::define_own_symbol_property_partial(
             &mut abstract_proto,
             heap,
@@ -219,7 +188,7 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
     }
 
     // Install `%TypedArray%.prototype[@@iterator] = values`.
-    if let Some(mut abstract_proto) = get_abstract_typed_array_prototype(global, heap)
+    if let Some(mut abstract_proto) = prototype.map(|p| p.get())
         && let Some(values_value) = object::get(abstract_proto, heap, "values")
     {
         let iterator_sym = well_known.get(WellKnown::Iterator);
@@ -240,7 +209,7 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
     }
     // §23.2 uint8array-base64 — Uint8Array.{fromBase64,fromHex} statics
     // and the toBase64 / toHex prototype methods.
-    crate::uint8_base64::install_uint8_base64(heap, global)?;
+    crate::uint8_base64::install_uint8_base64(heap, global.get())?;
     Ok(())
 }
 

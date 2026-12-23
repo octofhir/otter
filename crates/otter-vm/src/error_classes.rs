@@ -1126,7 +1126,7 @@ impl ErrorClassRegistry {
                 &mut |_| {},
             )?);
         error_ctor = error_ctor_root.get();
-        object::set_constructor_native(&mut error_ctor, gc_heap, native_root);
+        object::set_constructor_native(&mut error_ctor, gc_heap, native_root)?;
         install_ctor_metadata(&error_ctor_root, "Error", 1, gc_heap)?;
         // §20.5.8.1 `Error.isError(arg)` — IsError(arg): an ordinary
         // Object carrying the `[[ErrorData]]` internal slot. Proxies and
@@ -1360,7 +1360,7 @@ impl ErrorClassRegistry {
                     &mut |_| {},
                 )?);
             ctor = ctor_root.get();
-            object::set_constructor_native(&mut ctor, gc_heap, native_root);
+            object::set_constructor_native(&mut ctor, gc_heap, native_root)?;
             install_ctor_metadata(&ctor_root, kind.class_name(), length, gc_heap)?;
             entries[kind as usize] = Some(ClassEntry {
                 prototype: proto_root,

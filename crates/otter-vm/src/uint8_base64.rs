@@ -13,6 +13,8 @@
 //! # See also
 //! - <https://tc39.es/proposal-arraybuffer-base64/spec/>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::binary::typed_array::{JsTypedArray, TypedArrayKind};
 use crate::js_surface::JsSurfaceError;
@@ -542,7 +544,6 @@ pub fn install_uint8_base64(
     else {
         return Ok(());
     };
-    let mut ctor_value = Value::native_function(ctor);
     let proto = match ctor
         .own_property_descriptor(heap, "prototype")
         .and_then(|d| match d.kind {
@@ -552,76 +553,37 @@ pub fn install_uint8_base64(
         Some(p) => p,
         None => return Ok(()),
     };
-    let mut proto_value = Value::object(proto);
-
-    fn make_fn(
-        heap: &mut otter_gc::GcHeap,
-        name: &'static str,
-        length: u8,
-        call: crate::native_function::NativeFastFn,
-        root: &mut Value,
-    ) -> Result<Value, JsSurfaceError> {
-        let f =
-            crate::bootstrap::native_static_with_value_roots(heap, name, length, call, &mut [root])
-                .map_err(JsSurfaceError::from)?;
-        Ok(Value::native_function(f))
+    use crate::js_surface::{Attr, ObjectBuilder};
+    use crate::native_function::{NativeFastFn, NativeFunction};
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let ctor = scope.local(ctor.handle());
+    let proto = scope.local(proto);
+    for (name, call) in [
+        ("fromBase64", u8_from_base64 as NativeFastFn),
+        ("fromHex", u8_from_hex),
+    ] {
+        let function = NativeFunction::new_static(heap, name, 1, call)?;
+        if !NativeFunction::from_gc(ctor.get()).define_own_property(
+            heap,
+            name,
+            PropertyDescriptor::data(Value::native_function(function), true, false, true),
+        )? {
+            return Err(JsSurfaceError::DefinePropertyFailed(name));
+        }
     }
-
-    // Statics on the constructor.
-    let from_base64 = make_fn(heap, "fromBase64", 1, u8_from_base64, &mut ctor_value)?;
-    ctor.define_own_property(
-        heap,
-        "fromBase64",
-        PropertyDescriptor::data(from_base64, true, false, true),
-    )?;
-    let from_hex = make_fn(heap, "fromHex", 1, u8_from_hex, &mut ctor_value)?;
-    ctor.define_own_property(
-        heap,
-        "fromHex",
-        PropertyDescriptor::data(from_hex, true, false, true),
-    )?;
-    // Methods on Uint8Array.prototype.
-    let to_base64 = make_fn(heap, "toBase64", 0, u8_to_base64, &mut proto_value)?;
-    if !object::define_own_property(
-        proto,
-        heap,
-        "toBase64",
-        PropertyDescriptor::data(to_base64, true, false, true),
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-    };
-    let to_hex = make_fn(heap, "toHex", 0, u8_to_hex, &mut proto_value)?;
-    if !object::define_own_property(
-        proto,
-        heap,
-        "toHex",
-        PropertyDescriptor::data(to_hex, true, false, true),
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-    };
-    let set_from_base64 = make_fn(
-        heap,
-        "setFromBase64",
-        1,
-        u8_set_from_base64,
-        &mut proto_value,
-    )?;
-    if !object::define_own_property(
-        proto,
-        heap,
-        "setFromBase64",
-        PropertyDescriptor::data(set_from_base64, true, false, true),
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-    };
-    let set_from_hex = make_fn(heap, "setFromHex", 1, u8_set_from_hex, &mut proto_value)?;
-    if !object::define_own_property(
-        proto,
-        heap,
-        "setFromHex",
-        PropertyDescriptor::data(set_from_hex, true, false, true),
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-    };
+    let mut builder = ObjectBuilder::from_object(heap, proto.get());
+    for (name, length, call) in [
+        ("toBase64", 0, u8_to_base64 as NativeFastFn),
+        ("toHex", 0, u8_to_hex),
+        ("setFromBase64", 1, u8_set_from_base64),
+        ("setFromHex", 1, u8_set_from_hex),
+    ] {
+        builder.method(
+            name,
+            length,
+            crate::NativeCall::Static(call),
+            Attr::builtin_function(),
+        )?;
+    }
     Ok(())
 }

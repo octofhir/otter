@@ -420,12 +420,11 @@ fn proxy_bound_and_native_actual_targets_trace_distinct_family_heads() {
         )
         .unwrap();
         let bound = vm.scoped_value(scope, Value::bound_function(bound));
-        let native = crate::native_function::NativeFunction::new_constructor_static_with_roots(
+        let native = crate::native_function::NativeFunction::new_constructor_static(
             &mut vm.gc_heap,
             "newTargetOwner",
             0,
             native_constructor,
-            &mut |_| {},
         )
         .unwrap();
         let native = vm.scoped_value(scope, Value::native_function(native));

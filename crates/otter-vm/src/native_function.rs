@@ -753,27 +753,7 @@ impl NativeFunction {
         )
     }
 
-    /// Build a static native function that has `[[Construct]]`
-    /// while exposing caller-owned roots across metadata allocation.
-    pub(crate) fn new_constructor_static_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        name: &'static str,
-        length: u8,
-        call: NativeFastFn,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Self::allocate_with_roots(
-            heap,
-            name,
-            length,
-            NativeCallStorage::Static(call),
-            SmallVec::new(),
-            NativeFunctionMetadata::CONSTRUCTOR,
-            external_visit,
-        )
-    }
-
-    /// [`Self::new_constructor_static_with_roots`] for a constructor whose
+    /// [`Self::new_constructor_static`] for a constructor whose
     /// body fills in the ordinary object `[[Construct]]` creates from
     /// `new.target` (the primitive wrappers, `Date`, `Object` and the error
     /// classes).

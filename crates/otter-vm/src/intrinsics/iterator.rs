@@ -10,18 +10,26 @@
 //! the chunking (`chunks` / `windows`), `includes`, and `join`
 //! helpers.
 //!
+//! # Contents
+//! - Constructor, prototype installation and iterator helper methods.
+//!
+//! # Invariants
+//! - Prototype handles share one rooted shape. Each method is published
+//!   before the next allocation. Argument windows are read after reentry.
+//!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-iterator-constructor>
 //! - <https://tc39.es/proposal-iterator-chunking/>
 //! - <https://tc39.es/proposal-iterator-includes/>
 //! - <https://tc39.es/proposal-iterator-join/>
 
+#![forbid(unsafe_code)]
+
 use crate::Value;
 use crate::ValueWindow;
-use crate::bootstrap::native_static_with_value_roots;
 use crate::js_surface::JsSurfaceError;
+use crate::native_function::{NativeFastFn, NativeFunction};
 use crate::object::{self, JsObject};
-use crate::rooting::RootScopeExt;
 
 /// §27.1.1.1 `Iterator()` constructor — abstract base for the
 /// ES2025 iterator-helpers protocol. Direct calls / direct `new`
@@ -314,123 +322,61 @@ pub fn install_iterator_well_knowns_post_bootstrap(
     let Some(prototype) = prototype else {
         return Ok(());
     };
-    let mut proto_root = Value::object(prototype);
-    let mut symbol_iter_root = Value::undefined();
-    let mut tag_get_root = Value::undefined();
-    let mut tag_set_root = Value::undefined();
-    let mut ctor_get_root = Value::undefined();
-    let mut ctor_set_root = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: all canonical slots precede the scope and remain stationary until
-    // the complete Iterator.prototype surface is installed.
-    unsafe {
-        roots.add_value(&mut proto_root);
-        roots.add_value(&mut symbol_iter_root);
-        roots.add_value(&mut tag_get_root);
-        roots.add_value(&mut tag_set_root);
-        roots.add_value(&mut ctor_get_root);
-        roots.add_value(&mut ctor_set_root);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner = scope.local(prototype);
+    crate::js_surface::ObjectBuilder::from_object(heap, owner.get()).symbol_method(
+        well_known,
+        WellKnown::Iterator,
+        "[Symbol.iterator]",
+        0,
+        iterator_proto_symbol_iterator,
+    )?;
+    let accessor = |get_name,
+                    get: NativeFastFn,
+                    set_name,
+                    set: NativeFastFn,
+                    heap: &mut otter_gc::GcHeap|
+     -> Result<_, JsSurfaceError> {
+        let pair = otter_gc::HandleScope::new(heap.handle_stack());
+        let getter = pair.local(NativeFunction::new_static(heap, get_name, 0, get)?.handle());
+        let setter = NativeFunction::new_static(heap, set_name, 1, set)?;
+        Ok(object::PartialPropertyDescriptor {
+            get: Some(Value::native_function(NativeFunction::from_gc(
+                getter.get(),
+            ))),
+            set: Some(Value::native_function(setter)),
+            enumerable: Some(false),
+            configurable: Some(true),
+            ..Default::default()
+        })
+    };
+    let tag = accessor(
+        "get [Symbol.toStringTag]",
+        iterator_proto_to_string_tag_get,
+        "set [Symbol.toStringTag]",
+        iterator_proto_to_string_tag_set,
+        heap,
+    )?;
+    let mut prototype = owner.get();
+    if !object::define_own_symbol_property_partial(
+        &mut prototype,
+        heap,
+        well_known.get(WellKnown::ToStringTag),
+        tag,
+    )? {
+        return Err(JsSurfaceError::DefinePropertyFailed("[Symbol.toStringTag]"));
     }
-    symbol_iter_root = Value::native_function(
-        native_static_with_value_roots(
-            heap,
-            "[Symbol.iterator]",
-            0,
-            iterator_proto_symbol_iterator,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    // §27.1.2.4 / §27.1.2.2 — `@@toStringTag` and `constructor` are
-    // accessor properties whose setters write own properties on the
-    // receiver (SetterThatIgnoresPrototypeProperties).
-    let tag_sym = well_known.get(WellKnown::ToStringTag);
-    tag_get_root = Value::native_function(
-        native_static_with_value_roots(
-            heap,
-            "get [Symbol.toStringTag]",
-            0,
-            iterator_proto_to_string_tag_get,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    tag_set_root = Value::native_function(
-        native_static_with_value_roots(
-            heap,
-            "set [Symbol.toStringTag]",
-            1,
-            iterator_proto_to_string_tag_set,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    ctor_get_root = Value::native_function(
-        native_static_with_value_roots(
-            heap,
-            "get constructor",
-            0,
-            iterator_proto_constructor_get,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    ctor_set_root = Value::native_function(
-        native_static_with_value_roots(
-            heap,
-            "set constructor",
-            1,
-            iterator_proto_constructor_set,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    let mut prototype = proto_root
-        .as_object()
-        .expect("Iterator.prototype remains rooted during symbol bootstrap");
-    let iter_sym = well_known.get(WellKnown::Iterator);
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
+    let constructor = accessor(
+        "get constructor",
+        iterator_proto_constructor_get,
+        "set constructor",
+        iterator_proto_constructor_set,
         heap,
-        iter_sym,
-        crate::object::PartialPropertyDescriptor {
-            value: Some(symbol_iter_root),
-            writable: Some(true),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_symbol_property_partial(
-        &mut prototype,
-        heap,
-        tag_sym,
-        crate::object::PartialPropertyDescriptor {
-            get: Some(tag_get_root),
-            set: Some(tag_set_root),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-    };
-    if !object::define_own_property_partial(
-        &mut prototype,
-        heap,
-        "constructor",
-        crate::object::PartialPropertyDescriptor {
-            get: Some(ctor_get_root),
-            set: Some(ctor_set_root),
-            enumerable: Some(false),
-            configurable: Some(true),
-            ..Default::default()
-        },
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
-    };
+    )?;
+    let mut prototype = owner.get();
+    if !object::define_own_property_partial(&mut prototype, heap, "constructor", constructor)? {
+        return Err(JsSurfaceError::DefinePropertyFailed("constructor"));
+    }
     Ok(())
 }
 
@@ -445,261 +391,67 @@ pub fn build_builtin_iterator_prototypes_post_bootstrap(
     parent: JsObject,
     well_known: &crate::symbol::WellKnownSymbols,
 ) -> Result<crate::bootstrap::BuiltinIteratorPrototypes, JsSurfaceError> {
-    use crate::symbol::WellKnown;
-    let mut parent_value = Value::object(parent);
-    let mut array_root = Value::undefined();
-    let mut map_root = Value::undefined();
-    let mut set_root = Value::undefined();
-    let mut string_root = Value::undefined();
-    let mut regexp_string_root = Value::undefined();
-    let mut helper_root = Value::undefined();
-    let mut wrap_root = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: every canonical slot is declared before the scope and remains
-    // stationary until the completed prototype set is returned.
-    unsafe {
-        roots.add_value(&mut parent_value);
-        roots.add_value(&mut array_root);
-        roots.add_value(&mut map_root);
-        roots.add_value(&mut set_root);
-        roots.add_value(&mut string_root);
-        roots.add_value(&mut regexp_string_root);
-        roots.add_value(&mut helper_root);
-        roots.add_value(&mut wrap_root);
-    }
-    let tag_sym = well_known.get(WellKnown::ToStringTag);
-    for (index, tag) in [
-        "Array Iterator",
-        "Map Iterator",
-        "Set Iterator",
-        "String Iterator",
-        "RegExp String Iterator",
-        "Iterator Helper",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut proto_root = Value::undefined();
-        let mut tag_root = Value::undefined();
-        let mut proto_scope = otter_gc::RootScope::new(heap);
-        // SAFETY: both per-prototype canonical slots precede this nested scope
-        // and are reloaded after every allocation.
-        unsafe {
-            proto_scope.add_value(&mut proto_root);
-            proto_scope.add_value(&mut tag_root);
-        }
-        let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-        let root = object::root_for_prototype(
+    use crate::js_surface::{Attr, ObjectBuilder};
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let shape = scope.local(object::root_for_prototype(
+        heap,
+        Some(parent),
+        object::ShapeState::ORDINARY,
+        &mut |_| {},
+    )?);
+    let mut build = |tag: Option<&str>, next: NativeFastFn, close: Option<NativeFastFn>| {
+        let proto = scope.local(object::alloc_object_with_shape_roots(
             heap,
-            parent_value.as_object(),
-            object::ShapeState::ORDINARY,
-            &mut no_extra_roots,
-        )
-        .map_err(JsSurfaceError::from)?;
-        proto_root = Value::object(
-            object::alloc_object_with_shape_roots(heap, root, &mut no_extra_roots)
-                .map_err(JsSurfaceError::from)?,
-        );
-        tag_root = Value::string(
-            crate::string::JsString::from_str(tag, heap).map_err(JsSurfaceError::from)?,
-        );
-        let mut proto = proto_root
-            .as_object()
-            .expect("iterator prototype stays rooted after tag allocation");
-        if !object::define_own_symbol_property_partial(
-            &mut proto,
-            heap,
-            tag_sym,
-            object::PartialPropertyDescriptor {
-                value: Some(tag_root),
-                writable: Some(false),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
-        )? {
-            return Err(JsSurfaceError::DefinePropertyFailed("[[SymbolProperty]]"));
-        };
-        let completed = Value::object(
-            proto_root
-                .as_object()
-                .expect("iterator prototype stays rooted after tag definition"),
-        );
-        match index {
-            0 => array_root = completed,
-            1 => map_root = completed,
-            2 => set_root = completed,
-            3 => string_root = completed,
-            4 => regexp_string_root = completed,
-            5 => helper_root = completed,
-            _ => unreachable!(),
+            shape.get(),
+            &mut |_| {},
+        )?);
+        let mut builder = ObjectBuilder::from_object(heap, proto.get());
+        if let Some(tag) = tag {
+            builder.to_string_tag(well_known, tag)?;
         }
-    }
-    // §27.1.3.2 — `%WrapForValidIteratorPrototype%` carries no
-    // `@@toStringTag` of its own.
-    wrap_root = Value::object({
-        let mut visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-        let root = object::root_for_prototype(
-            heap,
-            parent_value.as_object(),
-            object::ShapeState::ORDINARY,
-            &mut visit,
-        )
-        .map_err(JsSurfaceError::from)?;
-        object::alloc_object_with_shape_roots(heap, root, &mut visit)
-            .map_err(JsSurfaceError::from)?
-    });
-    let install_method = |heap: &mut otter_gc::GcHeap,
-                          proto: JsObject,
-                          name: &'static str,
-                          length: u8,
-                          call: crate::native_function::NativeFastFn,
-                          label: &'static str|
-     -> Result<(), JsSurfaceError> {
-        let mut proto_root = Value::object(proto);
-        let mut function_root = Value::undefined();
-        let mut scope = otter_gc::RootScope::new(heap);
-        // SAFETY: both canonical slots precede the nested scope. Defining the
-        // property may allocate descriptor/shape storage after the native
-        // function allocation, so the function itself must remain rooted too.
-        unsafe {
-            scope.add_value(&mut proto_root);
-            scope.add_value(&mut function_root);
+        builder.method(
+            "next",
+            0,
+            crate::NativeCall::Static(next),
+            Attr::builtin_function(),
+        )?;
+        if let Some(close) = close {
+            builder.method(
+                "return",
+                1,
+                crate::NativeCall::Static(close),
+                Attr::builtin_function(),
+            )?;
         }
-        function_root = Value::native_function(
-            native_static_with_value_roots(heap, name, length, call, &mut [])
-                .map_err(JsSurfaceError::from)?,
-        );
-        let proto = proto_root
-            .as_object()
-            .expect("iterator prototype stays rooted across method allocation");
-        if !object::define_own_property(
-            proto,
-            heap,
-            name,
-            object::PropertyDescriptor::data(function_root, true, false, true),
-        )? {
-            return Err(JsSurfaceError::DefinePropertyFailed(label));
-        }
-        Ok(())
+        Ok::<_, JsSurfaceError>(proto)
     };
-    install_method(
-        heap,
-        regexp_string_root
-            .as_object()
-            .expect("RegExp iterator prototype is rooted"),
-        "next",
-        0,
+    let array = build(Some("Array Iterator"), iterator_proto_next, None)?;
+    let map = build(Some("Map Iterator"), iterator_proto_next, None)?;
+    let set = build(Some("Set Iterator"), iterator_proto_next, None)?;
+    let string = build(Some("String Iterator"), iterator_proto_next, None)?;
+    let regexp_string = build(
+        Some("RegExp String Iterator"),
         regexp_string_iterator_proto_next,
-        "RegExpStringIteratorPrototype.next",
+        None,
     )?;
-    // §22.1.5.1 / §23.1.5.1 / §24.1.5.1 / §24.2.5.1 — each per-kind
-    // built-in iterator prototype owns its `next`.
-    install_method(
-        heap,
-        array_root
-            .as_object()
-            .expect("array iterator prototype is rooted"),
-        "next",
-        0,
-        iterator_proto_next,
-        "ArrayIteratorPrototype.next",
-    )?;
-    install_method(
-        heap,
-        map_root
-            .as_object()
-            .expect("map iterator prototype is rooted"),
-        "next",
-        0,
-        iterator_proto_next,
-        "MapIteratorPrototype.next",
-    )?;
-    install_method(
-        heap,
-        set_root
-            .as_object()
-            .expect("set iterator prototype is rooted"),
-        "next",
-        0,
-        iterator_proto_next,
-        "SetIteratorPrototype.next",
-    )?;
-    install_method(
-        heap,
-        string_root
-            .as_object()
-            .expect("string iterator prototype is rooted"),
-        "next",
-        0,
-        iterator_proto_next,
-        "StringIteratorPrototype.next",
-    )?;
-    // §27.1.2.1 — `%IteratorHelperPrototype%` owns `next` and `return`.
-    install_method(
-        heap,
-        helper_root
-            .as_object()
-            .expect("iterator helper prototype is rooted"),
-        "next",
-        0,
+    let helper = build(
+        Some("Iterator Helper"),
         iterator_helper_proto_next,
-        "IteratorHelperPrototype.next",
+        Some(iterator_helper_proto_return),
     )?;
-    install_method(
-        heap,
-        helper_root
-            .as_object()
-            .expect("iterator helper prototype is rooted"),
-        "return",
-        1,
-        iterator_helper_proto_return,
-        "IteratorHelperPrototype.return",
-    )?;
-    // §27.1.3.2 — `%WrapForValidIteratorPrototype%` owns `next` and
-    // `return`, both forwarding to the wrapped iterator.
-    install_method(
-        heap,
-        wrap_root
-            .as_object()
-            .expect("wrap-for-valid iterator prototype is rooted"),
-        "next",
-        0,
+    let wrap = build(
+        None,
         wrap_for_valid_iterator_next,
-        "WrapForValidIteratorPrototype.next",
-    )?;
-    install_method(
-        heap,
-        wrap_root
-            .as_object()
-            .expect("wrap-for-valid iterator prototype is rooted"),
-        "return",
-        1,
-        iterator_proto_return,
-        "WrapForValidIteratorPrototype.return",
+        Some(iterator_proto_return),
     )?;
     Ok(crate::bootstrap::BuiltinIteratorPrototypes {
-        array: array_root
-            .as_object()
-            .expect("array iterator prototype is rooted"),
-        map: map_root
-            .as_object()
-            .expect("map iterator prototype is rooted"),
-        set: set_root
-            .as_object()
-            .expect("set iterator prototype is rooted"),
-        string: string_root
-            .as_object()
-            .expect("string iterator prototype is rooted"),
-        regexp_string: regexp_string_root
-            .as_object()
-            .expect("RegExp iterator prototype is rooted"),
-        helper: helper_root
-            .as_object()
-            .expect("iterator helper prototype is rooted"),
-        wrap_for_valid_iterator: wrap_root
-            .as_object()
-            .expect("wrap-for-valid iterator prototype is rooted"),
+        array: array.get(),
+        map: map.get(),
+        set: set.get(),
+        string: string.get(),
+        regexp_string: regexp_string.get(),
+        helper: helper.get(),
+        wrap_for_valid_iterator: wrap.get(),
     })
 }
 
@@ -844,13 +596,7 @@ fn iterator_receiver_builtin(
 /// a traced root the collector rewrites in place, so a copy taken before user
 /// code ran (a `next` getter in `GetIteratorDirect`) may be stale.
 fn rooted_arg(args: ValueWindow<'_>, index: usize) -> Value {
-    if index < args.len() {
-        // SAFETY: `index` is in bounds; the volatile read keeps an earlier
-        // load of the shared slice from being reused.
-        unsafe { std::ptr::read_volatile(args.as_ptr().add(index)) }
-    } else {
-        Value::undefined()
-    }
+    args.get(index).copied().unwrap_or_else(Value::undefined)
 }
 
 fn require_callable_arg(

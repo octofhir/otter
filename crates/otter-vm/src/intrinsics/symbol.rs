@@ -22,9 +22,7 @@
 
 use crate::Value;
 use crate::ValueWindow;
-use crate::bootstrap::{
-    install_iterator_well_knowns_post_bootstrap, native_static_with_value_roots,
-};
+use crate::bootstrap::install_iterator_well_knowns_post_bootstrap;
 use crate::js_surface::{JsSurfaceError, ObjectBuilder};
 use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject, PropertyDescriptor};
@@ -223,6 +221,9 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         return Ok(());
     };
 
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let symbol_ctor = scope.local(symbol_ctor.handle());
     let well_known_pairs: &[(&'static str, WellKnown)] = &[
         ("asyncDispose", WellKnown::AsyncDispose),
         ("asyncIterator", WellKnown::AsyncIterator),
@@ -243,13 +244,14 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     for (name, tag) in well_known_pairs {
         let sym = well_known.get(*tag);
         let desc = PropertyDescriptor::data(Value::symbol(sym), false, false, false);
-        if !symbol_ctor.define_own_property(heap, name, desc)? {
+        if !NativeFunction::from_gc(symbol_ctor.get()).define_own_property(heap, name, desc)? {
             return Err(JsSurfaceError::DefinePropertyFailed("well-known symbol"));
         }
     }
 
     // Symbol.prototype[@@toPrimitive] — ECMA-262 §20.4.3.5.
-    let proto_desc = symbol_ctor.own_property_descriptor(heap, "prototype");
+    let proto_desc =
+        NativeFunction::from_gc(symbol_ctor.get()).own_property_descriptor(heap, "prototype");
     let prototype = match proto_desc.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,
@@ -257,7 +259,6 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         Some(p) => p,
         None => return Ok(()),
     };
-    let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let prototype_root = scope.local(prototype);
     let to_prim_fn =
         NativeFunction::new_static(heap, "[Symbol.toPrimitive]", 1, symbol_proto_to_primitive)?;
@@ -278,7 +279,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     // §25.5.1 / §28.1 so inherited reads (`Math.hasOwnProperty`,
     // `Object.prototype.value` shadowing during `ToPropertyDescriptor`)
     // resolve correctly.
-    let object_proto = match object::get(global, heap, "Object") {
+    let object_proto = match object::get(global.get(), heap, "Object") {
         Some(constructor) if constructor.as_native_function().is_some() => constructor
             .as_native_function()
             .unwrap()
@@ -297,7 +298,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     let object_proto = object_proto.as_object().map(|object| scope.local(object));
     for name in ["Math", "JSON", "Reflect", "Atomics"] {
         if let Some(mut namespace) =
-            object::get(global, heap, name).and_then(|value| value.as_object())
+            object::get(global.get(), heap, name).and_then(|value| value.as_object())
         {
             if let Some(prototype) = &object_proto
                 && !object::set_prototype(&mut namespace, heap, Some(prototype.get()))?
@@ -311,17 +312,37 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     }
     ObjectBuilder::from_object(heap, prototype_root.get()).to_string_tag(well_known, "Symbol")?;
     crate::bootstrap_collections::install_collection_well_knowns_post_bootstrap(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
-    crate::bootstrap_promise::install_promise_well_knowns_post_bootstrap(heap, global, well_known)?;
+    crate::bootstrap_promise::install_promise_well_knowns_post_bootstrap(
+        heap,
+        global.get(),
+        well_known,
+    )?;
     crate::bootstrap_typed_array::install_typed_array_well_knowns_post_bootstrap(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
-    crate::array_prototype::install_array_well_knowns_post_bootstrap(heap, global, well_known)?;
-    install_iterator_well_knowns_post_bootstrap(heap, global, well_known)?;
-    crate::date::well_known::install_date_well_knowns_post_bootstrap(heap, global, well_known)?;
-    crate::install_string_iterator_post_bootstrap(heap, global, well_known)?;
-    crate::bootstrap_regexp::install_regexp_well_knowns_post_bootstrap(heap, global, well_known)?;
+    crate::array_prototype::install_array_well_knowns_post_bootstrap(
+        heap,
+        global.get(),
+        well_known,
+    )?;
+    install_iterator_well_knowns_post_bootstrap(heap, global.get(), well_known)?;
+    crate::date::well_known::install_date_well_knowns_post_bootstrap(
+        heap,
+        global.get(),
+        well_known,
+    )?;
+    crate::install_string_iterator_post_bootstrap(heap, global.get(), well_known)?;
+    crate::bootstrap_regexp::install_regexp_well_knowns_post_bootstrap(
+        heap,
+        global.get(),
+        well_known,
+    )?;
     for ctor_name in [
         "Array",
         "Map",
@@ -336,7 +357,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         // SpeciesConstructor.
         "@@%TypedArray%",
     ] {
-        install_constructor_species_accessor(heap, global, well_known, ctor_name)?;
+        install_constructor_species_accessor(heap, global.get(), well_known, ctor_name)?;
     }
     Ok(())
 }
@@ -366,44 +387,24 @@ fn install_constructor_species_accessor(
 ) -> Result<(), JsSurfaceError> {
     use crate::symbol::WellKnown;
 
-    let Some(ctor_value) = object::get(global, heap, ctor_name) else {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let species_getter =
+        NativeFunction::new_static(heap, "get [Symbol.species]", 0, constructor_species_get)?;
+    let Some(ctor) = object::get(global.get(), heap, ctor_name) else {
         return Ok(());
     };
-    let mut global_root = Value::object(global);
-    let mut ctor_root = ctor_value;
-    let species_getter = native_static_with_value_roots(
-        heap,
-        "get [Symbol.species]",
-        0,
-        constructor_species_get,
-        &mut [&mut global_root, &mut ctor_root],
-    )
-    .map_err(JsSurfaceError::from)?;
-    let species_sym = well_known.get(WellKnown::Species);
-    let installed = if let Some(f) = ctor_root.as_native_function() {
-        f.define_own_symbol_property(
-            heap,
-            species_sym,
-            crate::object::PartialPropertyDescriptor {
-                get: Some(Value::native_function(species_getter)),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
-        )?
-    } else if let Some(mut obj) = ctor_root.as_object() {
-        crate::object::define_own_symbol_property_partial(
-            &mut obj,
-            heap,
-            species_sym,
-            crate::object::PartialPropertyDescriptor {
-                get: Some(Value::native_function(species_getter)),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
-        )?;
-        true
+    let species = well_known.get(WellKnown::Species);
+    let descriptor = object::PartialPropertyDescriptor {
+        get: Some(Value::native_function(species_getter)),
+        enumerable: Some(false),
+        configurable: Some(true),
+        ..Default::default()
+    };
+    let installed = if let Some(f) = ctor.as_native_function() {
+        f.define_own_symbol_property(heap, species, descriptor)?
+    } else if let Some(mut obj) = ctor.as_object() {
+        object::define_own_symbol_property_partial(&mut obj, heap, species, descriptor)?
     } else {
         return Ok(());
     };

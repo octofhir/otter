@@ -53,7 +53,7 @@ fn iterator_ctor_call(
     // construct.
     {
         let interp = ctx.interp_mut();
-        let global = *interp.global_this();
+        let global = interp.global_this();
         let iterator_ctor = crate::object::get(global, interp.gc_heap(), "Iterator");
         if let (Some(target_nf), Some(ctor_nf)) = (
             new_target.as_native_function(),
@@ -157,7 +157,7 @@ fn iterator_proto_constructor_get(
     _args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     let interp = ctx.interp_mut();
-    let global = *interp.global_this();
+    let global = interp.global_this();
     Ok(crate::object::get(global, interp.gc_heap(), "Iterator").unwrap_or(Value::undefined()))
 }
 
@@ -2880,7 +2880,7 @@ fn iterator_from_native(
         {
             candidate
         } else {
-            let global = *interp.global_this();
+            let global = interp.global_this();
             crate::object::get(global, interp.gc_heap(), "Iterator").unwrap_or(Value::undefined())
         }
     };

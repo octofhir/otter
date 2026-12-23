@@ -1144,7 +1144,7 @@ impl<'rt> NativeCtx<'rt> {
     /// Resolve a `globalThis.<name>` value (e.g. a constructor) for native use.
     #[must_use]
     pub fn global_value(&self, name: &str) -> Option<Value> {
-        let global = *self.cx.interp.global_this();
+        let global = self.cx.interp.global_this();
         object::get(global, self.heap(), name)
     }
 
@@ -3717,7 +3717,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// Root the active realm's `globalThis` object itself.
     #[must_use]
     pub fn global_this(&mut self) -> Local<'scope> {
-        let global = *self.ctx.cx.interp.global_this();
+        let global = self.ctx.cx.interp.global_this();
         self.value(Value::object(global))
     }
 

@@ -246,7 +246,7 @@ fn intl_value_inherits_class_prototype(
     class: &'static str,
     receiver: Value,
 ) -> bool {
-    let global = *ctx.interp_mut().global_this();
+    let global = ctx.interp_mut().global_this();
     let ctor = crate::object::get(global, ctx.heap(), "Intl")
         .and_then(|intl| intl.as_object())
         .and_then(|intl| crate::object::get(intl, ctx.heap(), class))
@@ -287,7 +287,7 @@ fn receiver_inherits_class_prototype(
     class: &'static str,
     receiver: crate::object::JsObject,
 ) -> bool {
-    let global = *ctx.interp_mut().global_this();
+    let global = ctx.interp_mut().global_this();
     let ctor = crate::object::get(global, ctx.heap(), "Intl")
         .and_then(|intl| intl.as_object())
         .and_then(|intl| crate::object::get(intl, ctx.heap(), class))

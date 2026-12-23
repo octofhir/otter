@@ -73,7 +73,8 @@ fn fixture(dictionary: bool) -> (Interpreter, ExecutionContext) {
         .expect("valid binding source");
     if !dictionary {
         interpreter.with_handle_scope(|interpreter, scope| {
-            let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this));
+            let global =
+                interpreter.scoped_value(scope, Value::object(interpreter.global_this.get()));
             let mut object = interpreter.escape_scoped(global).as_object().unwrap();
             interpreter.migrate_slow_to_fast(&mut object);
             assert_eq!(
@@ -81,20 +82,20 @@ fn fixture(dictionary: bool) -> (Interpreter, ExecutionContext) {
                 interpreter.escape_scoped(global).as_object().unwrap(),
                 "migration preserves the rooted actual global"
             );
-            interpreter.global_this = object;
+            interpreter.global_this.set(object);
         });
     }
     assert_eq!(
-        object::is_dictionary(interpreter.global_this, &interpreter.gc_heap),
+        object::is_dictionary(interpreter.global_this.get(), &interpreter.gc_heap),
         dictionary,
         "fixture reaches its requested production storage"
     );
-    let state = object::state(interpreter.global_this, &interpreter.gc_heap);
+    let state = object::state(interpreter.global_this.get(), &interpreter.gc_heap);
     assert_eq!(state.is_dictionary(), dictionary);
     assert!(!state.is_provisional() && !state.is_opaque() && !state.is_prototype());
     assert!(state.is_extensible());
     let descriptor =
-        object::get_own_descriptor(interpreter.global_this, &interpreter.gc_heap, NAME)
+        object::get_own_descriptor(interpreter.global_this.get(), &interpreter.gc_heap, NAME)
             .expect("fixture current own descriptor");
     assert_eq!(
         (
@@ -141,27 +142,29 @@ fn assert_proofs(
     writable: bool,
 ) {
     let (Some(hit), object::PropertyLookup::Data { .. }) =
-        object::lookup_own_slot(interpreter.global_this, &interpreter.gc_heap, NAME)
+        object::lookup_own_slot(interpreter.global_this.get(), &interpreter.gc_heap, NAME)
     else {
         panic!("fixture owns its actual data slot");
     };
     let shape = if dictionary {
         u64::from(
-            object::dictionary_layout(interpreter.global_this, &interpreter.gc_heap)
+            object::dictionary_layout(interpreter.global_this.get(), &interpreter.gc_heap)
                 .expect("provable dictionary epoch"),
         )
     } else {
-        u64::from(object::keyed_shape(interpreter.global_this, &interpreter.gc_heap).offset())
+        u64::from(object::keyed_shape(interpreter.global_this.get(), &interpreter.gc_heap).offset())
     };
     let field = object::field_location_at(
-        interpreter.global_this,
+        interpreter.global_this.get(),
         &interpreter.gc_heap,
         u32::from(hit.slot),
     );
     // A dictionary global's proof carries the slot-layout cell the
     // generation subscribes to; a shaped one guards its shape instead.
     let layout = dictionary
-        .then(|| object::dictionary_layout_validity(interpreter.global_this, &interpreter.gc_heap))
+        .then(|| {
+            object::dictionary_layout_validity(interpreter.global_this.get(), &interpreter.gc_heap)
+        })
         .flatten()
         .map(|cell| {
             assert!(cell.is_valid());
@@ -194,7 +197,7 @@ fn assert_proofs(
 
 fn replace_value(interpreter: &mut Interpreter, value: i32) {
     interpreter.with_handle_scope(|interpreter, scope| {
-        let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this));
+        let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this.get()));
         let object = interpreter.escape_scoped(global).as_object().unwrap();
         assert!(
             interpreter
@@ -224,7 +227,7 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
     let (mut interpreter, context) = fixture(false);
     let before = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &before, false, true);
-    let shape = object::keyed_shape(interpreter.global_this, &interpreter.gc_heap);
+    let shape = object::keyed_shape(interpreter.global_this.get(), &interpreter.gc_heap);
     let epoch = interpreter.global_lexical_epoch();
 
     replace_value(&mut interpreter, 719);
@@ -233,7 +236,7 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
     assert_proofs(&interpreter, &updated, false, true);
     assert_eq!(updated.binding_hit_proofs, before.binding_hit_proofs);
     assert_eq!(
-        object::get_own(interpreter.global_this, &interpreter.gc_heap, NAME),
+        object::get_own(interpreter.global_this.get(), &interpreter.gc_heap, NAME),
         Some(Value::number_i32(719)),
         "the unchanged field holds the current value"
     );
@@ -242,12 +245,12 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
 
     assert!(!shape.is_null(), "the old proof owns an ordinary shape");
     assert_ne!(
-        object::shape(interpreter.global_this, &interpreter.gc_heap),
+        object::shape(interpreter.global_this.get(), &interpreter.gc_heap),
         shape,
         "heap-only freeze retires the exact installed ordinary identity"
     );
-    assert!(object::keyed_shape(interpreter.global_this, &interpreter.gc_heap).is_null());
-    let state = object::state(interpreter.global_this, &interpreter.gc_heap);
+    assert!(object::keyed_shape(interpreter.global_this.get(), &interpreter.gc_heap).is_null());
+    let state = object::state(interpreter.global_this.get(), &interpreter.gc_heap);
     assert!(state.is_dictionary() && !state.is_extensible());
     assert!(!state.is_provisional() && !state.is_opaque() && !state.is_prototype());
     assert_eq!(
@@ -256,11 +259,11 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
         "no lexical shadowing masks refusal"
     );
     assert!(object::is_frozen(
-        interpreter.global_this,
+        interpreter.global_this.get(),
         &interpreter.gc_heap
     ));
     let descriptor =
-        object::get_own_descriptor(interpreter.global_this, &interpreter.gc_heap, NAME)
+        object::get_own_descriptor(interpreter.global_this.get(), &interpreter.gc_heap, NAME)
             .expect("frozen current own descriptor");
     assert!(!descriptor.writable() && !descriptor.configurable());
     assert!(
@@ -290,12 +293,13 @@ fn ordinary_global_value_updates_keep_proofs_but_native_freeze_retires_the_ident
 fn descriptor_changes_retire_ordinary_identity_and_bake_current_dictionary_flags() {
     for writable in [true, false] {
         let (mut interpreter, context) = fixture(false);
-        let shape = object::keyed_shape(interpreter.global_this, &interpreter.gc_heap);
+        let shape = object::keyed_shape(interpreter.global_this.get(), &interpreter.gc_heap);
         let before = bake(&mut interpreter, &context);
         assert_proofs(&interpreter, &before, false, true);
         let epoch = interpreter.global_lexical_epoch();
         interpreter.with_handle_scope(|interpreter, scope| {
-            let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this));
+            let global =
+                interpreter.scoped_value(scope, Value::object(interpreter.global_this.get()));
             let object = interpreter.escape_scoped(global).as_object().unwrap();
             assert!(
                 object::define_own_property(
@@ -309,16 +313,16 @@ fn descriptor_changes_retire_ordinary_identity_and_bake_current_dictionary_flags
         });
         assert!(!shape.is_null());
         assert_ne!(
-            object::shape(interpreter.global_this, &interpreter.gc_heap),
+            object::shape(interpreter.global_this.get(), &interpreter.gc_heap),
             shape
         );
-        assert!(object::keyed_shape(interpreter.global_this, &interpreter.gc_heap).is_null());
-        let state = object::state(interpreter.global_this, &interpreter.gc_heap);
+        assert!(object::keyed_shape(interpreter.global_this.get(), &interpreter.gc_heap).is_null());
+        let state = object::state(interpreter.global_this.get(), &interpreter.gc_heap);
         assert!(state.is_dictionary() && state.is_extensible());
         assert!(!state.is_provisional() && !state.is_opaque() && !state.is_prototype());
         assert_eq!(interpreter.global_lexical_epoch(), epoch);
         let descriptor =
-            object::get_own_descriptor(interpreter.global_this, &interpreter.gc_heap, NAME)
+            object::get_own_descriptor(interpreter.global_this.get(), &interpreter.gc_heap, NAME)
                 .unwrap();
         assert_eq!(descriptor.writable(), writable);
         assert!(!descriptor.enumerable() && !descriptor.configurable());
@@ -344,16 +348,17 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
     let (mut interpreter, context) = fixture(true);
     let (before, _before_roots) = bake_retained(&mut interpreter, &context);
     assert_proofs(&interpreter, &before, true, true);
-    let layout = object::dictionary_layout(interpreter.global_this, &interpreter.gc_heap).unwrap();
+    let layout =
+        object::dictionary_layout(interpreter.global_this.get(), &interpreter.gc_heap).unwrap();
 
     replace_value(&mut interpreter, 719);
     let updated = bake(&mut interpreter, &context);
     assert_proofs(&interpreter, &updated, true, true);
     assert_eq!(updated.binding_hit_proofs, before.binding_hit_proofs);
 
-    let structural = object::shape_id(interpreter.global_this, &interpreter.gc_heap);
+    let structural = object::shape_id(interpreter.global_this.get(), &interpreter.gc_heap);
     interpreter.with_handle_scope(|interpreter, scope| {
-        let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this));
+        let global = interpreter.scoped_value(scope, Value::object(interpreter.global_this.get()));
         let object = interpreter.escape_scoped(global).as_object().unwrap();
         assert!(
             object::define_own_property(
@@ -366,11 +371,11 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
         );
     });
     assert_ne!(
-        object::shape_id(interpreter.global_this, &interpreter.gc_heap),
+        object::shape_id(interpreter.global_this.get(), &interpreter.gc_heap),
         structural
     );
     assert_eq!(
-        object::dictionary_layout(interpreter.global_this, &interpreter.gc_heap),
+        object::dictionary_layout(interpreter.global_this.get(), &interpreter.gc_heap),
         Some(layout)
     );
     let unrelated = bake(&mut interpreter, &context);
@@ -379,11 +384,11 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
 
     native_freeze(&mut interpreter, &context);
     assert!(object::is_dictionary(
-        interpreter.global_this,
+        interpreter.global_this.get(),
         &interpreter.gc_heap
     ));
     assert_eq!(
-        object::dictionary_layout(interpreter.global_this, &interpreter.gc_heap),
+        object::dictionary_layout(interpreter.global_this.get(), &interpreter.gc_heap),
         Some(layout + 1)
     );
     let (frozen, _frozen_roots) = bake_retained(&mut interpreter, &context);
@@ -415,7 +420,7 @@ fn dictionary_binding_watches_preserve_values_and_unrelated_descriptor_changes()
     // A global lexical declaration shadowing a global object property
     // retires the current proof without advancing the layout.
     crate::object::invalidate_dictionary_layout_proof(
-        interpreter.global_this,
+        interpreter.global_this.get(),
         &interpreter.gc_heap,
     );
     assert_eq!(valid(fresh.address), 0);
@@ -477,7 +482,7 @@ fn foreign_linked_source_never_bakes_ambient_global_proofs_or_inline_body() {
     assert_eq!(interpreter.function_realm_ids()[&fid], realm.index);
     assert_eq!(interpreter.foreign_function_realm(fid), Some(realm.index));
     let source_global = interpreter.global_this_for_function(fid).unwrap();
-    assert_ne!(source_global, interpreter.global_this);
+    assert_ne!(source_global, interpreter.global_this.get());
     assert_eq!(
         object::get(source_global, &interpreter.gc_heap, NAME),
         Some(Value::number_i32(19))
@@ -515,7 +520,7 @@ fn foreign_linked_source_never_bakes_ambient_global_proofs_or_inline_body() {
             assert!(own.binding_hit_proofs.contains_key(&first));
             assert_eq!(own.binding_hit_proofs.len(), 2);
             assert_eq!(
-                object::get(vm.global_this, &vm.gc_heap, NAME),
+                object::get(vm.global_this.get(), &vm.gc_heap, NAME),
                 Some(Value::number_i32(19))
             );
             Ok(())

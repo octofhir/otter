@@ -721,7 +721,7 @@ mod tests {
     fn slot_matches_string_lookup_for_object_prototype() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let slot_proto = interp.realm_intrinsics().object_prototype().unwrap();
-        let global = *interp.global_this();
+        let global = interp.global_this();
         let walked = resolve_prototype(global, &mut interp.gc_heap, "Object").unwrap();
         assert_eq!(
             slot_proto, walked,
@@ -734,7 +734,7 @@ mod tests {
     fn slot_matches_string_lookup_for_function_prototype() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let slot_proto = interp.realm_intrinsics().function_prototype().unwrap();
-        let global = *interp.global_this();
+        let global = interp.global_this();
         let walked = resolve_prototype(global, &mut interp.gc_heap, "Function").unwrap();
         assert_eq!(
             slot_proto, walked,
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn slots_are_forwarded_by_minor_gc() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let global = *interp.global_this();
+        let global = interp.global_this();
 
         collect_minor_with_runtime_roots(&mut interp);
 

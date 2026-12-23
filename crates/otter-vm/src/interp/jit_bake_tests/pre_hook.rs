@@ -197,7 +197,8 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
             });
             let before = root.held().as_object().unwrap().offset();
             let cycles = vm.gc_heap.gc_stats().minor_gc_cycles;
-            let original_global = std::mem::replace(&mut vm.global_this, captured_global);
+            let original_global = vm.global_this();
+            vm.global_this.set(captured_global);
             let (acquired, reader) = mpsc::channel();
             let (bake, pending) = job(
                 &vm,
@@ -210,7 +211,7 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
                     wait_for_yield: true,
                 }),
             );
-            vm.global_this = original_global;
+            vm.global_this.set(original_global);
             let capture = Arc::clone(&pending.captured);
             assert_eq!(capture[0].held().as_object(), Some(captured_global));
             assert!(

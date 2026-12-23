@@ -290,7 +290,7 @@ fn capture_frame(
     if let Some(fulfilled) = fulfilled {
         encoder.output.u8(u8::from(fulfilled));
     }
-    let global = frame.this_value.as_object() == Some(*vm.global_this());
+    let global = frame.this_value.as_object() == Some(vm.global_this());
     if !global && !frame.this_value.is_undefined() {
         return Err(UNSUPPORTED);
     }
@@ -558,7 +558,7 @@ impl Resume<'_> {
         }
         scope.with_turn_parts(|vm, _| {
             let receiver = if self.global {
-                Value::object(*vm.global_this())
+                Value::object(vm.global_this())
             } else {
                 Value::undefined()
             };

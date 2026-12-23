@@ -169,13 +169,13 @@ impl Interpreter {
             let Some(global) = native.realm_global(&self.gc_heap) else {
                 return Ok(0);
             };
-            if global == self.global_this {
+            if global == self.global_this.get() {
                 return Ok(self.active_realm_id);
             }
             return self
                 .extra_realms
                 .iter()
-                .find(|realm| realm.global_this == global)
+                .find(|realm| realm.global_this.get() == global)
                 .map(|realm| realm.id)
                 .ok_or(VmError::InvalidOperand);
         }
@@ -188,7 +188,7 @@ impl Interpreter {
             let native = value
                 .as_native_function()
                 .expect("native allocation returns native value");
-            native.set_realm_global(&mut self.gc_heap, Some(self.global_this));
+            native.set_realm_global(&mut self.gc_heap, Some(self.global_this.get()));
         }
         value
     }

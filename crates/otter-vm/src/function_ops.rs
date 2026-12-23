@@ -1652,7 +1652,10 @@ impl Interpreter {
     ) -> Option<JsObject> {
         match owner {
             Some(c) => c.own_props(&self.gc_heap),
-            None => self.function_user_props.get(&function_id).copied(),
+            None => self
+                .function_user_props
+                .get(&function_id)
+                .map(crate::gc_trace::RootCell::get),
         }
     }
 
@@ -1683,7 +1686,10 @@ impl Interpreter {
             return c.own_props(&self.gc_heap);
         }
         if let Some(fid) = value.as_function() {
-            return self.function_user_props.get(&fid).copied();
+            return self
+                .function_user_props
+                .get(&fid)
+                .map(crate::gc_trace::RootCell::get);
         }
         None
     }
@@ -3075,8 +3081,9 @@ impl Interpreter {
         if let Some(prototype_obj) = cached {
             return crate::object::get(prototype_obj, &self.gc_heap, name);
         }
-        let constructor_obj = crate::object::get(self.global_this, &self.gc_heap, constructor_name)
-            .and_then(|v| v.as_object())?;
+        let constructor_obj =
+            crate::object::get(self.global_this.get(), &self.gc_heap, constructor_name)
+                .and_then(|v| v.as_object())?;
         let prototype_obj = crate::object::get(constructor_obj, &self.gc_heap, "prototype")
             .and_then(|v| v.as_object())?;
         crate::object::get(prototype_obj, &self.gc_heap, name)

@@ -381,7 +381,7 @@ impl Runtime {
     /// Returns [`OtterError`] when the console fails to build.
     pub fn prepare_startup_image(&mut self) -> Result<(), OtterError> {
         self.interp.gc_heap_mut().set_tenure_all(true);
-        let global = otter_vm::Value::object(*self.interp.global_this());
+        let global = otter_vm::Value::object(self.interp.global_this());
         let built = otter_vm::NativeCtx::with_host_context(
             &mut self.interp,
             otter_vm::NativeCallInfo::call(global),
@@ -425,7 +425,7 @@ impl Runtime {
     /// the object identity rather than a JS value.
     #[must_use]
     pub fn global_this_object(&self) -> otter_vm::object::JsObject {
-        *self.interp.global_this()
+        self.interp.global_this()
     }
 
     /// Write a Chrome DevTools `.heapsnapshot` for the current heap

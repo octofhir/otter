@@ -219,8 +219,7 @@ impl IteratorPrototypes {
     }
 
     pub(crate) fn get(&self, origin: BuiltinIteratorOrigin) -> Option<crate::JsObject> {
-        let handle = self.0[origin as usize].get();
-        (!handle.is_null()).then_some(handle)
+        self.0[origin as usize].get_handle()
     }
 
     pub(crate) fn trace(&self, visitor: &mut crate::gc_trace::GcRootVisitor<'_>) {

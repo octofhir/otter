@@ -48,14 +48,14 @@ fn promise_reaction_graph_survives_force_gc_when_rooted() {
         0,
     );
 
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     interp
         .create_data_property(&mut global, "promise", Value::promise(promise))
         .expect("rooted promise property construction");
     let _ = retained;
     interp.force_gc().expect("force GC");
 
-    let global = *interp.global_this();
+    let global = interp.global_this();
     let rooted = crate::object::get(global, interp.gc_heap(), "promise")
         .expect("promise root survives force_gc");
     let Some(promise) = rooted.as_promise() else {
@@ -159,7 +159,7 @@ fn iterator_state_holding_array_object_survives_force_gc() {
             None,
         ))
         .expect("iterator");
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     interp
         .create_data_property(&mut global, "iter", Value::iterator(iter))
         .expect("rooted iter property construction");
@@ -169,7 +169,7 @@ fn iterator_state_holding_array_object_survives_force_gc() {
     let _ = iter;
     interp.force_gc().expect("force GC");
 
-    let global = *interp.global_this();
+    let global = interp.global_this();
     let rooted = crate::object::get(global, interp.gc_heap(), "iter").expect("iter");
     let Some(iter) = rooted.as_iterator() else {
         panic!("expected iterator root")
@@ -286,14 +286,14 @@ fn generator_and_parked_frame_roots_register_values() {
     let frame = interp.park_active_frame(&frame);
     let generator =
         crate::generator::JsGenerator::new(interp.gc_heap_mut(), frame).expect("generator");
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     interp
         .create_data_property(&mut global, "generator", Value::generator(generator))
         .expect("rooted generator property construction");
 
     let _ = object;
     interp.force_gc().expect("force GC");
-    let global = *interp.global_this();
+    let global = interp.global_this();
     let rooted = crate::object::get(global, interp.gc_heap(), "generator")
         .expect("generator root survives force_gc");
     let Some(generator) = rooted.as_generator() else {
@@ -330,14 +330,14 @@ fn generator_and_parked_frame_roots_register_values() {
         Value::undefined(),
         0,
     );
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     interp
         .create_data_property(&mut global, "awaitPromise", Value::promise(promise))
         .expect("rooted awaitPromise property construction");
 
     let _ = parked_object;
     interp.force_gc().expect("force GC");
-    let global = *interp.global_this();
+    let global = interp.global_this();
     let rooted = crate::object::get(global, interp.gc_heap(), "awaitPromise")
         .expect("await promise root survives force_gc");
     let Some(promise) = rooted.as_promise() else {

@@ -3380,7 +3380,7 @@ impl Interpreter {
             )?;
             if let Some(native) = c.as_native_function()
                 && let Some(realm_global) = native.realm_global(&interp.gc_heap)
-                && realm_global != interp.global_this
+                && realm_global != interp.global_this.get()
                 && crate::object::get(realm_global, &interp.gc_heap, "Array").is_some_and(|other| {
                     crate::abstract_ops::same_value(&other, &c, &interp.gc_heap)
                 })

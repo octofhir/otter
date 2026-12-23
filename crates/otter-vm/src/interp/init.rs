@@ -216,7 +216,7 @@ impl Interpreter {
             well_known_symbols,
             symbol_registry: SymbolRegistry::new(),
             error_classes,
-            global_this,
+            global_this: crate::gc_trace::RootCell::new(global_this),
             extra_realms: Vec::new(),
             active_realm_id: 0,
             next_realm_id: 1,
@@ -299,7 +299,7 @@ impl Interpreter {
     /// iterator prototypes, and install the function-kind prototypes.
     pub(crate) fn prime_realm_caches(&mut self) -> Result<(), crate::js_surface::JsSurfaceError> {
         let interp = self;
-        let global_this = interp.global_this;
+        let global_this = interp.global_this.get();
         // Cache typed handles for the well-known constructors and
         // prototypes. Subsequent runtime lookups read the slots and
         // skip the global → ctor → prototype string walk.
@@ -316,7 +316,7 @@ impl Interpreter {
         }
         // So do the namespace objects the installers built in dictionary
         // storage.
-        interp.make_namespaces_fast(|interp| interp.global_this);
+        interp.make_namespaces_fast(|interp| interp.global_this.get());
         interp.with_runtime_roots(|interp| {
             // Publish both sets before the next allocating bootstrap step.
             if let Ok(value) = interp.constructor_prototype_value("Iterator")
@@ -423,7 +423,7 @@ impl Interpreter {
         let state_index = self.extra_realms.len();
         self.extra_realms.push(RealmState {
             id,
-            global_this,
+            global_this: crate::gc_trace::RootCell::new(global_this),
             error_classes,
             realm_intrinsics: realm_intrinsics::RealmIntrinsics::default(),
             regexp_legacy: crate::regexp_legacy::RegExpLegacyState::default(),
@@ -460,7 +460,7 @@ impl Interpreter {
         // global graph before Web installation. Stamp their canonical native
         // call/construct entry too: an unstamped native selects the default
         // realm even when invoked while this additional realm is active.
-        let global = self.extra_realms[state_index].global_this;
+        let global = self.extra_realms[state_index].global_this.get();
         for &kind in ErrorKind::all() {
             let constructor = self.extra_realms[state_index]
                 .error_classes
@@ -468,11 +468,11 @@ impl Interpreter {
             self.tag_native_value_realm(Value::object(constructor), global);
         }
         let mut realm_intrinsics = realm_intrinsics::RealmIntrinsics::default();
-        let global_this = self.extra_realms[state_index].global_this;
+        let global_this = self.extra_realms[state_index].global_this.get();
         realm_intrinsics.populate(&mut self.gc_heap, global_this);
         self.extra_realms[state_index].realm_intrinsics = realm_intrinsics;
-        self.make_namespaces_fast(|interp| interp.extra_realms[state_index].global_this);
-        let global_this = self.extra_realms[state_index].global_this;
+        self.make_namespaces_fast(|interp| interp.extra_realms[state_index].global_this.get());
+        let global_this = self.extra_realms[state_index].global_this.get();
         if let Some(iter_proto) = object::get(global_this, &self.gc_heap, "Iterator")
             .and_then(|ctor| {
                 if let Some(obj) = ctor.as_object() {
@@ -499,7 +499,7 @@ impl Interpreter {
                 .map_err(|err| self.bootstrap_surface_error(err, "Iterator"))?;
             self.extra_realms[state_index].iterator_prototypes = protos;
         }
-        let global_this = self.extra_realms[state_index].global_this;
+        let global_this = self.extra_realms[state_index].global_this.get();
         self.tag_array_realm_natives(global_this);
         self.tag_iterator_realm_natives(global_this);
         self.tag_realm_native_graph(global_this);
@@ -515,7 +515,7 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn tag_active_realm_natives(&mut self) {
         if self.active_realm_is_extra {
-            self.tag_realm_native_graph(self.global_this);
+            self.tag_realm_native_graph(self.global_this.get());
         }
     }
 
@@ -766,7 +766,7 @@ impl Interpreter {
         self.extra_realms
             .iter()
             .find(|realm| realm.id == id.index)
-            .map(|realm| realm.global_this)
+            .map(|realm| realm.global_this.get())
             .ok_or(VmError::InvalidOperand)
     }
 
@@ -855,13 +855,13 @@ impl Interpreter {
         global: JsObject,
         body: impl FnOnce(&mut Self) -> Result<R, VmError>,
     ) -> Result<R, VmError> {
-        if self.global_this == global {
+        if self.global_this.get() == global {
             return body(self);
         }
         let Some(index) = self
             .extra_realms
             .iter()
-            .position(|realm| realm.global_this == global)
+            .position(|realm| realm.global_this.get() == global)
         else {
             return Err(self.err_type(("unknown host realm global".to_string()).into()));
         };
@@ -934,9 +934,9 @@ impl Interpreter {
                 .extra_realms
                 .iter()
                 .find(|realm| realm.id == realm_id)
-                .map(|realm| realm.global_this)
+                .map(|realm| realm.global_this.get())
                 .ok_or(VmError::InvalidOperand),
-            None => Ok(self.global_this),
+            None => Ok(self.global_this.get()),
         }
     }
 
@@ -948,14 +948,16 @@ impl Interpreter {
             return;
         }
         let name = view.kind().name();
-        let Some(proto) = object::get(self.global_this, &self.gc_heap, name).and_then(|ctor| {
-            match ctor.as_native_function() {
-                Some(native) => self.native_data_property(native, "prototype"),
-                None => ctor
-                    .as_object()
-                    .and_then(|obj| object::get(obj, &self.gc_heap, "prototype")),
-            }
-        }) else {
+        let Some(proto) =
+            object::get(self.global_this.get(), &self.gc_heap, name).and_then(|ctor| {
+                match ctor.as_native_function() {
+                    Some(native) => self.native_data_property(native, "prototype"),
+                    None => ctor
+                        .as_object()
+                        .and_then(|obj| object::get(obj, &self.gc_heap, "prototype")),
+                }
+            })
+        else {
             return;
         };
         view.set_custom_proto(&mut self.gc_heap, proto);
@@ -969,14 +971,14 @@ impl Interpreter {
         if !self.active_realm_is_extra {
             return;
         }
-        let Some(proto) = object::get(self.global_this, &self.gc_heap, "RegExp").and_then(|ctor| {
-            match ctor.as_native_function() {
+        let Some(proto) = object::get(self.global_this.get(), &self.gc_heap, "RegExp").and_then(
+            |ctor| match ctor.as_native_function() {
                 Some(native) => self.native_data_property(native, "prototype"),
                 None => ctor
                     .as_object()
                     .and_then(|obj| object::get(obj, &self.gc_heap, "prototype")),
-            }
-        }) else {
+            },
+        ) else {
             return;
         };
         regex.set_prototype_override(&mut self.gc_heap, Some(proto));
@@ -998,7 +1000,7 @@ impl Interpreter {
         self.extra_realms
             .iter()
             .find(|realm| realm.id == 0)
-            .map(|realm| realm.global_this)
+            .map(|realm| realm.global_this.get())
     }
 
     /// Run `body` with a stable realm identity active. Bytecode function
@@ -1017,7 +1019,7 @@ impl Interpreter {
             .extra_realms
             .iter()
             .find(|realm| realm.id == realm_id)
-            .map(|realm| realm.global_this)
+            .map(|realm| realm.global_this.get())
             .ok_or_else(|| self.err_type(("unknown host realm id".to_string()).into()))?;
         self.with_host_realm_global(global, body)
     }

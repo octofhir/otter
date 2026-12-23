@@ -573,8 +573,8 @@ impl Interpreter {
         &mut self,
         kind: crate::temporal::TemporalKind,
     ) -> Option<JsObject> {
-        let temporal_ns =
-            object::get(self.global_this, &self.gc_heap, "Temporal").and_then(|v| v.as_object())?;
+        let temporal_ns = object::get(self.global_this.get(), &self.gc_heap, "Temporal")
+            .and_then(|v| v.as_object())?;
         let class_value = object::get(temporal_ns, &self.gc_heap, kind.class_name())?;
         if let Some(ctor_obj) = class_value.as_object() {
             return object::get(ctor_obj, &self.gc_heap, "prototype").and_then(|v| v.as_object());
@@ -600,7 +600,7 @@ impl Interpreter {
         if let Some(proto) = cached {
             return Ok(Value::object(proto));
         }
-        let Some(v) = object::get(self.global_this, &self.gc_heap, constructor_name) else {
+        let Some(v) = object::get(self.global_this.get(), &self.gc_heap, constructor_name) else {
             return Err(VmError::InvalidOperand);
         };
         if let Some(constructor) = v.as_object() {

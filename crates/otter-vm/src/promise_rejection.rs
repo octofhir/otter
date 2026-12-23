@@ -259,7 +259,7 @@ impl Interpreter {
         // With neither installed there is no host to deliver to, so drop the
         // tracked handles rather than leak.
         let has_hook = self.promise_rejection_hook().is_some();
-        let reporter = crate::object::get(self.global_this, &self.gc_heap, REPORTER_GLOBAL);
+        let reporter = crate::object::get(self.global_this.get(), &self.gc_heap, REPORTER_GLOBAL);
         if !has_hook && !reporter.is_some_and(|r| r.is_callable()) {
             self.rejection_tracker.clear();
             return Ok(());
@@ -368,14 +368,15 @@ impl Interpreter {
 
         // Re-fetch per call: the reporter Value is not rooted across the
         // reentrant dispatch a previous fire may have moved it through.
-        let Some(reporter) = crate::object::get(self.global_this, &self.gc_heap, REPORTER_GLOBAL)
+        let Some(reporter) =
+            crate::object::get(self.global_this.get(), &self.gc_heap, REPORTER_GLOBAL)
         else {
             return Ok(());
         };
         if !reporter.is_callable() {
             return Ok(());
         }
-        let this = Value::object(self.global_this);
+        let this = Value::object(self.global_this.get());
         let args: smallvec::SmallVec<[Value; 8]> =
             smallvec::smallvec![promise_value, reason, Value::boolean(handled)];
         let context = self

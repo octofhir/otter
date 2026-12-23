@@ -21,7 +21,6 @@ use crate::dynamic_import::DynamicImportRegistry;
 use crate::error_classes::ErrorClassRegistry;
 use crate::microtask::MicrotaskQueue;
 use crate::native_function::NativeFunction;
-use crate::object::JsObject;
 use crate::persistent_roots::PersistentRoots;
 use crate::symbol::{JsSymbol, SymbolRegistry, WellKnownSymbols};
 use crate::timers::TimerCallbacks;
@@ -64,6 +63,11 @@ impl RootCell<NativeFunction> {
 }
 
 impl<T> RootCell<otter_gc::Gc<T>> {
+    pub(crate) fn get_handle(&self) -> Option<otter_gc::Gc<T>> {
+        let handle = self.get();
+        (!handle.is_null()).then_some(handle)
+    }
+
     /// Only the Cell supplies writable storage, including when restoring
     /// an initially null compressed handle from a snapshot.
     pub(crate) fn trace_handle(&self, visitor: &mut GcRootVisitor<'_>) {
@@ -105,29 +109,6 @@ pub trait GcTrace {
 // `UpvalueCell` (global-lexical cells) and context bodies are foreign
 // `otter_gc::Gc` types: their outgoing references are walked by the GC's own
 // [`otter_gc::Traceable`] dispatch, not by `GcTrace`.
-
-impl GcTrace for JsObject {
-    /// Emit the storage address of `*self` as a slot pointer.
-    ///
-    /// `JsObject` is `otter_gc::Gc<ObjectBody>` —
-    /// `#[repr(transparent)]` over a 4-byte cage offset. The
-    /// scavenger may rewrite that offset in place when
-    /// `ObjectBody` moves, so we hand it the field's storage
-    /// address (cast to `*mut RawGc`). The full ObjectBody
-    /// graph (prototype, slot values, symbol-keyed values) is
-    /// walked by [`crate::object::ObjectBody`]'s
-    /// [`otter_gc::SafeTraceable`] impl during marking — this
-    /// trait only has to surface the *root* slot.
-    ///
-    /// # See also
-    ///
-    /// - [`crate::object::ObjectBody::trace_slots_safe`].
-    /// - GC architecture plan §4.2 (root sources).
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        let p = self as *const JsObject as *mut RawGc;
-        visitor(p);
-    }
-}
 
 impl GcTrace for MicrotaskQueue {
     /// Trace every queued microtask payload.

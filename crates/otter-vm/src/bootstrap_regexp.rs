@@ -739,7 +739,7 @@ fn regexp_constructor_matches(
 ) -> Result<bool, NativeError> {
     let pattern_ctor =
         crate::regexp_prototype::get_property_runtime(ctx, pattern, "constructor", "RegExp")?;
-    let regexp_ctor = object::get(*ctx.cx.interp.global_this(), ctx.heap(), "RegExp")
+    let regexp_ctor = object::get(ctx.cx.interp.global_this(), ctx.heap(), "RegExp")
         .unwrap_or(Value::undefined());
     Ok(values_strict_equal(&pattern_ctor, &regexp_ctor))
 }

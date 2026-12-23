@@ -1289,7 +1289,7 @@ impl Interpreter {
     /// the namespace or constructor is missing.
     pub(crate) fn intl_kind_prototype_value(&mut self, class_name: &str) -> Value {
         let Some(intl_ns) =
-            object::get(self.global_this, &self.gc_heap, "Intl").and_then(|v| v.as_object())
+            object::get(self.global_this.get(), &self.gc_heap, "Intl").and_then(|v| v.as_object())
         else {
             return Value::null();
         };

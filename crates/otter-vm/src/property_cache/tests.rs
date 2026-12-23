@@ -495,7 +495,7 @@ fn restored_cache_stays_unallocated_through_gc_and_publishes_one_jit_address() {
     vm.force_gc().unwrap();
     assert!(vm.property_cache.entries.get().is_none());
 
-    let global = *vm.global_this();
+    let global = vm.global_this();
     let property = key(&mut vm, "Object");
     assert!(resolved_data_slot(&vm, global, property).is_some());
     let entries = vm.property_cache.entries.get().expect("recorded load");

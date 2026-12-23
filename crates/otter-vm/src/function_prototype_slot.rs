@@ -50,7 +50,7 @@ impl Interpreter {
             None => self
                 .function_prototype_slots
                 .get(&function_id)
-                .copied()
+                .map(|(value, writable)| (value.get(), *writable))
                 .unwrap_or((Value::hole(), true)),
         })
     }
@@ -77,12 +77,11 @@ impl Interpreter {
                 Ok::<(), VmError>(())
             })?,
             None => {
-                let writable = self
+                let slot = self
                     .function_prototype_slots
-                    .get(&function_id)
-                    .is_none_or(|&(_, writable)| writable);
-                self.function_prototype_slots
-                    .insert(function_id, (value, writable));
+                    .entry(function_id)
+                    .or_insert_with(|| (crate::gc_trace::RootCell::new(Value::hole()), true));
+                slot.0.set(value);
             }
         }
         Ok(())
@@ -105,12 +104,10 @@ impl Interpreter {
                 Ok::<(), VmError>(())
             })?,
             None => {
-                let value = self
-                    .function_prototype_slots
-                    .get(&function_id)
-                    .map_or(Value::hole(), |&(value, _)| value);
                 self.function_prototype_slots
-                    .insert(function_id, (value, false));
+                    .entry(function_id)
+                    .or_insert_with(|| (crate::gc_trace::RootCell::new(Value::hole()), true))
+                    .1 = false;
             }
         }
         Ok(())
@@ -148,7 +145,7 @@ impl Interpreter {
                 .realm_intrinsics
                 .object_prototype()
                 .or_else(|| {
-                    object::get(interp.global_this, &interp.gc_heap, "Object")
+                    object::get(interp.global_this.get(), &interp.gc_heap, "Object")
                         .and_then(|v| v.as_object())
                         .and_then(|object_ctor| {
                             object::get(object_ctor, &interp.gc_heap, "prototype")

@@ -731,7 +731,7 @@ impl Interpreter {
         // `iterator_receiver` wraps it on entry.
         if recv_value.is_generator() {
             let iterator_proto = {
-                let v = crate::object::get(self.global_this, &self.gc_heap, "Iterator");
+                let v = crate::object::get(self.global_this.get(), &self.gc_heap, "Iterator");
                 if let Some(ctor) = v.and_then(|v| v.as_object()) {
                     crate::object::get(ctor, &self.gc_heap, "prototype")
                 } else if let Some(ctor) = v.and_then(|v| v.as_native_function()) {

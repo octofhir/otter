@@ -75,7 +75,7 @@ impl<'a> RuntimeState<'a> {
     pub fn trace_roots(&self, roots: RootSet, visitor: &mut GcRootVisitor<'_>) {
         let interp = self.interp;
         // 1) Shared globalThis.
-        interp.global_this().trace_gc_roots(visitor);
+        interp.global_this.trace_handle(visitor);
         // 1b) Cached realm intrinsic prototypes.
         interp.realm_intrinsics().trace_roots(visitor);
         // 1c) The active realm's legacy RegExp statics hold the last subject;
@@ -162,13 +162,13 @@ impl<'a> RuntimeState<'a> {
         interp.error_classes_for_trace().trace_gc_roots(visitor);
         // 6) Function user-property bag.
         for obj in interp.function_user_props_for_trace() {
-            obj.trace_gc_roots(visitor);
+            obj.trace_handle(visitor);
         }
         for value in interp.function_prototype_overrides_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
         for value in interp.function_prototype_slots_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
         interp.trace_iterator_prototypes(visitor);
         interp.trace_function_kind_roots(visitor);

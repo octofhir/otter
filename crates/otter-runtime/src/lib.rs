@@ -964,7 +964,7 @@ impl Drop for DirectTimeoutGuard {
 }
 
 fn install_expose_gc_global(interp: &mut Interpreter) -> Result<(), OtterError> {
-    let global_object = *interp.global_this();
+    let global_object = interp.global_this();
     let result: Result<(), otter_vm::NativeError> =
         NativeCtx::with_host_context(interp, NativeCallInfo::default_call(), None, |ctx| {
             ctx.scope(|mut scope| {

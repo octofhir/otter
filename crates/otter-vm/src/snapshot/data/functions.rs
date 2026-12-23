@@ -15,7 +15,7 @@ use super::{Interpreter, Local, NativeError, NativeScope, Value, check_names, ob
 const UNSUPPORTED: &str = "expected an authorized own global function";
 
 fn callback(vm: &Interpreter, name: &str) -> Option<Value> {
-    let desc = object::get_own_descriptor(*vm.global_this(), vm.gc_heap(), name)?;
+    let desc = object::get_own_descriptor(vm.global_this(), vm.gc_heap(), name)?;
     let object::DescriptorKind::Data { value } = desc.kind else {
         return None;
     };

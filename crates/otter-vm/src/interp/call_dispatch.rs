@@ -62,7 +62,7 @@ fn link_asm_module(
     context: &crate::ExecutionContext,
     frame: *mut crate::native_abi::Frame,
 ) -> Result<Option<Value>, VmError> {
-    let Some(linker) = crate::object::get(vm.global_this, &vm.gc_heap, ASM_LINKER_GLOBAL)
+    let Some(linker) = crate::object::get(vm.global_this.get(), &vm.gc_heap, ASM_LINKER_GLOBAL)
         .filter(|linker| linker.is_callable())
     else {
         return Ok(None);

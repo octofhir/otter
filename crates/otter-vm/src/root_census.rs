@@ -119,10 +119,7 @@ impl Interpreter {
         let mut sources = Vec::new();
         let mut push = |name: &'static str, slots: u64| sources.push(RootSource { name, slots });
 
-        push(
-            "global_this",
-            count(|v| self.global_this().trace_gc_roots(v)),
-        );
+        push("global_this", count(|v| self.global_this.trace_handle(v)));
         push(
             "realm_intrinsics",
             count(|v| self.realm_intrinsics().trace_roots(v)),
@@ -258,7 +255,7 @@ impl Interpreter {
             "function_user_props",
             count(|v| {
                 for obj in self.function_user_props_for_trace() {
-                    obj.trace_gc_roots(v);
+                    obj.trace_handle(v);
                 }
             }),
         );
@@ -266,7 +263,7 @@ impl Interpreter {
             "function_prototype_overrides",
             count(|v| {
                 for value in self.function_prototype_overrides_for_trace() {
-                    value.trace_value_slots(v);
+                    value.trace(v);
                 }
             }),
         );
@@ -274,7 +271,7 @@ impl Interpreter {
             "function_prototype_slots",
             count(|v| {
                 for value in self.function_prototype_slots_for_trace() {
-                    value.trace_value_slots(v);
+                    value.trace(v);
                 }
             }),
         );

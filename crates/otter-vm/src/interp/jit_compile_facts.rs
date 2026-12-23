@@ -63,7 +63,7 @@ impl Interpreter {
         if iterates {
             let _ = self.array_iteration_cells();
         }
-        let _ = crate::object::dictionary_layout_validity(self.global_this, &self.gc_heap);
+        let _ = crate::object::dictionary_layout_validity(self.global_this.get(), &self.gc_heap);
         if let Some((_, closure_context)) = self.jit_code_registry.closure_contexts.single(fid)
             && let Some(closure_context) = closure_context.as_context()
         {
@@ -88,7 +88,7 @@ impl Interpreter {
         } = install;
         for watch in &global_slot_watches {
             if !crate::object::watch_dictionary_slot(
-                self.global_this,
+                self.global_this.get(),
                 &mut self.gc_heap,
                 watch.slot,
                 Some((watch.atom, watch.layout)),

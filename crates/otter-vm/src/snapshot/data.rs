@@ -177,7 +177,7 @@ impl Encoder {
             return generators::capture(vm, self, iterator, functions);
         }
         let o = value.as_object().ok_or(UNSUPPORTED)?;
-        if o == *vm.global_this()
+        if o == vm.global_this()
             || vm.is_callable_runtime(&value)
             || !object::is_extensible(o, heap)
         {
@@ -242,7 +242,7 @@ pub fn capture(
     jobs::capture(vm, bindings, &mut encoder)?;
     encoder.count(names.len())?;
     for key in names {
-        encoder.property(vm, *vm.global_this(), key)?;
+        encoder.property(vm, vm.global_this(), key)?;
     }
     let mut next = 0;
     while next < encoder.pending.len() {
@@ -436,7 +436,7 @@ impl<'a> GlobalData<'a> {
     pub fn install(&self, vm: &mut Interpreter) -> Result<(), NativeError> {
         for (key, _) in &self.roots.fields {
             let (key, _) = key.expect("root key");
-            if object::get_own_descriptor(*vm.global_this(), vm.gc_heap(), key).is_some()
+            if object::get_own_descriptor(vm.global_this(), vm.gc_heap(), key).is_some()
                 || !matches!(vm.read_global_lexical(key), Ok(None))
             {
                 return Err(NativeError::TypeError {

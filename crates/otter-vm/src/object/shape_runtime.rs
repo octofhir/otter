@@ -317,7 +317,7 @@ mod tests {
             .create_data_property(&mut object, "kept", crate::Value::boolean(true))
             .expect("store");
         // The global object keeps the object, and so its shape, alive.
-        let mut global = interp.global_this;
+        let mut global = interp.global_this.get();
         interp
             .create_data_property(&mut global, "holder", crate::Value::object(object))
             .expect("hold object");

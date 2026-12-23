@@ -707,7 +707,7 @@ pub unsafe extern "C" fn napi_get_global(env: napi_env, result: *mut napi_value)
         return NAPI_INVALID_ARG;
     }
     let env = unsafe { &mut *env };
-    let global = Value::object(*unsafe { env.ctx() }.interp_mut().global_this());
+    let global = Value::object(unsafe { env.ctx() }.interp_mut().global_this());
     unsafe { *result = env.root(global) };
     NAPI_OK
 }

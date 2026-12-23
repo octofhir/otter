@@ -356,7 +356,7 @@ impl Interpreter {
     pub fn jit_global_this_offset_addr(&self) -> *const u32 {
         const _: [(); std::mem::size_of::<u32>()] = [(); std::mem::size_of::<crate::JsObject>()];
         const _: [(); std::mem::align_of::<u32>()] = [(); std::mem::align_of::<crate::JsObject>()];
-        std::ptr::from_ref(&self.global_this).cast()
+        self.global_this.as_mut_ptr().cast()
     }
 
     /// Address of the global declarative record's monotonic name-set epoch.
@@ -664,9 +664,7 @@ impl Interpreter {
     /// a built isolate and on an empty one. That is what lets a capture
     /// collect the slots into a list and a restore write them back.
     pub(crate) fn visit_snapshot_roots(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-        let global =
-            &self.global_this as *const crate::object::JsObject as *mut otter_gc::raw::RawGc;
-        visitor(global);
+        self.global_this.trace_handle(visitor);
         self.realm_intrinsics.visit_slots(visitor);
         // The well-known symbol set is fixed by the spec, so its entry
         // order is identical on every isolate. Only the body handle is
@@ -768,13 +766,10 @@ impl Interpreter {
         self.error_classes.clone()
     }
 
-    /// Borrow the shared `globalThis` object. Used by the GC
-    /// root walker (task 75) and by any embedder reading the
-    /// foundation seed identity (`globalThis.globalThis ===
-    /// globalThis`).
+    /// Current global object. Reload after collection or keep it in a handle scope.
     #[must_use]
-    pub fn global_this(&self) -> &JsObject {
-        &self.global_this
+    pub fn global_this(&self) -> JsObject {
+        self.global_this.get()
     }
 
     /// Allocate and publish a callable in this realm without exposing an
@@ -820,7 +815,7 @@ impl Interpreter {
     fn define_global_data(&mut self, name: &str, value: Value) -> Result<(), VmError> {
         let descriptor = crate::object::PropertyDescriptor::data(value, true, false, true);
         if !crate::object::define_own_property_in_place(
-            &mut self.global_this,
+            &mut self.global_this(),
             &mut self.gc_heap,
             name,
             descriptor,

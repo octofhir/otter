@@ -154,7 +154,8 @@ impl Interpreter {
                 });
             }
             let bag = vm.alloc_bare_object()?;
-            vm.function_user_props.insert(function_id, bag);
+            vm.function_user_props
+                .insert(function_id, crate::gc_trace::RootCell::new(bag));
             Ok(bag)
         })
     }
@@ -204,7 +205,8 @@ impl Interpreter {
         proto: Value,
     ) -> Result<(), VmError> {
         if let Some(function_id) = value.as_function() {
-            self.function_prototype_overrides.insert(function_id, proto);
+            self.function_prototype_overrides
+                .insert(function_id, crate::gc_trace::RootCell::new(proto));
             return Ok(());
         }
         self.with_handle_scope(|vm, scope| {

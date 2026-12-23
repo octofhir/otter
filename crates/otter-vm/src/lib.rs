@@ -394,7 +394,7 @@ pub(crate) struct RealmState {
     /// Stable scalar identity. Function-to-realm metadata stores this id rather
     /// than a GC handle, so the metadata needs no separate root protocol.
     pub(crate) id: u32,
-    pub(crate) global_this: JsObject,
+    pub(crate) global_this: gc_trace::RootCell<JsObject>,
     pub(crate) error_classes: ErrorClassRegistry,
     pub(crate) realm_intrinsics: realm_intrinsics::RealmIntrinsics,
     pub(crate) regexp_legacy: regexp_legacy::RegExpLegacyState,
@@ -435,9 +435,7 @@ pub(crate) struct RealmState {
 
 impl RealmState {
     pub(crate) fn trace_roots(&self, visitor: &mut gc_trace::GcRootVisitor<'_>) {
-        use crate::gc_trace::GcTrace;
-
-        self.global_this.trace_gc_roots(visitor);
+        self.global_this.trace_handle(visitor);
         self.error_classes.trace_gc_roots(visitor);
         self.realm_intrinsics.trace_roots(visitor);
         self.regexp_legacy.trace_roots(visitor);
@@ -1261,7 +1259,7 @@ pub struct Interpreter {
     /// (`globalThis.globalThis === globalThis`) so identity tests
     /// observe the standard shape.
     /// <https://tc39.es/ecma262/#sec-globalthis>
-    global_this: JsObject,
+    global_this: gc_trace::RootCell<JsObject>,
     /// Additional realm states created by host shells such as
     /// `$262.createRealm`. The first/default realm lives in the
     /// top-level interpreter fields for hot-path compatibility.
@@ -1344,16 +1342,16 @@ pub struct Interpreter {
     /// allocated on first write. Closures share the bag with their
     /// underlying function so writes through any closure handle
     /// land on the same place.
-    function_user_props: std::collections::HashMap<u32, JsObject>,
+    function_user_props: std::collections::HashMap<u32, gc_trace::RootCell<JsObject>>,
     /// Per ordinary-function `[[Prototype]]` overrides. Used by
     /// `CreateDynamicFunction` when subclassing `%Function%`:
     /// `new Subclass extends Function` returns a fresh ordinary
     /// function whose internal prototype is `new.target.prototype`.
-    function_prototype_overrides: std::collections::HashMap<u32, Value>,
+    function_prototype_overrides: std::collections::HashMap<u32, gc_trace::RootCell<Value>>,
     /// `prototype` slots of bare function values (closures keep theirs in
     /// the rare record): the value (the hole until allocated) and whether it
     /// is writable. See [`function_prototype_slot`].
-    function_prototype_slots: std::collections::HashMap<u32, (Value, bool)>,
+    function_prototype_slots: std::collections::HashMap<u32, (gc_trace::RootCell<Value>, bool)>,
     /// Function ids whose ordinary function object has had
     /// `[[PreventExtensions]]` applied. Kept separate from the
     /// lazy user bag so materialising spec-existing virtual

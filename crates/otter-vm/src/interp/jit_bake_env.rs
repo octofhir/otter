@@ -118,7 +118,7 @@ impl BakeEnv {
                         crate::native_function::NativeFunction::from_gc(otter_gc::Gc::null())
                     })
             }),
-            global_this: vm.global_this,
+            global_this: vm.global_this.get(),
             active_realm_id: vm.active_realm_id,
             object_prototype: vm.object_prototype_object_opt(),
             default_array_prototype: vm.default_array_prototype(),

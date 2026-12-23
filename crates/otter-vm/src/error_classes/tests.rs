@@ -80,7 +80,7 @@ fn assert_complete_registry(interp: &Interpreter) {
     ] {
         assert_eq!(ErrorKind::from_class_name(kind.class_name()), None);
         assert_eq!(
-            object::get(*interp.global_this(), heap, kind.class_name()),
+            object::get(interp.global_this(), heap, kind.class_name()),
             None,
             "WebAssembly class is a namespace intrinsic, not a global binding"
         );

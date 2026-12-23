@@ -353,7 +353,7 @@ impl Interpreter {
         let entry_this = if main.is_module {
             Value::undefined()
         } else {
-            Value::object(self.global_this)
+            Value::object(self.global_this.get())
         };
         let entry = crate::PreparedCall::for_code_block(main, None, self_value, entry_this);
         let entry_is_async = main.is_async;

@@ -268,7 +268,7 @@ impl Interpreter {
             well_known_symbols: crate::symbol::WellKnownSymbols::restored_shell(),
             symbol_registry: SymbolRegistry::new(),
             error_classes: crate::error_classes::ErrorClassRegistry::restored_shell(),
-            global_this: object::JsObject::null(),
+            global_this: crate::gc_trace::RootCell::new(object::JsObject::null()),
             extra_realms: Vec::new(),
             active_realm_id: 0,
             next_realm_id: 1,

@@ -38,7 +38,12 @@ impl Interpreter {
             .function_prototype_overrides
             .values()
             .chain(self.function_prototype_slots_for_trace())
-            .chain(self.pending_uncaught_throw.iter())
+        {
+            crate::code_liveness::visit_value(&value.get(), visitor);
+        }
+        for value in self
+            .pending_uncaught_throw
+            .iter()
             .chain(self.completed_activation_result.iter())
         {
             crate::code_liveness::visit_value(value, visitor);
@@ -166,19 +171,25 @@ impl Interpreter {
     /// Iterator over every per-function user-property bag.
     /// Used by the GC root walker (task 75) — each value is a
     /// `JsObject` carrying user-side `f.foo = bar` writes.
-    pub fn function_user_props_for_trace(&self) -> impl Iterator<Item = &JsObject> {
+    pub(crate) fn function_user_props_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<JsObject>> {
         self.function_user_props.values()
     }
 
     /// Iterator over ordinary-function `[[Prototype]]` override
     /// values. Used by the GC root walker because subclassed
     /// dynamic functions can retain user-created prototype objects.
-    pub fn function_prototype_overrides_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn function_prototype_overrides_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<Value>> {
         self.function_prototype_overrides.values()
     }
 
     /// Iterator over bare function values' `prototype` slot values.
-    pub fn function_prototype_slots_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn function_prototype_slots_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<Value>> {
         self.function_prototype_slots
             .values()
             .map(|(value, _)| value)
@@ -194,7 +205,10 @@ impl Interpreter {
     ) -> Option<Value> {
         match owner {
             Some(closure) => closure.proto_override(&self.gc_heap),
-            None => self.function_prototype_overrides.get(&function_id).copied(),
+            None => self
+                .function_prototype_overrides
+                .get(&function_id)
+                .map(gc_trace::RootCell::get),
         }
     }
 

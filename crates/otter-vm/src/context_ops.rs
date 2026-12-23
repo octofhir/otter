@@ -599,7 +599,7 @@ impl Interpreter {
             // not a configurable property: `delete identifier` is `false`.
             false
         } else {
-            crate::object::delete(&mut self.global_this, &mut self.gc_heap, name)?
+            crate::object::delete(&mut self.global_this(), &mut self.gc_heap, name)?
         };
         Ok(Value::boolean(removed))
     }

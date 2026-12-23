@@ -203,7 +203,7 @@ fn globals_keep_object_alive() {
         interp.gc_heap_mut().gc_stats().by_type[OBJECT_BODY_TYPE_TAG as usize].live_bytes;
     let stashed =
         crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("alloc_object");
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global,
@@ -367,7 +367,7 @@ fn array_element_root_survives_force_gc() {
     let arr = crate::test_support::alloc_old_array(interp.gc_heap_mut()).expect("alloc array");
     crate::array::push(arr, interp.gc_heap_mut(), crate::Value::boolean(true))
         .expect("push element");
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -404,7 +404,7 @@ fn packed_array_widening_traces_new_object_element() {
         crate::array::DenseElementKind::PackedInt32
     );
 
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -449,7 +449,7 @@ fn map_entry_root_survives_force_gc() {
     )
     .expect("map set");
 
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -493,7 +493,7 @@ fn weak_collections_root_survives_force_gc() {
     crate::collections::weak_set_add(set, interp.gc_heap_mut(), crate::Value::object(key))
         .expect("weak set add");
 
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -566,7 +566,7 @@ fn promise_resolution_root_survives_force_gc() {
     let object = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
     promise.fulfill(interp.gc_heap_mut(), crate::Value::object(object));
 
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -676,7 +676,7 @@ fn parked_frame_keeps_alive() {
         0,
     );
 
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -712,7 +712,7 @@ fn bound_function_root_survives_force_gc() {
         ValueWindow::from(&[crate::Value::boolean(true)]),
     )
     .expect("bound");
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -749,7 +749,7 @@ fn regexp_root_survives_force_gc() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let pattern: Vec<u16> = "a+".encode_utf16().collect();
     let re = crate::JsRegExp::compile(interp.gc_heap_mut(), &pattern, "g").expect("regexp");
-    let mut global_this = *interp.global_this();
+    let mut global_this = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global_this,
@@ -783,4 +783,42 @@ fn regexp_root_survives_force_gc() {
         .first()
         .expect("regexp remains executable after force_gc");
     assert_eq!(first.range, 0..3);
+}
+
+#[test]
+fn global_and_function_cells_follow_the_same_young_object() {
+    use crate::{Value, gc_trace::RootCell};
+
+    let mut vm = Interpreter::new().unwrap();
+    vm.with_handle_scope(|vm, scope| {
+        let saved = vm.scoped_value(scope, Value::object(vm.global_this()));
+        let object = vm.alloc_bare_object().unwrap();
+        let before = object.offset();
+        let value = Value::object(object);
+        vm.global_this.set(object);
+        let address = vm.jit_global_this_offset_addr();
+        let id = u32::MAX;
+        vm.function_user_props.insert(id, RootCell::new(object));
+        vm.function_prototype_overrides
+            .insert(id, RootCell::new(value));
+        vm.function_prototype_slots
+            .insert(id, (RootCell::new(value), false));
+        vm.collect_minor_tracing_runtime_roots();
+
+        let moved = vm.global_this();
+        assert_ne!(before, moved.offset());
+        assert!(!moved.is_null());
+        assert_eq!(address, vm.jit_global_this_offset_addr());
+        assert_eq!(address, vm.global_this.as_mut_ptr().cast_const().cast());
+        assert_eq!(vm.function_user_props[&id].get(), moved);
+        assert_eq!(
+            vm.function_prototype_overrides[&id].get(),
+            Value::object(moved)
+        );
+        let (slot, writable) = &vm.function_prototype_slots[&id];
+        assert_eq!(slot.get(), Value::object(moved));
+        assert!(!writable);
+        vm.global_this
+            .set(vm.escape_scoped(saved).as_object().unwrap());
+    });
 }

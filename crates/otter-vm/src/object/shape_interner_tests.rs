@@ -209,7 +209,7 @@ fn shape_interner_restored_children_and_canonical_keys_reuse_image_identity() {
     );
     let receiver = object::alloc_object_with_shape_roots(&mut donor.gc_heap, source, &mut |_| {})
         .expect("image receiver");
-    let mut global = donor.global_this;
+    let mut global = donor.global_this.get();
     donor
         .create_data_property(
             &mut global,
@@ -224,7 +224,7 @@ fn shape_interner_restored_children_and_canonical_keys_reuse_image_identity() {
     )
     .expect("restore image");
     let receiver = object::get_own(
-        restored.global_this,
+        restored.global_this.get(),
         &restored.gc_heap,
         "shapeInternerReceiver",
     )

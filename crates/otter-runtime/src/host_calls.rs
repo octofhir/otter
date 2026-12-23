@@ -58,7 +58,7 @@ impl Runtime {
     }
 
     pub(crate) fn global_this_value(&self) -> otter_vm::Value {
-        otter_vm::Value::object(*self.interp.global_this())
+        otter_vm::Value::object(self.interp.global_this())
     }
 
     /// The `globalThis` object as a value. Used by hosts that expose an alias
@@ -133,7 +133,7 @@ impl Runtime {
     where
         F: FnOnce(&mut otter_vm::NativeCtx<'_>) -> Result<otter_vm::Value, otter_vm::NativeError>,
     {
-        let global = *self.interp.global_this();
+        let global = self.interp.global_this();
         let global_value = otter_vm::Value::object(global);
         otter_vm::NativeCtx::with_host_context(
             &mut self.interp,
@@ -226,7 +226,7 @@ impl Runtime {
     /// # Errors
     /// [`OtterError::Internal`] when `name` is not a callable global.
     pub fn global_function(&mut self, name: &str) -> Result<RuntimeFunction, OtterError> {
-        let global = otter_vm::Value::object(*self.interp.global_this());
+        let global = otter_vm::Value::object(self.interp.global_this());
         let context = self.interp.realm_execution_context();
         let root = otter_vm::NativeCtx::with_host_context(
             &mut self.interp,
@@ -297,7 +297,7 @@ impl Runtime {
         arguments: &[CallArgument<'_>],
     ) -> Result<ExecutionResult, OtterError> {
         let start = std::time::Instant::now();
-        let global = otter_vm::Value::object(*self.interp.global_this());
+        let global = otter_vm::Value::object(self.interp.global_this());
         let context = self.interp.realm_execution_context();
         let called: Result<otter_vm::PersistentRootId, otter_vm::NativeError> =
             otter_vm::NativeCtx::with_host_context(
@@ -428,7 +428,7 @@ impl Runtime {
     where
         F: FnOnce(&mut otter_vm::NativeCtx<'_>) -> Result<otter_vm::Value, otter_vm::NativeError>,
     {
-        let global = *self.interp.global_this();
+        let global = self.interp.global_this();
         let global_value = otter_vm::Value::object(global);
         let result_root = match otter_vm::NativeCtx::with_host_context(
             &mut self.interp,

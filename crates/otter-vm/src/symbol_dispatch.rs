@@ -92,7 +92,7 @@ pub fn load_static(interp: &mut Interpreter, name: &str) -> Result<Value, Symbol
     // Symbol constructor first. `Symbol.prototype`, `Symbol.for`,
     // `Symbol.keyFor`, plus every well-known own-data symbol slot
     // (`Symbol.iterator`, `Symbol.toPrimitive`, …) resolves here.
-    let symbol_ctor = crate::object::get(interp.global_this, &interp.gc_heap, "Symbol");
+    let symbol_ctor = crate::object::get(interp.global_this.get(), &interp.gc_heap, "Symbol");
     if let Some(ctor) = symbol_ctor.as_ref().and_then(|v| v.as_object())
         && let Some(value) = crate::object::get(ctor, &interp.gc_heap, name)
     {

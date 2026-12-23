@@ -171,6 +171,12 @@ Realm intrinsics keep each prototype, callable and accessor handle in a
 slots in the same order, including empty cells. This lets a fresh realm
 receive every restored handle without writing through a shared reference.
 
+The active and parked globals, function property bags, prototype overrides
+and bare function prototype slots also live in `RootCell` storage.
+`Interpreter::global_this()` returns a copy, not a root. Reload it after
+allocation or put it in a handle scope. Generated calls read the active
+cell directly; switching realms swaps the contents at that address.
+
 Iterator prototypes use the same ordered set of root cells for the active
 realm, parked realms and snapshots. Each iterator traces its own prototype
 override and property bag, even after exhaustion. Changing either edge

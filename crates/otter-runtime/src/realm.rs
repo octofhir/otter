@@ -273,7 +273,7 @@ impl<'a> RuntimeExtensionContext<'a> {
             crate::RuntimeLocal<'scope>,
         ) -> Result<(), crate::RuntimeNativeError>,
     ) -> Result<(), OtterError> {
-        let global = *self.realm.interp.global_this();
+        let global = self.realm.interp.global_this();
         let result = otter_vm::NativeCtx::with_host_context(
             self.realm.interp,
             otter_vm::NativeCallInfo::default_call(),
@@ -391,7 +391,7 @@ fn install_class(
             if let Some(source) = js_glue {
                 pending_js.push((name, source));
             }
-            let global = *interp.global_this();
+            let global = interp.global_this();
             install(interp.gc_heap_mut(), global).map_err(OtterError::from)?;
             interp
                 .run_install_well_knowns(install_well_knowns, global)

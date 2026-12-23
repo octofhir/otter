@@ -39,7 +39,7 @@ fn bound_function_roots_target_this_and_args_when_rooted() {
                 .expect("bound function"),
             )
         };
-        let mut global = *interp.global_this();
+        let mut global = interp.global_this();
         assert!(
             crate::object::define_own_property_in_place(
                 &mut global,
@@ -53,7 +53,7 @@ fn bound_function_roots_target_this_and_args_when_rooted() {
         interp.force_gc().expect("force GC");
 
         let rooted = crate::object::get(
-            *interp.global_this(),
+            interp.global_this(),
             interp.gc_heap(),
             "__gc_bound_function",
         )
@@ -81,7 +81,7 @@ fn native_function_captures_root_gc_values_when_rooted() {
             |_, _, _| Ok(Value::undefined()),
         )
         .expect("native");
-        let mut global = *interp.global_this();
+        let mut global = interp.global_this();
         assert!(
             crate::object::define_own_property_in_place(
                 &mut global,
@@ -95,7 +95,7 @@ fn native_function_captures_root_gc_values_when_rooted() {
         interp.force_gc().expect("force GC");
 
         let rooted = crate::object::get(
-            *interp.global_this(),
+            interp.global_this(),
             interp.gc_heap(),
             "__gc_native_function",
         )
@@ -118,7 +118,7 @@ fn regexp_body_survives_force_gc_when_rooted() {
     let units: Vec<u16> = "ab+c".encode_utf16().collect();
     let re = crate::JsRegExp::compile(interp.gc_heap_mut(), &units, "i").expect("regexp");
 
-    let mut global = *interp.global_this();
+    let mut global = interp.global_this();
     assert!(
         crate::object::define_own_property_in_place(
             &mut global,
@@ -131,7 +131,7 @@ fn regexp_body_survives_force_gc_when_rooted() {
     let _ = re;
     interp.force_gc().expect("force GC");
 
-    let rooted = crate::object::get(*interp.global_this(), interp.gc_heap(), "__gc_regexp")
+    let rooted = crate::object::get(interp.global_this(), interp.gc_heap(), "__gc_regexp")
         .expect("regexp survives");
     let Some(re) = rooted.as_regexp() else {
         panic!("expected regexp root");

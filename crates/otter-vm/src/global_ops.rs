@@ -149,9 +149,9 @@ impl Interpreter {
         // deferred-namespace checks, and the second `[[Get]]` walk.
         let site = (function_id, name_idx);
         if let Some(cache) = self.global_object_load_ic.get(&site).copied() {
-            if object::shape_id(self.global_this, &self.gc_heap) == cache.shape_id {
+            if object::shape_id(self.global_this.get(), &self.gc_heap) == cache.shape_id {
                 return Ok(object::data_value_at(
-                    self.global_this,
+                    self.global_this.get(),
                     &self.gc_heap,
                     cache.slot,
                 ));
@@ -243,7 +243,7 @@ impl Interpreter {
         // after an earlier typeof read, so an absent identifier must still throw.
         if matches!(read, GlobalBindingRead::Identifier) {
             let (own_hit, own_lookup) =
-                object::lookup_own_slot(self.global_this, &self.gc_heap, name);
+                object::lookup_own_slot(self.global_this.get(), &self.gc_heap, name);
             match own_lookup {
                 object::PropertyLookup::Data { value, .. } => {
                     if let (Some(site), Some(hit)) = (cache_site, own_hit) {
@@ -260,7 +260,7 @@ impl Interpreter {
                 object::PropertyLookup::Accessor { getter, .. } => {
                     return match getter {
                         Some(getter) if crate::abstract_ops::is_callable(&getter) => {
-                            let receiver = Value::object(self.global_this);
+                            let receiver = Value::object(self.global_this.get());
                             self.run_callable_sync_rooted(
                                 stack,
                                 context,
@@ -275,7 +275,7 @@ impl Interpreter {
                 }
                 object::PropertyLookup::Absent => {}
             }
-            let receiver = Value::object(self.global_this);
+            let receiver = Value::object(self.global_this.get());
             let key = VmPropertyKey::String(name);
             if !self.ordinary_has_property_value(stack, context, receiver, &key, 0)? {
                 return Err(CommittedValueError::JavaScript(
@@ -283,12 +283,12 @@ impl Interpreter {
                 ));
             }
         }
-        let receiver = Value::object(self.global_this);
+        let receiver = Value::object(self.global_this.get());
         let key = VmPropertyKey::String(name);
         match self.ordinary_get_value(stack, context, receiver, receiver, &key, 0)? {
             VmGetOutcome::Value(value) => Ok(value),
             VmGetOutcome::InvokeGetter { getter } => {
-                let receiver = Value::object(self.global_this);
+                let receiver = Value::object(self.global_this.get());
                 self.run_callable_sync_rooted(stack, context, &getter, receiver, SmallVec::new())
                     .map_err(CommittedValueError::completed_call)
             }
@@ -348,14 +348,14 @@ impl Interpreter {
         // configurability) and only receives the new value; a
         // non-writable existing property silently absorbs the write
         // in sloppy mode. Only an absent property is defined fresh.
-        if object::get_own_descriptor(self.global_this, &self.gc_heap, name).is_some() {
+        if object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name).is_some() {
             // Existing object-record bindings use the actual [[Set]] ladder:
             // setters re-enter through this same live activation owner and
             // sloppy read-only failures preserve the descriptor unchanged.
             return self.ordinary_set_with_callable_setter(
                 stack,
                 context,
-                self.global_this,
+                self.global_this.get(),
                 name,
                 value,
                 false,
@@ -369,7 +369,7 @@ impl Interpreter {
             ..Default::default()
         };
         if !object::define_own_property_partial(
-            &mut self.global_this,
+            &mut self.global_this(),
             &mut self.gc_heap,
             name,
             descriptor,
@@ -417,7 +417,7 @@ impl Interpreter {
                 self.err_syntax((format!("Identifier '{name}' has already been declared")).into())
             );
         }
-        if object::get_own_descriptor(self.global_this, &self.gc_heap, name).is_none() {
+        if object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name).is_none() {
             let descriptor = object::PartialPropertyDescriptor {
                 value: Some(Value::undefined()),
                 writable: Some(true),
@@ -428,7 +428,7 @@ impl Interpreter {
             // §9.1.1.4.15/16 CanDeclareGlobalVar — a non-extensible
             // global object cannot accept the new binding.
             if !object::define_own_property_partial(
-                &mut self.global_this,
+                &mut self.global_this(),
                 &mut self.gc_heap,
                 name,
                 descriptor,
@@ -473,7 +473,7 @@ impl Interpreter {
         let name = context
             .string_constant_str_for_function(function_id, name_idx)
             .ok_or(VmError::InvalidOperand)?;
-        let existing = object::get_own_descriptor(self.global_this, &self.gc_heap, name);
+        let existing = object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name);
         let redefine = match &existing {
             None => true,
             Some(descriptor) => descriptor.flags.configurable(),
@@ -487,7 +487,7 @@ impl Interpreter {
                 ..Default::default()
             };
             if !object::define_own_property_partial(
-                &mut self.global_this,
+                &mut self.global_this(),
                 &mut self.gc_heap,
                 name,
                 descriptor,
@@ -508,7 +508,7 @@ impl Interpreter {
                 );
             }
             if !object::ordinary_set_data_property(
-                &mut self.global_this,
+                &mut self.global_this(),
                 &mut self.gc_heap,
                 name,
                 value,
@@ -558,7 +558,7 @@ impl Interpreter {
         // a lexical. Sloppy-eval-introduced vars are *configurable*
         // and may be shadowed (tc39/ecma262#2205 removed
         // [[VarNames]]; configurability is the only gate).
-        let shadowed = object::get_own_descriptor(self.global_this, &self.gc_heap, name);
+        let shadowed = object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name);
         if let Some(descriptor) = &shadowed
             && !descriptor.flags.configurable()
         {
@@ -573,7 +573,10 @@ impl Interpreter {
         // own property: a lexical that shadows none invalidates no such read.
         if shadowed.is_some() {
             self.bump_global_lexical_epoch();
-            crate::object::invalidate_dictionary_layout_proof(self.global_this, &self.gc_heap);
+            crate::object::invalidate_dictionary_layout_proof(
+                self.global_this.get(),
+                &self.gc_heap,
+            );
         }
         self.global_object_load_ic.clear();
         Ok(())
@@ -614,7 +617,7 @@ impl Interpreter {
                     ));
                 }
                 if let Some(descriptor) =
-                    object::get_own_descriptor(self.global_this, &self.gc_heap, name)
+                    object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name)
                     && !descriptor.flags.configurable()
                 {
                     return Err(self.err_syntax(
@@ -640,7 +643,7 @@ impl Interpreter {
                     ));
                 }
                 if let Some(descriptor) =
-                    object::get_own_descriptor(self.global_this, &self.gc_heap, name)
+                    object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name)
                     && !descriptor.flags.configurable()
                 {
                     let permitted = matches!(descriptor.kind, object::DescriptorKind::Data { .. })
@@ -732,14 +735,14 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
         if self.global_lexicals().contains_key(name)
-            || object::get_own_descriptor(self.global_this, &self.gc_heap, name).is_some()
+            || object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name).is_some()
         {
             return Ok(Value::boolean(true));
         }
         // §9.1.1.4.1 HasBinding is HasProperty(globalObject, N), so a
         // proxy standing in as the global's prototype answers through
         // its `has` trap — the non-reentrant chain walk cannot.
-        let receiver = Value::object(self.global_this);
+        let receiver = Value::object(self.global_this.get());
         let key = VmPropertyKey::String(name);
         let exists = self.ordinary_has_property_value(stack, Some(context), receiver, &key, 0)?;
         Ok(Value::boolean(exists))
@@ -870,7 +873,7 @@ impl Interpreter {
             crate::store_upvalue(&mut self.gc_heap, cell, value);
             return Ok(());
         }
-        let receiver = Value::object(self.global_this);
+        let receiver = Value::object(self.global_this.get());
         let key = VmPropertyKey::String(name);
         // §9.1.1.4.18 object-record SetMutableBinding — strict mode
         // rejects writes to a binding that does not exist. Existence is
@@ -878,7 +881,7 @@ impl Interpreter {
         // so a proxy standing in as its prototype answers through the
         // `has` trap.
         if strict
-            && object::get_own_descriptor(self.global_this, &self.gc_heap, name).is_none()
+            && object::get_own_descriptor(self.global_this.get(), &self.gc_heap, name).is_none()
             && !self.ordinary_has_property_value(stack, Some(context), receiver, &key, 0)?
         {
             return Err(CommittedValueError::JavaScript(

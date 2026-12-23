@@ -932,7 +932,7 @@ impl Interpreter {
         let entry_this = if main.is_module {
             Value::undefined()
         } else {
-            Value::object(self.global_this)
+            Value::object(self.global_this.get())
         };
         let entry = crate::PreparedCall::for_code_block(main, None, self_value, entry_this);
         let entry_is_async = main.is_async;
@@ -1263,9 +1263,9 @@ mod tests {
         let mut stack = ActivationStack::new();
         vm.define_global_var_value(&before, &mut stack, before_fid, 1, Value::boolean(false))
             .unwrap();
-        let mut global = vm.global_this;
+        let mut global = vm.global_this.get();
         vm.migrate_slow_to_fast(&mut global);
-        vm.global_this = global;
+        vm.global_this.set(global);
         vm.load_global_or_throw_value(&mut stack, &before, before_fid, 0)
             .unwrap();
         vm.load_global_or_throw_value(&mut stack, &before, before_fid, 1)
@@ -1351,11 +1351,14 @@ mod tests {
             vm.extra_realms[0]
                 .global_object_load_ic
                 .insert((fid, 1), object_load);
-            vm.function_user_props.insert(fid, vm.global_this);
+            vm.function_user_props
+                .insert(fid, crate::gc_trace::RootCell::new(vm.global_this.get()));
             vm.function_prototype_overrides
-                .insert(fid, Value::undefined());
-            vm.function_prototype_slots
-                .insert(fid, (Value::undefined(), false));
+                .insert(fid, crate::gc_trace::RootCell::new(Value::undefined()));
+            vm.function_prototype_slots.insert(
+                fid,
+                (crate::gc_trace::RootCell::new(Value::undefined()), false),
+            );
             vm.function_non_extensible.insert(fid);
             vm.function_deleted_metadata.insert((fid, "name"));
             for (pc, reason) in [(0, ExitReason::ShapeGuard), (7, ExitReason::IdentityGuard)] {
@@ -1518,9 +1521,12 @@ mod tests {
                 crate::read_upvalue(vm.gc_heap(), vm.global_lexical_load_ic[&(fid, 0)]),
                 Value::boolean(true)
             );
-            assert_eq!(vm.function_user_props[&fid], vm.global_this);
+            assert_eq!(vm.function_user_props[&fid].get(), vm.global_this.get());
             assert_eq!(
-                vm.function_prototype_slots[&fid],
+                (
+                    vm.function_prototype_slots[&fid].0.get(),
+                    vm.function_prototype_slots[&fid].1
+                ),
                 (Value::undefined(), false)
             );
             assert!(

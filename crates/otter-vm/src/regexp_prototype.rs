@@ -1743,12 +1743,12 @@ pub fn native_regexp_symbol_match_all(
 
         let default_ctor = {
             let interp = &ctx.cx.interp;
-            crate::object::get(interp.global_this, &interp.gc_heap, "RegExp").ok_or_else(|| {
-                crate::NativeError::TypeError {
+            crate::object::get(interp.global_this.get(), &interp.gc_heap, "RegExp").ok_or_else(
+                || crate::NativeError::TypeError {
                     name,
                     reason: "%RegExp% intrinsic missing".to_string(),
-                }
-            })?
+                },
+            )?
         };
         ctx.interp_mut()
             .set_iteration_anchor(anchor_base + DEFAULT_CTOR, default_ctor);

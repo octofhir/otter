@@ -139,7 +139,7 @@ impl Runtime {
             self.interp.persistent_root_remove(root);
             return Err(err);
         }
-        let global_value = otter_vm::Value::object(*self.interp.global_this());
+        let global_value = otter_vm::Value::object(self.interp.global_this());
         Ok(otter_vm::NativeCtx::with_host_context(
             &mut self.interp,
             otter_vm::NativeCallInfo::call(global_value),

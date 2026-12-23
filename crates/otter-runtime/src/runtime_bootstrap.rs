@@ -359,7 +359,7 @@ impl Runtime {
                             if let Some(source) = js_glue {
                                 pending_class_js.push((name, source));
                             }
-                            let global = *interp.global_this();
+                            let global = interp.global_this();
                             install(interp.gc_heap_mut(), global).map_err(OtterError::from)?;
                             // Second phase, mirroring the bootstrap registry walk:
                             // symbol-keyed members (@@toStringTag) resolve against
@@ -389,7 +389,7 @@ impl Runtime {
                                 if let Some(source) = js_glue {
                                     pending_class_js.push((name, source));
                                 }
-                                let global = *interp.global_this();
+                                let global = interp.global_this();
                                 install(interp.gc_heap_mut(), global).map_err(OtterError::from)?;
                                 interp
                                     .run_install_well_knowns(install_well_knowns, global)

@@ -254,7 +254,7 @@ impl<'rt, 'cx, 's> MarshalCx<'rt, 'cx, 's> {
     /// Root the active realm's `globalThis` object.
     #[must_use]
     pub fn global_this(&mut self) -> Local<'s> {
-        let global = *self.ctx.cx.interp.global_this();
+        let global = self.ctx.cx.interp.global_this();
         let scope = self.scope;
         self.interp().scoped_value(scope, Value::object(global))
     }

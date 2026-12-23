@@ -145,7 +145,7 @@ pub(crate) fn install_global(
     #[cfg(unix)]
     interp.insert_host_service(crate::terminal::TerminalModes::default());
     let function_prototype = function_prototype_object(interp);
-    let global_object = *interp.global_this();
+    let global_object = interp.global_this();
     let process_tag_symbol = interp
         .well_known_symbols()
         .get(otter_vm::symbol::WellKnown::ToStringTag);
@@ -516,7 +516,7 @@ pub(crate) fn reattach_after_restore(
     });
     #[cfg(unix)]
     interp.insert_host_service(crate::terminal::TerminalModes::default());
-    let global_object = *interp.global_this();
+    let global_object = interp.global_this();
     let result: Result<(), NativeError> = NativeCtx::with_host_context(
         interp,
         otter_vm::NativeCallInfo::default_call(),
@@ -1111,7 +1111,7 @@ pub(crate) fn define_process_method(
 }
 
 pub(crate) fn exit_code(interp: &Interpreter) -> u8 {
-    let Some(process) = otter_vm::object::get(*interp.global_this(), interp.gc_heap(), "process")
+    let Some(process) = otter_vm::object::get(interp.global_this(), interp.gc_heap(), "process")
         .and_then(|v| v.as_object())
     else {
         return 0;
@@ -1857,7 +1857,7 @@ fn process_constrained_memory(
 /// `JsObject` constructor is also handled. Returns `None` only if the
 /// global graph has not been bootstrapped.
 fn function_prototype_object(interp: &mut Interpreter) -> Option<otter_vm::object::JsObject> {
-    let global = *interp.global_this();
+    let global = interp.global_this();
     let function_ctor = otter_vm::object::get(global, interp.gc_heap(), "Function")?;
     if let Some(native) = function_ctor.as_native_function() {
         return native

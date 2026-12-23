@@ -84,7 +84,7 @@ impl RuntimeGlobalObject<'_> {
     #[must_use]
     pub fn has(&self, name: &str) -> bool {
         let interp = &self.runtime.interp;
-        object::get_own_descriptor(*interp.global_this(), interp.gc_heap(), name).is_some()
+        object::get_own_descriptor(interp.global_this(), interp.gc_heap(), name).is_some()
     }
 
     /// Read a primitive own property. Missing keys return `None`. A stored
@@ -101,7 +101,7 @@ impl RuntimeGlobalObject<'_> {
 
     fn own(&self, name: &str) -> Result<Option<Value>, OtterError> {
         let interp = &self.runtime.interp;
-        match object::get_own_descriptor(*interp.global_this(), interp.gc_heap(), name)
+        match object::get_own_descriptor(interp.global_this(), interp.gc_heap(), name)
             .map(|d| d.kind)
         {
             None => Ok(None),

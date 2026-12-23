@@ -492,8 +492,8 @@ impl Interpreter {
         }
         // Fallback for embedders that build a non-default global
         // (e.g. feature-gated bootstrap that omits Object).
-        let ctor =
-            object::get(self.global_this, &self.gc_heap, "Object").and_then(|v| v.as_object())?;
+        let ctor = object::get(self.global_this.get(), &self.gc_heap, "Object")
+            .and_then(|v| v.as_object())?;
         object::get(ctor, &self.gc_heap, "prototype").and_then(|v| v.as_object())
     }
 
@@ -502,7 +502,7 @@ impl Interpreter {
         if let Some(proto) = self.realm_intrinsics.function_prototype() {
             return Ok(proto);
         }
-        let function_ctor = object::get(self.global_this, &self.gc_heap, "Function")
+        let function_ctor = object::get(self.global_this.get(), &self.gc_heap, "Function")
             .and_then(|v| v.as_object())
             .ok_or(VmError::TypeMismatch)?;
         object::get(function_ctor, &self.gc_heap, "prototype")
@@ -847,7 +847,7 @@ impl Interpreter {
                 spec.constructor.attrs.configurable,
             );
             if crate::object::define_own_property(
-                vm.global_this,
+                vm.global_this.get(),
                 &mut vm.gc_heap,
                 spec.constructor.name,
                 descriptor,

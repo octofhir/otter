@@ -164,11 +164,6 @@ impl<'frame, 'code> BytecodeArgumentWindow<'frame, 'code> {
         read_register(self.caller, register)
     }
 
-    /// Number of argument values in the window.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
     /// Append the window's values to `out`, in order.
     pub(crate) fn copy_into(&self, out: &mut SmallVec<[Value; 8]>) -> Result<(), VmError> {
         out.reserve(self.len);

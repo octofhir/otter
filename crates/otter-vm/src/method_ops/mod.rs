@@ -428,7 +428,13 @@ impl Interpreter {
                 && self.is_callable_runtime(&method)
             {
                 activation
-                    .stage_call(method, Some(recv_value), dst, operands, argc)
+                    .stage_call(
+                        method,
+                        crate::activation_stack::CallKind::Method(recv_value),
+                        dst,
+                        operands,
+                        argc,
+                    )
                     .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
                 return Ok(());

@@ -54,7 +54,7 @@
 mod constructor;
 
 use crate::ValueWindow;
-use crate::activation_stack::DispatchFrame;
+use crate::activation_stack::{CallKind, DispatchFrame};
 use crate::gc_trace::RootCell;
 use std::cell::RefCell;
 
@@ -443,7 +443,7 @@ impl Interpreter {
             ),
         };
         let callee = read_register(activation.frame(), callee_reg)?;
-        activation.stage_call(callee, None, dst, operands, argc as usize)
+        activation.stage_call(callee, CallKind::Plain, dst, operands, argc as usize)
     }
 
     /// §15.10.3 PrepareForTailCall — `Op::TailCall`. The staged request
@@ -516,24 +516,6 @@ impl Interpreter {
         Ok(())
     }
 
-    /// Stage `[[Construct]]` with an explicit `new.target`.
-    pub(crate) fn stage_construct(
-        &mut self,
-        stack: &mut ActivationStack,
-        callee: Value,
-        new_target: Value,
-        args: SmallVec<[Value; 8]>,
-        dst: u16,
-    ) {
-        stack.stage_call(
-            callee,
-            Value::undefined(),
-            Some(new_target),
-            args,
-            Some(dst),
-        );
-    }
-
     /// Handle `Op::New`.
     #[cfg(test)]
     pub(crate) fn do_construct<'a>(
@@ -542,7 +524,11 @@ impl Interpreter {
         _context: &ExecutionContext,
         operands: impl Into<OperandView<'a>>,
     ) -> Result<(), VmError> {
-        self.do_construct_inner(stack, ArgumentOperands::decoded(operands.into()))
+        self.do_construct_inner(
+            stack,
+            CallKind::Construct,
+            ArgumentOperands::decoded(operands.into()),
+        )
     }
 
     pub(crate) fn do_construct_exec(
@@ -551,69 +537,38 @@ impl Interpreter {
         function: &CodeBlock,
         instruction: crate::CodeBlockInstruction<'_>,
     ) -> Result<(), VmError> {
-        self.do_construct_inner(stack, ArgumentOperands::execution(function, instruction))
+        self.do_construct_inner(
+            stack,
+            CallKind::Construct,
+            ArgumentOperands::execution(function, instruction),
+        )
     }
 
     fn do_construct_inner(
         &mut self,
         stack: &mut ActivationStack,
+        kind: CallKind,
         operands: ArgumentOperands<'_>,
     ) -> Result<(), VmError> {
         let dst = operands.register(0)?;
         let callee_reg = operands.register(1)?;
         let argc = operands.const_index(2)? as usize;
-        let top_idx = stack.len() - 1;
-        let callee = read_register(&stack[top_idx], callee_reg)?;
-        let args = BytecodeArgumentWindow::from_operands(&stack[top_idx], operands, 3, argc)
-            .to_smallvec8()?;
-        stack[top_idx].advance_pc()?;
-        self.stage_construct(stack, callee, callee, args, dst);
-        Ok(())
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
+        let callee = read_register(activation.frame(), callee_reg)?;
+        activation.stage_call(callee, kind, dst, operands, argc)
     }
 
-    /// The `new.target` a `super(...)` call forwards: the derived frame's
-    /// own, or the parent constructor itself outside a construct.
-    fn super_new_target(frame: &crate::Frame, callee: Value) -> Value {
-        let target = frame.new_target();
-        if target.is_undefined() {
-            callee
-        } else {
-            target
-        }
-    }
-
-    /// Handle fixed-arity `Op::SuperConstruct`.
     pub(crate) fn do_super_construct_exec(
         &mut self,
         stack: &mut ActivationStack,
         function: &CodeBlock,
         instruction: crate::CodeBlockInstruction<'_>,
     ) -> Result<(), VmError> {
-        let operands = ArgumentOperands::execution(function, instruction);
-        let dst = operands.register(0)?;
-        let callee_reg = operands.register(1)?;
-        let argc = operands.const_index(2)? as usize;
-        let top_idx = stack.len() - 1;
-        let callee = read_register(&stack[top_idx], callee_reg)?;
-        let new_target = Self::super_new_target(&stack[top_idx], callee);
-        let args = BytecodeArgumentWindow::from_operands(&stack[top_idx], operands, 3, argc)
-            .to_smallvec8()?;
-        stack[top_idx].advance_pc()?;
-        let origin = std::ptr::from_mut(&mut stack[top_idx]) as u64;
-        self.stage_construct(stack, callee, new_target, args, dst);
-        stack
-            .update_request(|request| request.super_origin = origin)
-            .ok_or(VmError::InvalidOperand)?;
-        Ok(())
-    }
-
-    fn spread_call_arguments(&self, value: Value) -> Result<SmallVec<[Value; 8]>, VmError> {
-        let array = value.as_array().ok_or(VmError::TypeMismatch)?;
-        Ok(crate::array::with_elements(
-            array,
-            &self.gc_heap,
-            |elements| elements.iter().copied().collect(),
-        ))
+        self.do_construct_inner(
+            stack,
+            CallKind::Super,
+            ArgumentOperands::execution(function, instruction),
+        )
     }
 
     pub(crate) fn do_construct_spread(
@@ -621,15 +576,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         operands: OperandView<'_>,
     ) -> Result<(), VmError> {
-        let dst = register_operand(operands.first())?;
-        let callee_reg = register_operand(operands.get(1))?;
-        let args_reg = register_operand(operands.get(2))?;
-        let top_idx = stack.len() - 1;
-        let callee = read_register(&stack[top_idx], callee_reg)?;
-        let args = self.spread_call_arguments(read_register(&stack[top_idx], args_reg)?)?;
-        stack[top_idx].advance_pc()?;
-        self.stage_construct(stack, callee, callee, args, dst);
-        Ok(())
+        self.construct_spread(stack, operands, CallKind::Construct)
     }
 
     pub(crate) fn do_super_construct_spread(
@@ -637,51 +584,33 @@ impl Interpreter {
         stack: &mut ActivationStack,
         operands: OperandView<'_>,
     ) -> Result<(), VmError> {
-        let dst = register_operand(operands.first())?;
-        let callee_reg = register_operand(operands.get(1))?;
-        let args_reg = register_operand(operands.get(2))?;
-        let top_idx = stack.len() - 1;
-        let callee = read_register(&stack[top_idx], callee_reg)?;
-        let new_target = Self::super_new_target(&stack[top_idx], callee);
-        let args = self.spread_call_arguments(read_register(&stack[top_idx], args_reg)?)?;
-        stack[top_idx].advance_pc()?;
-        let origin = std::ptr::from_mut(&mut stack[top_idx]) as u64;
-        self.stage_construct(stack, callee, new_target, args, dst);
-        stack
-            .update_request(|request| request.super_origin = origin)
-            .ok_or(VmError::InvalidOperand)?;
-        Ok(())
+        self.construct_spread(stack, operands, CallKind::Super)
     }
 
-    /// Handle `Op::CallSpread`: the receiver register holds the explicit
-    /// `this` value and the arguments array holds every actual.
+    fn construct_spread(
+        &self,
+        stack: &mut ActivationStack,
+        operands: OperandView<'_>,
+        kind: CallKind,
+    ) -> Result<(), VmError> {
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
+        let dst = register_operand(operands.first())?;
+        let callee = read_register(activation.frame(), register_operand(operands.get(1))?)?;
+        let args = read_register(activation.frame(), register_operand(operands.get(2))?)?;
+        activation.stage_spread(callee, kind, dst, args, &self.gc_heap)
+    }
+
     pub(crate) fn do_call_spread(
         &mut self,
         stack: &mut ActivationStack,
         operands: OperandView<'_>,
     ) -> Result<(), VmError> {
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
         let dst = register_operand(operands.first())?;
-        let callee_reg = register_operand(operands.get(1))?;
-        let this_reg = register_operand(operands.get(2))?;
-        let args_reg = register_operand(operands.get(3))?;
-        let caller: *mut crate::Frame = stack.last_mut().ok_or(VmError::InvalidOperand)?;
-        // SAFETY: the caller's record is trampoline-owned, live for this whole
-        // instruction, and outside the stack view the staging below mutates.
-        let caller = unsafe { &mut *caller };
-        let callee = read_register(caller, callee_reg)?;
-        let this_value = read_register(caller, this_reg)?;
-        let array = read_register(caller, args_reg)?
-            .as_array()
-            .ok_or(VmError::TypeMismatch)?;
-        let heap = &self.gc_heap;
-        stack.stage_call_with(callee, this_value, None, Some(dst), |staged| {
-            crate::array::with_elements(array, heap, |elements| {
-                staged.extend_from_slice(elements);
-            });
-            Ok::<(), VmError>(())
-        })?;
-        caller.advance_pc()?;
-        Ok(())
+        let callee = read_register(activation.frame(), register_operand(operands.get(1))?)?;
+        let receiver = read_register(activation.frame(), register_operand(operands.get(2))?)?;
+        let args = read_register(activation.frame(), register_operand(operands.get(3))?)?;
+        activation.stage_spread(callee, CallKind::Method(receiver), dst, args, &self.gc_heap)
     }
 
     /// Handle `Op::CallWithThis`: `Op::Call` with an explicit receiver
@@ -697,22 +626,22 @@ impl Interpreter {
         let callee_reg = operands.register(1)?;
         let this_reg = operands.register(2)?;
         let argc = operands.const_index(3)? as usize;
-        let caller: *mut crate::Frame = stack.last_mut().ok_or(VmError::InvalidOperand)?;
-        // SAFETY: the caller's record is trampoline-owned, live for this whole
-        // instruction, and outside the stack view the staging below mutates.
-        let caller = unsafe { &mut *caller };
-        let callee = read_register(caller, callee_reg)?;
-        let this_value = read_register(caller, this_reg)?;
-        let window = BytecodeArgumentWindow::from_operands(caller, operands, 4, argc);
-        if self.stage_forwarding_intrinsic(stack, callee, this_value, &window, dst)? {
-            caller.advance_pc()?;
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
+        let callee = read_register(activation.frame(), callee_reg)?;
+        let this_value = read_register(activation.frame(), this_reg)?;
+        if callee.as_native_function().is_some()
+            && self.stage_forwarding_intrinsic(
+                &mut activation,
+                callee,
+                this_value,
+                operands,
+                argc,
+                dst,
+            )?
+        {
             return Ok(());
         }
-        stack.stage_call_with(callee, this_value, None, Some(dst), |staged| {
-            window.copy_into(staged)
-        })?;
-        caller.advance_pc()?;
-        Ok(())
+        activation.stage_call(callee, CallKind::Method(this_value), dst, operands, argc)
     }
 
     /// Stage `target(...)` in place of `target.apply(thisArg, argArray)` or
@@ -724,10 +653,11 @@ impl Interpreter {
     /// stages nothing.
     fn stage_forwarding_intrinsic(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         callee: Value,
         target: Value,
-        window: &BytecodeArgumentWindow<'_, '_>,
+        operands: ArgumentOperands<'_>,
+        argc: usize,
         dst: u16,
     ) -> Result<bool, VmError> {
         let Some(native) = callee.as_native_function() else {
@@ -745,44 +675,54 @@ impl Interpreter {
         if !(apply || call) || !self.is_callable_runtime(&target) {
             return Ok(false);
         }
-        let this_arg = if window.len() > 0 {
+        let window = BytecodeArgumentWindow::from_operands(activation.frame(), operands, 4, argc);
+        let this_arg = if argc > 0 {
             window.value(0)?
         } else {
             Value::undefined()
         };
         if call {
-            stack.stage_call_with(target, this_arg, None, Some(dst), |staged| {
-                for index in 1..window.len() {
-                    staged.push(window.value(index)?);
-                }
-                Ok::<(), VmError>(())
-            })?;
+            activation.stage_call(
+                target,
+                CallKind::Forwarded(this_arg),
+                dst,
+                operands,
+                argc.saturating_sub(1),
+            )?;
             return Ok(true);
         }
-        if window.len() > 2 {
+        if argc > 2 {
             return Ok(false);
         }
-        let array_like = if window.len() > 1 {
+        let array_like = if argc > 1 {
             window.value(1)?
         } else {
             Value::undefined()
         };
         if array_like.is_nullish() {
-            stack.stage_call(target, this_arg, None, [], Some(dst));
+            activation.stage_call(target, CallKind::Method(this_arg), dst, operands, 0)?;
             return Ok(true);
         }
         let Some(array) = array_like.as_array() else {
             return Ok(false);
         };
-        let heap = &self.gc_heap;
-        let mut staged_plain = true;
-        stack
-            .stage_call_with(target, this_arg, None, Some(dst), |staged| {
-                staged_plain = crate::array::copy_plain_dense(array, heap, staged);
-                if staged_plain { Ok(()) } else { Err(()) }
-            })
-            .ok();
-        Ok(staged_plain)
+        let next = activation
+            .frame()
+            .pc
+            .checked_add(1)
+            .ok_or(VmError::InvalidOperand)?;
+        let staged = activation
+            .stack()
+            .stage_call_with(target, this_arg, None, Some(dst), |out| {
+                crate::array::copy_plain_dense(array, &self.gc_heap, out)
+                    .then_some(())
+                    .ok_or(())
+            });
+        if staged.is_err() {
+            return Ok(false);
+        }
+        activation.frame_mut().pc = next;
+        Ok(true)
     }
 
     /// Synchronously invoke `callee(args)` with the given `this` and return

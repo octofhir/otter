@@ -70,3 +70,44 @@ fn cached_method_keeps_aliased_arguments_and_receiver_across_reentry() {
         .unwrap();
     assert_eq!(result.completion_string(), "10");
 }
+
+#[test]
+fn constructors_and_forwarded_calls_keep_their_roots() {
+    let mut runtime = Runtime::builder().build().unwrap();
+    let script = r#"
+        const shared = {id: 9};
+        const args = [shared,1,2,3,4,5,6,7,8,shared];
+        class Base {
+            constructor(a,b,c,d,e,f,g,h,i,j) {
+                this.saved = JSON.parse(JSON.stringify(a));
+                this.ok = new.target === Derived && a === shared && j === a
+                    && i === 8 && arguments.length === 10;
+            }
+        }
+        class Derived extends Base {
+            constructor(spread) {
+                if (spread) super(...args);
+                else super(shared,1,2,3,4,5,6,7,8,shared);
+            }
+            check(a,b,c,d,e,f,g,h,i,j) {
+                const x = JSON.stringify(this.saved);
+                return this.ok && x === '{"id":9}' && a === shared && j === a && i === 8;
+            }
+        }
+        const x = new Derived(...[true]);
+        const y = new Derived(false);
+        const f = x.check;
+        let reads = 0;
+        const sparse = {get 0() { ++reads; return shared; },8:8,9:shared,length:10};
+        function empty() { return this === y && arguments.length === 0; }
+        [x.check(...args), y.check(...args), f.call(x,shared,1,2,3,4,5,6,7,8,shared),
+         f.apply(y,args), f.apply(x,sparse), reads, empty.apply(y,null), empty.call(y)].join("|")
+    "#;
+    let result = runtime
+        .run_script(SourceInput::from_javascript(script), "file:///staging.js")
+        .unwrap();
+    assert_eq!(
+        result.completion_string(),
+        "true|true|true|true|true|1|true|true"
+    );
+}

@@ -27,7 +27,7 @@
 mod entry;
 
 use crate::{
-    Interpreter, PreparedCall,
+    Interpreter, PreparedCall, Value, VmError,
     native_abi::{Frame, JitCtx},
     runtime_cx::RuntimeTurn,
 };
@@ -44,6 +44,17 @@ fn skip_host_frames(mut frame: *mut Frame) -> *mut Frame {
         frame = unsafe { (*frame).caller_frame() };
     }
     frame
+}
+
+/// Receiver and construction rules for a bytecode call.
+#[derive(Clone, Copy)]
+pub(crate) enum CallKind {
+    Plain,
+    Method(Value),
+    /// Function.prototype.call consumes the first actual as the receiver.
+    Forwarded(Value),
+    Construct,
+    Super,
 }
 
 /// One trampoline-owned activation, borrowed for a dispatch run. A nested
@@ -91,36 +102,76 @@ impl<'a> DispatchFrame<'a> {
         self.stack
     }
 
-    /// Copy the argument window before publishing a request. Staging writes
-    /// only the pending packet and cannot collect or enter JavaScript.
     #[inline]
     pub(crate) fn stage_call(
         &mut self,
-        callee: crate::Value,
-        receiver: Option<crate::Value>,
+        callee: Value,
+        kind: CallKind,
         dst: u16,
         operands: crate::argument_window::ArgumentOperands<'_>,
         argc: usize,
-    ) -> Result<(), crate::VmError> {
-        let next = self
-            .frame()
-            .pc
-            .checked_add(1)
-            .ok_or(crate::VmError::InvalidOperand)?;
-        // SAFETY: staging only writes the independent input queue. The
-        // argument window cannot survive the copy or enter the collector.
+    ) -> Result<(), VmError> {
+        let first = match kind {
+            CallKind::Method(_) => 4,
+            CallKind::Forwarded(_) => 5,
+            CallKind::Plain | CallKind::Construct | CallKind::Super => 3,
+        };
+        self.stage(callee, kind, dst, |caller, out| {
+            crate::argument_window::BytecodeArgumentWindow::from_operands(
+                caller, operands, first, argc,
+            )
+            .copy_into(out)
+        })
+    }
+
+    #[inline]
+    pub(crate) fn stage_spread(
+        &mut self,
+        callee: Value,
+        kind: CallKind,
+        dst: u16,
+        arguments: Value,
+        heap: &otter_gc::GcHeap,
+    ) -> Result<(), VmError> {
+        let array = arguments.as_array().ok_or(VmError::TypeMismatch)?;
+        self.stage(callee, kind, dst, |_, out| {
+            crate::array::with_elements(array, heap, |elements| out.extend_from_slice(elements));
+            Ok(())
+        })
+    }
+
+    /// Publish one fully initialized packet before advancing the caller.
+    #[inline]
+    fn stage(
+        &mut self,
+        callee: Value,
+        kind: CallKind,
+        dst: u16,
+        fill: impl FnOnce(&Frame, &mut smallvec::SmallVec<[Value; 8]>) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
+        // SAFETY: only the disjoint input queue is mutated while the caller
+        // is borrowed. Both private fill paths copy without GC or reentry.
         let caller = unsafe { self.record.as_ref() };
-        let first_arg = if receiver.is_some() { 4 } else { 3 };
-        let window = crate::argument_window::BytecodeArgumentWindow::from_operands(
-            caller, operands, first_arg, argc,
-        );
-        self.stack.stage_call_with(
-            callee,
-            receiver.unwrap_or_else(crate::Value::undefined),
-            None,
-            Some(dst),
-            |out| window.copy_into(out),
-        )?;
+        let next = caller.pc.checked_add(1).ok_or(VmError::InvalidOperand)?;
+        let undef = Value::undefined();
+        let (receiver, target, origin) = match kind {
+            CallKind::Plain => (undef, None, 0),
+            CallKind::Method(this) | CallKind::Forwarded(this) => (this, None, 0),
+            CallKind::Construct => (undef, Some(callee), 0),
+            CallKind::Super => {
+                let inherited = caller.new_target();
+                let target = if inherited.is_undefined() {
+                    callee
+                } else {
+                    inherited
+                };
+                (undef, Some(target), self.record.as_ptr() as u64)
+            }
+        };
+        self.stack
+            .publish_call_with(callee, receiver, target, Some(dst), origin, |out| {
+                fill(caller, out)
+            })?;
         self.frame_mut().pc = next;
         Ok(())
     }
@@ -348,6 +399,19 @@ impl ActivationStack {
         return_register: Option<u16>,
         fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.publish_call_with(callee, receiver, new_target, return_register, 0, fill)
+    }
+
+    #[inline]
+    fn publish_call_with<E>(
+        &mut self,
+        callee: crate::Value,
+        receiver: crate::Value,
+        new_target: Option<crate::Value>,
+        return_register: Option<u16>,
+        super_origin: u64,
+        fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<(), E>,
+    ) -> Result<(), E> {
         assert!(
             !self.has_pending_call(),
             "one pending call per execution boundary"
@@ -360,6 +424,7 @@ impl ActivationStack {
                 return Err(error);
             }
             let request = inputs.request.insert(crate::native_abi::CallRequest::EMPTY);
+            request.super_origin = super_origin;
             request.callee = callee;
             request.receiver = receiver;
             if let Some(new_target) = new_target {

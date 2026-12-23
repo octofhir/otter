@@ -32,6 +32,8 @@
 //! - [`crate::number`]
 //! - [`crate::bigint`]
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+use crate::activation_stack::DispatchFrame;
 use crate::native_abi::CommittedValueError;
 use otter_bytecode::Op;
 use otter_bytecode::scalar_semantics::NumericBinaryOp;
@@ -262,9 +264,8 @@ impl Interpreter {
     /// Number and BigInt kernels.
     pub(crate) fn run_numeric_binary_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         registers: [u16; 3],
         operation: NumericBinaryOp,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
@@ -272,9 +273,8 @@ impl Interpreter {
         let [dst, lhs, rhs] = registers;
         match operation {
             NumericBinaryOp::Sub => self.run_numeric_regs(
-                stack,
+                activation,
                 context,
-                frame,
                 dst,
                 lhs,
                 rhs,
@@ -283,9 +283,8 @@ impl Interpreter {
                 feedback,
             ),
             NumericBinaryOp::Mul => self.run_numeric_regs(
-                stack,
+                activation,
                 context,
-                frame,
                 dst,
                 lhs,
                 rhs,
@@ -294,9 +293,8 @@ impl Interpreter {
                 feedback,
             ),
             NumericBinaryOp::Div => self.run_numeric_regs(
-                stack,
+                activation,
                 context,
-                frame,
                 dst,
                 lhs,
                 rhs,
@@ -305,9 +303,8 @@ impl Interpreter {
                 feedback,
             ),
             NumericBinaryOp::Rem => self.run_numeric_regs(
-                stack,
+                activation,
                 context,
-                frame,
                 dst,
                 lhs,
                 rhs,
@@ -316,9 +313,8 @@ impl Interpreter {
                 feedback,
             ),
             NumericBinaryOp::Pow => self.run_numeric_regs(
-                stack,
+                activation,
                 context,
-                frame,
                 dst,
                 lhs,
                 rhs,
@@ -412,9 +408,8 @@ impl Interpreter {
 
     pub(crate) fn run_numeric_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         rhs: u16,
@@ -422,9 +417,7 @@ impl Interpreter {
         bigint_op: BigIntBinop,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: `frame` is the dispatching activation, live for the whole
-        // run at a stable address whatever runs above it.
-        let (dst, lhs, rhs) = binop_values(unsafe { &*frame }, dst, lhs, rhs)
+        let (dst, lhs, rhs) = binop_values(activation.frame(), dst, lhs, rhs)
             .map_err(CommittedValueError::JavaScript)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lhs, rhs);
@@ -434,26 +427,25 @@ impl Interpreter {
         if let (Some(a), Some(b)) = (lhs.as_number(), rhs.as_number()) {
             let result = Value::number(op(a, b));
             record_arith_result(feedback, result);
-            return commit_frame_result(unsafe { &mut *frame }, dst, result)
+            return commit_frame_result(activation.frame_mut(), dst, result)
                 .map_err(CommittedValueError::Fatal);
         }
-        let result = numeric_binary_value(self, stack, context, lhs, rhs, op, bigint_op)?;
+        let result =
+            numeric_binary_value(self, activation.stack(), context, lhs, rhs, op, bigint_op)?;
         record_arith_result(feedback, result);
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_add_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         rhs: u16,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let (dst, lhs, rhs) = binop_values(unsafe { &*frame }, dst, lhs, rhs)
+        let (dst, lhs, rhs) = binop_values(activation.frame(), dst, lhs, rhs)
             .map_err(CommittedValueError::JavaScript)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lhs, rhs);
@@ -461,13 +453,13 @@ impl Interpreter {
         if let (Some(a), Some(b)) = (lhs.as_number(), rhs.as_number()) {
             let result = Value::number(number::add(a, b));
             record_arith_result(feedback, result);
-            return commit_frame_result(unsafe { &mut *frame }, dst, result)
+            return commit_frame_result(activation.frame_mut(), dst, result)
                 .map_err(CommittedValueError::Fatal);
         }
-        let site = add_site(context, unsafe { &*frame });
-        let result = self.add_value(stack, context, lhs, rhs, site)?;
+        let site = add_site(context, activation.frame());
+        let result = self.add_value(activation.stack(), context, lhs, rhs, site)?;
         record_arith_result(feedback, result);
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     /// Immediate-right binary operators. The right operand is the `Number`
@@ -478,38 +470,41 @@ impl Interpreter {
     /// take. `frame` is the live activation (see `run_numeric_regs`).
     pub(crate) fn run_add_imm(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         imm: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: `frame` is the live activation; `lhs` is a verified register.
-        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
         if let Some(a) = lval.as_number() {
             return commit_frame_result(
-                unsafe { &mut *frame },
+                activation.frame_mut(),
                 dst,
                 Value::number(number::add(a, NumberValue::from_i32(imm))),
             )
             .map_err(CommittedValueError::Fatal);
         }
-        let site = add_site(context, unsafe { &*frame });
-        let result = self.add_value(stack, context, lval, Value::number_i32(imm), site)?;
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        let site = add_site(context, activation.frame());
+        let result = self.add_value(
+            activation.stack(),
+            context,
+            lval,
+            Value::number_i32(imm),
+            site,
+        )?;
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_numeric_imm(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         imm: i32,
@@ -517,15 +512,14 @@ impl Interpreter {
         bigint_op: BigIntBinop,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_add_imm`.
-        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
         if let Some(a) = lval.as_number() {
             return commit_frame_result(
-                unsafe { &mut *frame },
+                activation.frame_mut(),
                 dst,
                 Value::number(op(a, NumberValue::from_i32(imm))),
             )
@@ -533,46 +527,44 @@ impl Interpreter {
         }
         let result = numeric_binary_value(
             self,
-            stack,
+            activation.stack(),
             context,
             lval,
             Value::number_i32(imm),
             op,
             bigint_op,
         )?;
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_less_than_imm(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         imm: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_add_imm`.
-        let lval = *crate::interp::helpers::read_register(unsafe { &*frame }, lhs)
+        let lval = *crate::interp::helpers::read_register(activation.frame(), lhs)
             .map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lval, Value::number_i32(imm));
         }
         if let Some(a) = lval.as_number() {
             let truthy = a.as_f64() < f64::from(imm);
-            return commit_frame_result(unsafe { &mut *frame }, dst, Value::boolean(truthy))
+            return commit_frame_result(activation.frame_mut(), dst, Value::boolean(truthy))
                 .map_err(CommittedValueError::Fatal);
         }
         let result = compare_value(
             self,
-            stack,
+            activation.stack(),
             context,
             lval,
             Value::number_i32(imm),
             Op::LessThan,
         )?;
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_equal_imm(
@@ -815,17 +807,15 @@ impl Interpreter {
 
     pub(crate) fn run_compare_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         rhs: u16,
         op: Op,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let (dst, lhs, rhs) = binop_values(unsafe { &*frame }, dst, lhs, rhs)
+        let (dst, lhs, rhs) = binop_values(activation.frame(), dst, lhs, rhs)
             .map_err(CommittedValueError::JavaScript)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lhs, rhs);
@@ -844,65 +834,59 @@ impl Interpreter {
                 Op::GreaterEq => a >= b,
                 _ => return Err(CommittedValueError::Fatal(VmError::InvalidOperand)),
             };
-            return commit_frame_result(unsafe { &mut *frame }, dst, Value::boolean(truthy))
+            return commit_frame_result(activation.frame_mut(), dst, Value::boolean(truthy))
                 .map_err(CommittedValueError::Fatal);
         }
-        let result = compare_value(self, stack, context, lhs, rhs, op)?;
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        let result = compare_value(self, activation.stack(), context, lhs, rhs, op)?;
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_ushr_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         rhs: u16,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let (dst, lhs, rhs) = binop_values(unsafe { &*frame }, dst, lhs, rhs)
+        let (dst, lhs, rhs) = binop_values(activation.frame(), dst, lhs, rhs)
             .map_err(CommittedValueError::JavaScript)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lhs, rhs);
         }
-        let result = ushr_value(self, stack, context, lhs, rhs)?;
+        let result = ushr_value(self, activation.stack(), context, lhs, rhs)?;
         record_arith_result(feedback, result);
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_neg_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         src: u16,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let value = *read_register(unsafe { &*frame }, src).map_err(CommittedValueError::Fatal)?;
+        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(value, value);
         }
-        let result = self.neg_value(stack, context, value)?;
+        let result = self.neg_value(activation.stack(), context, value)?;
         record_arith_result(feedback, result);
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     pub(crate) fn run_bitwise_not_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         src: u16,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let value = *read_register(unsafe { &*frame }, src).map_err(CommittedValueError::Fatal)?;
-        let result = self.bitwise_not_value(stack, context, value)?;
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
+        let result = self.bitwise_not_value(activation.stack(), context, value)?;
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     /// Execute one update-expression numeric step through the same semantic
@@ -910,25 +894,23 @@ impl Interpreter {
     /// Observable coercion completes before `dst` is committed.
     pub(crate) fn run_increment_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         src: u16,
         delta: i32,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let value = *read_register(unsafe { &*frame }, src).map_err(CommittedValueError::Fatal)?;
+        let value = *read_register(activation.frame(), src).map_err(CommittedValueError::Fatal)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(value, Value::number_i32(delta));
         }
         let result = match step_number(value, delta) {
             Some(result) => result,
-            None => self.increment_value(stack, context, value, delta)?,
+            None => self.increment_value(activation.stack(), context, value, delta)?,
         };
         record_arith_result(feedback, result);
-        commit_frame_result(unsafe { &mut *frame }, dst, result).map_err(CommittedValueError::Fatal)
+        commit_frame_result(activation.frame_mut(), dst, result).map_err(CommittedValueError::Fatal)
     }
 
     /// Evaluate one decoded native numeric request from already-read values.
@@ -1153,25 +1135,24 @@ impl Interpreter {
 
     pub(crate) fn run_loose_equal_regs(
         &mut self,
-        stack: &mut ActivationStack,
+        activation: &mut DispatchFrame<'_>,
         context: &crate::execution_context::ExecutionContext,
-        frame: *mut Frame,
         dst: u16,
         lhs: u16,
         rhs: u16,
         negate: bool,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: see `run_numeric_regs` — `frame` is the live activation.
-        let (dst, lhs, rhs) = binop_values(unsafe { &*frame }, dst, lhs, rhs)
+        let (dst, lhs, rhs) = binop_values(activation.frame(), dst, lhs, rhs)
             .map_err(CommittedValueError::JavaScript)?;
         if let Some(feedback) = feedback {
             feedback.record_arith(lhs, rhs);
         }
-        let eq = self.loose_equal_with_context(stack, context, &lhs, &rhs)?;
-        write_register(unsafe { &mut *frame }, dst, Value::boolean(eq ^ negate))
+        let eq = self.loose_equal_with_context(activation.stack(), context, &lhs, &rhs)?;
+        write_register(activation.frame_mut(), dst, Value::boolean(eq ^ negate))
             .map_err(CommittedValueError::Fatal)?;
-        unsafe { &mut *frame }
+        activation
+            .frame_mut()
             .advance_pc()
             .map_err(CommittedValueError::Fatal)?;
         Ok(())

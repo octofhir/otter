@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [`OpStep`] — where the dispatch loop continues after one opcode.
-//! - `top_frame!` — one short-borrow expansion shared by opcode handlers.
+//! - [`DispatchFrame`] — scoped access to the executing frame or its stack.
 //! - [`OpRun`] — the activation state an opcode reads: its chunk, stack,
 //!   frame, CodeBlock, floor and source-work meter.
 //! - One `Interpreter::op_*` handler per opcode family: inline caches,
@@ -26,9 +26,10 @@
 //!
 //! # See also
 //! - [`super::dispatch`] — the fetch loop and the opcodes it commits inline.
-#![allow(unused_imports)]
+#![forbid(unsafe_code)]
 use super::call_dispatch::DispatchOutcome;
 use super::dispatch::PendingSourceWork;
+use crate::activation_stack::DispatchFrame;
 use crate::*;
 
 /// Where the dispatch loop continues after one opcode.
@@ -44,8 +45,7 @@ pub(super) enum OpStep {
 /// The activation state an opcode reads, built once per activation run.
 pub(super) struct OpRun<'r, 'c> {
     pub(super) context: &'c ExecutionContext,
-    pub(super) stack: &'r mut ActivationStack,
-    pub(super) top_ptr: *mut Frame,
+    pub(super) activation: DispatchFrame<'r>,
     pub(super) top_idx: usize,
     pub(super) depth: usize,
     pub(super) floor: ActivationFloor,
@@ -53,15 +53,6 @@ pub(super) struct OpRun<'r, 'c> {
     pub(super) function_id: u32,
     pub(super) jit_installed: bool,
     pub(super) source_work: &'r mut PendingSourceWork<'c>,
-}
-
-// The dispatcher supplies a live activation pointer. Keep each borrow short:
-// handlers may reenter the VM or mutate the stack between uses.
-macro_rules! top_frame {
-    ($ptr:expr) => {
-        // SAFETY: the caller's OpRun owns this live activation for the operation.
-        unsafe { &mut *$ptr }
-    };
 }
 
 impl Interpreter {
@@ -72,17 +63,19 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let depth: usize = run.depth;
         let floor: ActivationFloor = run.floor;
         let src = instr.reg(0);
-        let value = top_frame!(top_ptr)
+        let value = run
+            .activation
+            .frame()
             .registers
             .get(src as usize)
             .cloned()
             .ok_or_else(|| VmError::InvalidOperand)?;
-        if let Some(popped) = self.complete_activation(stack, top_ptr, depth, floor, value, None)? {
+        if let Some(popped) =
+            self.complete_activation(&mut run.activation, depth, floor, value, None)?
+        {
             return Ok(OpStep::Leave(DispatchOutcome::Returned(popped)));
         }
         Ok(OpStep::Activation)
@@ -95,12 +88,10 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         _instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let depth: usize = run.depth;
         let floor: ActivationFloor = run.floor;
         if let Some(popped) =
-            self.complete_activation(stack, top_ptr, depth, floor, Value::undefined(), None)?
+            self.complete_activation(&mut run.activation, depth, floor, Value::undefined(), None)?
         {
             return Ok(OpStep::Leave(DispatchOutcome::Returned(popped)));
         }
@@ -115,17 +106,17 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
         let (value_reg, ctx_reg) = (instr.reg(0), instr.reg(1));
         let coord = otter_bytecode::ContextCoord::from_imm32(instr.imm(2))
             .ok_or(VmError::InvalidOperand)?;
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let value = *read_register(frame, value_reg)?;
         let ctx = *read_register(frame, ctx_reg)?;
         let derived_this = self.derived_this_slot_value(ctx, coord)?;
-        if let Some(popped) = self.pop_frame_above(stack, floor, value, Some(derived_this))? {
+        if let Some(popped) =
+            self.pop_frame_above(run.activation.stack(), floor, value, Some(derived_this))?
+        {
             return Ok(OpStep::Leave(DispatchOutcome::Returned(popped)));
         }
         Ok(OpStep::Activation)
@@ -139,8 +130,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let op = run.function.op(instr);
@@ -154,7 +143,7 @@ impl Interpreter {
         // records that function, read before the call can collect.
         let function_call_target = (jit_installed && op == Op::CallWithThis)
             .then(|| {
-                let frame = stack.get(top_idx)?;
+                let frame = run.activation.stack().get(top_idx)?;
                 let register = |index| {
                     register_operand(function.operand(instr, index))
                         .ok()
@@ -167,7 +156,8 @@ impl Interpreter {
             register_operand(function.operand(instr, 1))
                 .ok()
                 .and_then(|register| {
-                    stack
+                    run.activation
+                        .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
                         .copied()
@@ -177,9 +167,9 @@ impl Interpreter {
             None
         };
         if op == Op::CallWithThis {
-            self.do_call_with_this_exec(stack, function, instr)?;
+            self.do_call_with_this_exec(run.activation.stack(), function, instr)?;
         } else {
-            self.do_call_exec(stack, top_ptr, function, instr)?;
+            self.do_call_exec(&mut run.activation, function, instr)?;
         }
         // Record the resolved typed target before a tier-up hook
         // consumes a newly pushed bytecode frame. Static natives
@@ -192,7 +182,7 @@ impl Interpreter {
             } else if native_target.is_some() {
                 native_target
             } else {
-                self.staged_bytecode_target(stack)
+                self.staged_bytecode_target(run.activation.stack())
                     .map(crate::feedback::OrdinaryCallTarget::Bytecode)
             }
         {
@@ -209,15 +199,14 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
             .then(|| {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -236,10 +225,10 @@ impl Interpreter {
         if jit_installed {
             self.record_call_attempt_feedback(function, instr.instruction_pc);
         }
-        self.do_tail_call_exec(stack, function, instr)?;
+        self.do_tail_call_exec(run.activation.stack(), function, instr)?;
         if jit_installed
             && let Some(target) = self
-                .staged_bytecode_target(stack)
+                .staged_bytecode_target(run.activation.stack())
                 .map(crate::feedback::OrdinaryCallTarget::Bytecode)
                 .or(native_target)
         {
@@ -257,12 +246,10 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
             .then(|| {
-                let frame = &(*top_frame!(top_ptr));
+                let frame = run.activation.frame();
                 let operand = |index| {
                     function
                         .register(instr, index)
@@ -284,7 +271,8 @@ impl Interpreter {
         if jit_installed {
             self.record_call_attempt_feedback(function, instr.instruction_pc);
         }
-        (match self.do_call_forward_arguments_exec(stack, context, function, instr) {
+        (match self.do_call_forward_arguments_exec(run.activation.stack(), context, function, instr)
+        {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -293,7 +281,7 @@ impl Interpreter {
         });
         if jit_installed
             && let Some(target) = self
-                .staged_bytecode_target(stack)
+                .staged_bytecode_target(run.activation.stack())
                 .map(crate::feedback::OrdinaryCallTarget::Bytecode)
                 .or(native_target)
         {
@@ -311,7 +299,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let function_id: u32 = run.function_id;
         let jit_installed: bool = run.jit_installed;
@@ -331,7 +318,8 @@ impl Interpreter {
             .then(|| register_operand(function.operand(instr, 1)).ok())
             .flatten()
             .and_then(|r| {
-                stack
+                run.activation
+                    .stack()
                     .get(top_idx)
                     .and_then(|f| f.registers.get(r as usize).copied())
             });
@@ -392,7 +380,7 @@ impl Interpreter {
                 }),
             _ => None,
         };
-        match self.do_call_method_value_exec(stack, context, function, instr) {
+        match self.do_call_method_value_exec(run.activation.stack(), context, function, instr) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -404,7 +392,8 @@ impl Interpreter {
         // retain `%Function.prototype.call%` and its callable receiver.
         let function_call_target = jit_installed
             .then(|| {
-                stack
+                run.activation
+                    .stack()
                     .staged_request_mut()
                     .map(|request| (request.callee, request.receiver))
             })
@@ -412,7 +401,9 @@ impl Interpreter {
             .and_then(|(callee, receiver)| self.function_prototype_call_target(callee, receiver));
         if let Some(target) = function_call_target {
             let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        } else if jit_installed && let Some(method_fid) = self.staged_bytecode_target(stack) {
+        } else if jit_installed
+            && let Some(method_fid) = self.staged_bytecode_target(run.activation.stack())
+        {
             if let (Some(feedback_site), Some(site)) = (feedback_site, method_site) {
                 let changed = self.note_method_target(feedback_site, method_fid, site);
                 self.commit_method_call_feedback_transition(function, changed);
@@ -435,15 +426,14 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
             .then(|| {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -452,10 +442,10 @@ impl Interpreter {
             })
             .flatten();
         let operands = function.operand_view(instr);
-        self.do_call_spread(stack, operands)?;
+        self.do_call_spread(run.activation.stack(), operands)?;
         if jit_installed
             && let Some(target) = self
-                .staged_bytecode_target(stack)
+                .staged_bytecode_target(run.activation.stack())
                 .map(crate::feedback::OrdinaryCallTarget::Bytecode)
                 .or(native_target)
         {
@@ -472,8 +462,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
@@ -481,7 +469,8 @@ impl Interpreter {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -496,7 +485,8 @@ impl Interpreter {
             register_operand(function.operand(instr, 1))
                 .ok()
                 .and_then(|register| {
-                    stack
+                    run.activation
+                        .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
                         .copied()
@@ -522,11 +512,11 @@ impl Interpreter {
         } else {
             None
         };
-        self.do_construct_exec(stack, function, instr)?;
+        self.do_construct_exec(run.activation.stack(), function, instr)?;
         // Tier-up hook, mirroring `Op::Call`: a bytecode
         // constructor frame pushed by `new` can enter JIT at pc=0.
         if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(stack)
+            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
             && direct_construct_fid == Some(function_id)
         {
             let _ = self.record_ordinary_call_feedback(
@@ -550,8 +540,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
@@ -559,7 +547,8 @@ impl Interpreter {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -575,7 +564,8 @@ impl Interpreter {
             register_operand(function.operand(instr, 1))
                 .ok()
                 .and_then(|register| {
-                    stack
+                    run.activation
+                        .stack()
                         .get(top_idx)
                         .and_then(|frame| frame.registers.get(register as usize))
                         .copied()
@@ -601,9 +591,9 @@ impl Interpreter {
         } else {
             None
         };
-        self.do_super_construct_exec(stack, function, instr)?;
+        self.do_super_construct_exec(run.activation.stack(), function, instr)?;
         if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(stack)
+            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
             && direct_construct_fid == Some(function_id)
         {
             let _ = self.record_ordinary_call_feedback(
@@ -627,15 +617,14 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
             .then(|| {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -650,7 +639,7 @@ impl Interpreter {
         let direct_construct_fid = if jit_installed {
             register_operand(function.operand(instr, 1))
                 .ok()
-                .and_then(|register| top_frame!(top_ptr).registers.get(register as usize))
+                .and_then(|register| run.activation.frame().registers.get(register as usize))
                 .copied()
                 .and_then(|value| {
                     value
@@ -674,9 +663,9 @@ impl Interpreter {
             None
         };
         let operands = function.operand_view(instr);
-        self.do_construct_spread(stack, operands)?;
+        self.do_construct_spread(run.activation.stack(), operands)?;
         if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(stack)
+            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
             && direct_construct_fid == Some(function_id)
         {
             let _ = self.record_ordinary_call_feedback(
@@ -700,15 +689,14 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let native_target = jit_installed
             .then(|| {
                 function
                     .register(instr, 1)
                     .and_then(|register| {
-                        top_frame!(top_ptr)
+                        run.activation
+                            .frame()
                             .registers
                             .get(register as usize)
                             .copied()
@@ -723,7 +711,7 @@ impl Interpreter {
         let direct_construct_fid = if jit_installed {
             register_operand(function.operand(instr, 1))
                 .ok()
-                .and_then(|register| top_frame!(top_ptr).registers.get(register as usize))
+                .and_then(|register| run.activation.frame().registers.get(register as usize))
                 .copied()
                 .and_then(|value| {
                     value
@@ -747,9 +735,9 @@ impl Interpreter {
             None
         };
         let operands = function.operand_view(instr);
-        self.do_super_construct_spread(stack, operands)?;
+        self.do_super_construct_spread(run.activation.stack(), operands)?;
         if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(stack)
+            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
             && direct_construct_fid == Some(function_id)
         {
             let _ = self.record_ordinary_call_feedback(
@@ -772,10 +760,9 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let src = instr.reg(0);
-        self.run_bind_this_value_reg(stack, top_idx, src)?;
+        self.run_bind_this_value_reg(run.activation.stack(), top_idx, src)?;
         Ok(OpStep::Activation)
     }
 
@@ -787,11 +774,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
         let src = instr.reg(0);
-        let value = top_frame!(top_ptr)
+        let value = run
+            .activation
+            .frame()
             .registers
             .get(src as usize)
             .cloned()
@@ -800,7 +787,7 @@ impl Interpreter {
         // frames only when this throw leaves the region.
         let unwind = self.unwind_throw_above(
             context,
-            stack,
+            run.activation.stack(),
             floor,
             value,
             crate::activation_stack::ThrowSite::Instruction,
@@ -824,22 +811,20 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let floor: ActivationFloor = run.floor;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let awaited = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let awaited = *read_register(run.activation.frame(), src)?;
         // A suspended async activation completes with its result
         // promise, rooted across the await's allocations.
         let result = self
-            .frame_cold(&(*top_frame!(top_ptr)))
+            .frame_cold(run.activation.frame())
             .and_then(|cold| cold.async_state.as_ref())
             .map_or(Value::undefined(), |state| {
                 Value::promise(state.result_promise)
             });
         let anchor = self.push_iteration_anchor(result) - 1;
-        let awaited_result = self.do_await(stack, context, dst, awaited);
+        let awaited_result = self.do_await(run.activation.stack(), context, dst, awaited);
         let result = self.iteration_anchor(anchor);
         self.pop_iteration_anchors_to(anchor);
         match awaited_result {
@@ -849,7 +834,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         }
-        if stack.is_at_floor(floor) {
+        if run.activation.stack().is_at_floor(floor) {
             return Ok(OpStep::Leave(DispatchOutcome::Returned(result)));
         }
         Ok(OpStep::Activation)
@@ -875,16 +860,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let (kind_dst, value_dst, src) = instr.reg3();
-        let yielded = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let yielded = *read_register(run.activation.frame(), src)?;
         let owner = self
-            .frame_generator_owner(&(*top_frame!(top_ptr)))
+            .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
-        let frame = stack.last_mut().ok_or_else(|| VmError::InvalidOperand)?;
+        let frame = run
+            .activation
+            .stack()
+            .last_mut()
+            .ok_or_else(|| VmError::InvalidOperand)?;
         frame.advance_pc()?;
-        let popped = stack.pop().expect("frame present");
+        let popped = run.activation.stack().pop().expect("frame present");
         let detached_cold = self.frame_detach_cold(popped);
         let popped = self.park_active_frame(popped);
         owner.park_after_yield_delegate(
@@ -908,7 +895,7 @@ impl Interpreter {
                 crate::generator::AsyncGeneratorState::SuspendedYield,
             );
             self.async_generator_complete_step(Some(context), &owner, Ok(yielded), false)?;
-            match self.async_generator_resume_next(stack, Some(context), &owner) {
+            match self.async_generator_resume_next(run.activation.stack(), Some(context), &owner) {
                 Ok(()) => {}
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
@@ -927,16 +914,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let (kind_dst, value_dst, src) = instr.reg3();
-        let yielded = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let yielded = *read_register(run.activation.frame(), src)?;
         let owner = self
-            .frame_generator_owner(&(*top_frame!(top_ptr)))
+            .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
-        let frame = stack.last_mut().ok_or_else(|| VmError::InvalidOperand)?;
+        let frame = run
+            .activation
+            .stack()
+            .last_mut()
+            .ok_or_else(|| VmError::InvalidOperand)?;
         frame.advance_pc()?;
-        let popped = stack.pop().expect("frame present");
+        let popped = run.activation.stack().pop().expect("frame present");
         let detached_cold = self.frame_detach_cold(popped);
         let popped = self.park_active_frame(popped);
         owner.park_after_yield(
@@ -957,7 +946,12 @@ impl Interpreter {
                 &mut self.gc_heap,
                 crate::generator::AsyncGeneratorState::SuspendedYield,
             );
-            (match self.async_generator_yield_awaited(stack, context, &owner, yielded) {
+            (match self.async_generator_yield_awaited(
+                run.activation.stack(),
+                context,
+                &owner,
+                yielded,
+            ) {
                 Ok(value) => value,
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
@@ -976,30 +970,37 @@ impl Interpreter {
         _instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let owner = self
-            .frame_generator_owner(&(*top_frame!(top_ptr)))
+            .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
-        let callee = top_frame!(top_ptr).self_value;
-        let frame = stack.last_mut().ok_or_else(|| VmError::InvalidOperand)?;
+        let callee = run.activation.frame().self_value;
+        let frame = run
+            .activation
+            .stack()
+            .last_mut()
+            .ok_or_else(|| VmError::InvalidOperand)?;
         frame.advance_pc()?;
-        let popped = stack.pop().expect("frame present");
+        let popped = run.activation.stack().pop().expect("frame present");
         let detached_cold = self.frame_detach_cold(popped);
         let popped = self.park_active_frame(popped);
         owner.park_frame(&mut self.gc_heap, popped, detached_cold);
         // §27.5.1 step 3: the prototype is read after
         // FunctionDeclarationInstantiation; the generator object is
         // this call's completion.
-        let generator =
-            match self.resolve_started_generator(stack, context, owner, callee, function_id) {
-                Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
-            };
+        let generator = match self.resolve_started_generator(
+            run.activation.stack(),
+            context,
+            owner,
+            callee,
+            function_id,
+        ) {
+            Ok(value) => value,
+            Err(CommittedValueError::JavaScript(error)) => return Err(error),
+            Err(CommittedValueError::Fatal(error)) => {
+                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
+            }
+        };
         Ok(OpStep::Leave(DispatchOutcome::Returned(generator)))
     }
 
@@ -1012,11 +1013,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_to_number_regs(context, stack, top_idx, dst, src) {
+        (match self.run_to_number_regs(context, run.activation.stack(), top_idx, dst, src) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1043,8 +1043,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         // Hot fast path: an already-primitive source (the dominant
         // case — numeric loop operands) is its own ToPrimitive
         // result. Skip the hint-token decode and the parked-ladder
@@ -1053,13 +1051,17 @@ impl Interpreter {
         // resume path — where `src` stays non-primitive — intact.
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let recv = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let recv = *read_register(run.activation.frame(), src)?;
         if recv.is_primitive() {
-            write_register(&mut (*top_frame!(top_ptr)), dst, recv)?;
-            top_frame!(top_ptr).advance_pc()?;
+            write_register(run.activation.frame_mut(), dst, recv)?;
+            run.activation.frame_mut().advance_pc()?;
             return Ok(OpStep::Activation);
         }
-        (match self.drive_to_primitive(stack, context, function.operand_view(instr)) {
+        (match self.drive_to_primitive(
+            run.activation.stack(),
+            context,
+            function.operand_view(instr),
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1081,9 +1083,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        match self.drive_get_iterator(stack, context, operands) {
+        match self.drive_get_iterator(run.activation.stack(), context, operands) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1101,11 +1102,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_get_async_iterator_regs(context, &mut *stack, top_idx, dst, src) {
+        (match self.run_get_async_iterator_regs(context, run.activation.stack(), top_idx, dst, src)
+        {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1128,39 +1129,41 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         // §7.4.8 IteratorStepValue — a throw out of `next` or out
         // of the result's getters sets the record's [[Done]], so
         // a handler's IteratorClose leaves it alone.
         let iter_reg = instr.reg(2);
-        let cursor = crate::iterator_record::RecordCursor::read(&(*top_frame!(top_ptr)), iter_reg)?;
+        let cursor = crate::iterator_record::RecordCursor::read(run.activation.frame(), iter_reg)?;
         if cursor != crate::iterator_record::RecordCursor::Generic {
             if let crate::iterator_record::RecordCursor::Fast(_) = cursor {
-                let array = *read_register(&(*top_frame!(top_ptr)), iter_reg)?;
+                let array = *read_register(run.activation.frame(), iter_reg)?;
                 if let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
                 {
                     feedback.record_element_family(self.element_family_of(array));
                 }
             }
-            let (value, done) = match self.step_fast_array_record(context, stack, top_idx, iter_reg)
-            {
+            let (value, done) = match self.step_fast_array_record(
+                context,
+                run.activation.stack(),
+                top_idx,
+                iter_reg,
+            ) {
                 Ok(step) => step,
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
                     return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
                 }
             };
-            let frame = &mut (*top_frame!(top_ptr));
+            let frame = run.activation.frame_mut();
             write_register(frame, instr.reg(0), value)?;
             write_register(frame, instr.reg(1), Value::boolean(done))?;
             frame.advance_pc()?;
             return Ok(OpStep::Activation);
         }
-        let iterator = *read_register(&(*top_frame!(top_ptr)), iter_reg)?;
+        let iterator = *read_register(run.activation.frame(), iter_reg)?;
         let operands = function.operand_view(instr);
-        match self.drive_iterator_next(stack, context, operands) {
+        match self.drive_iterator_next(run.activation.stack(), context, operands) {
             Ok(true) => return Ok(OpStep::Activation),
             Ok(false) => {}
             Err(error) => {
@@ -1175,7 +1178,7 @@ impl Interpreter {
         }
         let value_dst = instr.reg(0);
         let done_dst = instr.reg(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         if let Err(e) = self.run_iterator_next_regs(frame, value_dst, done_dst, iter_reg) {
             self.iterator_mark_done(iterator);
             return Err(e);
@@ -1191,17 +1194,21 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        match self.close_iterator_record(context, stack, top_idx, instr.reg(0), false) {
+        match self.close_iterator_record(
+            context,
+            run.activation.stack(),
+            top_idx,
+            instr.reg(0),
+            false,
+        ) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         }
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -1214,17 +1221,21 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
-        match self.close_iterator_record(context, stack, top_idx, instr.reg(0), true) {
+        match self.close_iterator_record(
+            context,
+            run.activation.stack(),
+            top_idx,
+            instr.reg(0),
+            true,
+        ) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         }
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -1236,22 +1247,21 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let result_reg = instr.reg(0);
         let called_reg = instr.reg(1);
         let iter_reg = instr.reg(2);
-        let iterator = *read_register(&(*top_frame!(top_ptr)), iter_reg)?;
+        let iterator = *read_register(run.activation.frame(), iter_reg)?;
         // §7.4.11 steps 3-5: an iterator without a `return`
         // is already closed, and the caller skips the await.
-        let outcome = match self.async_iterator_return_call(stack, context, iterator) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        };
-        let frame = &mut (*top_frame!(top_ptr));
+        let outcome =
+            match self.async_iterator_return_call(run.activation.stack(), context, iterator) {
+                Ok(value) => value,
+                Err(CommittedValueError::JavaScript(error)) => return Err(error),
+                Err(CommittedValueError::Fatal(error)) => {
+                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
+                }
+            };
+        let frame = run.activation.frame_mut();
         match outcome {
             Some(result) => {
                 write_register(frame, result_reg, result)?;
@@ -1273,9 +1283,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let value_reg = instr.reg(0);
-        let value = *read_register(&(*top_frame!(top_ptr)), value_reg)?;
+        let value = *read_register(run.activation.frame(), value_reg)?;
         // §7.4.11 step 8 — the awaited `return` result is an
         // Object or the close is a TypeError.
         if !value.is_object() && !value.is_proxy() {
@@ -1283,7 +1292,7 @@ impl Interpreter {
                 self.err_type(("iterator `return` did not yield an object".to_string()).into())
             );
         }
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -1302,7 +1311,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let key = context
             .property_atom(instr.const_word(2))
@@ -1313,7 +1321,7 @@ impl Interpreter {
         );
         (match self.run_has_named_property_reg(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             instr.reg(0),
             instr.reg(1),
@@ -1352,7 +1360,7 @@ impl Interpreter {
             )
             .ok_or(VmError::InvalidOperand)?;
         slot.record_attempt();
-        let frame = top_frame!(run.top_ptr);
+        let frame = run.activation.frame_mut();
         let receiver = *read_register(frame, obj_reg)?;
         slot.record_length_receiver(key.name(), receiver);
         let hit = receiver
@@ -1367,9 +1375,16 @@ impl Interpreter {
             }
             Some(crate::property_ic::LoadHit::Getter(getter)) => {
                 slot.record_hit();
-                self.drive_getter(run.stack, context, obj_reg, dst, getter)
+                self.drive_getter(run.activation.stack(), context, obj_reg, dst, getter)
             }
-            None => self.drive_uncached_load_property(run.stack, context, dst, obj_reg, key, slot),
+            None => self.drive_uncached_load_property(
+                run.activation.stack(),
+                context,
+                dst,
+                obj_reg,
+                key,
+                slot,
+            ),
         };
         if match handled {
             Ok(value) => value,
@@ -1380,7 +1395,14 @@ impl Interpreter {
         } {
             return Ok(OpStep::Activation);
         }
-        (match self.run_load_property_reg(context, run.stack, run.top_idx, dst, obj_reg, key) {
+        (match self.run_load_property_reg(
+            context,
+            run.activation.stack(),
+            run.top_idx,
+            dst,
+            obj_reg,
+            key,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1399,13 +1421,11 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let function_id: u32 = run.function_id;
         let jit_installed: bool = run.jit_installed;
         let (dst, recv_reg, key_reg) = instr.reg3();
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let (recv, key) = match (
             read_register(frame, recv_reg),
             read_register(frame, key_reg),
@@ -1436,13 +1456,18 @@ impl Interpreter {
                 && let Some(value) =
                     self.keyed_name_load(context, function_id, instr.instruction_pc, recv, key)
             {
-                let frame = &mut (*top_frame!(top_ptr));
+                let frame = run.activation.frame_mut();
                 write_register(frame, dst, value)?;
                 frame.advance_pc()?;
                 return Ok(OpStep::Activation);
             }
         }
-        if match self.drive_load_element(stack, context, (dst, key_reg), (recv, key)) {
+        if match self.drive_load_element(
+            run.activation.stack(),
+            context,
+            (dst, key_reg),
+            (recv, key),
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1451,7 +1476,14 @@ impl Interpreter {
         } {
             return Ok(OpStep::Activation);
         }
-        (match self.run_load_element_regs(context, stack, top_idx, dst, recv_reg, key_reg) {
+        (match self.run_load_element_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            recv_reg,
+            key_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1469,8 +1501,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let home_reg = instr.reg(1);
@@ -1479,10 +1509,10 @@ impl Interpreter {
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?
             .name();
-        let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
+        let home = *read_register(run.activation.frame(), home_reg)?;
         (match self.run_load_super_property(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             dst,
             home,
@@ -1505,15 +1535,13 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let (dst, home_reg, key_reg) = instr.reg3();
-        let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
-        let key_raw = *read_register(&(*top_frame!(top_ptr)), key_reg)?;
+        let home = *read_register(run.activation.frame(), home_reg)?;
+        let key_raw = *read_register(run.activation.frame(), key_reg)?;
         (match self.run_load_super_property(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             dst,
             home,
@@ -1536,8 +1564,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let home_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
@@ -1546,12 +1572,12 @@ impl Interpreter {
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?
             .name();
-        let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
-        let value = *read_register(&(*top_frame!(top_ptr)), value_reg)?;
-        let strict = context.function_is_strict(top_frame!(top_ptr).function_id);
+        let home = *read_register(run.activation.frame(), home_reg)?;
+        let value = *read_register(run.activation.frame(), value_reg)?;
+        let strict = context.function_is_strict(run.activation.frame().function_id);
         (match self.run_store_super_property(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             home,
             SuperReadKey::Resolved(VmPropertyKey::String(name)),
@@ -1575,17 +1601,15 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let (home_reg, key_reg, value_reg) = instr.reg3();
-        let home = *read_register(&(*top_frame!(top_ptr)), home_reg)?;
-        let key_raw = *read_register(&(*top_frame!(top_ptr)), key_reg)?;
-        let value = *read_register(&(*top_frame!(top_ptr)), value_reg)?;
-        let strict = context.function_is_strict(top_frame!(top_ptr).function_id);
+        let home = *read_register(run.activation.frame(), home_reg)?;
+        let key_raw = *read_register(run.activation.frame(), key_reg)?;
+        let value = *read_register(run.activation.frame(), value_reg)?;
+        let strict = context.function_is_strict(run.activation.frame().function_id);
         (match self.run_store_super_property(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             home,
             SuperReadKey::Computed(key_raw),
@@ -1613,10 +1637,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        if match self.drive_store_property(stack, context, operands, false) {
+        if match self.drive_store_property(run.activation.stack(), context, operands, false) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1631,8 +1654,15 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
-        (match self.run_store_property_reg(context, &mut *stack, top_idx, obj_reg, key, src, false)
-        {
+        (match self.run_store_property_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            obj_reg,
+            key,
+            src,
+            false,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1652,10 +1682,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        if match self.drive_store_property(stack, context, operands, true) {
+        if match self.drive_store_property(run.activation.stack(), context, operands, true) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1670,7 +1699,15 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
-        (match self.run_store_property_reg(context, &mut *stack, top_idx, obj_reg, key, src, true) {
+        (match self.run_store_property_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            obj_reg,
+            key,
+            src,
+            true,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1691,8 +1728,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let jit_installed: bool = run.jit_installed;
         let strict = instr.op == Op::StoreElementStrict;
         let (recv_reg, idx_reg, src_reg) = instr.reg3();
@@ -1704,7 +1739,7 @@ impl Interpreter {
             ))
         };
         let function_id = run.function_id;
-        let (mut receiver, mut key, mut value) = read_operands(&(*top_frame!(top_ptr)))?;
+        let (mut receiver, mut key, mut value) = read_operands(run.activation.frame())?;
         if jit_installed
             && let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
         {
@@ -1715,7 +1750,7 @@ impl Interpreter {
             && receiver.as_object().is_some()
         {
             match self.keyed_name_store(
-                stack,
+                run.activation.stack(),
                 context,
                 function_id,
                 instr.instruction_pc,
@@ -1724,12 +1759,12 @@ impl Interpreter {
                 value,
             ) {
                 Ok(true) => {
-                    top_frame!(top_ptr).advance_pc()?;
+                    run.activation.frame_mut().advance_pc()?;
                     return Ok(OpStep::Activation);
                 }
                 Ok(false) => {
                     // A keyed store miss may collect while trying to add a slot.
-                    (receiver, key, value) = read_operands(&(*top_frame!(top_ptr)))?;
+                    (receiver, key, value) = read_operands(run.activation.frame())?;
                 }
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
@@ -1737,8 +1772,15 @@ impl Interpreter {
                 }
             }
         }
-        (match self.store_element_values(stack, context, function_id, receiver, key, value, strict)
-        {
+        (match self.store_element_values(
+            run.activation.stack(),
+            context,
+            function_id,
+            receiver,
+            key,
+            value,
+            strict,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1747,7 +1789,7 @@ impl Interpreter {
         });
         // The synchronous helper completed the full effect (or
         // threw), so publish exactly one resume increment.
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -1759,13 +1801,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let (dst, lhs, rhs) = instr.reg3();
-        let lhs = *read_register(&(*top_frame!(top_ptr)), lhs)?;
-        let rhs = *read_register(&(*top_frame!(top_ptr)), rhs)?;
+        let lhs = *read_register(run.activation.frame(), lhs)?;
+        let rhs = *read_register(run.activation.frame(), rhs)?;
         let result = match self.object_protocol_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ObjectProtocolValueOp::Instanceof,
             lhs,
@@ -1777,7 +1817,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -1793,13 +1833,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let (dst, lhs, rhs) = instr.reg3();
-        let lhs = *read_register(&(*top_frame!(top_ptr)), lhs)?;
-        let rhs = *read_register(&(*top_frame!(top_ptr)), rhs)?;
+        let lhs = *read_register(run.activation.frame(), lhs)?;
+        let rhs = *read_register(run.activation.frame(), rhs)?;
         let result = match self.object_protocol_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ObjectProtocolValueOp::HasProperty,
             lhs,
@@ -1811,7 +1849,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -1826,10 +1864,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let operands = function.operand_view(instr);
-        if match self.drive_delete_property_proxy(stack, context, operands) {
+        if match self.drive_delete_property_proxy(run.activation.stack(), context, operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1844,18 +1880,18 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
-        let strict = context.function_is_strict(top_frame!(top_ptr).function_id);
+        let strict = context.function_is_strict(run.activation.frame().function_id);
         // `delete` has an object fast path that bypasses the
         // §28.3 MOP funnel; trigger deferred-namespace
         // evaluation here (named delete is never symbol-like
         // unless the key is "then").
-        let receiver = *read_register(&(*top_frame!(top_ptr)), obj_reg)?;
+        let receiver = *read_register(run.activation.frame(), obj_reg)?;
         if receiver
             .as_object()
             .is_some_and(|o| crate::object::deferred_namespace_target(o, &self.gc_heap).is_some())
         {
             (match self.ensure_deferred_namespace_ready(
-                stack,
+                run.activation.stack(),
                 context,
                 &receiver,
                 key.name() != "then",
@@ -1867,7 +1903,7 @@ impl Interpreter {
                 }
             });
         }
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_delete_property_reg(context, frame, dst, obj_reg, key, strict)?;
         Ok(OpStep::Activation)
     }
@@ -1881,11 +1917,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        if match self.drive_delete_element_proxy(stack, context, operands) {
+        if match self.drive_delete_element_proxy(run.activation.stack(), context, operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1895,18 +1929,23 @@ impl Interpreter {
             return Ok(OpStep::Activation);
         }
         let (dst, obj_reg, idx_reg) = instr.reg3();
-        let strict = context.function_is_strict(top_frame!(top_ptr).function_id);
-        let receiver = *read_register(&(*top_frame!(top_ptr)), obj_reg)?;
+        let strict = context.function_is_strict(run.activation.frame().function_id);
+        let receiver = *read_register(run.activation.frame(), obj_reg)?;
         if receiver
             .as_object()
             .is_some_and(|o| crate::object::deferred_namespace_target(o, &self.gc_heap).is_some())
         {
-            let key_val = *read_register(&(*top_frame!(top_ptr)), idx_reg)?;
+            let key_val = *read_register(run.activation.frame(), idx_reg)?;
             let symbol_like = key_val.as_symbol(&self.gc_heap).is_some()
                 || key_val
                     .as_string(&self.gc_heap)
                     .is_some_and(|s| s.to_lossy_string(&self.gc_heap) == "then");
-            (match self.ensure_deferred_namespace_ready(stack, context, &receiver, !symbol_like) {
+            (match self.ensure_deferred_namespace_ready(
+                run.activation.stack(),
+                context,
+                &receiver,
+                !symbol_like,
+            ) {
                 Ok(value) => value,
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
@@ -1914,8 +1953,15 @@ impl Interpreter {
                 }
             });
         }
-        (match self.run_delete_element_regs(context, stack, top_idx, dst, obj_reg, idx_reg, strict)
-        {
+        (match self.run_delete_element_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            obj_reg,
+            idx_reg,
+            strict,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -1936,13 +1982,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.object_protocol_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ObjectProtocolValueOp::GetPrototype,
             source,
@@ -1954,7 +1998,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -1968,14 +2012,12 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let obj_reg = instr.reg(0);
         let proto_reg = instr.reg(1);
-        let object = *read_register(&(*top_frame!(top_ptr)), obj_reg)?;
-        let prototype = *read_register(&(*top_frame!(top_ptr)), proto_reg)?;
+        let object = *read_register(run.activation.frame(), obj_reg)?;
+        let prototype = *read_register(run.activation.frame(), proto_reg)?;
         match self.object_protocol_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ObjectProtocolValueOp::SetPrototype,
             object,
@@ -1987,7 +2029,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2004,9 +2046,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        self.run_eval_operands(context, stack, operands)?;
+        self.run_eval_operands(context, run.activation.stack(), operands)?;
         Ok(OpStep::Activation)
     }
 
@@ -2018,23 +2059,21 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let op = run.function.op(instr);
         let dst = instr.reg(0);
         let key = (op == Op::LoadArgumentsElement)
-            .then(|| read_register(&(*top_frame!(top_ptr)), instr.reg(1)).copied())
+            .then(|| read_register(run.activation.frame(), instr.reg(1)).copied())
             .transpose()?;
-        let value = match self.read_frame_arguments(context, stack, top_idx, key) {
+        let value = match self.read_frame_arguments(context, run.activation.stack(), top_idx, key) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        write_register(&mut (*top_frame!(top_ptr)), dst, value)?;
-        top_frame!(top_ptr).advance_pc()?;
+        write_register(run.activation.frame_mut(), dst, value)?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2046,10 +2085,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
-        self.run_collect_arguments_reg(context, stack, top_idx, dst, ctx)?;
+        self.run_collect_arguments_reg(context, run.activation.stack(), top_idx, dst, ctx)?;
         Ok(OpStep::Activation)
     }
 
@@ -2061,14 +2099,13 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let bits = context
             .number_constant_bits(idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
         let value = NumberValue::from_f64(f64::from_bits(bits));
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, Value::number(value))?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2082,11 +2119,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
         let value = self.load_string_constant_value(context, idx)?;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2100,13 +2136,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::LoadLength,
             source,
@@ -2119,7 +2153,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2132,10 +2166,9 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let truthy = read_register(frame, src)?.to_boolean(&self.gc_heap);
         write_register(frame, dst, Value::boolean(!truthy))?;
         frame.advance_pc()?;
@@ -2149,10 +2182,9 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let truthy = read_register(frame, src)?.to_boolean(&self.gc_heap);
         write_register(frame, dst, Value::boolean(truthy))?;
         frame.advance_pc()?;
@@ -2166,9 +2198,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let (dst, recv, idx) = instr.reg3();
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_get_string_index_regs(frame, dst, recv, idx)?;
         Ok(OpStep::Activation)
     }
@@ -2181,13 +2212,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::TypeOf,
             source,
@@ -2200,7 +2229,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2214,14 +2243,13 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let test = function
             .imm32(instr, 2)
             .and_then(otter_bytecode::TypeOfTest::decode)
             .ok_or(VmError::InvalidOperand)?;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let kind = read_register(frame, src)?.typeof_kind_with_heap(&self.gc_heap);
         write_register(
             frame,
@@ -2239,9 +2267,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
-        let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
+        let mut frame = ActiveFrameMut::from_frame(run.activation.frame_mut());
         self.frame_load_this(&mut frame, dst)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2255,12 +2282,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
-        let new_target = top_frame!(top_ptr).new_target();
+        let new_target = run.activation.frame().new_target();
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::LoadNewTarget,
             Value::undefined(),
@@ -2273,7 +2298,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2286,10 +2311,9 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
-        self.run_new_object_reg(&mut *stack, top_idx, dst)?;
+        self.run_new_object_reg(run.activation.stack(), top_idx, dst)?;
         Ok(OpStep::Activation)
     }
 
@@ -2301,12 +2325,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
         let placement =
             self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
-        self.run_new_array_operands(&mut *stack, top_idx, placement, operands)?;
+        self.run_new_array_operands(run.activation.stack(), top_idx, placement, operands)?;
         Ok(OpStep::Activation)
     }
 
@@ -2319,12 +2342,11 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let boilerplate = instr.const_word(1);
         let placement =
             self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_new_array_boilerplate_reg(context, frame, dst, boilerplate, placement)?;
         Ok(OpStep::Activation)
     }
@@ -2338,12 +2360,17 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
         let placement =
             self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
-        self.run_new_object_literal_operands(&mut *stack, top_idx, context, placement, operands)?;
+        self.run_new_object_literal_operands(
+            run.activation.stack(),
+            top_idx,
+            context,
+            placement,
+            operands,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -2355,10 +2382,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_load_regexp_reg(context, frame, dst, idx)?;
         Ok(OpStep::Activation)
     }
@@ -2371,10 +2397,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_load_bigint_reg(context, frame, dst, idx)?;
         Ok(OpStep::Activation)
     }
@@ -2386,9 +2411,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
-        let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
+        let mut frame = ActiveFrameMut::from_frame(run.activation.frame_mut());
         self.frame_load_closure_context(&mut frame, dst)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2401,9 +2425,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
-        let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
+        let mut frame = ActiveFrameMut::from_frame(run.activation.frame_mut());
         self.frame_load_self(&mut frame, dst)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2417,10 +2440,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let (dst, parent) = (instr.reg(0), instr.reg(1));
         let scope = instr.imm(2) as u32;
-        let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
+        let mut frame = ActiveFrameMut::from_frame(run.activation.frame_mut());
         self.frame_create_context(context, &mut frame, dst, parent, scope)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2433,9 +2455,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let (dst, src) = (instr.reg(0), instr.reg(1));
-        let mut frame = ActiveFrameMut::from_frame(&mut (*top_frame!(top_ptr)));
+        let mut frame = ActiveFrameMut::from_frame(run.activation.frame_mut());
         self.frame_copy_context(&mut frame, dst, src)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2449,11 +2470,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let value = self.load_context_slot_value(
             context,
             *read_register(frame, ctx)?,
@@ -2473,11 +2493,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let (value, target) = (*read_register(frame, src)?, *read_register(frame, ctx)?);
         self.store_context_slot_value(
             context,
@@ -2486,7 +2505,7 @@ impl Interpreter {
             value,
             op == Op::StoreContextSlotChecked,
         )?;
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2497,13 +2516,12 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let (src, ctx) = (instr.reg(0), instr.reg(1));
         let coord = instr.imm(2);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let (value, target) = (*read_register(frame, src)?, *read_register(frame, ctx)?);
         self.bind_this_context_slot_value(target, coord, value)?;
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2515,12 +2533,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
-        self.collect_rest(&mut *stack, top_idx, function.param_count, dst)?;
-        top_frame!(top_ptr).advance_pc()?;
+        self.collect_rest(run.activation.stack(), top_idx, function.param_count, dst)?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2532,10 +2548,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_make_function_reg(context, frame, dst, idx)?;
         Ok(OpStep::Activation)
     }
@@ -2548,7 +2563,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = function.reg(instr, 0);
         let ctor_reg = function.reg(instr, 1);
@@ -2558,7 +2572,7 @@ impl Interpreter {
         // pre-existing bytecode; `undefined` = base class.
         let parent_reg = function.register(instr, 4);
         self.run_make_class_regs(
-            &mut *stack,
+            run.activation.stack(),
             top_idx,
             dst,
             ctor_reg,
@@ -2577,12 +2591,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let kind_idx = instr.const_word(1);
         let msg_reg = instr.reg(2);
-        (match self.run_new_error_regs(context, &mut *stack, top_idx, dst, kind_idx, msg_reg) {
+        (match self.run_new_error_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            kind_idx,
+            msg_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -2599,9 +2619,8 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_load_global_this_reg(frame, dst)?;
         Ok(OpStep::Activation)
     }
@@ -2614,11 +2633,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        (match self.run_load_global_or_throw_reg(context, stack, top_idx, dst, name_idx) {
+        (match self.run_load_global_or_throw_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            name_idx,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -2636,11 +2660,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        (match self.run_load_global_or_undefined_reg(context, stack, top_idx, dst, name_idx) {
+        (match self.run_load_global_or_undefined_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            name_idx,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -2659,10 +2688,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let name_idx = instr.const_word(0);
         let configurable = function.imm32(instr, 1).unwrap_or(0) != 0;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_declare_global_var_reg(context, frame, name_idx, configurable)?;
         Ok(OpStep::Activation)
     }
@@ -2676,11 +2704,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let site_idx = instr.const_word(1);
-        self.run_get_template_object_reg(context, stack, top_idx, dst, site_idx)?;
+        self.run_get_template_object_reg(context, run.activation.stack(), top_idx, dst, site_idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -2695,11 +2722,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, coord) = (instr.const_word(2), instr.imm(3));
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let value = self.load_lookup_slot_value(
             context,
             function_id,
@@ -2721,7 +2747,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let value_reg = function.reg(instr, 0);
         let ctx = function.reg(instr, 1);
@@ -2730,7 +2755,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)?;
         let coord = function.imm32(instr, 3).ok_or(VmError::InvalidOperand)?;
         let fallback = function.imm32(instr, 4).ok_or(VmError::InvalidOperand)?;
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let (value, target) = (
             *read_register(frame, value_reg)?,
             *read_register(frame, ctx)?,
@@ -2744,7 +2769,7 @@ impl Interpreter {
             fallback,
             value,
         )?;
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2756,13 +2781,12 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
+        let target = *read_register(run.activation.frame(), ctx)?;
         let value = self.delete_lookup_slot_value(context, function_id, target, name_idx, depth)?;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2776,13 +2800,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let op = run.function.op(instr);
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
+        let target = *read_register(run.activation.frame(), ctx)?;
         let missing = if op == Op::LoadLookupGlobal {
             otter_bytecode::opcode_schema::BindingMissing::Throw
         } else {
@@ -2790,7 +2812,7 @@ impl Interpreter {
         };
         let value = match self.load_lookup_global_value(
             context,
-            stack,
+            run.activation.stack(),
             function_id,
             target,
             name_idx,
@@ -2803,7 +2825,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2817,19 +2839,17 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let (value, target) = (
             *read_register(frame, value_reg)?,
             *read_register(frame, ctx)?,
         );
         (match self.store_lookup_global_value(
             context,
-            stack,
+            run.activation.stack(),
             function_id,
             target,
             name_idx,
@@ -2842,7 +2862,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         });
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2854,14 +2874,13 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, depth) = (instr.const_word(2), instr.imm(3));
-        let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
+        let target = *read_register(run.activation.frame(), ctx)?;
         let value =
             self.delete_lookup_global_value(context, function_id, target, name_idx, depth)?;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -2876,11 +2895,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (dst, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, target_imm) = (instr.const_word(2), instr.imm(3));
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         let reference = self.resolve_lookup_ref_value(
             context,
             function_id,
@@ -2901,19 +2919,17 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (value_reg, reference_reg) = (instr.reg(0), instr.reg(1));
         let (name_idx, mode) = (instr.const_word(2), instr.imm(3));
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let (value, reference) = (
             *read_register(frame, value_reg)?,
             *read_register(frame, reference_reg)?,
         );
         (match self.store_ref_value(
             context,
-            stack,
+            run.activation.stack(),
             function_id,
             reference,
             name_idx,
@@ -2926,7 +2942,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         });
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2939,13 +2955,12 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let ctx = instr.reg(0);
         let (name_idx, var_depth) = (instr.const_word(1), instr.imm(2));
-        let target = *read_register(&(*top_frame!(top_ptr)), ctx)?;
+        let target = *read_register(run.activation.frame(), ctx)?;
         self.declare_eval_var_value(context, function_id, target, name_idx, var_depth)?;
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2957,17 +2972,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let function_id: u32 = run.function_id;
         let (value_reg, ctx) = (instr.reg(0), instr.reg(1));
         let (name_idx, var_depth) = (instr.const_word(2), instr.imm(3));
-        let frame = &(*top_frame!(top_ptr));
+        let frame = run.activation.frame();
         let (value, target) = (
             *read_register(frame, value_reg)?,
             *read_register(frame, ctx)?,
         );
         self.store_var_scope_value(context, function_id, target, name_idx, var_depth, value)?;
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -2981,11 +2995,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let desc_idx = instr.const_word(1);
-        self.run_new_private_name_reg(context, stack, top_idx, dst, desc_idx)?;
+        self.run_new_private_name_reg(context, run.activation.stack(), top_idx, dst, desc_idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -2998,11 +3011,10 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let name_idx = instr.const_word(0);
         let value_reg = instr.reg(1);
         let deletable = function.imm32(instr, 2).unwrap_or(0) != 0;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_define_global_function_reg(context, frame, name_idx, value_reg, deletable)?;
         Ok(OpStep::Activation)
     }
@@ -3016,10 +3028,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let name_idx = instr.const_word(0);
         let is_const = function.imm32(instr, 1).unwrap_or(0) != 0;
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_declare_global_lex_reg(context, frame, name_idx, is_const)?;
         Ok(OpStep::Activation)
     }
@@ -3033,14 +3044,18 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let value_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
         let strict = function.imm32(instr, 2).unwrap_or(0) != 0;
-        (match self
-            .run_store_global_binding_reg(context, stack, top_idx, value_reg, name_idx, strict)
-        {
+        (match self.run_store_global_binding_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            value_reg,
+            name_idx,
+            strict,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3058,10 +3073,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let value_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_init_global_lex_reg(context, frame, value_reg, name_idx)?;
         Ok(OpStep::Activation)
     }
@@ -3076,11 +3090,10 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let kind = function.imm32(instr, 0).unwrap_or(0);
         let reg = instr.reg(1);
-        self.run_class_check_reg(context, stack, top_idx, kind as u32, reg)?;
+        self.run_class_check_reg(context, run.activation.stack(), top_idx, kind as u32, reg)?;
         Ok(OpStep::Activation)
     }
 
@@ -3094,20 +3107,23 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let (obj_reg, key_reg, value_reg) = instr.reg3();
-        (match self
-            .run_define_data_property_regs(context, stack, top_idx, obj_reg, key_reg, value_reg)
-        {
+        (match self.run_define_data_property_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            obj_reg,
+            key_reg,
+            value_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         });
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -3120,12 +3136,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let fn_reg = instr.reg(0);
         let key_reg = instr.reg(1);
         let prefix_idx = instr.const_word(2);
-        self.run_set_function_name_reg(context, stack, top_idx, fn_reg, key_reg, prefix_idx)?;
+        self.run_set_function_name_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            fn_reg,
+            key_reg,
+            prefix_idx,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3139,10 +3161,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let (dst, obj_reg, key_reg) = instr.reg3();
-        (match self.run_private_get_reg(context, stack, top_idx, dst, obj_reg, key_reg) {
+        (match self.run_private_get_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            obj_reg,
+            key_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3162,10 +3190,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let (obj_reg, key_reg, value_reg) = instr.reg3();
-        (match self.run_private_set_reg(context, stack, top_idx, obj_reg, key_reg, value_reg) {
+        (match self.run_private_set_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            obj_reg,
+            key_reg,
+            value_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3186,15 +3220,14 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let value = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let value = *read_register(run.activation.frame(), src)?;
         let result = if value.is_number() {
             value
         } else {
-            match crate::coerce::to_numeric_or_throw(self, stack, context, &value) {
+            match crate::coerce::to_numeric_or_throw(self, run.activation.stack(), context, &value)
+            {
                 Ok(value) => value,
                 Err(CommittedValueError::JavaScript(error)) => return Err(error),
                 Err(CommittedValueError::Fatal(error)) => {
@@ -3202,7 +3235,7 @@ impl Interpreter {
                 }
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -3219,13 +3252,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::ToObject,
             source,
@@ -3238,7 +3269,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -3254,13 +3285,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::ToPropertyKey,
             source,
@@ -3273,7 +3302,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -3291,11 +3320,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let obj_reg = instr.reg(0);
         let brand_reg = instr.reg(1);
-        (match self.run_private_brand_check_reg(context, stack, top_idx, obj_reg, brand_reg) {
+        (match self.run_private_brand_check_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            obj_reg,
+            brand_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3315,8 +3349,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3326,7 +3358,7 @@ impl Interpreter {
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let delta = function.imm32(instr, 2).unwrap_or(1);
-        (match self.run_increment_regs(stack, context, top_ptr, dst, src, delta, feedback) {
+        (match self.run_increment_regs(&mut run.activation, context, dst, src, delta, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3345,10 +3377,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let name_idx = instr.const_word(0);
         let kind = function.imm32(instr, 1).unwrap_or(0);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_validate_global_decl_reg(context, frame, name_idx, kind)?;
         Ok(OpStep::Activation)
     }
@@ -3361,11 +3392,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let name_idx = instr.const_word(0);
         let value_reg = instr.reg(1);
-        (match self.run_define_global_var_reg(context, stack, top_idx, name_idx, value_reg) {
+        (match self.run_define_global_var_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            name_idx,
+            value_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3383,11 +3419,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
-        self.run_import_namespace_reg(context, stack, top_idx, dst, spec_idx)?;
+        self.run_import_namespace_reg(context, run.activation.stack(), top_idx, dst, spec_idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -3399,11 +3434,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
-        self.run_import_namespace_deferred_reg(context, stack, top_idx, dst, spec_idx)?;
+        self.run_import_namespace_deferred_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            spec_idx,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3415,11 +3455,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
-        self.run_module_namespace_object_reg(context, stack, top_idx, dst, spec_idx)?;
+        self.run_module_namespace_object_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            spec_idx,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3431,12 +3476,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let url_idx = instr.const_word(1);
         let name_idx = instr.const_word(2);
-        self.run_load_import_binding_reg(context, stack, top_idx, dst, url_idx, name_idx)?;
+        self.run_load_import_binding_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            url_idx,
+            name_idx,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3448,11 +3499,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let url_idx = instr.const_word(1);
-        self.run_evaluate_module_const(context, stack, top_idx, dst, url_idx)?;
+        self.run_evaluate_module_const(context, run.activation.stack(), top_idx, dst, url_idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -3464,10 +3514,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let url_idx = instr.const_word(0);
-        self.run_mark_module_evaluated_const(context, stack, top_idx, url_idx)?;
+        self.run_mark_module_evaluated_const(context, run.activation.stack(), top_idx, url_idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -3479,11 +3528,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let spec_reg = instr.reg(1);
-        self.run_import_meta_resolve_regs(context, stack, top_idx, dst, spec_reg)?;
+        self.run_import_meta_resolve_regs(context, run.activation.stack(), top_idx, dst, spec_reg)?;
         Ok(OpStep::Activation)
     }
 
@@ -3495,11 +3543,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        self.run_promise_fulfilled_of_regs(context, stack, top_idx, dst, src)?;
+        self.run_promise_fulfilled_of_regs(context, run.activation.stack(), top_idx, dst, src)?;
         Ok(OpStep::Activation)
     }
 
@@ -3510,11 +3557,10 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let arr_reg = instr.reg(0);
         let value_reg = instr.reg(1);
-        self.run_array_push_regs(&mut *stack, top_idx, arr_reg, value_reg)?;
+        self.run_array_push_regs(run.activation.stack(), top_idx, arr_reg, value_reg)?;
         Ok(OpStep::Activation)
     }
 
@@ -3526,18 +3572,22 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let (array_reg, iterable_reg) = (instr.reg(0), instr.reg(1));
-        match self.spread_append(context, stack, top_idx, array_reg, iterable_reg) {
+        match self.spread_append(
+            context,
+            run.activation.stack(),
+            top_idx,
+            array_reg,
+            iterable_reg,
+        ) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         }
-        top_frame!(top_ptr).advance_pc()?;
+        run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -3548,11 +3598,10 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let target_reg = instr.reg(1);
-        self.run_new_weak_ref_regs(&mut *stack, top_idx, dst, target_reg)?;
+        self.run_new_weak_ref_regs(run.activation.stack(), top_idx, dst, target_reg)?;
         Ok(OpStep::Activation)
     }
 
@@ -3564,11 +3613,16 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let callback_reg = instr.reg(1);
-        self.run_new_finalization_registry_regs(context, &mut *stack, top_idx, dst, callback_reg)?;
+        self.run_new_finalization_registry_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            callback_reg,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3580,12 +3634,18 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let kind_idx = instr.const_word(1);
         let iter_reg = instr.reg(2);
-        self.run_new_collection_regs(context, &mut *stack, top_idx, dst, kind_idx, iter_reg)?;
+        self.run_new_collection_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            kind_idx,
+            iter_reg,
+        )?;
         Ok(OpStep::Activation)
     }
 
@@ -3597,10 +3657,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_symbol_load_reg(context, frame, dst, name_idx)?;
         Ok(OpStep::Activation)
     }
@@ -3613,10 +3672,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_temporal_load_reg(context, frame, dst, name_idx)?;
         Ok(OpStep::Activation)
     }
@@ -3630,11 +3688,16 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
-        (match self.run_global_binding_exists_reg(context, stack, top_idx, dst, name_idx) {
+        (match self.run_global_binding_exists_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            name_idx,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3653,14 +3716,18 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let value_reg = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
         let exists_reg = instr.reg(2);
-        (match self
-            .run_store_global_checked_reg(context, stack, top_idx, value_reg, name_idx, exists_reg)
-        {
+        (match self.run_store_global_checked_reg(
+            context,
+            run.activation.stack(),
+            top_idx,
+            value_reg,
+            name_idx,
+            exists_reg,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3678,21 +3745,22 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let source_work = &mut *run.source_work;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let offset = instr.imm(0);
         // `top_idx` is `stack.len() - 1` this tick and no frame was
         // pushed, so the top frame is the executing one.
-        // SAFETY: the `is_at_floor` guard proved a live top frame.
-        apply_branch(top_frame!(top_ptr), offset, &self.interrupt)?;
+        apply_branch(run.activation.frame_mut(), offset, &self.interrupt)?;
         if jit_installed
             && offset < 0
-            && source_work.osr_due(top_frame!(top_ptr).pc, self)
-            && let Some(entry) =
-                self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
+            && source_work.osr_due(run.activation.frame().pc, self)
+            && let Some(entry) = self.note_backedge_and_maybe_osr(
+                run.activation.stack(),
+                context,
+                top_idx,
+                source_work,
+            )?
         {
             return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
         }
@@ -3707,9 +3775,7 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let source_work = &mut *run.source_work;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let feedback = if run.jit_installed {
@@ -3720,9 +3786,7 @@ impl Interpreter {
         };
         let offset = instr.imm(0);
         let cond = instr.reg(1);
-        // SAFETY: live top frame (see the `is_at_floor` guard); it is
-        // the executing frame this tick.
-        let frame = top_frame!(top_ptr);
+        let frame = run.activation.frame_mut();
         let taken = read_register(frame, cond)?.to_boolean(&self.gc_heap);
         if jit_installed && let Some(cell) = feedback {
             cell.record_branch(taken);
@@ -3732,8 +3796,12 @@ impl Interpreter {
             if jit_installed
                 && offset < 0
                 && source_work.osr_due(frame.pc, self)
-                && let Some(entry) =
-                    self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
+                && let Some(entry) = self.note_backedge_and_maybe_osr(
+                    run.activation.stack(),
+                    context,
+                    top_idx,
+                    source_work,
+                )?
             {
                 return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
             }
@@ -3751,9 +3819,7 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let source_work = &mut *run.source_work;
-        let top_ptr: *mut Frame = run.top_ptr;
         let top_idx: usize = run.top_idx;
         let jit_installed: bool = run.jit_installed;
         let feedback = if run.jit_installed {
@@ -3764,9 +3830,7 @@ impl Interpreter {
         };
         let offset = instr.imm(0);
         let cond = instr.reg(1);
-        // SAFETY: live top frame (see the `is_at_floor` guard); it is
-        // the executing frame this tick.
-        let frame = top_frame!(top_ptr);
+        let frame = run.activation.frame_mut();
         let taken = !read_register(frame, cond)?.to_boolean(&self.gc_heap);
         if jit_installed && let Some(cell) = feedback {
             cell.record_branch(taken);
@@ -3776,8 +3840,12 @@ impl Interpreter {
             if jit_installed
                 && offset < 0
                 && source_work.osr_due(frame.pc, self)
-                && let Some(entry) =
-                    self.note_backedge_and_maybe_osr(stack, context, top_idx, source_work)?
+                && let Some(entry) = self.note_backedge_and_maybe_osr(
+                    run.activation.stack(),
+                    context,
+                    top_idx,
+                    source_work,
+                )?
             {
                 return Ok(OpStep::Leave(DispatchOutcome::Tier(entry)));
             }
@@ -3794,12 +3862,9 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let offset = instr.imm(0);
         let cond = instr.reg(1);
-        // SAFETY: live top frame (see the `is_at_floor` guard); it is
-        // the executing frame this tick.
-        let frame = top_frame!(top_ptr);
+        let frame = run.activation.frame_mut();
         if read_register(frame, cond)?.is_nullish() {
             apply_branch(frame, offset, &self.interrupt)?;
         } else {
@@ -3827,8 +3892,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3836,7 +3899,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_add_regs(stack, context, top_ptr, dst, lhs, rhs, feedback) {
+        (match self.run_add_regs(&mut run.activation, context, dst, lhs, rhs, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3854,8 +3917,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3864,7 +3925,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_add_imm(stack, context, top_ptr, dst, lhs, imm, feedback) {
+        (match self.run_add_imm(&mut run.activation, context, dst, lhs, imm, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3882,8 +3943,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3893,9 +3952,8 @@ impl Interpreter {
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
         (match self.run_numeric_imm(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             imm,
@@ -3920,8 +3978,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3931,9 +3987,8 @@ impl Interpreter {
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
         (match self.run_numeric_imm(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             imm,
@@ -3958,8 +4013,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3968,7 +4021,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_less_than_imm(stack, context, top_ptr, dst, lhs, imm, feedback) {
+        (match self.run_less_than_imm(&mut run.activation, context, dst, lhs, imm, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -3985,7 +4038,6 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -3994,8 +4046,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        // SAFETY: live top frame (see the `is_at_floor` guard).
-        self.run_equal_imm(top_frame!(top_ptr), dst, lhs, imm, false, feedback)?;
+        self.run_equal_imm(run.activation.frame_mut(), dst, lhs, imm, false, feedback)?;
         Ok(OpStep::Activation)
     }
 
@@ -4006,7 +4057,6 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4015,8 +4065,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        // SAFETY: live top frame (see the `is_at_floor` guard).
-        self.run_equal_imm(top_frame!(top_ptr), dst, lhs, imm, true, feedback)?;
+        self.run_equal_imm(run.activation.frame_mut(), dst, lhs, imm, true, feedback)?;
         Ok(OpStep::Activation)
     }
 
@@ -4028,8 +4077,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
             run.function
@@ -4042,9 +4089,8 @@ impl Interpreter {
             .expect("numeric dispatch group has shared semantics")
             .operation;
         (match self.run_numeric_binary_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             [dst, lhs, rhs],
             operation,
             feedback,
@@ -4066,8 +4112,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4076,9 +4120,8 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         (match self.run_numeric_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             rhs,
@@ -4103,8 +4146,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4113,9 +4154,8 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         (match self.run_numeric_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             rhs,
@@ -4140,8 +4180,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4150,9 +4188,8 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         (match self.run_numeric_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             rhs,
@@ -4177,8 +4214,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4187,9 +4222,8 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         (match self.run_numeric_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             rhs,
@@ -4214,8 +4248,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4224,9 +4256,8 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         (match self.run_numeric_regs(
-            stack,
+            &mut run.activation,
             context,
-            top_ptr,
             dst,
             lhs,
             rhs,
@@ -4251,8 +4282,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
             run.function
@@ -4261,7 +4290,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_compare_regs(stack, context, top_ptr, dst, lhs, rhs, op, feedback) {
+        (match self.run_compare_regs(&mut run.activation, context, dst, lhs, rhs, op, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4279,8 +4308,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4288,7 +4315,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_ushr_regs(stack, context, top_ptr, dst, lhs, rhs, feedback) {
+        (match self.run_ushr_regs(&mut run.activation, context, dst, lhs, rhs, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4306,8 +4333,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let feedback = if run.jit_installed {
             run.function
                 .feedback_recorder_at(instr.instruction_pc as usize)
@@ -4316,7 +4341,7 @@ impl Interpreter {
         };
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_neg_regs(stack, context, top_ptr, dst, src, feedback) {
+        (match self.run_neg_regs(&mut run.activation, context, dst, src, feedback) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4334,11 +4359,9 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_bitwise_not_regs(stack, context, top_ptr, dst, src) {
+        (match self.run_bitwise_not_regs(&mut run.activation, context, dst, src) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4356,8 +4379,6 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let feedback = if run.jit_installed {
             run.function
@@ -4367,18 +4388,22 @@ impl Interpreter {
         };
         let (dst, lhs, rhs) = instr.reg3();
         match op {
-            // SAFETY (frame-based arms): live top frame (see the
-            // `is_at_floor` guard); it is the executing frame.
             Op::Equal => {
-                self.run_equal_regs(top_frame!(top_ptr), dst, lhs, rhs, false, feedback)?
+                self.run_equal_regs(run.activation.frame_mut(), dst, lhs, rhs, false, feedback)?
             }
             Op::NotEqual => {
-                self.run_equal_regs(top_frame!(top_ptr), dst, lhs, rhs, true, feedback)?
+                self.run_equal_regs(run.activation.frame_mut(), dst, lhs, rhs, true, feedback)?
             }
             Op::LooseEqual => {
-                (match self
-                    .run_loose_equal_regs(stack, context, top_ptr, dst, lhs, rhs, false, feedback)
-                {
+                (match self.run_loose_equal_regs(
+                    &mut run.activation,
+                    context,
+                    dst,
+                    lhs,
+                    rhs,
+                    false,
+                    feedback,
+                ) {
                     Ok(value) => value,
                     Err(CommittedValueError::JavaScript(error)) => {
                         return Err(error);
@@ -4389,9 +4414,15 @@ impl Interpreter {
                 });
             }
             Op::LooseNotEqual => {
-                (match self
-                    .run_loose_equal_regs(stack, context, top_ptr, dst, lhs, rhs, true, feedback)
-                {
+                (match self.run_loose_equal_regs(
+                    &mut run.activation,
+                    context,
+                    dst,
+                    lhs,
+                    rhs,
+                    true,
+                    feedback,
+                ) {
                     Ok(value) => value,
                     Err(CommittedValueError::JavaScript(error)) => {
                         return Err(error);
@@ -4402,10 +4433,10 @@ impl Interpreter {
                 });
             }
             Op::SameValue => {
-                let lhs = *read_register(&(*top_frame!(top_ptr)), lhs)?;
-                let rhs = *read_register(&(*top_frame!(top_ptr)), rhs)?;
+                let lhs = *read_register(run.activation.frame(), lhs)?;
+                let rhs = *read_register(run.activation.frame(), rhs)?;
                 let result = match self.scalar_value(
-                    stack,
+                    run.activation.stack(),
                     context,
                     crate::ScalarValueOp::SameValue,
                     lhs,
@@ -4420,7 +4451,7 @@ impl Interpreter {
                         return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
                     }
                 };
-                let frame = &mut (*top_frame!(top_ptr));
+                let frame = run.activation.frame_mut();
                 write_register(frame, dst, result)?;
                 frame.advance_pc_fast();
             }
@@ -4437,13 +4468,11 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let stack: &mut ActivationStack = &mut *run.stack;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        let source = *read_register(&(*top_frame!(top_ptr)), src)?;
+        let source = *read_register(run.activation.frame(), src)?;
         let result = match self.scalar_value(
-            stack,
+            run.activation.stack(),
             context,
             crate::ScalarValueOp::ArrayLength,
             source,
@@ -4456,7 +4485,7 @@ impl Interpreter {
                 return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
             }
         };
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
         frame.advance_pc()?;
         Ok(OpStep::Activation)
@@ -4469,11 +4498,10 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        self.run_is_eval_intrinsic_reg(stack, top_idx, dst, src)?;
+        self.run_is_eval_intrinsic_reg(run.activation.stack(), top_idx, dst, src)?;
         Ok(OpStep::Activation)
     }
 
@@ -4485,11 +4513,10 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
-        let top_ptr: *mut Frame = run.top_ptr;
         let dst = instr.reg(0);
         let function_index = instr.const_word(1);
         let ctx = instr.reg(2);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_make_closure_regs(context, frame, dst, function_index, ctx)?;
         Ok(OpStep::Activation)
     }
@@ -4502,9 +4529,8 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        self.run_array_buffer_static_call_operands(stack, operands)?;
+        self.run_array_buffer_static_call_operands(run.activation.stack(), operands)?;
         Ok(OpStep::Activation)
     }
 
@@ -4516,9 +4542,8 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        self.run_shared_array_buffer_static_call_operands(stack, operands)?;
+        self.run_shared_array_buffer_static_call_operands(run.activation.stack(), operands)?;
         Ok(OpStep::Activation)
     }
 
@@ -4531,10 +4556,9 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let top_ptr: *mut Frame = run.top_ptr;
         let op = run.function.op(instr);
         let operands = function.operand_view(instr);
-        let frame = &mut (*top_frame!(top_ptr));
+        let frame = run.activation.frame_mut();
         self.run_static_call_operands(op, context, frame, operands)?;
         Ok(OpStep::Activation)
     }
@@ -4548,9 +4572,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        (match self.run_for_in_keys_operands(context, stack, operands) {
+        (match self.run_for_in_keys_operands(context, run.activation.stack(), operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4569,9 +4592,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        (match self.run_copy_data_properties_operands(context, stack, operands) {
+        (match self.run_copy_data_properties_operands(context, run.activation.stack(), operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4590,9 +4612,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        (match self.run_star_reexport_operands(context, stack, operands) {
+        (match self.run_star_reexport_operands(context, run.activation.stack(), operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4611,9 +4632,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        (match self.run_define_own_property_operands(context, stack, operands) {
+        (match self.run_define_own_property_operands(context, run.activation.stack(), operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4632,7 +4652,6 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let definition = function
             .imm32(instr, 3)
@@ -4640,7 +4659,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)?;
         (match self.run_define_member_regs(
             context,
-            stack,
+            run.activation.stack(),
             top_idx,
             instr.reg(0),
             instr.reg(1),
@@ -4665,9 +4684,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        self.run_promise_new_operands(context, stack, operands)?;
+        self.run_promise_new_operands(context, run.activation.stack(), operands)?;
         Ok(OpStep::Activation)
     }
 
@@ -4680,9 +4698,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        match self.run_promise_call_operands(context, stack, operands) {
+        match self.run_promise_call_operands(context, run.activation.stack(), operands) {
             Ok(()) => {}
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4701,10 +4718,14 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        (match self.run_import_namespace_dynamic_operands(context, stack, top_idx, operands) {
+        (match self.run_import_namespace_dynamic_operands(
+            context,
+            run.activation.stack(),
+            top_idx,
+            operands,
+        ) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {
@@ -4723,9 +4744,8 @@ impl Interpreter {
     ) -> Result<OpStep, VmError> {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
-        let stack: &mut ActivationStack = &mut *run.stack;
         let operands = function.operand_view(instr);
-        (match self.drive_bind_function(stack, context, operands) {
+        (match self.drive_bind_function(run.activation.stack(), context, operands) {
             Ok(value) => value,
             Err(CommittedValueError::JavaScript(error)) => return Err(error),
             Err(CommittedValueError::Fatal(error)) => {

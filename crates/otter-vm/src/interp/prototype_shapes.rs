@@ -24,9 +24,9 @@
 //! - `crate::object::shape_body` — the prototype and dictionary fields.
 //! - `crate::object::prototype_change` — the spec checks before a change.
 
+#![forbid(unsafe_code)]
 use crate::object::shape_body;
 use crate::object::{self, JsObject, ObjectPrototype, ShapeHandle, ShapeState};
-use crate::rooting::RootScopeExt;
 use crate::*;
 
 impl Interpreter {
@@ -120,15 +120,7 @@ impl Interpreter {
         obj: &mut JsObject,
         proto: Option<Value>,
     ) -> Result<bool, VmError> {
-        let mut proto = proto.unwrap_or(Value::null());
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the actual receiver slot and this pending prototype value
-        // stay stationary until publication. Both are forwarded even when
-        // root preparation or replay fails after a cap-triggered collection.
-        unsafe {
-            roots.add_object(obj);
-            roots.add_value(&mut proto);
-        }
+        let proto = proto.unwrap_or(Value::null());
         match object::prototype_change(*obj, &self.gc_heap, Some(proto)) {
             object::PrototypeChange::Unchanged => return Ok(true),
             object::PrototypeChange::Rejected => return Ok(false),
@@ -136,25 +128,30 @@ impl Interpreter {
         }
         let shape = object::shape(*obj, &self.gc_heap);
         let target = shape_body::state_of(shape).with_dictionary(false);
-        let root = self.instance_root(
-            &object::object_prototype_of_value(Some(proto)),
-            shape_body::inline_capacity_of(shape),
-            target,
-        )?;
-        use crate::object::shape_interner::ShapeInterner;
-        let new_shape = if shape_body::is_dictionary_of(shape) {
-            shape_body::dictionary_of(root)
-        } else if let Some(cached) = ShapeInterner::prototype_variant(&self.gc_heap, shape, root) {
-            // Objects of one layout moved to one prototype take one shape:
-            // the replay ran once.
-            cached
-        } else {
-            let ordered = object::shape_ordered_slot_attrs(&self.gc_heap, shape);
-            let mut no_extra = |_: &mut dyn FnMut(*mut RawGc)| {};
-            let replayed = self.replay_slots_from(root, obj, &ordered, &mut no_extra)?;
-            ShapeInterner::record_prototype_variant(&self.gc_heap, shape, root, replayed);
-            replayed
-        };
+        // The receiver retains its old shape and keys. instance_root holds
+        // the new prototype until the new lineage owns it.
+        let new_shape = self.with_shape_receiver(obj, |vm, _| -> Result<_, VmError> {
+            let root = vm.instance_root(
+                &object::object_prototype_of_value(Some(proto)),
+                shape_body::inline_capacity_of(shape),
+                target,
+            )?;
+            use crate::object::shape_interner::ShapeInterner;
+            let new_shape = if shape_body::is_dictionary_of(shape) {
+                shape_body::dictionary_of(root)
+            } else if let Some(cached) = ShapeInterner::prototype_variant(&vm.gc_heap, shape, root)
+            {
+                // Objects of one layout moved to one prototype take one shape:
+                // the replay ran once.
+                cached
+            } else {
+                let ordered = object::shape_ordered_slot_attrs(&vm.gc_heap, shape);
+                let replayed = vm.replay_slots_from(root, &ordered)?;
+                ShapeInterner::record_prototype_variant(&vm.gc_heap, shape, root, replayed);
+                replayed
+            };
+            Ok(new_shape)
+        })?;
         object::install_prototype_shape(*obj, &mut self.gc_heap, new_shape);
         Ok(true)
     }

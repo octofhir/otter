@@ -54,6 +54,7 @@
 mod constructor;
 
 use crate::ValueWindow;
+use crate::activation_stack::DispatchFrame;
 use crate::gc_trace::RootCell;
 use std::cell::RefCell;
 
@@ -401,29 +402,25 @@ impl Interpreter {
         _context: &ExecutionContext,
         operands: impl Into<OperandView<'a>>,
     ) -> Result<(), VmError> {
-        let caller: *mut crate::Frame = stack.last_mut().ok_or(VmError::InvalidOperand)?;
-        self.do_call_inner(stack, caller, ArgumentOperands::decoded(operands.into()))
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
+        self.do_call_inner(&mut activation, ArgumentOperands::decoded(operands.into()))
     }
 
-    /// `caller` is the executing activation's published record.
     pub(crate) fn do_call_exec(
         &mut self,
-        stack: &mut ActivationStack,
-        caller: *mut crate::Frame,
+        activation: &mut DispatchFrame<'_>,
         function: &CodeBlock,
         instruction: crate::CodeBlockInstruction<'_>,
     ) -> Result<(), VmError> {
         self.do_call_inner(
-            stack,
-            caller,
+            activation,
             ArgumentOperands::execution(function, instruction),
         )
     }
 
     fn do_call_inner(
         &mut self,
-        stack: &mut ActivationStack,
-        caller: *mut crate::Frame,
+        activation: &mut DispatchFrame<'_>,
         operands: ArgumentOperands<'_>,
     ) -> Result<(), VmError> {
         // The call header (`dst`, callee, argc) reads from one operand-word
@@ -438,15 +435,9 @@ impl Interpreter {
                 operands.const_index(2)?,
             ),
         };
-        // SAFETY: the caller's record is trampoline-owned, live for this whole
-        // instruction, and outside the stack view the staging below mutates.
-        let caller = unsafe { &mut *caller };
-        let callee = *read_register(caller, callee_reg)?;
-        let window = BytecodeArgumentWindow::from_operands(caller, operands, 3, argc as usize);
-        stack.stage_call_with(callee, Value::undefined(), None, Some(dst), |staged| {
-            window.copy_into(staged)
-        })?;
-        caller.advance_pc()?;
+        let callee = *read_register(activation.frame(), callee_reg)?;
+        activation.stage_call(callee, dst, operands, argc as usize)?;
+        activation.frame_mut().advance_pc()?;
         Ok(())
     }
 
@@ -473,10 +464,9 @@ impl Interpreter {
         // this activation instead.
         let realm_kept = self.calling_realm(Some(frame))
             == self.calling_realm(top_idx.checked_sub(1).map(|below| &stack[below]));
-        let caller: *mut crate::Frame = stack.last_mut().ok_or(VmError::InvalidOperand)?;
+        let mut activation = DispatchFrame::current(stack).ok_or(VmError::InvalidOperand)?;
         self.do_call_inner(
-            stack,
-            caller,
+            &mut activation,
             ArgumentOperands::execution(function, instruction),
         )?;
         if tail_safe

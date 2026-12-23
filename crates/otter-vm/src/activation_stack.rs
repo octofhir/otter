@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`ActivationStack`] indexes caller-linked frames published by execution.
+//! - [`DispatchFrame`] lends one published frame or its stack, never both.
 //! - [`ActivationFloor`] bounds one execution region.
 //! - Queued call ownership and runtime-turn root publication.
 //!
@@ -38,6 +39,77 @@ fn skip_host_frames(mut frame: *mut Frame) -> *mut Frame {
         frame = unsafe { (*frame).caller_frame() };
     }
     frame
+}
+
+/// One trampoline-owned activation, borrowed for a dispatch run. A nested
+/// entry can collect or change logical depth, but cannot free this record.
+/// Stack access and frame access both borrow the same guard, so no reference
+/// to the record can survive a call through the stack.
+pub(crate) struct DispatchFrame<'a> {
+    stack: &'a mut ActivationStack,
+    record: std::ptr::NonNull<Frame>,
+}
+
+impl<'a> DispatchFrame<'a> {
+    #[inline]
+    pub(crate) fn current(stack: &'a mut ActivationStack) -> Option<Self> {
+        let record = std::ptr::NonNull::new(stack.top_pointer())?;
+        Some(Self { stack, record })
+    }
+
+    #[inline]
+    pub(crate) fn is_current(&self) -> bool {
+        self.record.as_ptr() == self.stack.top_pointer()
+    }
+
+    #[inline]
+    pub(crate) fn depth(&mut self) -> usize {
+        // SAFETY: the published chain is live and exclusively borrowed while
+        // logical_depth fills any missing depth caches.
+        unsafe { Frame::logical_depth(self.record.as_ptr()) as usize }
+    }
+
+    #[inline]
+    pub(crate) fn frame(&self) -> &Frame {
+        // SAFETY: the trampoline keeps the record live until dispatch returns.
+        unsafe { self.record.as_ref() }
+    }
+
+    #[inline]
+    pub(crate) fn frame_mut(&mut self) -> &mut Frame {
+        // SAFETY: the guard exclusively borrows the stack for this access.
+        unsafe { self.record.as_mut() }
+    }
+
+    #[inline]
+    pub(crate) fn stack(&mut self) -> &mut ActivationStack {
+        self.stack
+    }
+
+    /// Copy the argument window before publishing a request. Staging writes
+    /// only the pending packet and cannot collect or enter JavaScript.
+    #[inline]
+    pub(crate) fn stage_call(
+        &mut self,
+        callee: crate::Value,
+        dst: u16,
+        operands: crate::argument_window::ArgumentOperands<'_>,
+        argc: usize,
+    ) -> Result<(), crate::VmError> {
+        // SAFETY: staging never accesses the caller; the window cannot escape.
+        let caller = unsafe { self.record.as_ref() };
+        let window = crate::argument_window::BytecodeArgumentWindow::from_operands(
+            caller, operands, 3, argc,
+        );
+        self.stack
+            .stage_call_with(callee, crate::Value::undefined(), None, Some(dst), |out| {
+                window.copy_into(out)
+            })
+    }
+
+    pub(crate) fn complete(&mut self) -> &mut Frame {
+        self.stack.complete(self.record.as_ptr())
+    }
 }
 
 /// View of caller-linked JavaScript activations for one mutator turn.
@@ -332,17 +404,6 @@ impl ActivationStack {
         }
         std::ptr::null_mut()
     }
-    /// The innermost live frame and the logical depth of the chain, resolved
-    /// once: a null frame and depth `0` when the chain is empty. The frame
-    /// keeps its address while it stays live, whatever is pushed above it.
-    pub(crate) fn top_with_depth(&self) -> (*mut Frame, usize) {
-        let top = self.top_pointer();
-        if top.is_null() {
-            return (top, 0);
-        }
-        // SAFETY: the bound chain is live for this execution turn.
-        (top, unsafe { Frame::logical_depth(top) as usize })
-    }
     /// Total live logical depth in the published chain.
     pub fn len(&self) -> usize {
         let top = self.top_pointer();
@@ -376,7 +437,7 @@ impl ActivationStack {
         unsafe { frame.as_mut() }
     }
     /// [`Self::pop`] of the innermost activation the caller already holds.
-    pub(crate) fn complete(&mut self, frame: *mut Frame) -> &mut Frame {
+    fn complete(&mut self, frame: *mut Frame) -> &mut Frame {
         assert_eq!(
             frame,
             unsafe { (*self.context).native_frame },

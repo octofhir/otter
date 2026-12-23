@@ -245,6 +245,17 @@ let leaked = ctx.scope(|mut scope| scope.string("x").unwrap());
 
 ## Codebase invariant
 
+Choose storage by lifetime. Lexical locals use a contiguous `HandleArena`
+range that closes as a unit. Pending and persistent roots can be released
+in any order, so they use `RootArena` keys that check both the issuing
+arena and the slot generation. Neither kind of handle pins the object.
+
+An interpreter frame is different: the trampoline keeps its address stable,
+not the addresses of objects in its registers. `DispatchFrame` lends the
+frame or the stack for a short borrow. End register borrows before calling
+back into JavaScript. After a collecting operation, reload live values
+from their handles or registers, even on an error path.
+
 No raw GC handle is held across an allocation, except inside `*_with_roots`
 internals that root explicitly. `ObjectBuilder` now reaches its object only
 through a private rooted slot that every allocating method threads into the

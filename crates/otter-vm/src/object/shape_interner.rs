@@ -22,6 +22,8 @@
 //! - `super::shape_runtime` is the interpreter's observation facade.
 //! - `crate::isolate_names` owns this value and dispatches its GC callbacks.
 
+#![forbid(unsafe_code)]
+
 use super::descriptor::PropertyFlags;
 use super::shape_body::ShapeKey;
 use super::shape_body::{self, ShapeBody, ShapeHandle};
@@ -549,14 +551,8 @@ impl ShapeInterner {
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         let scope = HandleScope::new(heap.handle_stack());
         let parent = scope.local(parent);
-        // The key is traced in place across the collecting allocations.
-        let mut key = key;
-        let key_slot = &mut key as *mut ShapeKey;
-        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            external_visit(visitor);
-            // SAFETY: `key` outlives the allocation this visit roots.
-            visitor(unsafe { (*key_slot).slot() });
-        };
+        // The shape allocator roots the key while preparing its table;
+        // the pending ShapeBody then traces its own transition key.
         let child = shape_body::alloc_child_shape_body_with_roots(
             heap,
             parent.get(),
@@ -564,7 +560,7 @@ impl ShapeInterner {
             atom,
             flags,
             is_accessor,
-            &mut visit,
+            external_visit,
         )?;
         let mut tables = Self::of(heap).tables.borrow_mut();
         Self::register_child::<false>(heap, &mut tables, child);

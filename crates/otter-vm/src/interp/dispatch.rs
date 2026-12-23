@@ -1,10 +1,9 @@
 //! The bytecode dispatch loop.
 //!
 //! # Contents
-//! `dispatch_loop_inner`: one `match` arm per opcode, inline caches,
-//! the JIT tier-up/backedge hooks, and additive optimizing-tier back-edge
-//! accounting. Deliberately a single function — splitting it would defeat the
-//! dispatch-locality the interpreter depends on.
+//! `dispatch_loop_inner` commits exits. `dispatch_ticks` fetches bytecode,
+//! folds register operations and branches, and delegates complex opcodes to
+//! [`super::dispatch_ops`]. Both borrow the published [`DispatchFrame`].
 //!
 //! # Invariants
 //! One run dispatches one activation: its record, owning chunk and CodeBlock
@@ -25,8 +24,9 @@
 //!
 //! # See also
 //! - [`super::jit_retraining`] for deopt replacement admission.
-#![allow(unused_imports)]
+#![forbid(unsafe_code)]
 use super::call_dispatch::{DispatchOutcome, EnteredActivation};
+use crate::activation_stack::DispatchFrame;
 use crate::*;
 
 /// Source opcodes an interpreter run entered but has not yet charged to its
@@ -183,21 +183,18 @@ impl Interpreter {
         let staged = matches!(outcome, Ok(DispatchOutcome::Call));
         if (staged || outcome.is_err() || matches!(outcome, Ok(DispatchOutcome::Fatal(_))))
             && tick_pc != u32::MAX
+            && let Some(mut activation) = DispatchFrame::current(stack)
+            && activation.depth() > floor.depth()
+            && activation.frame().pc != tick_pc
         {
-            let (frame, depth) = stack.top_with_depth();
-            // SAFETY: a live chain above the floor has this live top record.
-            if depth > floor.depth()
-                && let Some(frame) = unsafe { frame.as_mut() }
-                && frame.pc != tick_pc
-            {
-                if staged {
-                    frame.header.flags = frame
-                        .header
-                        .flags
-                        .with(crate::native_abi::NativeFrameFlags::ADVANCE_ON_RESUME);
-                }
-                frame.pc = tick_pc;
+            let frame = activation.frame_mut();
+            if staged {
+                frame.header.flags = frame
+                    .header
+                    .flags
+                    .with(crate::native_abi::NativeFrameFlags::ADVANCE_ON_RESUME);
             }
+            frame.pc = tick_pc;
         }
         outcome
     }
@@ -244,28 +241,10 @@ impl Interpreter {
         // completing (return, unwind past its handlers, suspension), which
         // sets its `COMPLETED` bit; that bit is the only per-instruction frame
         // test.
-        let (top_ptr, depth, entered_function) = match entered {
-            // SAFETY: the entry's published record is live for its whole turn.
-            Some(entered)
-                if !unsafe { &*entered.frame }
-                    .header
-                    .flags
-                    .contains(crate::native_abi::NativeFrameFlags::COMPLETED) =>
-            {
-                // SAFETY: as above.
-                let depth = unsafe { crate::native_abi::Frame::logical_depth(entered.frame) };
-                (entered.frame, depth as usize, Some(entered.function))
-            }
-            _ => {
-                let (top_ptr, depth) = stack.top_with_depth();
-                (top_ptr, depth, None)
-            }
-        };
-        debug_assert!(
-            entered_function.is_none() || stack.top_with_depth() == (top_ptr, depth),
-            "an entry dispatches its own published activation"
-        );
-        if depth <= floor.depth() {
+        let Some((activation, depth)) = DispatchFrame::current(stack).and_then(|mut activation| {
+            let depth = activation.depth();
+            (depth > floor.depth()).then_some((activation, depth))
+        }) else {
             // Unwind paths (throw / finally) can complete the activation
             // without writing back to a caller register. An async activation
             // that absorbed its throw completes with its rejected result
@@ -275,18 +254,12 @@ impl Interpreter {
                 .take()
                 .unwrap_or_else(Value::undefined);
             return Ok(DispatchOutcome::Returned(result));
-        }
-        #[allow(unused_macros)]
-        macro_rules! top_frame {
-            () => {
-                // SAFETY: `top_ptr` is this run's live activation (see above);
-                // each use is a fresh, short borrow at the same point the
-                // handler used to index the stack.
-                unsafe { &mut *top_ptr }
-            };
-        }
+        };
+        let entered_function = entered
+            .filter(|entry| std::ptr::eq(entry.frame, activation.frame()))
+            .map(|entry| entry.function);
         let top_idx = depth - 1;
-        let function_id = top_frame!().function_id;
+        let function_id = activation.frame().function_id;
         // One stack can interleave frames from several code chunks (closures
         // escaped from `eval` / `new Function` / sibling scripts): constants,
         // atoms, and module resolutions are chunk-local, so the activation
@@ -337,8 +310,7 @@ impl Interpreter {
         let code = function.code.wordcode().instructions();
         let mut run = super::dispatch_ops::OpRun {
             context,
-            stack,
-            top_ptr,
+            activation,
             top_idx,
             depth,
             floor,
@@ -351,10 +323,12 @@ impl Interpreter {
         // continues at `'activation`, which tests both; an opcode that only
         // computes in registers and the PC continues straight at `'dispatch`.
         'activation: loop {
-            if run.stack.has_pending_call() {
+            if run.activation.stack().has_pending_call() {
                 return Ok(DispatchOutcome::Call);
             }
-            if top_frame!()
+            if run
+                .activation
+                .frame()
                 .header
                 .flags
                 .contains(crate::native_abi::NativeFrameFlags::COMPLETED)
@@ -368,13 +342,9 @@ impl Interpreter {
             // The PC lives in a register while opcodes only compute: an
             // opcode's handler runs with it published and the loop reloads
             // it after.
-            let mut pc = top_frame!().pc;
+            let mut pc = run.activation.frame().pc;
             'dispatch: loop {
-                debug_assert_eq!(
-                    run.stack.top_with_depth(),
-                    (top_ptr, depth),
-                    "an interpreter run dispatches one activation"
-                );
+                debug_assert!(run.activation.is_current());
                 let idx = pc as usize;
                 let Some(instruction) = function.instr_at_index(idx) else {
                     tick.pc = pc;
@@ -394,14 +364,20 @@ impl Interpreter {
                 // Budget enforcement, CPU sampling and step tracing are each
                 // installed between turns, never mid-loop, and run out of line.
                 if has_hooks {
-                    top_frame!().pc = pc;
+                    run.activation.frame_mut().pc = pc;
                     tick.pc = pc;
-                    if self.run_step_hooks(&mut run, idx, budget_work.units, enforce_budget)? {
+                    if self.run_step_hooks(
+                        &mut run,
+                        instruction,
+                        idx,
+                        budget_work.units,
+                        enforce_budget,
+                    )? {
                         budget_work.units = 0;
                     }
                 }
                 let word = |index: usize| instruction.inline_word(index);
-                let window: &mut [Value] = &mut top_frame!().registers;
+                let window: &mut [Value] = &mut run.activation.frame_mut().registers;
                 let registers = std::cell::Cell::from_mut(window).as_slice_of_cells();
                 let read = |register: u32| registers[register as usize].get();
                 let write = |register: u32, value: Value| registers[register as usize].set(value);
@@ -418,10 +394,10 @@ impl Interpreter {
                         {
                             pc = target as u32;
                             if jit_installed && offset < 0 && run.source_work.osr_due(pc, self) {
-                                top_frame!().pc = pc;
+                                run.activation.frame_mut().pc = pc;
                                 tick.pc = pc;
                                 if let Some(entry) = self.note_backedge_and_maybe_osr(
-                                    run.stack,
+                                    run.activation.stack(),
                                     context,
                                     top_idx,
                                     run.source_work,
@@ -643,7 +619,7 @@ impl Interpreter {
                     ),
                     _ => {}
                 }
-                top_frame!().pc = pc;
+                run.activation.frame_mut().pc = pc;
                 tick.pc = pc;
                 let step = match op {
                     Op::Nop
@@ -857,7 +833,7 @@ impl Interpreter {
                     Op::BindFunction => self.op_bind_function(&mut run, instruction),
                 }?;
                 match step {
-                    super::dispatch_ops::OpStep::Dispatch => pc = top_frame!().pc,
+                    super::dispatch_ops::OpStep::Dispatch => pc = run.activation.frame().pc,
                     super::dispatch_ops::OpStep::Activation => continue 'activation,
                     super::dispatch_ops::OpStep::Leave(outcome) => return Ok(outcome),
                 }
@@ -873,6 +849,7 @@ impl Interpreter {
     fn run_step_hooks(
         &mut self,
         run: &mut super::dispatch_ops::OpRun<'_, '_>,
+        instr: CodeBlockInstruction<'_>,
         idx: usize,
         units: u64,
         enforce_budget: bool,
@@ -887,10 +864,9 @@ impl Interpreter {
         }
         if self.tracer.is_some() {
             let function = run.function;
-            let instr = function.instr_at_index(idx).ok_or(VmError::MissingReturn)?;
             self.emit_step_trace(
                 run.context,
-                run.stack,
+                run.activation.stack(),
                 run.top_idx,
                 function,
                 run.function_id,

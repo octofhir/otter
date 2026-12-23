@@ -94,7 +94,6 @@ impl Interpreter {
     pub(crate) fn begin_suspendable_activation(
         &mut self,
         stack: &mut ActivationStack,
-        frame: *mut Frame,
         context: &crate::ExecutionContext,
         function: &crate::CodeBlock,
     ) -> Result<(), VmError> {
@@ -103,8 +102,9 @@ impl Interpreter {
         if !function.is_generator && !function.is_async {
             return Ok(());
         }
-        // SAFETY: the trampoline published `frame` for this whole entry.
-        let record = unsafe { &*frame };
+        let mut activation = crate::activation_stack::DispatchFrame::current(stack)
+            .ok_or(VmError::InvalidOperand)?;
+        let record = activation.frame();
         if record.header.pc != 0
             || record.header.kind != crate::native_abi::NativeFrameKind::Interpreter
             || self.frame_has_suspension_owner(record)
@@ -116,16 +116,14 @@ impl Interpreter {
                 &mut self.gc_heap,
                 function.is_async_generator,
             )?;
-            // SAFETY: as above; no other borrow of the record is live.
-            self.frame_ensure_cold(unsafe { &mut *frame })
+            self.frame_ensure_cold(activation.frame_mut())
                 .generator_owner = Some(generator);
         } else {
             let result_promise =
                 crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                    .pending_stack_rooted(self, stack, &mut [], &mut [])?;
-            // SAFETY: as above; the record keeps its address across allocation.
+                    .pending_stack_rooted(self, activation.stack(), &mut [], &mut [])?;
             self.frame_set_async_state(
-                unsafe { &mut *frame },
+                activation.frame_mut(),
                 crate::frame_state::AsyncFrameState { result_promise },
             );
         }
@@ -669,13 +667,12 @@ impl Interpreter {
     }
 
     /// [`Self::pop_frame_above`] for the dispatching activation itself: its
-    /// published record `frame` at logical `depth`, so completing it walks no
+    /// published record at logical `depth`, so completing it walks no
     /// chain.
     #[inline]
     pub(crate) fn complete_activation(
         &mut self,
-        stack: &mut ActivationStack,
-        frame: *mut Frame,
+        activation: &mut crate::activation_stack::DispatchFrame<'_>,
         depth: usize,
         floor: ActivationFloor,
         value: Value,
@@ -684,7 +681,7 @@ impl Interpreter {
         if depth <= floor.depth() {
             return Err(VmError::InvalidOperand);
         }
-        let popped = stack.complete(frame);
+        let popped = activation.complete();
         // An ordinary call owns no cold record and no construction state: its
         // completion is the returned value itself.
         if popped.cold.is_none()

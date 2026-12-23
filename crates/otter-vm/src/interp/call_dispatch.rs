@@ -337,7 +337,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         if suspendable
             && resume_error.is_none()
             && let Some(function) = function
-            && let Err(error) = vm.begin_suspendable_activation(stack, frame, context, function)
+            && let Err(error) = vm.begin_suspendable_activation(stack, context, function)
         {
             resume_error = Some(error);
         }

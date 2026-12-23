@@ -911,12 +911,10 @@ fn child_keys(
         is_accessor,
         owner: ShapeHandle::null(),
     };
-    let key_slot = key as *mut ShapeKey;
     let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
-        // SAFETY: the caller's key outlives the allocation.
-        if unsafe { !(*key_slot).is_null() } {
-            visitor(unsafe { &mut (*key_slot).0 } as *mut RawGc);
+        if !key.is_null() {
+            visitor(key.slot());
         }
     };
     keys_for_child(

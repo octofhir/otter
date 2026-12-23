@@ -92,7 +92,7 @@ impl BodyTracer<'_> {
     /// The word must hold a valid GC edge for this pass, not an immediate
     /// or an arbitrary integer. The caller must maintain any enclosing tag.
     #[inline]
-    pub unsafe fn compressed(&mut self, field: &mut RawGc) {
+    pub(crate) unsafe fn compressed(&mut self, field: &mut RawGc) {
         match &mut self.target {
             TraceTarget::Edges(visit) => visit(*field),
             TraceTarget::Slots(visit) => visit(field),

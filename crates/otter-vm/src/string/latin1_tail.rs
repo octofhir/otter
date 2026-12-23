@@ -48,7 +48,7 @@ pub(super) fn append(
         body.tail_len = right_prefix + count;
         if heap.read_payload(right, |body| body.tail_len) == right_prefix {
             let result = alloc_pair_body(heap, body, left, PairSecond::Handle(right), placement)?;
-            let (_, tail) = heap.read_payload(result, JsStringBody::pair_words);
+            let [_, tail] = heap.read_payload(result, JsStringBody::cons_children);
             heap.with_payload_relayout(tail, |body| {
                 // SAFETY: this range fits the reserved tail and begins at
                 // its first unwritten byte, beyond every previous view.

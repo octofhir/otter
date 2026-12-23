@@ -35,6 +35,8 @@
 //! - A table only grows in place by one entry at `len`, when `len` equals the
 //!   appending parent's key count and the capacity has room; the key store
 //!   is write-barriered.
+//! - New tables copy the live prefix after allocation, under roots for the
+//!   parent, source table and added key. No entry pointer crosses a collection.
 //! - Old space: a table lives as long as the shapes naming it.
 //! - Entry `i`'s owner is the shape whose transition added slot `i`: an
 //!   ancestor of, or the same as, every shape that reads entry `i`, since a
@@ -45,10 +47,13 @@
 //! # See also
 //! - [`super::shape_body`] — the chain the table flattens.
 
+#![forbid(unsafe_code)]
+
+use super::shape_body::ShapeHandle;
+pub use super::shape_key_storage::ShapeKeysBody;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::RawGc;
 
 use crate::property_atom::AtomId;
 
@@ -79,39 +84,9 @@ pub(crate) struct KeyEntry {
 /// Empty atom/data-slot bucket.
 const EMPTY: u64 = 0;
 
-/// Length and capacity of a lineage's key table. `capacity` entries follow
-/// in the same cell, then `2 * capacity` atom index buckets, each holding the atom, accessor bit and entry index plus one. A probe
-/// resolves a data slot without a dependent read of the key entries.
-#[repr(C, align(8))]
-pub struct ShapeKeysBody {
-    len: u32,
-    capacity: u32,
-}
-
 impl ShapeKeysBody {
-    fn new(capacity: u32) -> Self {
-        debug_assert!(capacity.is_power_of_two());
-        Self { len: 0, capacity }
-    }
-
-    fn trailing_bytes(capacity: u32) -> usize {
-        let capacity = capacity as usize;
-        capacity * std::mem::size_of::<KeyEntry>() + 2 * capacity * std::mem::size_of::<u64>()
-    }
-
-    fn entries_ptr(&self) -> *mut KeyEntry {
-        // SAFETY: the allocation reserved `trailing_bytes(capacity)` right
-        // after this header.
-        unsafe { (self as *const Self as *mut Self).add(1).cast() }
-    }
-
-    fn index_ptr(&self) -> *mut u64 {
-        // SAFETY: the index follows the `capacity` entries in the same tail.
-        unsafe { self.entries_ptr().add(self.capacity as usize).cast() }
-    }
-
     fn mask(&self) -> u32 {
-        2 * self.capacity - 1
+        2 * self.capacity() - 1
     }
 
     fn bucket_of(&self, atom: AtomId) -> u32 {
@@ -121,9 +96,7 @@ impl ShapeKeysBody {
     /// Entry `slot`, which must be below the reading shape's key count.
     #[must_use]
     pub(crate) fn entry(&self, slot: u32) -> KeyEntry {
-        assert!(slot < self.len, "key table read past its length");
-        // SAFETY: entries `0..len` are initialized.
-        unsafe { *self.entries_ptr().add(slot as usize) }
+        self.entries()[slot as usize]
     }
 
     /// The slot of `atom` among the first `count` entries.
@@ -140,8 +113,7 @@ impl ShapeKeysBody {
     ) -> Option<(u32, PropertyFlags, bool)> {
         let mut bucket = self.bucket_of(atom);
         loop {
-            // SAFETY: `bucket <= mask`, within the `2 * capacity` buckets.
-            let found = unsafe { *self.index_ptr().add(bucket as usize) };
+            let found = self.buckets()[bucket as usize];
             if found == EMPTY {
                 return None;
             }
@@ -160,31 +132,18 @@ impl ShapeKeysBody {
     /// Append `entry` at `len`, indexing its atom. The caller reserved the
     /// room and writes the key's barrier.
     fn push(&mut self, entry: KeyEntry) {
-        assert!(self.len < self.capacity, "key table push past its capacity");
-        let slot = self.len;
-        // SAFETY: `slot < capacity`.
-        unsafe { *self.entries_ptr().add(slot as usize) = entry };
-        self.len += 1;
+        let slot = u16::try_from(self.len() + 1).expect("key table index exceeds u16");
+        self.append(entry);
+        let mask = self.mask();
         let mut bucket = self.bucket_of(entry.atom);
-        // SAFETY: buckets `0..=mask` exist; at most `capacity` of the
-        // `2 * capacity` are occupied, so the probe ends.
-        unsafe {
-            while *self.index_ptr().add(bucket as usize) != EMPTY {
-                bucket = (bucket + 1) & self.mask();
-            }
-            *self.index_ptr().add(bucket as usize) = u64::from(entry.atom.raw()) << 32
-                | u64::from(u16::try_from(slot + 1).expect("key table index exceeds u16"))
-                | u64::from(entry.is_accessor) << 16
-                | u64::from(entry.flags.bits()) << 17;
+        let buckets = self.buckets_mut();
+        while buckets[bucket as usize] != EMPTY {
+            bucket = (bucket + 1) & mask;
         }
-    }
-
-    fn len(&self) -> u32 {
-        self.len
-    }
-
-    fn capacity(&self) -> u32 {
-        self.capacity
+        buckets[bucket as usize] = u64::from(entry.atom.raw()) << 32
+            | u64::from(slot)
+            | u64::from(entry.is_accessor) << 16
+            | u64::from(entry.flags.bits()) << 17;
     }
 }
 
@@ -194,15 +153,9 @@ impl otter_gc::SafeTraceable for ShapeKeysBody {
 
     #[inline]
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
-        for slot in 0..self.len as usize {
-            // SAFETY: entries `0..len` are initialized and live with the body.
-            let entry = unsafe { &mut *self.entries_ptr().add(slot) };
-            if !entry.key.is_null() {
-                entry.key.trace(visitor);
-            }
-            if !entry.owner.is_null() {
-                visitor.handle(&mut entry.owner);
-            }
+        for entry in self.entries_mut() {
+            entry.key.trace(visitor);
+            visitor.handle(&mut entry.owner);
         }
     }
 
@@ -214,8 +167,8 @@ impl otter_gc::SafeTraceable for ShapeKeysBody {
 /// The table a new child of `parent` names once its key is `entry`:
 /// `parent_keys` itself when the parent's `parent_count` keys are exactly
 /// that table's and it has room (appending in place), else a new table with
-/// the first `parent_count` entries of `prefix`, which yields the parent's
-/// keys in slot order, plus `entry`. Null below [`SHAPE_KEYS_MIN`] keys.
+/// the parent's prefix plus `entry`. Only the first table needs to walk
+/// the parent chain. Null below [`SHAPE_KEYS_MIN`] keys.
 ///
 /// `external_visit` yields every root the caller holds: a new table's
 /// allocation may collect.
@@ -224,10 +177,11 @@ impl otter_gc::SafeTraceable for ShapeKeysBody {
 /// Propagates [`otter_gc::OutOfMemory`].
 pub(crate) fn keys_for_child(
     heap: &mut GcHeap,
+    parent: ShapeHandle,
     parent_keys: ShapeKeysHandle,
     parent_count: u32,
-    prefix: impl FnOnce(&GcHeap) -> Vec<KeyEntry>,
-    mut entry: KeyEntry,
+    first_prefix: impl FnOnce(ShapeHandle) -> [KeyEntry; SHAPE_KEYS_MIN as usize - 1],
+    entry: &mut KeyEntry,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<ShapeKeysHandle, otter_gc::OutOfMemory> {
     let count = parent_count + 1;
@@ -239,48 +193,32 @@ pub(crate) fn keys_for_child(
             table.len() == parent_count && table.len() < table.capacity()
         })
     {
-        heap.with_payload(parent_keys, |table| table.push(entry));
-        heap.record_write_edge(parent_keys, entry.key.raw());
+        heap.with_payload(parent_keys, |table| table.push(*entry));
+        heap.write_barrier(parent_keys, entry.key.0);
         return Ok(parent_keys);
     }
-    let mut entries = prefix(heap);
-    debug_assert_eq!(entries.len(), parent_count as usize);
+    debug_assert!(entry.owner.is_null());
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let parent = scope.local(parent);
+    let source = scope.local(parent_keys);
+    let added = scope.local(entry.key.0);
     let capacity = (2 * count).next_power_of_two();
-    let base = entries.as_mut_ptr();
-    let len = entries.len();
-    let entry_key = entry.key.slot();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        // SAFETY: `entries` and `entry` outlive the allocation; their key
-        // handles are rewritten in place by a collection it runs.
-        unsafe {
-            for slot in 0..len {
-                let entry = &mut *base.add(slot);
-                if !entry.key.is_null() {
-                    visitor(entry.key.slot());
-                }
-                if !entry.owner.is_null() {
-                    visitor(
-                        (&mut entry.owner as *mut super::shape_body::ShapeHandle).cast::<RawGc>(),
-                    );
-                }
+    ShapeKeysBody::allocate(heap, capacity, external_visit, |table| {
+        if source.get().is_null() {
+            debug_assert_eq!(count, SHAPE_KEYS_MIN);
+            for item in first_prefix(parent.get()) {
+                table.push(item);
             }
-            if !(*entry_key).is_null() {
-                visitor(entry_key.cast::<RawGc>());
-            }
+        } else {
+            otter_gc::heap::read_payload(source.get(), |prefix| {
+                for &item in &prefix.entries()[..parent_count as usize] {
+                    table.push(item);
+                }
+            });
         }
-    };
-    heap.alloc_variable_with_roots_initialized(
-        ShapeKeysBody::new(capacity),
-        ShapeKeysBody::trailing_bytes(capacity),
-        &mut visit,
-        |table| {
-            for &prefix_entry in &entries {
-                table.push(prefix_entry);
-            }
-            table.push(entry);
-        },
-    )
+        entry.key.0 = added.get();
+        table.push(*entry);
+    })
 }
 
 /// Record `owner`, just allocated, as the shape that added the last entry
@@ -291,28 +229,22 @@ pub(crate) fn set_last_owner(
     owner: super::shape_body::ShapeHandle,
 ) {
     heap.with_payload(keys, |table| {
-        let slot = table.len - 1;
-        // SAFETY: `slot < len`; the entry is initialized.
-        unsafe { (*table.entries_ptr().add(slot as usize)).owner = owner };
+        table
+            .entries_mut()
+            .last_mut()
+            .expect("nonempty key table")
+            .owner = owner;
     });
-    heap.record_write_edge(keys, owner.raw());
+    heap.write_barrier(keys, owner);
 }
 
 /// The owner of slot `slot` of a live table and whether that slot is an
 /// accessor. `slot` must be below the reading shape's key count.
 pub(crate) fn owner_of(keys: ShapeKeysHandle, slot: u32) -> (super::shape_body::ShapeHandle, bool) {
-    // SAFETY: a non-null table handle decompresses to a live ShapeKeysBody
-    // cell in non-moving old space, whose entries `0..len` are initialized;
-    // the caller's shape reads only entries below its key count.
-    unsafe {
-        let table = &*(keys
-            .as_header_ptr()
-            .cast::<u8>()
-            .add(otter_gc::header::HEADER_SIZE)
-            .cast::<ShapeKeysBody>());
+    otter_gc::heap::read_payload(keys, |table| {
         let entry = table.entry(slot);
         (entry.owner, entry.is_accessor)
-    }
+    })
 }
 
 /// Physical layout of the shape-owned lookup directory for native probes.
@@ -351,7 +283,7 @@ impl ShapeLookupLayout {
             atom_byte: header + super::shape_body::SHAPE_BODY_ATOM_OFFSET as u32,
             accessor_byte: header + super::shape_body::SHAPE_BODY_ACCESSOR_OFFSET as u32,
             field_byte: header + super::shape_body::SHAPE_BODY_FIELD_OFFSET as u32,
-            capacity_byte: header + std::mem::offset_of!(ShapeKeysBody, capacity) as u32,
+            capacity_byte: header + ShapeKeysBody::CAPACITY_OFFSET as u32,
             entries_byte: header + std::mem::size_of::<ShapeKeysBody>() as u32,
             entry_bytes: std::mem::size_of::<KeyEntry>() as u32,
         }
@@ -375,23 +307,25 @@ mod tests {
     #[test]
     fn a_shape_reads_only_its_own_prefix_of_a_shared_table() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let prefix = |count: u32| move |_: &GcHeap| (0..count).map(entry).collect::<Vec<_>>();
+        let mut roots = |_: &mut otter_gc::raw::SlotVisitor<'_>| {};
+        let prefix = |_| std::array::from_fn(|i| entry(i as u32));
         let table = keys_for_child(
             &mut heap,
+            ShapeHandle::null(),
             ShapeKeysHandle::null(),
             SHAPE_KEYS_MIN - 1,
-            prefix(SHAPE_KEYS_MIN - 1),
-            entry(SHAPE_KEYS_MIN - 1),
+            prefix,
+            &mut entry(SHAPE_KEYS_MIN - 1),
             &mut roots,
         )
         .expect("table");
         let shared = keys_for_child(
             &mut heap,
+            ShapeHandle::null(),
             table,
             SHAPE_KEYS_MIN,
-            prefix(SHAPE_KEYS_MIN),
-            entry(100),
+            |_| panic!("must use existing table"),
+            &mut entry(100),
             &mut roots,
         )
         .expect("append");
@@ -417,10 +351,11 @@ mod tests {
         });
         let branch = keys_for_child(
             &mut heap,
+            ShapeHandle::null(),
             table,
             SHAPE_KEYS_MIN,
-            prefix(SHAPE_KEYS_MIN),
-            entry(200),
+            |_| panic!("must use existing table"),
+            &mut entry(200),
             &mut roots,
         )
         .expect("branch");
@@ -445,12 +380,14 @@ mod tests {
         // The packed directory must describe each entry, including accessors,
         // and cannot conflate the low sixteen bits of distinct atom ids.
         entries[4].atom = AtomId::from_global(0x1_0003);
+        let mut last = *entries.last().unwrap();
         let table = keys_for_child(
             &mut heap,
+            ShapeHandle::null(),
             ShapeKeysHandle::null(),
             SHAPE_KEYS_MIN - 1,
-            |_| entries[..entries.len() - 1].to_vec(),
-            entries[entries.len() - 1],
+            |_| std::array::from_fn(|i| entries[i]),
+            &mut last,
             &mut |_| {},
         )
         .expect("directory");
@@ -462,8 +399,7 @@ mod tests {
                 );
                 let mut bucket = keys.bucket_of(entry.atom);
                 loop {
-                    // SAFETY: the mask bounds every bucket in the allocated tail.
-                    let word = unsafe { *keys.index_ptr().add(bucket as usize) };
+                    let word = keys.buckets()[bucket as usize];
                     assert_ne!(word, EMPTY);
                     if (word >> 32) as u32 == entry.atom.raw() {
                         assert_eq!((word as u32 & 0xffff) - 1, slot as u32);
@@ -479,13 +415,14 @@ mod tests {
     #[test]
     fn a_short_lineage_names_no_table() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_: &mut otter_gc::raw::SlotVisitor<'_>| {};
         let table = keys_for_child(
             &mut heap,
+            ShapeHandle::null(),
             ShapeKeysHandle::null(),
             2,
-            |_| Vec::new(),
-            entry(2),
+            |_| panic!("short chain"),
+            &mut entry(2),
             &mut roots,
         )
         .expect("no table");

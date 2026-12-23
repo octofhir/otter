@@ -273,7 +273,7 @@ impl ShapeBody {
             parent_handle
         );
         debug_assert!(
-            key.is_null() || key.0.0.is_multiple_of(8),
+            key.is_null() || key.0.offset().is_multiple_of(8),
             "misaligned shape key at child creation: key={:?}",
             key
         );
@@ -862,7 +862,7 @@ pub(crate) fn alloc_child_shape_body_with_roots(
     });
     let child = heap.alloc_old_with_roots(body, external_visit)?;
     let key = heap.read_payload(child, ShapeBody::transition_key);
-    heap.record_write_edge(child, key.raw());
+    heap.write_barrier(child, key.0);
     // The table's last entry is the slot this child adds.
     let keys = heap.read_payload(child, |body| body.keys);
     if !keys.is_null() {
@@ -894,58 +894,46 @@ fn child_keys(
     if parent_count + 1 < SHAPE_KEYS_MIN {
         return Ok(ShapeKeysHandle::null());
     }
-    let entry = KeyEntry {
+    let mut entry = KeyEntry {
         key: *key,
         atom,
         flags,
         is_accessor,
         owner: ShapeHandle::null(),
     };
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        if !key.is_null() {
-            visitor(key.slot());
-        }
-    };
-    keys_for_child(
+    let keys = keys_for_child(
         heap,
+        parent,
         parent_keys,
         parent_count,
-        |heap| chain_key_entries(heap, parent, parent_keys, parent_count),
-        entry,
-        &mut visit,
-    )
+        first_key_prefix,
+        &mut entry,
+        external_visit,
+    )?;
+    *key = entry.key;
+    Ok(keys)
 }
 
-/// The keys of `shape`'s `count` slots in slot order: the first entries of
-/// its table, or its chain walked.
-fn chain_key_entries(
-    heap: &GcHeap,
+/// At the first table allocation the chain has exactly this many keys.
+/// Read it after any collection, before the new table is published.
+fn first_key_prefix(
     mut shape: ShapeHandle,
-    keys: super::shape_keys::ShapeKeysHandle,
-    count: u32,
-) -> Vec<super::shape_keys::KeyEntry> {
-    if !keys.is_null() {
-        return heap.read_payload(keys, |table| {
-            (0..count).map(|slot| table.entry(slot)).collect()
-        });
-    }
-    let mut entries = Vec::with_capacity(count as usize);
-    while !shape.is_null() {
-        let body = body_of(shape);
-        if !body.is_root() {
-            entries.push(super::shape_keys::KeyEntry {
+) -> [super::shape_keys::KeyEntry; super::shape_keys::SHAPE_KEYS_MIN as usize - 1] {
+    let mut entries = std::array::from_fn(|_| {
+        otter_gc::heap::read_payload(shape, |body| {
+            debug_assert!(!body.is_root());
+            let owner = shape;
+            shape = body.parent;
+            super::shape_keys::KeyEntry {
                 key: body.transition_key,
                 atom: body.transition_atom,
                 flags: body.own_flags,
                 is_accessor: body.own_is_accessor,
-                owner: shape,
-            });
-        }
-        shape = body.parent;
-    }
+                owner,
+            }
+        })
+    });
     entries.reverse();
-    debug_assert_eq!(entries.len(), count as usize);
     entries
 }
 
@@ -1235,29 +1223,26 @@ pub(crate) fn shape_slot_of_atom(
 /// for the string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub(crate) struct ShapeKey(pub(super) RawGc);
+pub(crate) struct ShapeKey(pub(super) otter_gc::Gc<()>);
 
 impl ShapeKey {
     pub(super) fn trace(&mut self, visitor: &mut BodyTracer<'_>) {
-        if !self.is_null() {
-            // SAFETY: every non-null shape key encodes a compressed GC edge.
-            unsafe { visitor.compressed(&mut self.0) };
-        }
+        visitor.handle(&mut self.0);
     }
 
     /// The root's key.
-    pub(crate) const NULL: Self = Self(RawGc::NULL);
+    pub(crate) const NULL: Self = Self(otter_gc::Gc::null());
 
     /// A string key.
     #[must_use]
     pub(crate) fn string(key: JsStringHandle) -> Self {
-        Self(key.raw())
+        Self(key.erase())
     }
 
     /// A symbol key.
     #[must_use]
     pub(crate) fn symbol(key: crate::symbol::SymbolHandle) -> Self {
-        Self(key.raw())
+        Self(key.erase())
     }
 
     /// Whether this is the root's key.
@@ -1269,25 +1254,20 @@ impl ShapeKey {
     /// The key cell, for barriers.
     #[must_use]
     pub(crate) const fn raw(self) -> RawGc {
-        self.0
-    }
-
-    /// The traced slot of a key held in place.
-    pub(crate) fn slot(&mut self) -> *mut RawGc {
-        &mut self.0
+        self.0.raw()
     }
 
     /// The key as a string, when it is one.
     #[must_use]
     pub(crate) fn as_string(self) -> Option<JsStringHandle> {
-        self.0
+        self.raw()
             .checked_cast::<crate::string::gc_body::JsStringBody>()
     }
 
     /// The key as a symbol, when it is one.
     #[must_use]
     pub(crate) fn as_symbol(self) -> Option<crate::symbol::SymbolHandle> {
-        self.0.checked_cast::<crate::symbol::SymbolBody>()
+        self.raw().checked_cast::<crate::symbol::SymbolBody>()
     }
 }
 
@@ -1459,6 +1439,65 @@ mod tests {
             assert!(body.transition_key().is_null());
             assert_eq!(body.property_count(), 0);
         });
+    }
+
+    #[test]
+    fn first_and_grown_tables_read_keys_after_cap_collection() {
+        use super::super::shape_keys::SHAPE_KEYS_MIN;
+        use otter_gc::test_support::OpaqueVector;
+
+        const CAP: u64 = 32 * 1024;
+        let mut heap = GcHeap::with_max_heap_bytes(CAP).unwrap();
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let mut parent = scope.local(
+            alloc_root_shape_body_with_roots(
+                &mut heap,
+                ShapePrototype::Null,
+                crate::object::DEFAULT_INLINE_CAPACITY,
+                ShapeHandle::null(),
+                ShapeState::ORDINARY,
+                &mut |_| {},
+            )
+            .unwrap(),
+        );
+        let last = (2 * SHAPE_KEYS_MIN).next_power_of_two() + 1;
+        for count in 1..=last {
+            let grows = count == SHAPE_KEYS_MIN || count == last;
+            if grows {
+                // Leave less than a table's footprint. The dead vector pays
+                // for the retry, and only the allocator roots the added key.
+                let bytes = CAP - heap.tracked_bytes() - 128;
+                OpaqueVector::allocate_old(&mut heap, bytes as usize / 4).unwrap();
+            }
+            let key = alloc_key(&mut heap, &format!("key{count}"));
+            let before = heap.collection_counters().0;
+            let child = alloc_child_shape_body_with_roots(
+                &mut heap,
+                parent.get(),
+                ShapeKey::string(key),
+                AtomId::from_global(count),
+                PropertyFlags::data_default(),
+                false,
+                &mut |_| {},
+            )
+            .unwrap();
+            parent = scope.local(child);
+            if grows {
+                assert!(heap.collection_counters().0 > before);
+                for slot in 0..count {
+                    let actual = shape_key_at_offset(&heap, child, slot)
+                        .unwrap()
+                        .as_string()
+                        .unwrap();
+                    assert_eq!(
+                        to_utf16_vec(&heap, actual),
+                        format!("key{}", slot + 1)
+                            .encode_utf16()
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

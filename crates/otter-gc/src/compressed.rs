@@ -226,9 +226,8 @@ pub fn release_retained_pages() {
 /// # Layout
 ///
 /// `#[repr(transparent)]` over `u32`. `size_of::<Gc<T>>() == 4` —
-/// that is the load-bearing property: heap-side `Value` slots,
-/// object property storage, and array element storage all use the
-/// 4-byte form.
+/// typed heap edges use this form. Tagged VM values retain their full
+/// eight-byte representation.
 #[repr(transparent)]
 pub struct Gc<T: ?Sized> {
     offset: u32,
@@ -256,6 +255,17 @@ impl<T: ?Sized> Gc<T> {
     #[inline]
     pub const fn is_null(self) -> bool {
         self.offset == 0
+    }
+
+    /// Keep a strong, traceable handle without a readable payload type.
+    /// Useful for fields that accept more than one kind of cell.
+    #[inline]
+    #[must_use]
+    pub const fn erase(self) -> Gc<()> {
+        Gc {
+            offset: self.offset,
+            _marker: PhantomData,
+        }
     }
 
     /// Type-erases `self` into the collector backend slot type.

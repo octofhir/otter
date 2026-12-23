@@ -6,7 +6,8 @@
 //! Sequential strings keep their Latin-1 bytes or WTF-16 units in the cell's
 //! trailing storage, with spare capacity in selected private JIT cells. Cons and sliced
 //! strings keep their child handles in two trailing words, so the collector
-//! traces them transitively.
+//! traces them transitively. The second word of a slice is a scalar start,
+//! never a handle.
 //!
 //! # Contents
 //! - [`JsStringBody`] — the 20-byte fixed part: map word, recorded atom,
@@ -116,7 +117,22 @@ const LATIN1_TAIL_CAPACITY: u8 = 224;
 const LATIN1_TAIL_DEPTH: u8 = 8;
 
 /// Trailing bytes of a cons or sliced body: its two words.
-const PAIR_BYTES: usize = 8;
+const PAIR_BYTES: usize = size_of::<[JsStringHandle; 2]>();
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SlicePayload {
+    parent: JsStringHandle,
+    start: u32,
+}
+
+const _: () = {
+    assert!(PAIR_BYTES == 8);
+    assert!(size_of::<SlicePayload>() == PAIR_BYTES);
+    assert!(std::mem::offset_of!(SlicePayload, start) == 4);
+    assert!(align_of::<JsStringBody>() >= align_of::<SlicePayload>());
+    assert!(align_of::<JsStringBody>() >= align_of::<JsStringHandle>());
+};
 
 /// GC handle to a JavaScript string body. `Copy`. Packs into
 /// [`crate::Value`] under `TAG_PTR_STRING`.
@@ -295,7 +311,7 @@ impl JsStringBody {
             STRING_REPR_SEQ_FLAT => JsStringBodyRepr::SeqFlat,
             STRING_REPR_SEQ_LATIN1 => JsStringBodyRepr::SeqLatin1,
             STRING_REPR_CONS | STRING_REPR_BUFFERED => {
-                let (left, right) = self.pair_words();
+                let [left, right] = self.cons_children();
                 JsStringBodyRepr::Cons {
                     left,
                     right,
@@ -304,11 +320,8 @@ impl JsStringBody {
                 }
             }
             STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
-                let (parent, start) = self.pair_words();
-                JsStringBodyRepr::Sliced {
-                    parent,
-                    start: start.offset(),
-                }
+                let SlicePayload { parent, start } = self.slice_payload();
+                JsStringBodyRepr::Sliced { parent, start }
             }
             kind => unreachable!("string body kind {kind}"),
         }
@@ -320,35 +333,36 @@ impl JsStringBody {
         matches!(self.kind, STRING_REPR_CONS | STRING_REPR_BUFFERED)
     }
 
-    /// The two handle words of a cons or sliced body.
-    fn pair_words(&self) -> (JsStringHandle, JsStringHandle) {
-        debug_assert!(
-            self.is_cons()
-                || matches!(
-                    self.kind,
-                    STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1
-                )
-        );
-        // SAFETY: a cons or sliced body reserved two words of trailing
-        // storage, and handles are four-byte compressed offsets.
-        unsafe {
-            let words = self.trailing_ptr().cast::<JsStringHandle>();
-            (words.read(), words.add(1).read())
-        }
+    fn cons_children(&self) -> [JsStringHandle; 2] {
+        debug_assert!(self.is_cons());
+        // SAFETY: both cons kinds store two initialized handles.
+        unsafe { self.trailing_ptr().cast::<[JsStringHandle; 2]>().read() }
     }
 
-    /// The trailing pair's slot addresses, for tracing.
-    fn pair_slots(&mut self) -> *mut RawGc {
-        self.trailing_ptr().cast_mut().cast::<RawGc>()
+    fn slice_payload(&self) -> SlicePayload {
+        debug_assert!(matches!(
+            self.kind,
+            STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1
+        ));
+        // SAFETY: both view kinds store a parent followed by a scalar start.
+        unsafe { self.trailing_ptr().cast::<SlicePayload>().read() }
     }
 
-    /// Write a fresh cons's children or a fresh slice's parent and start.
-    fn init_pair(&mut self, first: JsStringHandle, second: u32) {
-        // SAFETY: the allocation reserved two trailing words.
+    /// Initialize the trailing storage before publishing the representation.
+    fn init_pair(&mut self, first: JsStringHandle, second: PairSecond) {
+        let dst = self.trailing_mut_ptr();
+        // SAFETY: both layouts fit the aligned eight-byte allocation. During
+        // flattening the old cons kind remains visible until the write ends.
         unsafe {
-            let words = self.trailing_ptr().cast_mut().cast::<u32>();
-            words.cast::<JsStringHandle>().write(first);
-            words.add(1).write(second);
+            match second {
+                PairSecond::Handle(right) => {
+                    dst.cast::<[JsStringHandle; 2]>().write([first, right])
+                }
+                PairSecond::Word(start) => dst.cast::<SlicePayload>().write(SlicePayload {
+                    parent: first,
+                    start,
+                }),
+            }
         }
     }
 
@@ -357,7 +371,7 @@ impl JsStringBody {
     /// size. The kind is written last.
     fn become_slice_of(&mut self, flat: JsStringHandle, latin1: bool) {
         debug_assert!(self.is_cons());
-        self.init_pair(flat, 0);
+        self.init_pair(flat, PairSecond::Word(0));
         self.depth = 0;
         self.tail_len = 0;
         self.kind = Self::slice_kind(latin1);
@@ -396,16 +410,23 @@ impl JsStringBody {
 
     /// Base of the trailing payload.
     fn trailing_ptr(&self) -> *const u8 {
-        // SAFETY: every body was allocated with its kind's trailing storage
-        // reserved immediately after it, so the payload starts one `Self`
-        // past `self`.
-        unsafe { (self as *const Self as *const u8).add(std::mem::size_of::<Self>()) }
+        std::ptr::from_ref(self).wrapping_add(1).cast()
+    }
+
+    fn trailing_mut_ptr(&mut self) -> *mut u8 {
+        std::ptr::from_mut(self).wrapping_add(1).cast()
     }
 
     /// The WTF-16 units of a [`JsStringBodyRepr::SeqFlat`] body.
+    ///
+    /// # Panics
+    /// Panics for any other representation before borrowing the tail.
     #[must_use]
     pub fn seq_flat_units(&self) -> &[u16] {
-        debug_assert_eq!(self.kind, STRING_REPR_SEQ_FLAT);
+        assert_eq!(
+            self.kind, STRING_REPR_SEQ_FLAT,
+            "not a sequential WTF-16 string"
+        );
         // SAFETY: the trailing array holds exactly `len` `u16`s, written
         // at allocation and immutable thereafter; the payload is two-byte
         // aligned (the fixed part is 20 bytes past an eight-aligned cell).
@@ -413,9 +434,15 @@ impl JsStringBody {
     }
 
     /// The Latin-1 bytes of a [`JsStringBodyRepr::SeqLatin1`] body.
+    ///
+    /// # Panics
+    /// Panics for any other representation before borrowing the tail.
     #[must_use]
     pub fn seq_latin1_bytes(&self) -> &[u8] {
-        debug_assert_eq!(self.kind, STRING_REPR_SEQ_LATIN1);
+        assert_eq!(
+            self.kind, STRING_REPR_SEQ_LATIN1,
+            "not a sequential Latin-1 string"
+        );
         // SAFETY: the trailing array holds exactly `len` bytes.
         unsafe { std::slice::from_raw_parts(self.trailing_ptr(), self.len as usize) }
     }
@@ -428,7 +455,7 @@ impl JsStringBody {
         unsafe {
             copy_payload(
                 units.as_ptr().cast(),
-                self.trailing_ptr().cast_mut(),
+                self.trailing_mut_ptr(),
                 units.len() * 2,
             );
         }
@@ -444,7 +471,7 @@ impl JsStringBody {
     /// only units that fit a byte.
     unsafe fn write_units_at(&mut self, at: usize, data: *const u8, wide: bool, len: usize) {
         debug_assert!(at + len <= self.len as usize);
-        let base = self.trailing_ptr().cast_mut();
+        let base = self.trailing_mut_ptr();
         // SAFETY: per the caller's contract.
         unsafe {
             match (self.kind == STRING_REPR_SEQ_LATIN1, wide) {
@@ -476,7 +503,7 @@ impl JsStringBody {
     fn init_seq_latin1(&mut self, bytes: &[u8]) {
         debug_assert_eq!(bytes.len(), self.len as usize);
         // SAFETY: the allocation reserved `len` trailing bytes.
-        unsafe { copy_payload(bytes.as_ptr(), self.trailing_ptr().cast_mut(), bytes.len()) };
+        unsafe { copy_payload(bytes.as_ptr(), self.trailing_mut_ptr(), bytes.len()) };
     }
 
     /// Rope depth: `0` for flat / latin1 / sliced, `1..=MAX_ROPE_DEPTH`
@@ -539,18 +566,18 @@ impl otter_gc::SafeTraceable for JsStringBody {
 
     #[inline]
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        let payload = self.trailing_mut_ptr();
         match self.kind {
             STRING_REPR_CONS | STRING_REPR_BUFFERED => {
-                let slots = self.pair_slots();
-                // SAFETY: both representations store two initialized trailing edges.
-                unsafe {
-                    visitor.compressed(&mut *slots);
-                    visitor.compressed(&mut *slots.add(1));
-                }
+                // SAFETY: the published rope owns two initialized handles.
+                let [left, right] = unsafe { &mut *payload.cast::<[JsStringHandle; 2]>() };
+                visitor.handle(left);
+                visitor.handle(right);
             }
             STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
-                // SAFETY: slices store the backing string in the first trailing word.
-                unsafe { visitor.compressed(&mut *self.pair_slots()) };
+                // SAFETY: the published view owns a parent and a scalar start.
+                let slice = unsafe { &mut *payload.cast::<SlicePayload>() };
+                visitor.handle(&mut slice.parent);
             }
             _ => {}
         }
@@ -609,7 +636,7 @@ pub(super) fn alloc_utf8_string_with_roots(
         max_bytes: u64::from(u32::MAX) * if latin1 { 1 } else { 2 },
     })?;
     let encode = |body: &mut JsStringBody| {
-        let dest = body.trailing_ptr().cast_mut();
+        let dest = body.trailing_mut_ptr();
         if latin1 {
             // SAFETY: the new unpublished cell reserves exactly one byte
             // per scalar, and every scalar has already been proven Latin-1.
@@ -791,11 +818,11 @@ fn alloc_pair_body(
         placement,
         &mut |_| {},
         |body| {
-            let word = match second {
-                PairSecond::Handle(right) => right.get().offset(),
-                PairSecond::Word(start) => start,
+            let second = match second {
+                PairSecond::Handle(right) => PairSecond::Handle(right.get()),
+                PairSecond::Word(start) => PairSecond::Word(start),
             };
-            body.init_pair(first.get(), word);
+            body.init_pair(first.get(), second);
         },
     )
 }
@@ -1166,8 +1193,8 @@ impl SubstringSource {
         let (parent, base, body) = match original.kind {
             STRING_REPR_SEQ_LATIN1 | STRING_REPR_SEQ_FLAT => (string, 0, original),
             STRING_REPR_SLICED_LATIN1 | STRING_REPR_SLICED_FLAT => {
-                let (parent, start) = original.pair_words();
-                (parent, start.offset(), body_of(parent))
+                let SlicePayload { parent, start } = original.slice_payload();
+                (parent, start, body_of(parent))
             }
             _ => return None,
         };
@@ -1284,7 +1311,7 @@ impl SubstringSource {
                 carve,
                 JsStringBody::pair(JsStringBody::slice_kind(self.span.latin1), length, 0),
                 PAIR_BYTES,
-                |body| body.init_pair(self.span.parent, start),
+                |body| body.init_pair(self.span.parent, PairSecond::Word(start)),
             ),
         }
     }
@@ -2305,6 +2332,29 @@ mod tests {
             assert!(matches!(b.repr(), JsStringBodyRepr::Sliced { .. }));
         });
         assert_eq!(to_utf16_vec(&heap, view), units[6..26]);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a sequential WTF-16 string")]
+    fn latin1_cannot_be_borrowed_as_wide_storage() {
+        let mut heap = GcHeap::new().unwrap();
+        let string =
+            alloc_latin1_string_body_with_roots(&mut heap, &[42; 64], &mut empty_roots).unwrap();
+        heap.read_payload(string, |body| {
+            let _ = body.seq_flat_units();
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "not a sequential Latin-1 string")]
+    fn slice_cannot_be_borrowed_as_sequential_storage() {
+        let mut heap = GcHeap::new().unwrap();
+        let parent =
+            alloc_latin1_string_body_with_roots(&mut heap, &[42; 64], &mut empty_roots).unwrap();
+        let view = slice_string_body(&mut heap, parent, 8, 32).unwrap();
+        heap.read_payload(view, |body| {
+            let _ = body.seq_latin1_bytes();
+        });
     }
 
     #[test]

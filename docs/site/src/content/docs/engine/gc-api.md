@@ -171,8 +171,15 @@ upper bits. Neither representation removes tag or bounds checks.
 The allocator visits its pending payload by mutable borrow before moving
 it into the heap. Override `trace_pending_slots_safe` for variable layouts:
 visit all fixed strong fields but never read trailing storage before it exists.
-Only layout code that proves the representation of a packed edge may use
-the unsafe compressed-word operation.
+For a field that accepts several payload types, `Gc::erase` preserves a
+four-byte strong handle without exposing a readable payload. Trace it with
+`visitor.handle` like any other handle. Only collector internals can visit
+an arbitrary compressed word.
+
+When growing a variable layout, root the source and new inputs, not a copy
+of each entry. For example, shape key tables read the parent chain or table
+in the destination initializer, after any collection. The allocator then
+records the initialized edges before publishing the new cell.
 
 ## Allocation-site feedback
 

@@ -150,6 +150,7 @@ pub(crate) mod prototype_validity;
 pub(crate) mod shape_body;
 mod shape_cache;
 pub(crate) mod shape_interner;
+mod shape_key_storage;
 pub(crate) mod shape_keys;
 #[cfg(test)]
 mod shape_lookup_tests;

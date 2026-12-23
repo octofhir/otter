@@ -160,6 +160,25 @@ body must not access trailing storage that has not been allocated yet.
 Only layout code that proves the representation of a packed edge may use
 the unsafe compressed-word operation.
 
+## Allocation-site feedback
+
+Each heap owns a directory of allocation sites. Site zero means untracked.
+Registration initializes a fixed chunk before publishing an ID. Generated code
+can keep a record address only while its directory lives. Never use a site ID
+as an object handle or transfer a record address between isolates.
+
+The mutator records births. During a minor collection, workers borrow the same
+directory and merge local survivor counts atomically. Only after they join
+can the collector decide placement and clear counts. The directory does not
+allocate a pointer list on entry to a collection.
+
+Run `cargo run --release -p otter-gc --example site_pauses` without stress
+to sample one hot site and 1,024 sites. Each CSV row reports nanoseconds for
+8,192 counter updates, 8,192 allocations with half the objects rooted, a
+minor collection, and a full collection after dropping those roots.
+Registration runs once per configuration; its time repeats in each row.
+These timings exclude JavaScript execution and are not engine throughput.
+
 ## Internal Only
 
 `StrongRoots` walks local, persistent and embedder roots in that order.

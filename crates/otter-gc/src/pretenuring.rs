@@ -12,6 +12,9 @@
 //!   evacuation clears them, so each cell is found at most once.
 //! - Records live in fixed chunks and never move: generated code may bake a
 //!   record address for the heap's lifetime. Each record holds its own id.
+//! - Registration initializes a whole chunk before publishing an id.
+//!   Generated code updates created counts only on the mutator. Scavenger
+//!   workers add survival counts atomically and join before digestion.
 //! - A scavenge digests every record: a site that created at least
 //!   [`MINIMUM_CREATED`] cells decides from its survival ratio, then all
 //!   counters restart. Survival of at least [`PRETENURE_RATIO`] tenures the
@@ -25,6 +28,11 @@
 //! # See also
 //! - [`crate::scavenger`] counts found cells and clears their site tags.
 //! - [`crate::heap::GcHeap::allocation_sites_mut`] owns the table.
+
+#![forbid(unsafe_code)]
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 /// Smallest number of cells created between scavenges that lets a site decide.
 pub const MINIMUM_CREATED: u32 = 100;
@@ -74,11 +82,11 @@ impl PretenureDecision {
 #[derive(Debug, Default)]
 pub struct SiteRecord {
     /// Young cells created since the last scavenge.
-    pub created: u32,
+    created: AtomicU32,
     /// Of those, cells the last scavenge found alive.
-    pub found: u32,
+    found: AtomicU32,
     /// [`PretenureDecision`] as a byte.
-    pub decision: u8,
+    decision: AtomicU8,
     /// This record's own site id, which code shared by many sites reads to
     /// tag a cell.
     pub id: u16,
@@ -91,35 +99,13 @@ pub const SITE_DECISION_OFFSET: usize = std::mem::offset_of!(SiteRecord, decisio
 /// Byte offset of [`SiteRecord::id`].
 pub const SITE_ID_OFFSET: usize = std::mem::offset_of!(SiteRecord, id);
 
-/// Concurrent access to the found counters of an [`AllocationSites`] table
-/// during one scavenge, which keeps the table borrowed.
-pub(crate) struct FoundCounters {
-    chunks: Vec<*mut SiteRecord>,
-    len: u16,
-}
-
-// SAFETY: the chunk pointers name records that never move while the table
-// is borrowed for the scavenge, and `record_found` touches only their
-// `found` words, atomically.
-unsafe impl Sync for FoundCounters {}
-
-impl FoundCounters {
-    /// Count `count` cells of `site` found alive.
-    fn add_found(&self, site: u16, count: u32) {
-        if site == 0 || site > self.len {
-            return;
-        }
-        let index = usize::from(site);
-        // SAFETY: `site` is registered, so its chunk exists; the record stays
-        // in place for the borrow, and its `found` word is 4-aligned.
-        unsafe {
-            let record = self.chunks[index / CHUNK].add(index % CHUNK);
-            let found = std::ptr::addr_of_mut!((*record).found);
-            std::sync::atomic::AtomicU32::from_ptr(found)
-                .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
+// Shared by machine code and the stopped collector on all supported targets.
+const _: () = {
+    assert!(SITE_CREATED_OFFSET == 0);
+    assert!(SITE_DECISION_OFFSET == 8);
+    assert!(SITE_ID_OFFSET == 10);
+    assert!(std::mem::size_of::<SiteRecord>() == 12);
+};
 
 /// Entries in a worker's [`LocalFound`] cache.
 const LOCAL_FOUND_SLOTS: usize = 64;
@@ -142,7 +128,7 @@ impl LocalFound {
 
     /// Count one cell of `site` found alive.
     #[inline]
-    pub(crate) fn record(&mut self, site: u16, shared: &FoundCounters) {
+    pub(crate) fn record(&mut self, site: u16, shared: &SiteDirectory) {
         let entry = &mut self.entries[usize::from(site) % LOCAL_FOUND_SLOTS];
         if entry.0 == site {
             entry.1 += 1;
@@ -155,7 +141,7 @@ impl LocalFound {
     }
 
     /// Hand every count to the shared records, before the heap digests them.
-    pub(crate) fn flush(&mut self, shared: &FoundCounters) {
+    pub(crate) fn flush(&mut self, shared: &SiteDirectory) {
         for entry in &mut self.entries {
             if entry.0 != 0 {
                 shared.add_found(entry.0, entry.1);
@@ -168,35 +154,19 @@ impl LocalFound {
 /// Chunks a table of every site id needs.
 const MAX_CHUNKS: usize = (u16::MAX as usize + 1).div_ceil(CHUNK);
 
-/// The records of every registered site, in chunks that never move, by site
-/// id. Registration publishes a chunk before the count that covers it, so a
-/// compiler thread reads registered records without a lock; decisions change
-/// only while a collection runs, when no compiler thread reads.
+/// Chunks are initialized once and never relocated. Compiler threads can
+/// retain this directory after the allocating mutator has been dropped.
 #[derive(Debug)]
 pub struct SiteDirectory {
-    chunks: Box<[std::sync::atomic::AtomicPtr<SiteRecord>]>,
-    len: std::sync::atomic::AtomicU16,
+    chunks: [OnceLock<Box<[SiteRecord; CHUNK]>>; MAX_CHUNKS],
+    len: AtomicU16,
 }
 
 impl Default for SiteDirectory {
     fn default() -> Self {
         Self {
-            chunks: (0..MAX_CHUNKS)
-                .map(|_| std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()))
-                .collect(),
-            len: std::sync::atomic::AtomicU16::new(0),
-        }
-    }
-}
-
-impl Drop for SiteDirectory {
-    fn drop(&mut self) {
-        for chunk in &mut self.chunks {
-            let chunk = *chunk.get_mut();
-            if !chunk.is_null() {
-                // SAFETY: `register` allocated every non-null chunk this way.
-                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(chunk, CHUNK)) });
-            }
+            chunks: std::array::from_fn(|_| OnceLock::new()),
+            len: AtomicU16::new(0),
         }
     }
 }
@@ -205,30 +175,46 @@ impl SiteDirectory {
     /// Whether `site` names a registered site.
     #[must_use]
     pub fn contains(&self, site: u16) -> bool {
-        site != 0 && site <= self.len.load(std::sync::atomic::Ordering::Acquire)
+        site != 0 && site <= self.len.load(Ordering::Acquire)
     }
 
-    /// The record of the registered `site`.
-    fn record_ptr(&self, site: u16) -> *mut SiteRecord {
+    #[inline]
+    fn lookup(&self, site: u16) -> Option<&SiteRecord> {
+        if !self.contains(site) {
+            return None;
+        }
+        Some(self.initialized_record(site))
+    }
+
+    #[inline]
+    fn initialized_record(&self, site: u16) -> &SiteRecord {
         let index = usize::from(site);
-        let chunk = self.chunks[index / CHUNK].load(std::sync::atomic::Ordering::Acquire);
-        debug_assert!(!chunk.is_null());
-        // SAFETY: a registered site's chunk holds `CHUNK` records.
-        unsafe { chunk.add(index % CHUNK) }
+        &self.chunks[index / CHUNK]
+            .get()
+            .expect("published site chunk")[index % CHUNK]
     }
 
-    /// Address of `site`'s record, stable for the table's lifetime.
+    #[inline]
+    fn record(&self, site: u16) -> &SiteRecord {
+        self.lookup(site).expect("unregistered allocation site")
+    }
+
+    fn add_found(&self, site: u16, count: u32) {
+        if let Some(record) = self.lookup(site) {
+            record.found.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+
+    /// Address of a registered record, stable while this directory lives.
     #[must_use]
     pub fn record_address(&self, site: u16) -> u64 {
-        debug_assert!(self.contains(site));
-        self.record_ptr(site) as u64
+        std::ptr::from_ref(self.record(site)).expose_provenance() as u64
     }
 
     /// Current decision of a registered site.
     #[must_use]
     pub fn decision(&self, site: u16) -> PretenureDecision {
-        // SAFETY: registered; decisions change only during collection.
-        PretenureDecision::from_byte(unsafe { (*self.record_ptr(site)).decision })
+        PretenureDecision::from_byte(self.record(site).decision.load(Ordering::Relaxed))
     }
 }
 
@@ -241,28 +227,19 @@ pub struct AllocationSites {
 impl AllocationSites {
     /// Register a new site; `0` once every id is taken.
     pub fn register(&mut self) -> u16 {
-        let len = self
-            .directory
-            .len
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let len = self.directory.len.load(Ordering::Relaxed);
         if len == u16::MAX {
             return 0;
         }
         let site = len + 1;
-        let index = usize::from(site);
-        let slot = &self.directory.chunks[index / CHUNK];
-        if slot.load(std::sync::atomic::Ordering::Relaxed).is_null() {
-            let chunk: Box<[SiteRecord]> = (0..CHUNK).map(|_| SiteRecord::default()).collect();
-            slot.store(
-                Box::into_raw(chunk).cast::<SiteRecord>(),
-                std::sync::atomic::Ordering::Release,
-            );
-        }
-        // SAFETY: the chunk exists; the site is not yet published.
-        unsafe { (*self.directory.record_ptr(site)).id = site };
-        self.directory
-            .len
-            .store(site, std::sync::atomic::Ordering::Release);
+        let chunk = usize::from(site) / CHUNK;
+        self.directory.chunks[chunk].get_or_init(|| {
+            Box::new(std::array::from_fn(|index| SiteRecord {
+                id: (chunk * CHUNK + index) as u16,
+                ..SiteRecord::default()
+            }))
+        });
+        self.directory.len.store(site, Ordering::Release);
         site
     }
 
@@ -284,18 +261,6 @@ impl AllocationSites {
         self.directory.contains(site)
     }
 
-    #[cfg(test)]
-    fn record(&self, site: u16) -> &SiteRecord {
-        // SAFETY: registered; the table owns the record for its lifetime.
-        unsafe { &*self.directory.record_ptr(site) }
-    }
-
-    fn record_mut(&mut self, site: u16) -> &mut SiteRecord {
-        // SAFETY: as above; the mutator alone writes counters and the
-        // collector decisions.
-        unsafe { &mut *self.directory.record_ptr(site) }
-    }
-
     /// Address of `site`'s record, stable for the table's lifetime.
     #[must_use]
     pub fn record_address(&self, site: u16) -> u64 {
@@ -309,39 +274,35 @@ impl AllocationSites {
     }
 
     fn len(&self) -> u16 {
-        self.directory
-            .len
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.directory.len.load(Ordering::Relaxed)
     }
 
     /// Count one young cell created at a tracking site.
+    #[inline]
     pub fn record_created(&mut self, site: u16) {
-        let record = self.record_mut(site);
-        record.created = record.created.saturating_add(1);
+        // Only the mutator records births; no atomic read-modify-write needed.
+        // Registration runs on this thread. Validate against its own count
+        // without acquiring the cross-thread publication a second time.
+        assert!(
+            site.wrapping_sub(1) < self.len(),
+            "unregistered allocation site"
+        );
+        let created = &self.directory.initialized_record(site).created;
+        created.store(
+            created.load(Ordering::Relaxed).saturating_add(1),
+            Ordering::Relaxed,
+        );
     }
 
     /// Count one tagged cell the current scavenge found alive.
     #[inline]
     pub fn record_found(&mut self, site: u16) {
-        if self.contains(site) {
-            let record = self.record_mut(site);
-            record.found = record.found.saturating_add(1);
-        }
-    }
-
-    /// The found counters of every registered site, for scavenger threads
-    /// that count evacuated cells concurrently.
-    pub(crate) fn found_counters(&mut self) -> FoundCounters {
-        let len = self.len();
-        FoundCounters {
-            chunks: self
-                .directory
-                .chunks
-                .iter()
-                .map(|chunk| chunk.load(std::sync::atomic::Ordering::Relaxed))
-                .take_while(|chunk| !chunk.is_null())
-                .collect(),
-            len,
+        if let Some(record) = self.directory.lookup(site) {
+            let found = &record.found;
+            found.store(
+                found.load(Ordering::Relaxed).saturating_add(1),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -349,24 +310,46 @@ impl AllocationSites {
     /// `nursery_at_maximum` reports whether this scavenge ran with the
     /// nursery at its largest size. Returns how many sites became final.
     pub fn digest(&mut self, nursery_at_maximum: bool) -> usize {
+        let len = usize::from(self.len());
+        if len == 0 {
+            return 0;
+        }
         let mut decided = 0;
-        for site in 1..=self.len() {
-            let record = self.record_mut(site);
-            let decision = PretenureDecision::from_byte(record.decision);
-            if decision.tracks() && record.created >= MINIMUM_CREATED {
-                let ratio = f64::from(record.found) / f64::from(record.created);
-                let next = if ratio < PRETENURE_RATIO {
-                    PretenureDecision::DontTenure
-                } else if nursery_at_maximum {
-                    PretenureDecision::Tenure
-                } else {
-                    PretenureDecision::MaybeTenure
-                };
-                decided += usize::from(!next.tracks());
-                record.decision = next as u8;
+        // Each published chunk is acquired once, not once per record.
+        // Skip the sentinel at zero and the unpublished tail of the last chunk.
+        for (index, chunk) in self
+            .directory
+            .chunks
+            .iter()
+            .take((len + 1).div_ceil(CHUNK))
+            .enumerate()
+        {
+            let start = usize::from(index == 0);
+            let end = (len + 1 - index * CHUNK).min(CHUNK);
+            for record in &chunk.get().expect("published site chunk")[start..end] {
+                let created = record.created.load(Ordering::Relaxed);
+                let found = record.found.load(Ordering::Relaxed);
+                if created == 0 && found == 0 {
+                    continue;
+                }
+                if created >= MINIMUM_CREATED
+                    && PretenureDecision::from_byte(record.decision.load(Ordering::Relaxed))
+                        .tracks()
+                {
+                    let ratio = f64::from(found) / f64::from(created);
+                    let next = if ratio < PRETENURE_RATIO {
+                        PretenureDecision::DontTenure
+                    } else if nursery_at_maximum {
+                        PretenureDecision::Tenure
+                    } else {
+                        PretenureDecision::MaybeTenure
+                    };
+                    decided += usize::from(!next.tracks());
+                    record.decision.store(next as u8, Ordering::Relaxed);
+                }
+                record.created.store(0, Ordering::Relaxed);
+                record.found.store(0, Ordering::Relaxed);
             }
-            record.created = 0;
-            record.found = 0;
         }
         decided
     }
@@ -375,7 +358,10 @@ impl AllocationSites {
     /// only from [`Self::digest`].
     #[doc(hidden)]
     pub fn set_decision_for_test(&mut self, site: u16, decision: PretenureDecision) {
-        self.record_mut(site).decision = decision as u8;
+        self.directory
+            .record(site)
+            .decision
+            .store(decision as u8, Ordering::Relaxed);
     }
 }
 
@@ -402,8 +388,14 @@ mod tests {
             }
             assert_eq!(sites.digest(true), 0);
             assert_eq!(sites.decision(site), PretenureDecision::DontTenure);
-            assert_eq!(sites.record(site).created, 0);
-            assert_eq!(sites.record(site).found, 0);
+            assert_eq!(
+                sites.directory.record(site).created.load(Ordering::Relaxed),
+                0
+            );
+            assert_eq!(
+                sites.directory.record(site).found.load(Ordering::Relaxed),
+                0
+            );
         }
     }
 
@@ -417,8 +409,97 @@ mod tests {
         }
         assert_eq!(sites.record_address(first), address);
         assert_eq!(first, 1);
-        assert_eq!(sites.record(1001).id, 1001, "a record holds its own id");
+        assert_eq!(
+            sites.directory.record(1001).id,
+            1001,
+            "a record holds its own id"
+        );
         assert!(sites.contains(1001) && !sites.contains(1002) && !sites.contains(0));
+    }
+
+    #[test]
+    fn worker_counts_survive_cache_collisions_and_cross_chunk_flush() {
+        let mut sites = AllocationSites::default();
+        for _ in 0..=CHUNK {
+            sites.register();
+        }
+        let first = 1;
+        let other = CHUNK as u16 + 1;
+        let directory = sites.directory_ref();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(move || {
+                    let mut worker = LocalFound::new();
+                    for _ in 0..100 {
+                        worker.record(first, directory);
+                        worker.record(other, directory);
+                        worker.record(other, directory);
+                    }
+                    worker.flush(directory);
+                    worker.flush(directory);
+                });
+            }
+        });
+        assert_eq!(directory.record(first).found.load(Ordering::Relaxed), 400);
+        assert_eq!(directory.record(other).found.load(Ordering::Relaxed), 800);
+    }
+
+    #[test]
+    fn compiler_directory_retains_published_records_after_owner_drop() {
+        let mut sites = AllocationSites::default();
+        let directory = sites.directory();
+        let first = sites.register();
+        let address = sites.record_address(first);
+        let reader = std::thread::spawn(move || {
+            assert_eq!(directory.record_address(first), address);
+            directory
+        });
+        for _ in 0..CHUNK {
+            sites.register();
+        }
+        drop(sites);
+        let directory = reader.join().unwrap();
+        assert_eq!(directory.record_address(first), address);
+        assert_eq!(
+            directory.decision(CHUNK as u16 + 1),
+            PretenureDecision::Undecided
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unregistered allocation site")]
+    fn unpublished_record_in_initialized_chunk_has_no_address() {
+        let mut sites = AllocationSites::default();
+        sites.register();
+        let _ = sites.record_address(2);
+    }
+
+    #[test]
+    fn digest_visits_only_registered_records_across_chunk_boundaries() {
+        let mut sites = AllocationSites::default();
+        assert_eq!(sites.digest(true), 0);
+        for id in 1..=CHUNK as u16 + 1 {
+            let site = sites.register();
+            if id >= CHUNK as u16 - 1 {
+                for _ in 0..MINIMUM_CREATED {
+                    sites.record_created(site);
+                    sites.record_found(site);
+                }
+                assert_eq!(sites.digest(true), 1);
+                assert_eq!(sites.decision(site), PretenureDecision::Tenure);
+            }
+        }
+        assert_eq!(sites.digest(true), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "unregistered allocation site")]
+    fn sentinel_cannot_record_a_birth_even_when_directory_is_full() {
+        let mut sites = AllocationSites::default();
+        for _ in 0..u16::MAX {
+            sites.register();
+        }
+        sites.record_created(0);
     }
 
     #[test]
@@ -444,9 +525,10 @@ mod tests {
         assert_eq!(sites.decision(high), PretenureDecision::MaybeTenure);
         assert_eq!(sites.decision(early), PretenureDecision::MaybeTenure);
         assert_eq!(sites.decision(few), PretenureDecision::Undecided);
-        assert!(
-            (1..=4).all(|site| sites.record(site).created == 0 && sites.record(site).found == 0)
-        );
+        assert!((1..=4).all(
+            |site| sites.directory.record(site).created.load(Ordering::Relaxed) == 0
+                && sites.directory.record(site).found.load(Ordering::Relaxed) == 0
+        ));
         for _ in 0..100 {
             sites.record_created(high);
             sites.record_found(high);

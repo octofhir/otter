@@ -175,7 +175,7 @@ const _: () = assert!(CELL_SIZE > 1);
 struct OldSpaceRef(*mut OldSpace);
 
 /// State every worker of one scavenge shares.
-struct Shared {
+struct Shared<'sites> {
     cage: *mut u8,
     verify: bool,
     /// An old-generation marking cycle is active: promoted copies are born
@@ -188,7 +188,7 @@ struct Shared {
     old_space: Mutex<OldSpaceRef>,
     remembered: Vec<RawGc>,
     next_remembered: AtomicUsize,
-    sites: crate::pretenuring::FoundCounters,
+    sites: &'sites crate::pretenuring::SiteDirectory,
     pool: WorkPool<Entry>,
     /// What each helper hands back when its part ends.
     finished: Mutex<Vec<WorkerOutput>>,
@@ -198,9 +198,9 @@ struct Shared {
 // duration of one scavenge, during which the mutator is stopped; mutable
 // state behind them is reached only under `old_space`'s lock, through pages
 // a single worker owns, or through atomics.
-unsafe impl Sync for Shared {}
+unsafe impl Sync for Shared<'_> {}
 
-impl Shared {
+impl Shared<'_> {
     fn old_space(&self) -> MutexGuard<'_, OldSpaceRef> {
         self.old_space
             .lock()
@@ -221,7 +221,7 @@ struct WorkerOutput {
 
 /// One thread's part of a scavenge.
 struct Worker<'s> {
-    shared: &'s Shared,
+    shared: &'s Shared<'s>,
     local: Vec<Entry>,
     /// Base of the to-space page this worker copies into; null for none.
     to_page: *mut u8,
@@ -382,7 +382,7 @@ pub unsafe fn scavenge(
         old_space: Mutex::new(OldSpaceRef(old_space)),
         remembered: snapshot_remembered,
         next_remembered: AtomicUsize::new(0),
-        sites: sites.found_counters(),
+        sites: sites.directory_ref(),
         pool: WorkPool::new(),
         finished: Mutex::new(Vec::new()),
     };
@@ -473,7 +473,7 @@ pub unsafe fn scavenge(
 
 /// Context of the parallel tracing phase.
 struct Phase<'s> {
-    shared: &'s Shared,
+    shared: &'s Shared<'s>,
     /// The collecting thread's worker, driven only by index 0.
     main: *mut Worker<'s>,
 }
@@ -650,7 +650,7 @@ unsafe fn verify_child_slot(
 }
 
 impl<'s> Worker<'s> {
-    fn new(shared: &'s Shared) -> Self {
+    fn new(shared: &'s Shared<'s>) -> Self {
         Self {
             shared,
             local: Vec::new(),
@@ -676,7 +676,7 @@ impl<'s> Worker<'s> {
             unsafe { (*old_space.0).return_lab(self.lab_cursor, unused) };
             self.lab_cursor = self.lab_end;
         }
-        self.found.flush(&self.shared.sites);
+        self.found.flush(self.shared.sites);
         WorkerOutput {
             remembered: std::mem::take(&mut self.remembered),
             promoted_gray: std::mem::take(&mut self.promoted_gray),
@@ -818,7 +818,7 @@ impl<'s> Worker<'s> {
             let offset = (header as usize - self.shared.cage as usize) as u32;
             let site = (*header).allocation_site();
             if site != 0 {
-                self.found.record(site, &self.shared.sites);
+                self.found.record(site, self.shared.sites);
                 GcHeader::set_allocation_site(header, 0);
             }
             if self.shared.marking {
@@ -880,7 +880,7 @@ impl<'s> Worker<'s> {
             // A site-tagged cell is found once: its copy drops the tag.
             let site = (*header).allocation_site();
             if site != 0 {
-                self.found.record(site, &self.shared.sites);
+                self.found.record(site, self.shared.sites);
                 GcHeader::set_allocation_site(dest_header, 0);
             }
             if promoted {

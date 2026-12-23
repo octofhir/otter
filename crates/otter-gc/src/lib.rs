@@ -31,7 +31,7 @@
 //! - [`extra_roots`] — heap-registered callbacks for runtime-owned roots.
 //! - [`isolate_data`] — the embedder's per-isolate state the heap owns.
 //! - [`frame_roots`] forwards typed nursery edges.
-//! - [`FrameRoots`] owns queued interpreter inputs during collection.
+//! - [`RootBuffer`] owns queued interpreter inputs during collection.
 //! - [`finalize`] — raw weak-reference and finalization bookkeeping.
 //! - [`image_codec`] — byte writer/reader of the startup image.
 //! - `image_cage` — exclusive capture-cage rebasing during image relocation.
@@ -125,7 +125,7 @@ pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_
 pub use external::{ExternalMemory, SharedExternalMemory};
 pub use external_refs::{ExternalRefTable, NO_EXTERNAL_REF};
 pub use extra_roots::{ExtraRootSource, RootSet, RootTrace};
-pub use frame_queue::{FramePublication, FrameRoots};
+pub use frame_queue::{RootBuffer, RootPublication};
 pub use frame_roots::RootRelocator;
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};

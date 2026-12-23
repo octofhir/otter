@@ -1,7 +1,7 @@
-//! Owned input queues for active and detached interpreter frames.
+//! Shared ownership of scoped roots and queued frame inputs.
 //!
 //! # Contents
-//! - [FrameRoots] lends a queue to staging code and publishes its storage.
+//! - [RootBuffer] lends a queue to staging code and publishes its storage.
 //! - [FrameStack] retains distinct queues in outermost-first order.
 //!
 //! # Invariants
@@ -18,11 +18,11 @@
 use crate::{GcEdge, RootRelocator, RootStorage};
 use std::{cell::RefCell, rc::Rc};
 
-/// The mutator's unique handle to a queue. Borrows end inside the callback.
+/// The mutator's unique handle to a root buffer. Borrows end inside the callback.
 #[derive(Default, Debug)]
-pub struct FrameRoots<T: RootStorage>(Rc<RefCell<T>>);
+pub struct RootBuffer<T: RootStorage>(Rc<RefCell<T>>);
 
-impl<T: RootStorage> FrameRoots<T> {
+impl<T: RootStorage> RootBuffer<T> {
     /// Inspect staged data without retaining a borrow.
     #[inline]
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
@@ -37,22 +37,32 @@ impl<T: RootStorage> FrameRoots<T> {
 
     /// Retain the queue for a scoped collection source.
     #[inline]
-    pub fn publication(&self) -> FramePublication {
-        FramePublication(self.0.clone())
+    pub fn publication(&self) -> RootPublication {
+        RootPublication(self.0.clone())
     }
 }
 
-/// An owned frame queue for [crate::GcHeap::with_frame_roots].
-pub struct FramePublication(Rc<RefCell<dyn RootStorage>>);
+/// Collector access to a live root buffer.
+pub struct RootPublication(Rc<RefCell<dyn RootStorage>>);
+
+impl RootStorage for RootPublication {
+    fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+        self.0.borrow().mark(visit);
+    }
+
+    fn relocate(&mut self, pass: &mut RootRelocator<'_>) {
+        self.0.borrow_mut().relocate(pass);
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct FrameStack {
-    entries: Rc<RefCell<Vec<FramePublication>>>,
+    entries: Rc<RefCell<Vec<RootPublication>>>,
 }
 
 impl FrameStack {
     #[inline]
-    pub(crate) fn scoped<R>(self, queue: FramePublication, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn scoped<R>(self, queue: RootPublication, f: impl FnOnce() -> R) -> R {
         let mut entries = self.entries.borrow_mut();
         if entries.iter().rev().any(|old| Rc::ptr_eq(&old.0, &queue.0)) {
             drop(entries);
@@ -77,13 +87,13 @@ impl FrameStack {
 
     pub(crate) fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
         for queue in self.entries.borrow().iter() {
-            queue.0.borrow().mark(visit);
+            queue.mark(visit);
         }
     }
 
     pub(crate) fn relocate(&self, pass: &mut RootRelocator<'_>) {
-        for queue in self.entries.borrow().iter() {
-            queue.0.borrow_mut().relocate(pass);
+        for queue in self.entries.borrow_mut().iter_mut() {
+            queue.relocate(pass);
         }
     }
 }

@@ -170,6 +170,29 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
+  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `Rc<RefCell<handles::LocalSlots>>`
+note: captured value is not `Send`
+ --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
+  |
+7 |         std::hint::black_box(ctx);
+  |                              ^^^ has type `NativeCtx<'_>` which is not `Send`
+note: required by a bound in `tokio::spawn`
+ --> $CARGO/tokio-$VERSION/src/task/spawn.rs
+  |
+  |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+  |     where
+  |         F: Future + Send + 'static,
+  |                     ^^^^ required by this bound in `spawn`
+
+error: future cannot be sent between threads safely
+ --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
+  |
+5 | /     tokio::spawn(async move {
+6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+7 | |         std::hint::black_box(ctx);
+8 | |     });
+  | |______^ future created by async block is not `Send`
+  |
   = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `Rc<otter_gc::handle::StackState>`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
@@ -216,7 +239,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>`
+  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::frame_queue::RootPublication>>>`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -1008,29 +1031,6 @@ error: future cannot be sent between threads safely
   = help: within `ContextWatch`, the trait `Send` is not implemented for `*const Atomic<u64>`
 help: the trait `Send` is implemented for `Atomic<T>`
  --> $RUST/core/src/sync/atomic.rs
-note: captured value is not `Send`
- --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
-  |
-7 |         std::hint::black_box(ctx);
-  |                              ^^^ has type `NativeCtx<'_>` which is not `Send`
-note: required by a bound in `tokio::spawn`
- --> $CARGO/tokio-$VERSION/src/task/spawn.rs
-  |
-  |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
-  |     where
-  |         F: Future + Send + 'static,
-  |                     ^^^^ required by this bound in `spawn`
-
-error: future cannot be sent between threads safely
- --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
-  |
-5 | /     tokio::spawn(async move {
-6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-7 | |         std::hint::black_box(ctx);
-8 | |     });
-  | |______^ future created by async block is not `Send`
-  |
-  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*mut WeakRefBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |

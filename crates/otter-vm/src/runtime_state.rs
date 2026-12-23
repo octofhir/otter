@@ -14,7 +14,7 @@
 //! - The walker must not allocate against the GC heap.
 //! - The walker runs under the same STW pause that the GC
 //!   relies on.
-//! - The heap visits persistent and pending host tables independently.
+//! - The heap visits local, persistent and pending roots independently.
 //! - The walker visits the interpreter roots listed in §4.2 of the GC
 //!   architecture plan: globals, intrinsics, module envs,
 //!   active call frames, parked async / generator frames,
@@ -57,7 +57,6 @@ impl<'a> RuntimeState<'a> {
             self.mark_pinned(*mark);
         }
         let vm = self.interp;
-        vm.handle_arena.trace_roots(trace);
         // Nested turns share the interpreter's cold pool and pending queues.
         vm.cold_frames().trace_roots(trace);
         vm.microtasks().trace_roots(trace);

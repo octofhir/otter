@@ -190,7 +190,7 @@ impl Interpreter {
             number_strings: crate::string::number_strings::NumberStrings::empty(),
             regexp_match_shape: crate::object::ShapeHandle::null(),
             pending_error_detail: std::cell::RefCell::new(None),
-            handle_arena: crate::handles::HandleArena::new(),
+            handle_arena: crate::handles::HandleArena::install(&mut gc_heap),
             host_atoms: crate::HostAtomInterner::new(),
             object_layout_cache: crate::object_layout_cache::ObjectLayoutCache::default(),
             json_stringify_capacity_hint: 0,

@@ -9,12 +9,12 @@
 //! - All observable state outside the queue contains counters only.
 //!
 //! # See also
-//! - [otter_gc::FrameRoots].
+//! - [otter_gc::RootBuffer].
 
 #![forbid(unsafe_code)]
 
 use otter_gc::{
-    BodyTracer, EmptyRoots, FrameRoots, Gc, GcEdge, GcHeap, RootRelocator, RootStorage,
+    BodyTracer, EmptyRoots, Gc, GcEdge, GcHeap, RootBuffer, RootRelocator, RootStorage,
     SafeTraceable,
 };
 use std::sync::{
@@ -57,7 +57,7 @@ fn publication_outlives_staging_handle_and_ends_with_turn() {
     let mut heap = GcHeap::new().unwrap();
     heap.set_gc_stress(0, false);
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut queue = FrameRoots::<Queue>::default();
+    let mut queue = RootBuffer::<Queue>::default();
     let value = heap.alloc(Payload(drops.clone())).unwrap();
     queue.update(|inputs| inputs.only = value);
     GcHeap::with_frame_roots(

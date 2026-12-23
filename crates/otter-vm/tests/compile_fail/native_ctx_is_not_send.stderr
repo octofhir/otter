@@ -154,10 +154,10 @@ error[E0277]: `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>` cannot be 
   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>` cannot be sent between threads safely
   |
   = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<otter_vm::activation_stack::QueuedInputs>>`
-note: required because it appears within the type `otter_gc::frame_queue::FrameRoots<otter_vm::activation_stack::QueuedInputs>`
+note: required because it appears within the type `otter_gc::frame_queue::RootBuffer<otter_vm::activation_stack::QueuedInputs>`
  --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
   |
-  | pub struct FrameRoots<T: RootStorage>(Rc<RefCell<T>>);
+  | pub struct RootBuffer<T: RootStorage>(Rc<RefCell<T>>);
   |            ^^^^^^^^^^
 note: required because it appears within the type `ActivationStack`
  --> src/activation_stack.rs
@@ -195,6 +195,45 @@ note: required because it appears within the type `otter_gc::compressed::Gc<otte
   |
   | pub struct Gc<T: ?Sized> {
   |            ^^
+note: required because it appears within the type `otter_vm::Interpreter`
+ --> src/lib.rs
+  |
+  | pub struct Interpreter {
+  |            ^^^^^^^^^^^
+  = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
+note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub(crate) struct RuntimeTurn<'rt> {
+  |                   ^^^^^^^^^^^
+note: required because it appears within the type `NativeCtx<'static>`
+ --> src/runtime_cx.rs
+  |
+  | pub struct NativeCtx<'rt> {
+  |            ^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<RefCell<handles::LocalSlots>>` cannot be sent between threads safely
+ --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
+  |
+6 |     assert_send::<otter_vm::NativeCtx<'static>>();
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<handles::LocalSlots>>` cannot be sent between threads safely
+  |
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<handles::LocalSlots>>`
+note: required because it appears within the type `otter_gc::frame_queue::RootBuffer<handles::LocalSlots>`
+ --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
+  |
+  | pub struct RootBuffer<T: RootStorage>(Rc<RefCell<T>>);
+  |            ^^^^^^^^^^
+note: required because it appears within the type `HandleArena`
+ --> src/handles.rs
+  |
+  | pub struct HandleArena {
+  |            ^^^^^^^^^^^
 note: required because it appears within the type `otter_vm::Interpreter`
  --> src/lib.rs
   |
@@ -295,13 +334,13 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>` cannot be sent between threads safely
+error[E0277]: `Rc<RefCell<Vec<otter_gc::frame_queue::RootPublication>>>` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Rc<RefCell<Vec<otter_gc::frame_queue::RootPublication>>>` cannot be sent between threads safely
   |
-  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::frame_queue::FramePublication>>>`
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `Rc<RefCell<Vec<otter_gc::frame_queue::RootPublication>>>`
 note: required because it appears within the type `otter_gc::frame_queue::FrameStack`
  --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
   |
@@ -1686,74 +1725,6 @@ note: required because it appears within the type `JitCodeRegistry`
   = note: required for `std::ptr::Unique<JitCodeRegistry>` to implement `Send`
 note: required because it appears within the type `Box<JitCodeRegistry>`
  --> $RUST/alloc/src/boxed.rs
-note: required because it appears within the type `otter_vm::Interpreter`
- --> src/lib.rs
-  |
-  | pub struct Interpreter {
-  |            ^^^^^^^^^^^
-  = note: required because it appears within the type `&'static mut otter_vm::Interpreter`
-note: required because it appears within the type `runtime_cx::RuntimeTurn<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub(crate) struct RuntimeTurn<'rt> {
-  |                   ^^^^^^^^^^^
-note: required because it appears within the type `NativeCtx<'static>`
- --> src/runtime_cx.rs
-  |
-  | pub struct NativeCtx<'rt> {
-  |            ^^^^^^^^^
-note: required by a bound in `assert_send`
- --> tests/compile_fail/native_ctx_is_not_send.rs:3:19
-  |
-3 | fn assert_send<T: Send>() {}
-  |                   ^^^^ required by this bound in `assert_send`
-
-error[E0277]: `*mut WeakRefBody` cannot be sent between threads safely
- --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
-  |
-6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut WeakRefBody` cannot be sent between threads safely
-  |
-  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*mut WeakRefBody`
-note: required because it appears within the type `PhantomData<*mut WeakRefBody>`
- --> $RUST/core/src/marker.rs
-note: required because it appears within the type `otter_gc::compressed::Gc<WeakRefBody>`
- --> $WORKSPACE/crates/otter-gc/src/compressed.rs
-  |
-  | pub struct Gc<T: ?Sized> {
-  |            ^^
-  = note: required for `std::cell::Cell<otter_gc::compressed::Gc<WeakRefBody>>` to implement `Send`
-note: required because it appears within the type `otter_vm::gc_trace::RootCell<otter_gc::compressed::Gc<WeakRefBody>>`
- --> src/gc_trace.rs
-  |
-  | pub(crate) struct RootCell<T: Copy>(std::cell::Cell<T>);
-  |                   ^^^^^^^^
-note: required because it appears within the type `otter_vm::persistent_roots::PersistentRootValue`
- --> src/persistent_roots.rs
-  |
-  | enum PersistentRootValue {
-  |      ^^^^^^^^^^^^^^^^^^^
-note: required because it appears within the type `otter_gc::root_arena::Record<otter_vm::persistent_roots::PersistentRootValue>`
- --> $WORKSPACE/crates/otter-gc/src/root_arena.rs
-  |
-  | struct Record<T> {
-  |        ^^^^^^
-note: required because it appears within the type `PhantomData<otter_gc::root_arena::Record<otter_vm::persistent_roots::PersistentRootValue>>`
- --> $RUST/core/src/marker.rs
-note: required because it appears within the type `alloc::raw_vec::RawVec<otter_gc::root_arena::Record<otter_vm::persistent_roots::PersistentRootValue>>`
- --> $RUST/alloc/src/raw_vec/mod.rs
-note: required because it appears within the type `Vec<otter_gc::root_arena::Record<otter_vm::persistent_roots::PersistentRootValue>>`
- --> $RUST/alloc/src/vec/mod.rs
-note: required because it appears within the type `otter_gc::root_arena::RootArena<otter_vm::persistent_roots::PersistentRootValue>`
- --> $WORKSPACE/crates/otter-gc/src/root_arena.rs
-  |
-  | pub struct RootArena<T> {
-  |            ^^^^^^^^^
-note: required because it appears within the type `otter_vm::persistent_roots::PersistentRoots`
- --> src/persistent_roots.rs
-  |
-  | pub(crate) struct PersistentRoots {
-  |                   ^^^^^^^^^^^^^^^
 note: required because it appears within the type `otter_vm::Interpreter`
  --> src/lib.rs
   |

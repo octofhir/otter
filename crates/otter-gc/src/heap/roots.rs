@@ -41,7 +41,7 @@ impl GcHeap {
     #[inline]
     pub fn with_frame_roots<O, R>(
         owner: &mut O,
-        queue: crate::FramePublication,
+        queue: crate::RootPublication,
         heap: fn(&mut O) -> &mut GcHeap,
         body: impl FnOnce(&mut O) -> R,
     ) -> R {
@@ -186,7 +186,7 @@ impl GcHeap {
 
 #[cfg(test)]
 mod tests {
-    use crate::{FrameRoots, GcHeap};
+    use crate::{GcHeap, RootBuffer};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct Owner(GcHeap);
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn detached_registration_follows_the_original_heap_on_unwind() {
         let mut owner = Owner(GcHeap::new().unwrap());
-        let stack = FrameRoots::<Frames>::default();
+        let stack = RootBuffer::<Frames>::default();
         let mut other = GcHeap::new().unwrap();
         let result = catch_unwind(AssertUnwindSafe(|| {
             GcHeap::with_frame_roots(
@@ -226,8 +226,8 @@ mod tests {
     #[test]
     fn nested_unwind_removes_only_the_inner_registration() {
         let mut owner = Owner(GcHeap::new().unwrap());
-        let outer = FrameRoots::<Frames>::default();
-        let inner = FrameRoots::<Frames>::default();
+        let outer = RootBuffer::<Frames>::default();
+        let inner = RootBuffer::<Frames>::default();
         GcHeap::with_frame_roots(
             &mut owner,
             outer.publication(),

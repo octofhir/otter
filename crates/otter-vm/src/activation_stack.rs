@@ -31,8 +31,8 @@ use crate::{
     native_abi::{Frame, JitCtx},
     runtime_cx::RuntimeTurn,
 };
-use otter_gc::{FrameRoots, RootStorage};
 use otter_gc::{GcEdge, GcStore, RootRelocator};
+use otter_gc::{RootBuffer, RootStorage};
 
 /// First frame at or below `frame` that is a JavaScript activation. Host
 /// frames carry their caller's depth and are not logical activations.
@@ -229,7 +229,7 @@ impl<'a> DispatchFrame<'a> {
 #[derive(Debug)]
 pub struct ActivationStack {
     context: *mut JitCtx,
-    inputs: FrameRoots<QueuedInputs>,
+    inputs: RootBuffer<QueuedInputs>,
     ready: ReadyInputs,
     runtime_root_owner: Option<usize>,
 }
@@ -310,7 +310,7 @@ impl ActivationStack {
     pub fn new() -> Self {
         Self {
             context: std::ptr::null_mut(),
-            inputs: FrameRoots::default(),
+            inputs: RootBuffer::default(),
             ready: ReadyInputs::default(),
             runtime_root_owner: None,
         }
@@ -339,7 +339,7 @@ impl ActivationStack {
     pub(crate) fn execution_context(&self) -> *mut JitCtx {
         self.context
     }
-    pub(crate) fn frame_roots(&self) -> otter_gc::FramePublication {
+    pub(crate) fn frame_roots(&self) -> otter_gc::RootPublication {
         self.inputs.publication()
     }
 

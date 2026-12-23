@@ -58,6 +58,18 @@ marking and relocation. The callback cannot import an arbitrary handle
 or replace the heap. Returning or unwinding releases the entire arena,
 including any forgotten slots.
 
+## VM root storage
+
+The heap retains a publication of the VM local handle buffer from bootstrap
+or restore onward. Each local stores its owner and index. Growing the buffer
+leaves those identities intact. A scope truncates its own range on exit.
+Frame input queues use the same buffer ownership model for the duration
+of a turn. Both buffers release their borrows before a safepoint.
+
+Marking reads the live values through a shared borrow. Relocation takes
+an exclusive borrow and rewrites each value in place. The interpreter root
+walker skips these buffers so a collection visits each slot once.
+
 ## Mutation
 
 Do not call write barriers directly. Store the value first, then record

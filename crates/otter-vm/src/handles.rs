@@ -25,13 +25,9 @@
 //!
 //! # Invariants
 //!
-//! - **Every collection entry point that can run while native code is on the
-//!   Rust stack must trace the arena.** Dispatch publishes the interpreter's
-//!   direct extra-roots provider. A host-side scope temporarily publishes the
-//!   same provider when none exists. Both reach
-//!   [`crate::runtime_state::RuntimeState::trace_roots`], which walks the arena,
-//!   so no allocation eagerly snapshots the runtime root set and a handle read
-//!   through a live arena is never stale.
+//! - The heap retains the scoped buffer for the lifetime of the interpreter.
+//!   Reads and writes borrow the buffer only until the next safepoint.
+//!   Marking reads plain values and relocation gets an exclusive slice.
 //! - The arena is a strict stack: [`HandleScope`] truncation may only drop the
 //!   range the scope opened, never slots an outer scope owns. Nesting is free —
 //!   an inner scope's `base` is the current arena length, and its truncate
@@ -53,7 +49,7 @@
 //!
 //! # See also
 //!
-//! - [`crate::runtime_state`] — the root walker that traces the arena.
+//! - [`crate::gc_trace::HeapRoots`] retains the arena publication.
 //! - [`crate::allocation_ops`] — direct-provider host allocation helpers.
 
 #![forbid(unsafe_code)]
@@ -101,7 +97,7 @@ impl ObjectLayout {
     }
 }
 
-use crate::gc_trace::RootCell;
+use otter_gc::RootStorage;
 
 /// One identity per interpreter, including restores. Keeping the owner and
 /// index at 32 bits apiece makes a local fit in a machine word.
@@ -125,35 +121,58 @@ struct LocalIndex {
     slot: u32,
 }
 
-/// Contiguous scope-handle storage. One per [`crate::Interpreter`].
-///
-/// Every live slot is traced — and rewritten in place — by the runtime root
-/// walk, so a parked [`Value`] always reflects the object's current location.
 #[derive(Debug, Default)]
+struct LocalSlots(Vec<Value>);
+
+impl RootStorage for LocalSlots {
+    fn mark(&self, visit: &mut dyn FnMut(otter_gc::GcEdge)) {
+        for value in &self.0 {
+            value.mark(visit);
+        }
+    }
+
+    fn relocate(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
+        for value in &mut self.0 {
+            value.relocate(pass);
+        }
+    }
+}
+
+/// Contiguous scope storage shared with the heap through one publication.
+#[derive(Debug)]
 pub struct HandleArena {
     owner: HandleOwner,
     depth: usize,
-    slots: Vec<RootCell<Value>>,
+    slots: otter_gc::RootBuffer<LocalSlots>,
 }
 
 impl HandleArena {
-    /// A fresh, empty arena.
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn install(heap: &mut otter_gc::GcHeap) -> Self {
+        let slots = otter_gc::RootBuffer::default();
+        let roots = heap.isolate_roots_mut::<crate::gc_trace::HeapRoots>();
+        assert!(roots.locals.is_none(), "duplicate local handle arena");
+        roots.locals = Some(slots.publication());
+        Self {
+            owner: HandleOwner::default(),
+            depth: 0,
+            slots,
+        }
     }
 
     /// Number of live handle slots. Used as the truncation base when a new
     /// scope opens.
     pub(crate) fn len(&self) -> usize {
-        self.slots.len()
+        self.slots.read(|slots| slots.0.len())
     }
 
     /// Park `v` and return its stable slot index for the lifetime of the
     /// owning scope.
     fn push(&mut self, v: Value) -> LocalIndex {
-        let idx = u32::try_from(self.slots.len()).expect("scope slot capacity exceeded");
-        self.slots.push(RootCell::new(v));
+        let idx = self.slots.update(|slots| {
+            let idx = u32::try_from(slots.0.len()).expect("scope slot capacity exceeded");
+            slots.0.push(v);
+            idx
+        });
         LocalIndex {
             owner: self.owner,
             slot: idx,
@@ -187,7 +206,7 @@ impl HandleArena {
             self.owner, idx.owner,
             "local belongs to a different interpreter"
         );
-        self.slots[idx.slot as usize].get()
+        self.slots.read(|slots| slots.0[idx.slot as usize])
     }
 
     /// Overwrite the value parked at `idx`.
@@ -200,27 +219,21 @@ impl HandleArena {
             self.owner, idx.owner,
             "local belongs to a different interpreter"
         );
-        self.slots[idx.slot as usize].set(v);
+        self.slots.update(|slots| slots.0[idx.slot as usize] = v);
     }
 
     /// Drop every slot at or above `base`, restoring the arena to the state a
     /// scope found on entry.
     fn truncate(&mut self, base: usize) {
-        self.slots.truncate(base);
-    }
-
-    /// Visit every live slot as a GC root. Called from the runtime root walk;
-    /// the collector rewrites each slot to the relocated offset on a move.
-    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        for slot in &self.slots {
-            slot.trace_extra(trace);
-        }
+        self.slots.update(|slots| slots.0.truncate(base));
     }
 
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        for value in &self.slots {
-            crate::code_liveness::visit_value(&value.get(), visitor);
-        }
+        self.slots.read(|slots| {
+            for value in &slots.0 {
+                crate::code_liveness::visit_value(value, visitor);
+            }
+        });
     }
 }
 
@@ -713,7 +726,7 @@ impl Interpreter {
             .expect("scope slot capacity exceeded");
         arena
             .slots
-            .extend(values.iter().copied().map(RootCell::new));
+            .update(|slots| slots.0.extend_from_slice(values));
         let owner = arena.owner;
         (start as u32..end).map(move |slot| Local {
             idx: LocalIndex { owner, slot },
@@ -1699,8 +1712,32 @@ mod tests {
     }
 
     #[test]
+    fn local_slots_relocate_without_runtime_registration() {
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        heap.set_gc_stress(0, false);
+        let mut arena = HandleArena::install(&mut heap);
+        let object =
+            crate::object::alloc_fixture_object_with_roots(&mut heap, &mut |_| {}).unwrap();
+        let value = Value::object(object);
+        let first = arena.push(value);
+        for n in 0..128 {
+            arena.push(imm(n));
+        }
+        let last = arena.push(value);
+        assert!(!heap.has_extra_roots());
+        heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+        assert_ne!(arena.get(first), value);
+        assert_eq!(arena.get(first), arena.get(last));
+        arena.truncate(1);
+        heap.collect_full(&mut |_| {}).unwrap();
+        assert!(arena.get(first).as_object().is_some());
+        assert_eq!(arena.len(), 1);
+    }
+
+    #[test]
     fn push_read_truncate() {
-        let mut arena = HandleArena::new();
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        let mut arena = HandleArena::install(&mut heap);
         assert_eq!(arena.len(), 0);
 
         let a = arena.push(imm(10));
@@ -1722,7 +1759,8 @@ mod tests {
 
     #[test]
     fn nested_truncate_leaves_outer_slots() {
-        let mut arena = HandleArena::new();
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        let mut arena = HandleArena::install(&mut heap);
         let outer = arena.push(imm(1));
 
         // An inner scope opens at the current length and only owns what it

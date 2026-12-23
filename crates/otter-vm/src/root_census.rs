@@ -187,11 +187,12 @@ impl Interpreter {
                 }
             }),
         );
-        push(
-            "handle_arena",
-            count_edges(|trace| self.handle_arena.trace_roots(trace)),
-        );
         let roots = crate::gc_trace::HeapRoots::of(&self.gc_heap);
+        let mut locals = 0;
+        if let Some(buffer) = &roots.locals {
+            otter_gc::RootStorage::mark(buffer, &mut |_| locals += 1);
+        }
+        push("handle_arena", locals);
         let mut persistent = 0;
         otter_gc::RootStorage::mark(&roots.persistent, &mut |_| persistent += 1);
         push("persistent_roots", persistent);

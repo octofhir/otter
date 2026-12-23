@@ -1,7 +1,7 @@
 //! Root storage and tracing for values owned by the VM.
 //!
 //! # Contents
-//! - [HeapRoots] owns fixed, persistent and pending roots independently of dispatch.
+//! - [HeapRoots] owns fixed, local, persistent and pending roots independently of dispatch.
 //! - [FixedRoots] defines the shape and unit-string snapshot order.
 //! - [RootCell] stores collector-writable words behind a shared borrow.
 //! - [HandlePass] walks typed handles for collection and fixed snapshot roots.
@@ -55,6 +55,7 @@ impl FixedRoots {
 #[derive(Default)]
 pub(crate) struct HeapRoots {
     pub(crate) fixed: FixedRoots,
+    pub(crate) locals: Option<otter_gc::RootPublication>,
     pub(crate) persistent: crate::persistent_roots::PersistentRoots,
     pub(crate) pending: Vec<otter_gc::root_arena::RootArena<crate::Value>>,
 }
@@ -80,6 +81,9 @@ impl otter_gc::RootStorage for HeapRoots {
     fn mark(&self, visit: &mut dyn FnMut(otter_gc::GcEdge)) {
         self.fixed.null_shape.mark(visit);
         self.fixed.unit_strings.mark(visit);
+        if let Some(locals) = &self.locals {
+            locals.mark(visit);
+        }
         self.persistent.mark(visit);
         for table in &self.pending {
             table.mark(visit);
@@ -89,6 +93,9 @@ impl otter_gc::RootStorage for HeapRoots {
     fn relocate(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
         self.fixed.null_shape.relocate_root(pass);
         self.fixed.unit_strings.relocate_root(pass);
+        if let Some(locals) = &mut self.locals {
+            locals.relocate(pass);
+        }
         self.persistent.relocate(pass);
         for table in &mut self.pending {
             table.relocate(pass);

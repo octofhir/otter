@@ -37,7 +37,7 @@
 //!   key per §20.4.2.4 step 9.
 //! - Every live `JsSymbol` reachable from a root (registry, well-known
 //!   table, value-model slot) must be visited by
-//!   [`crate::gc_trace::GcTrace`] so the embedded `SymbolHandle`
+//!   [`crate::runtime_state::RuntimeState`] so the embedded `SymbolHandle`
 //!   stays live across collections.
 //!
 //! # See also

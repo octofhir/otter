@@ -39,7 +39,7 @@ fn root_walker_runs_with_empty_state() {
     let interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let state = RuntimeState::new(&interp);
     let mut count = 0usize;
-    state.trace_roots(otter_gc::RootSet::All, &mut |_slot| {
+    state.walk_words(otter_gc::RootSet::All, &mut |_slot| {
         count = count.wrapping_add(1);
     });
     assert!(
@@ -64,7 +64,7 @@ fn pending_uncaught_throw_is_enumerated_as_a_root() {
         .as_mut_ptr()
         .cast::<RawGc>();
     let mut found = false;
-    RuntimeState::new(&interp).trace_roots(otter_gc::RootSet::All, &mut |slot| {
+    RuntimeState::new(&interp).walk_words(otter_gc::RootSet::All, &mut |slot| {
         found |= slot == expected_slot;
     });
 
@@ -259,8 +259,7 @@ fn globals_keep_object_alive() {
     // remaining root is globalThis itself.
     let _ = stashed;
 
-    // Force GC. With `GcTrace for JsObject` emitting the slot
-    // and `ObjectBody::trace_slots_safe` walking property
+    // The global root keeps the object alive. Its body walks property
     // values, the global's property must still resolve.
     interp.force_gc().expect("force GC");
     let resolved = crate::object::get(global, interp.gc_heap(), "__gc_roots_test_stash")

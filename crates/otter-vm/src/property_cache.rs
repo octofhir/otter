@@ -14,8 +14,8 @@
 //! table lacks, which every probe checks first, and key no store fact.
 //! A key can simultaneously load an inherited slot and append an own slot;
 //! those actions have separate slots and nonreviving validity proofs. Generated
-//! probes do not allocate or reenter. Target shapes are traced in their actual
-//! entry words; holder references are weak and cleared by their own mark state
+//! probes do not allocate or reenter. Pinned target shapes are marked by
+//! value; holder references are weak and cleared by their own mark state
 //! before reuse. An inherited load compares the live holder's exact shape
 //! handle; a shaped append checks its child's current parent. A runtime
 //! allocating replay releases all proof borrows and
@@ -838,8 +838,8 @@ impl PropertyActionCache {
         }
     }
 
-    /// Trace each append child at its actual scalar word, with no mirrored row.
-    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    /// Report pinned append children by value, never as writable storage.
+    pub(crate) fn mark_targets(&self, mark: &mut dyn FnMut(otter_gc::GcEdge)) {
         let Some(entries) = self.entries.get() else {
             return;
         };
@@ -849,14 +849,10 @@ impl PropertyActionCache {
             if owners.store.is_none() {
                 continue;
             }
-            let way = &entries[index as usize];
-            if !way.get().target_shape.is_null() {
-                // SAFETY: the initialized Cell owns this interior word for the
-                // entire fixed table lifetime. ShapeHandle and RawGc have the
-                // same compressed-word representation. No borrow survives GC.
-                let slot = unsafe { std::ptr::addr_of_mut!((*way.as_ptr()).target_shape) }
-                    .cast::<otter_gc::raw::RawGc>();
-                visitor(slot);
+            if let Some(edge) =
+                otter_gc::GcEdge::from_gc(entries[index as usize].get().target_shape)
+            {
+                mark(edge);
             }
         }
     }

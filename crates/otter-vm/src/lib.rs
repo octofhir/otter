@@ -139,7 +139,7 @@ pub mod function_metadata;
 mod function_ops;
 pub mod function_prototype;
 mod function_prototype_slot;
-pub mod gc_trace;
+mod gc_trace;
 pub mod generator;
 pub mod global_functions;
 mod global_ops;
@@ -245,7 +245,7 @@ mod root_words;
 pub mod run_control;
 mod runtime_activation;
 pub mod runtime_cx;
-pub mod runtime_state;
+mod runtime_state;
 /// Compiler-internal machine-callable runtime entrypoints.
 ///
 /// This module is not an extension or embedding boundary. Its records and
@@ -1672,7 +1672,7 @@ impl otter_gc::ExtraRootSource for Interpreter {
         self.compile_shared.constructor_families.sweep_dead(heap);
     }
     fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        crate::root_words::RootWords::Interpreter(self).trace(trace);
+        crate::runtime_state::RuntimeState::new(self).trace_roots(trace);
     }
 }
 

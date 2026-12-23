@@ -235,25 +235,21 @@ impl Interpreter {
     /// Keep the shapes the object-layout caches name alive. Hidden classes are
     /// collectable, and a cached layout (object literals, embedder layouts)
     /// resolves its id to a shape on every use.
-    pub(crate) fn trace_layout_shapes(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    pub(crate) fn mark_layout_shapes(&self, mark: &mut dyn FnMut(otter_gc::GcEdge)) {
         let ids = self
             .object_literal_layouts()
             .values()
             .map(|layout| layout.shape_id())
             .chain(self.object_layout_cache.shape_ids());
         for id in ids {
-            if let Some(mut shape) = self.shape_runtime.handle_for_id(&self.gc_heap, id) {
-                // Shapes never move, so the local copy is never rewritten.
-                visitor(std::ptr::addr_of_mut!(shape).cast::<otter_gc::raw::RawGc>());
+            if let Some(edge) = self
+                .shape_runtime
+                .handle_for_id(&self.gc_heap, id)
+                .and_then(otter_gc::GcEdge::from_gc)
+            {
+                mark(edge);
             }
         }
-    }
-
-    /// Trace the shared key/action table's cached transition targets.
-    /// CodeBlock property ICs hold shapes weakly and are pruned in
-    /// [`otter_gc::ExtraRootSource::sweep_weak`] instead.
-    pub(crate) fn trace_property_ic_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        self.property_cache.trace_roots(visitor);
     }
 }
 

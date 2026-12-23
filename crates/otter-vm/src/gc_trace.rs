@@ -2,7 +2,6 @@
 //!
 //! # Contents
 //! - [RootCell] stores collector-writable words behind a shared borrow.
-//! - [GcTrace] enumerates the outgoing slots of a root owner.
 //! - [GcRootVisitor] receives slots for marking and relocation.
 //!
 //! # Invariants
@@ -17,19 +16,13 @@
 
 #![forbid(unsafe_code)]
 
-use crate::dynamic_import::DynamicImportRegistry;
-use crate::error_classes::ErrorClassRegistry;
-use crate::microtask::MicrotaskQueue;
 use crate::native_function::NativeFunction;
-use crate::persistent_roots::PersistentRoots;
-use crate::symbol::{SymbolRegistry, WellKnownSymbols};
-use crate::timers::TimerCallbacks;
 use otter_gc::raw::RawGc;
 
 /// Visitor passed by the GC root walker. Receives the **slot
 /// pointer** (`*mut RawGc`), not the value, so the scavenger
 /// can rewrite the slot in place when an object moves.
-pub type GcRootVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
+pub(crate) type GcRootVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
 
 /// A single mutable root word owned by an interpreter, arena or call.
 #[repr(transparent)]
@@ -109,81 +102,5 @@ impl RootCell<crate::Value> {
 
     pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
         crate::Value::trace_root_cell(&self.0, visitor);
-    }
-}
-
-/// Walked by the GC during full collection. Implementations
-/// emit one slot pointer per outgoing `Gc<…>` reference held
-/// by `self`.
-///
-/// # Implementation contract
-///
-/// - Must not allocate against the GC heap.
-/// - Must not retain `visitor`.
-/// - Must visit every `Gc<…>` slot reachable from `self`,
-///   transitively for any `Rc<…>` subgraph that holds GC
-///   handles (post-migration).
-pub trait GcTrace {
-    /// Walk every outgoing GC reference owned by `self`.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>);
-}
-
-// ---------------------------------------------------------------------------
-// Root adapters.
-
-// `UpvalueCell` (global-lexical cells) and context bodies are foreign
-// `otter_gc::Gc` types: their outgoing references are walked by the GC's own
-// [`otter_gc::Traceable`] dispatch, not by `GcTrace`.
-
-impl GcTrace for MicrotaskQueue {
-    /// Trace every queued microtask payload.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_gc_slots(visitor);
-    }
-}
-
-impl GcTrace for TimerCallbacks {
-    /// Trace every registered timer-callback payload so the JS
-    /// callback + extra arguments survive any GC that occurs
-    /// between scheduling and firing.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_gc_slots(visitor);
-    }
-}
-
-impl GcTrace for PersistentRoots {
-    /// Trace every host-resource persistent root.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_gc_slots(visitor);
-    }
-}
-
-impl GcTrace for DynamicImportRegistry {
-    /// Trace every pending dynamic-import promise so it survives
-    /// any GC between scheduling and settlement.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_gc_slots(visitor);
-    }
-}
-
-impl GcTrace for WellKnownSymbols {
-    /// Visit each well-known singleton so its body stays live.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.visit_handles(visitor);
-    }
-}
-
-impl GcTrace for SymbolRegistry {
-    /// Visit every registered symbol so `Symbol.for(k)` survivors stay
-    /// live across collections.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_slots(visitor);
-    }
-}
-
-impl GcTrace for ErrorClassRegistry {
-    /// Trace constructor/prototype objects owned by the registry.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        ErrorClassRegistry::trace_gc_roots(self, visitor);
     }
 }

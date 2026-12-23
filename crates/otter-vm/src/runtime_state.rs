@@ -1,9 +1,7 @@
 //! Central GC root walker.
 //!
-//! [`RuntimeState`] is a thin view over an [`Interpreter`] that
-//! exposes a single entry point — [`RuntimeState::trace_roots`]
-//! — for [`otter_gc::GcHeap::collect_full`] to consume during a
-//! full GC pause.
+//! Full marking receives pinned cache edges by value. Moving collections
+//! walk only the word maps whose entries can require forwarding.
 //!
 //! # Contents
 //!
@@ -33,14 +31,16 @@
 //!   (pseudocode).
 //! - `crate::constructor_layout` for exact strong owner/ticket roots.
 
+#![forbid(unsafe_code)]
+
 use crate::Interpreter;
-use crate::gc_trace::{GcRootVisitor, GcTrace};
+use crate::gc_trace::GcRootVisitor;
 use otter_gc::RootSet;
 
 /// Borrowed view over an [`Interpreter`] used by the GC root
 /// walker. Holds no state of its own; the lifetime is tied to
 /// the borrow handed to [`Self::new`].
-pub struct RuntimeState<'a> {
+pub(crate) struct RuntimeState<'a> {
     interp: &'a Interpreter,
 }
 
@@ -48,12 +48,43 @@ impl<'a> RuntimeState<'a> {
     /// Build a walker view over `interp`. Construction is free —
     /// `RuntimeState` only holds a reference.
     #[must_use]
-    pub fn new(interp: &'a Interpreter) -> Self {
+    pub(crate) fn new(interp: &'a Interpreter) -> Self {
         Self { interp }
     }
 
-    /// Walk every strong root the GC must see, yielding slot
-    /// pointers via `visitor`.
+    /// A pinned cache can keep objects alive but has no relocation homes.
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        if let otter_gc::RootTrace::Mark(mark) = trace {
+            self.mark_pinned(*mark);
+        }
+        crate::root_words::RootWords::Interpreter(self.interp).trace(trace);
+    }
+
+    fn mark_pinned(&self, mark: &mut dyn FnMut(otter_gc::GcEdge)) {
+        use otter_gc::GcEdge;
+
+        let vm = self.interp;
+        vm.mark_layout_shapes(mark);
+        vm.simple_constructor_shapes_for_trace()
+            .copied()
+            .filter_map(GcEdge::from_gc)
+            .for_each(&mut *mark);
+        vm.array_boilerplates_for_trace()
+            .copied()
+            .filter_map(GcEdge::from_gc)
+            .for_each(&mut *mark);
+        vm.regexp_pattern_cells_for_trace()
+            .copied()
+            .filter_map(GcEdge::from_gc)
+            .for_each(&mut *mark);
+        vm.function_constructor_layouts_for_trace()
+            .copied()
+            .filter_map(GcEdge::from_gc)
+            .for_each(&mut *mark);
+        vm.property_cache.mark_targets(mark);
+    }
+
+    /// Walk the remaining VM-owned words under the collector pause.
     ///
     /// Per §4.2, roots are:
     /// - shared `globalThis` object;
@@ -72,7 +103,7 @@ impl<'a> RuntimeState<'a> {
     ///
     /// For [`RootSet::Young`], hidden-class tables and promoted immutable
     /// literal cells are skipped: a scavenge neither moves nor frees old cells.
-    pub fn trace_roots(&self, roots: RootSet, visitor: &mut GcRootVisitor<'_>) {
+    pub(crate) fn walk_words(&self, roots: RootSet, visitor: &mut GcRootVisitor<'_>) {
         let interp = self.interp;
         // 1) Shared globalThis.
         interp.global_this.trace_handle(visitor);
@@ -118,7 +149,7 @@ impl<'a> RuntimeState<'a> {
         // registered Interpreter provider reaches this arena lazily.
         interp.handle_arena_trace(visitor);
         // 2b-quinquies) Host-resource persistent roots.
-        interp.persistent_roots_for_trace().trace_gc_roots(visitor);
+        interp.persistent_roots_for_trace().trace_gc_slots(visitor);
         // 2c) Global declarative-record cells (§9.1.1.4 script
         // top-level lexical bindings).
         for slot in interp
@@ -140,22 +171,20 @@ impl<'a> RuntimeState<'a> {
         // so visit it once through the deduplicated interpreter source.
         interp.cold_frames().trace_all(visitor);
         // 3) Microtask queue.
-        interp.microtasks().trace_gc_roots(visitor);
+        interp.microtasks().trace_gc_slots(visitor);
         // 3b) Timer callbacks waiting on host-side fire.
-        interp.timer_callbacks().trace_gc_roots(visitor);
+        interp.timer_callbacks().trace_gc_slots(visitor);
         // 3c) Pending dynamic-import promises waiting on host load.
-        interp.dynamic_import_registry().trace_gc_roots(visitor);
+        interp.dynamic_import_registry().trace_gc_slots(visitor);
         // 4) Symbol registry + well-known table.
-        interp.symbol_registry_for_trace().trace_gc_roots(visitor);
+        interp.symbol_registry_for_trace().trace_slots(visitor);
         if let Some(symbol) = &interp.intl_fallback_symbol {
             symbol.trace_handle(visitor);
         }
         for value in interp.typeof_strings_for_trace() {
             value.trace(visitor);
         }
-        interp
-            .well_known_symbols_for_trace()
-            .trace_gc_roots(visitor);
+        interp.well_known_symbols_for_trace().visit_handles(visitor);
         // 5) Error-class registry.
         interp.error_classes_for_trace().trace_gc_roots(visitor);
         // 6) Function user-property bag.
@@ -175,41 +204,6 @@ impl<'a> RuntimeState<'a> {
         // identity and transition tables are weak.
 
         interp.trace_compiled_shapes(visitor, roots);
-        if roots == RootSet::All {
-            interp.trace_layout_shapes(visitor);
-            for shape in interp.simple_constructor_shapes_for_trace() {
-                let p = shape as *const crate::object::ShapeHandle as *mut otter_gc::raw::RawGc;
-                visitor(p);
-            }
-            // Array-literal boilerplates are old and hold only old cells.
-            for slab in interp.array_boilerplates_for_trace() {
-                visitor(
-                    std::ptr::from_ref(slab)
-                        .cast_mut()
-                        .cast::<otter_gc::raw::RawGc>(),
-                );
-            }
-            // Compiled regexp programs are old cells with no edges.
-            for cell in interp.regexp_pattern_cells_for_trace() {
-                visitor(
-                    std::ptr::from_ref(cell)
-                        .cast_mut()
-                        .cast::<otter_gc::raw::RawGc>(),
-                );
-            }
-        }
-        for layout in interp.function_constructor_layouts_for_trace() {
-            if !layout.is_null() {
-                visitor(
-                    layout as *const crate::constructor_layout::ConstructorLayout
-                        as *mut otter_gc::raw::RawGc,
-                );
-            }
-        }
-        // 7b) The shared property action table retains cached shape transitions.
-        if roots == RootSet::All {
-            interp.trace_property_ic_roots(visitor);
-        }
         // 8) Pending throw side-channels retain arbitrary JS values. They are
         //    roots even while no frame or job queue references the thrown
         //    value, and a moving collection must rewrite their slots in place.

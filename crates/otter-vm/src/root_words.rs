@@ -28,7 +28,7 @@ impl RootWords<'_> {
     fn walk(self, set: RootSet, visit: &mut crate::gc_trace::GcRootVisitor<'_>) {
         match self {
             Self::Interpreter(vm) => {
-                crate::runtime_state::RuntimeState::new(vm).trace_roots(set, visit)
+                crate::runtime_state::RuntimeState::new(vm).walk_words(set, visit)
             }
             Self::RealmState(realm) => realm.trace_roots(visit),
             Self::Detached(stack) => {

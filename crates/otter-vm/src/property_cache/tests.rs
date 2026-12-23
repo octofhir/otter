@@ -324,6 +324,11 @@ fn full_gc_clears_weak_loads_and_keeps_the_actual_append_word_live() {
             vm.property_cache.record_store(transition);
             (target_id, child)
         });
+        let mut found = false;
+        vm.property_cache.mark_targets(&mut |edge| {
+            found |= Some(edge) == otter_gc::GcEdge::from_gc(target);
+        });
+        assert!(found, "the cache must mark the pinned append child");
         let weak_key = key(vm, "deadInherited");
         let (weak_receiver, weak_holder) = vm.with_handle_scope(|vm, inner| {
             let mut holder = object::alloc_object_old_for_fixture(&mut vm.gc_heap).unwrap();
@@ -469,7 +474,7 @@ fn rows_reserve_a_bounded_table_and_start_empty_with_no_owners() {
     let table = PropertyActionCache::default();
     assert!(table.entries.get().is_none());
     assert!(table.find(ShapeId::from_raw(1), AtomId::NONE).is_none());
-    table.trace_roots(&mut |_| panic!("empty cache has no roots"));
+    table.mark_targets(&mut |_| panic!("empty cache has no roots"));
     assert!(table.entries.get().is_none());
     let addr = table.jit_layout().table_addr;
     assert_eq!(table.rows().len(), entries);

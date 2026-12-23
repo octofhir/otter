@@ -77,7 +77,7 @@ fn literal_root_count(vm: &Interpreter, roots: RootSet) -> usize {
         });
     }
     let mut visited = BTreeSet::new();
-    crate::runtime_state::RuntimeState::new(vm).trace_roots(roots, &mut |slot| {
+    crate::runtime_state::RuntimeState::new(vm).walk_words(roots, &mut |slot| {
         if literal_slots.contains(&(slot as usize)) {
             assert!(visited.insert(slot as usize), "one visit per literal slot");
         }

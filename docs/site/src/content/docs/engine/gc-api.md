@@ -247,7 +247,11 @@ the call. Array growth owns the receiver and pending element during
 reservation. JSON parsing keeps source text in Rust storage and traces the
 prototype, enclosing containers and pending fields during dictionary growth.
 
-The engine still has internal word maps in `GcTrace`, runtime state and
+Full marking reads pinned layout, constructor, array boilerplate, regexp
+and property transition cache edges by value. They are old-space objects,
+so minor collection does not visit these caches for relocation.
+
+The engine still has internal word maps in runtime state and
 detached activations. `root_words` confines their raw access to a closed
 set of owners. The marker never receives their addresses.
 Do not derive writable slots from shared references. For a pending write,

@@ -32,6 +32,8 @@
 //! - [`otter_gc::census`] — the heap side of the same question.
 //! - [`otter_gc::heap_image`] — what a captured old generation contains.
 
+#![forbid(unsafe_code)]
+
 use crate::Interpreter;
 
 /// One root source and the number of slots it currently holds.
@@ -114,8 +116,6 @@ impl Interpreter {
     /// reproduce.
     #[must_use]
     pub fn root_census(&self) -> RootCensus {
-        use crate::gc_trace::GcTrace;
-
         let mut sources = Vec::new();
         let mut push = |name: &'static str, slots: u64| sources.push(RootSource { name, slots });
 
@@ -191,7 +191,7 @@ impl Interpreter {
         push("handle_arena", count(|v| self.handle_arena_trace(v)));
         push(
             "persistent_roots",
-            count(|v| self.persistent_roots_for_trace().trace_gc_roots(v)),
+            count(|v| self.persistent_roots_for_trace().trace_gc_slots(v)),
         );
         push(
             "global_lexicals",
@@ -234,22 +234,22 @@ impl Interpreter {
             }),
         );
         push("cold_frames", count(|v| self.cold_frames().trace_all(v)));
-        push("microtasks", count(|v| self.microtasks().trace_gc_roots(v)));
+        push("microtasks", count(|v| self.microtasks().trace_gc_slots(v)));
         push(
             "timer_callbacks",
-            count(|v| self.timer_callbacks().trace_gc_roots(v)),
+            count(|v| self.timer_callbacks().trace_gc_slots(v)),
         );
         push(
             "dynamic_import_registry",
-            count(|v| self.dynamic_import_registry().trace_gc_roots(v)),
+            count(|v| self.dynamic_import_registry().trace_gc_slots(v)),
         );
         push(
             "symbol_registry",
-            count(|v| self.symbol_registry_for_trace().trace_gc_roots(v)),
+            count(|v| self.symbol_registry_for_trace().trace_slots(v)),
         );
         push(
             "well_known_symbols",
-            count(|v| self.well_known_symbols_for_trace().trace_gc_roots(v)),
+            count(|v| self.well_known_symbols_for_trace().visit_handles(v)),
         );
         push(
             "error_classes",
@@ -294,29 +294,19 @@ impl Interpreter {
         push("shape_runtime", pins);
         push(
             "simple_constructor_shapes",
-            count(|v| {
-                for shape in self.simple_constructor_shapes_for_trace() {
-                    v(shape as *const crate::object::ShapeHandle as *mut otter_gc::raw::RawGc);
-                }
-            }),
+            self.simple_constructor_shapes_for_trace()
+                .filter(|h| !h.is_null())
+                .count() as u64,
         );
         push(
             "constructor_layouts",
-            count(|v| {
-                for layout in self.function_constructor_layouts_for_trace() {
-                    if !layout.is_null() {
-                        v(
-                            layout as *const crate::constructor_layout::ConstructorLayout
-                                as *mut otter_gc::raw::RawGc,
-                        );
-                    }
-                }
-            }),
+            self.function_constructor_layouts_for_trace()
+                .filter(|h| !h.is_null())
+                .count() as u64,
         );
-        push(
-            "store_property_ics",
-            count(|v| self.trace_property_ic_roots(v)),
-        );
+        let mut targets = 0;
+        self.property_cache.mark_targets(&mut |_| targets += 1);
+        push("store_property_ics", targets);
         push(
             "pending_throws",
             count(|v| {

@@ -421,16 +421,18 @@ impl PropertyActionCache {
         index
     }
 
+    #[inline]
     fn entry_for(
         &self,
         obj: JsObject,
         heap: &otter_gc::GcHeap,
         key: AtomizedPropertyKey<'_>,
     ) -> Option<(usize, PropertyActionEntry)> {
-        if key.atom().id() == AtomId::NONE || !object::supports_fast_property_ic(obj, heap) {
+        let atom = key.atom().id();
+        if atom == AtomId::NONE {
             return None;
         }
-        let index = self.find(object::shape_id(obj, heap), key.atom().id())?;
+        let index = self.find(object::cacheable_shape_id(obj, heap)?, atom)?;
         Some((index, self.rows()[index].get()))
     }
 
@@ -605,9 +607,13 @@ impl PropertyActionCache {
         resolved: Option<&cache_ir::ResolvedDataSlot>,
         absent: Option<Option<Arc<PrototypeValidity>>>,
     ) {
-        if key.atom().id() == AtomId::NONE || !object::supports_fast_property_ic(obj, heap) {
+        let atom = key.atom().id();
+        if atom == AtomId::NONE {
             return;
         }
+        let Some(shape) = object::cacheable_shape_id(obj, heap) else {
+            return;
+        };
         let nonexistent = resolved.is_none() && absent.is_some();
         let validity = if let Some(resolved) = resolved {
             resolved.validity.clone()
@@ -623,7 +629,7 @@ impl PropertyActionCache {
         } else {
             return;
         };
-        let index = self.record_way(object::shape_id(obj, heap), key.atom().id());
+        let index = self.record_way(shape, atom);
         let mut entry = self.rows()[index].get();
         entry.clear_load();
         entry.load_validity = validity.as_ref().map_or(0, |cell| cell.address());

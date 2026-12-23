@@ -26,7 +26,7 @@ impl GcHeap {
     }
 
     /// Immutable access to the payload of a heap-allocated value.
-    #[inline]
+    #[inline(always)]
     pub fn read_payload<T: SafeTraceable, R>(&self, handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
         read_payload(handle, f)
     }
@@ -41,13 +41,15 @@ impl GcHeap {
     /// # Panics
     ///
     /// Panics if `handle.is_null()`.
-    #[inline]
+    #[inline(always)]
     pub fn with_payload<T: SafeTraceable, R>(
         &mut self,
         handle: Gc<T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        assert!(!handle.is_null(), "with_payload on null handle");
+        if handle.is_null() {
+            super::null_payload()
+        }
         debug_assert_handle_live::<T>(handle, "with_payload");
         // A partial mutation can install an edge even when the callback
         // unwinds. Schedule the final visit before releasing any layout lock.
@@ -83,7 +85,9 @@ impl GcHeap {
     ) -> R {
         const { assert!(T::LAYOUT_LOCKED, "relayout is for layout-locked types") };
         if self.marking.is_marking() {
-            assert!(!handle.is_null(), "with_payload_relayout on null handle");
+            if handle.is_null() {
+                super::null_payload()
+            }
             debug_assert_handle_live::<T>(handle, "with_payload_relayout");
             // SAFETY: the live header is disjoint from the payload and
             // cannot move during the exclusive mutator callback.

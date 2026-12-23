@@ -698,12 +698,21 @@ impl GcHeap {
     }
 }
 
+// Keep panic formatting out of each monomorphized payload access.
+#[cold]
+#[inline(never)]
+fn null_payload() -> ! {
+    panic!("payload access on null handle")
+}
+
 /// Read the payload of the live cell `handle`. The cage alone addresses it:
 /// no heap state is read, so a thread reading the heap while no collection
 /// runs reads what the heap would.
-#[inline]
+#[inline(always)]
 pub fn read_payload<T: SafeTraceable, R>(handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
-    assert!(!handle.is_null(), "read_payload on null handle");
+    if handle.is_null() {
+        null_payload()
+    }
     debug_assert_handle_live::<T>(handle, "read_payload");
     // SAFETY: handle was issued by `alloc` / `alloc_old`; the payload lives
     // immediately after the header at the same allocation.
@@ -937,13 +946,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "read_payload on null handle")]
+    #[should_panic(expected = "payload access on null handle")]
     fn null_payload_read_is_rejected() {
         super::read_payload(crate::Gc::<OpaqueLeaf>::null(), |_| ());
     }
 
     #[test]
-    #[should_panic(expected = "with_payload on null handle")]
+    #[should_panic(expected = "payload access on null handle")]
     fn null_payload_write_is_rejected() {
         GcHeap::new()
             .unwrap()

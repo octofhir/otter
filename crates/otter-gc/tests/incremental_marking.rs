@@ -165,7 +165,7 @@ fn interrupted_relayout_revisits_the_black_parent() {
     let parent = scope.local(heap.alloc_old(Cell { next: Gc::null() }).unwrap());
     let child = heap.alloc_old(Cell { next: Gc::null() }).unwrap();
     heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
-    heap.incremental_mark_step(64);
+    assert_eq!(heap.incremental_mark_step(64), 1);
     assert!(heap.is_marked(parent.get().raw()));
     assert!(!heap.is_marked(child.raw()));
 

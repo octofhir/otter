@@ -3726,6 +3726,16 @@ pub(crate) fn invalidate_dictionary_layout_proof(obj: JsObject, heap: &otter_gc:
     });
 }
 
+/// Check fast-cache eligibility and read the shape in a single borrow.
+/// Eligible receivers always have a shaped layout.
+#[inline]
+pub(crate) fn cacheable_shape_id(obj: JsObject, heap: &otter_gc::GcHeap) -> Option<ShapeId> {
+    heap.read_payload(obj, |body| {
+        shape_cache::supports_fast_property_ic(body)
+            .then(|| heap.read_payload(body.shape, shape_body::ShapeBody::id))
+    })
+}
+
 pub(crate) fn shape_id(obj: JsObject, heap: &impl crate::heap_read::HeapRead) -> ShapeId {
     heap.read_payload(obj, |body| body_shape_id(heap, body))
 }

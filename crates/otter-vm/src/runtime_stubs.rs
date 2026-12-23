@@ -4124,7 +4124,7 @@ mod tests {
     }
 
     fn young_object_value(heap: &mut otter_gc::GcHeap) -> Value {
-        let mut no_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+        let mut no_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         Value::object(crate::object::alloc_fixture_object_with_roots(heap, &mut no_roots).unwrap())
     }
 

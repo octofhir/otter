@@ -12,14 +12,14 @@ fn weak_ref_registry_updates_forwarded_young_handles() {
     let original = weak.raw();
     heap.register_weak_ref(weak);
 
-    let mut root = original;
-    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visitor(&mut root);
+    let mut root = weak;
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(&mut root);
     };
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
-    assert_eq!(heap.weak_refs_snapshot(), vec![root]);
-    assert_ne!(root, original);
+    assert_eq!(heap.weak_refs_snapshot(), vec![root.raw()]);
+    assert_ne!(root.raw(), original);
 }
 
 #[test]
@@ -40,14 +40,14 @@ fn ephemeron_registry_updates_forwarded_young_handles() {
     let original = table.raw();
     heap.register_ephemeron_table(table);
 
-    let mut root = original;
-    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visitor(&mut root);
+    let mut root = table;
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(&mut root);
     };
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
-    assert_eq!(heap.ephemeron_tables_snapshot(), vec![root]);
-    assert_ne!(root, original);
+    assert_eq!(heap.ephemeron_tables_snapshot(), vec![root.raw()]);
+    assert_ne!(root.raw(), original);
 }
 
 #[test]

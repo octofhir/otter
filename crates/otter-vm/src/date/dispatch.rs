@@ -20,7 +20,7 @@
 
 use crate::ValueWindow;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 
 use super::make_date;
 use crate::object::{self, JsObject};
@@ -48,7 +48,7 @@ pub fn call(
     args: ValueWindow<'_>,
     heap: &mut GcHeap,
     prototype: Option<JsObject>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<Value, VmError> {
     use otter_bytecode::method_id::DateMethod as M;
     match method {

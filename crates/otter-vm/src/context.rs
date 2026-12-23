@@ -58,7 +58,7 @@
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 
 use crate::Value;
 use crate::eval_env::EvalExtensionHandle;
@@ -257,7 +257,7 @@ pub(crate) fn alloc_context_with_roots(
     shape: ContextShape,
     parent: Value,
     initial_hole: impl Fn(usize) -> bool,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ContextHandle, OutOfMemory> {
     debug_assert!(parent.is_undefined() || parent.as_context().is_some());
     let body = ContextBody {
@@ -301,7 +301,7 @@ pub(crate) fn alloc_context_with_roots(
 pub(crate) unsafe fn copy_context_with_roots(
     heap: &mut GcHeap,
     source: *const Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ContextHandle, OutOfMemory> {
     // SAFETY: caller contract.
     let handle = unsafe { *source }
@@ -496,7 +496,6 @@ pub(crate) fn probe_extensions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otter_gc::raw::RawGc;
 
     fn shape(slot_count: u16) -> ContextShape {
         ContextShape {
@@ -555,22 +554,17 @@ mod tests {
         assert!(write_slot(&mut heap, outer, 0, Value::object(payload)));
         let mut outer_value = Value::context(outer);
         let inner = {
-            let outer_slot: *mut Value = &mut outer_value;
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                // SAFETY: `outer_value` lives across the allocation.
-                unsafe { (*outer_slot).trace_value_slot_mut(visitor) };
-            };
-            alloc_context_with_roots(&mut heap, shape(2), outer_value, |_| true, &mut roots)
+            let parent = outer_value;
+            let mut roots =
+                |visitor: &mut otter_gc::BodyTracer<'_>| outer_value.trace_body(visitor);
+            alloc_context_with_roots(&mut heap, shape(2), parent, |_| true, &mut roots)
                 .expect("inner")
         };
         let mut inner_value = Value::context(inner);
         let before = inner_value.to_bits();
         for round in 0..3 {
-            let slot: *mut Value = &mut inner_value;
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                // SAFETY: `inner_value` lives across the collection.
-                unsafe { (*slot).trace_value_slot_mut(visitor) };
-            };
+            let mut roots =
+                |visitor: &mut otter_gc::BodyTracer<'_>| inner_value.trace_body(visitor);
             if round == 2 {
                 heap.collect_full(&mut roots).expect("full");
             } else {

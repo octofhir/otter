@@ -21,13 +21,13 @@
 #![forbid(unsafe_code)]
 
 use super::{JsObject, ShapeHandle, ShapeState, shape_body};
-use otter_gc::{GcHeap, HandleScope, heap::RootSlotVisitor};
+use otter_gc::{GcHeap, HandleScope, heap::PendingRoots};
 
 pub(super) fn prepare_state_shape(
     heap: &mut GcHeap,
     source: ShapeHandle,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     super::shape_interner::ShapeInterner::state_with_roots(heap, source, state, external_visit)
 }
@@ -36,7 +36,7 @@ pub(super) fn prepare_state_shape_uncached(
     heap: &mut GcHeap,
     source: ShapeHandle,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     let current = shape_body::state_of(source);
     assert_eq!(

@@ -44,7 +44,7 @@ fn host_lookup_opacity_survives_prototype_changes_for_every_allocator() {
         let mut heap = GcHeap::new().expect("heap");
         let prototype = alloc_object_old_for_fixture(&mut heap).expect("prototype");
         let env = alloc_object_old_for_fixture(&mut heap).expect("namespace environment");
-        let mut roots = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_: &mut otter_gc::BodyTracer<'_>| {};
         let shape = shape_body::alloc_root_shape_body_with_roots(
             &mut heap,
             shape_body::ShapePrototype::Null,

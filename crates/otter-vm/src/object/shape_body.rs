@@ -78,7 +78,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::{RootSlotVisitor, read_payload};
+use otter_gc::heap::{PendingRoots, read_payload};
 use otter_gc::raw::RawGc;
 
 use crate::code_dependencies::{ShapeFact, ShapeWatchers};
@@ -481,7 +481,7 @@ pub(crate) fn alloc_root_shape_body_with_roots(
     inline_capacity: usize,
     previous_layout_root: ShapeHandle,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     assert!(
         !state.is_dictionary(),
@@ -533,7 +533,7 @@ pub(crate) fn alloc_dictionary_shape_body_with_roots(
     heap: &mut GcHeap,
     root: ShapeHandle,
     inline_capacity: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     let (prototype, prototype_value, state) = heap.read_payload(root, |body| {
         (body.prototype, body.prototype_value, body.state)
@@ -547,8 +547,8 @@ pub(crate) fn alloc_dictionary_shape_body_with_roots(
     };
     // Old-space shapes never move: the visit only keeps the root alive.
     let mut rooted = root;
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visitor(std::ptr::from_mut(&mut rooted).cast::<RawGc>());
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(&mut rooted);
         external_visit(visitor);
     };
     let dictionary = heap.alloc_old_with_roots(
@@ -864,7 +864,7 @@ pub(crate) fn alloc_child_shape_body_with_roots(
     atom: AtomId,
     own_flags: PropertyFlags,
     own_is_accessor: bool,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     let mut key = key;
     let keys = child_keys(
@@ -913,7 +913,7 @@ fn child_keys(
     atom: AtomId,
     flags: PropertyFlags,
     is_accessor: bool,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<super::shape_keys::ShapeKeysHandle, otter_gc::OutOfMemory> {
     use super::shape_keys::{KeyEntry, SHAPE_KEYS_MIN, ShapeKeysHandle, keys_for_child};
     let (parent_keys, parent_count) =
@@ -1399,7 +1399,7 @@ mod tests {
     use crate::string::{alloc_flat_string_body_with_roots, to_utf16_vec};
 
     fn alloc_key(heap: &mut GcHeap, key: &str) -> JsStringHandle {
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let units: Vec<u16> = key.encode_utf16().collect();
         alloc_flat_string_body_with_roots(heap, &units, &mut roots).expect("key")
     }
@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn root_shape_has_no_parent_or_key() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let root = alloc_root_shape_body_with_roots(
             &mut heap,
             ShapePrototype::Null,
@@ -1488,7 +1488,7 @@ mod tests {
     #[test]
     fn child_shapes_keep_gc_string_keys_in_order() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let scope = otter_gc::HandleScope::new(heap.handle_stack());
         let root = scope.local(
             alloc_root_shape_body_with_roots(

@@ -286,7 +286,7 @@ impl Interpreter {
         trigger: otter_gc::GcPauseTrigger,
     ) -> Result<(), otter_gc::OutOfMemory> {
         self.with_runtime_roots(|vm| {
-            let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut noop = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             vm.gc_heap.collect_full_observed(
                 &mut noop,
                 trigger,

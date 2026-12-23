@@ -21,9 +21,7 @@ use crate::inspect::{ShapeTransitionEvent, ShapeTransitionObserver};
 use crate::isolate_names::IsolateNames;
 use crate::property_atom::{AtomizedPropertyKey, NameInterner};
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
-#[cfg(test)]
-use otter_gc::raw::RawGc;
+use otter_gc::heap::PendingRoots;
 
 /// Optional transition observation; the heap owns every shape table.
 #[derive(Default)]
@@ -78,7 +76,7 @@ impl ShapeRuntime {
         inline_capacity: usize,
         previous_layout_root: ShapeHandle,
         state: ShapeState,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         ShapeInterner::new_root(
             heap,
@@ -95,7 +93,7 @@ impl ShapeRuntime {
         heap: &mut GcHeap,
         root: ShapeHandle,
         required: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), otter_gc::OutOfMemory> {
         ShapeInterner::finish_slack_tracking(heap, root, required, external_visit)
     }
@@ -105,7 +103,7 @@ impl ShapeRuntime {
         heap: &mut GcHeap,
         source: ShapeHandle,
         state: ShapeState,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         ShapeInterner::state_with_roots(heap, source, state, external_visit)
     }
@@ -146,7 +144,7 @@ impl ShapeRuntime {
         key: impl Into<AtomizedPropertyKey<'a>>,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         let key = key.into();
         let (child, reused) =
@@ -162,7 +160,7 @@ impl ShapeRuntime {
         key: crate::symbol::JsSymbol,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         let (child, reused) = ShapeInterner::symbol_child_with_roots(
             heap,
@@ -203,7 +201,7 @@ mod tests {
     fn reuses_child_transition_and_interned_key() {
         let mut heap = GcHeap::new().expect("heap");
         let mut runtime = ShapeRuntime::new(&mut heap).expect("runtime");
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
 
         let flags = PropertyFlags::data_default();
         let root = super::super::shape_body::null_root(&heap);
@@ -230,7 +228,7 @@ mod tests {
         let mut runtime = ShapeRuntime::new(&mut heap).expect("runtime");
         let root = super::super::shape_body::null_root(&heap);
         let dictionary = super::super::shape_body::dictionary_of(root);
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let child = runtime
             .child_with_roots(
                 &mut heap,

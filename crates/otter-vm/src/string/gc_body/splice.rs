@@ -19,7 +19,7 @@
 
 use std::ops::Range;
 
-use otter_gc::{GcHeap, OutOfMemory, heap::RootSlotVisitor, raw::RawGc};
+use otter_gc::{GcHeap, OutOfMemory, heap::PendingRoots};
 
 use super::{ContiguousString, JsStringBody, JsStringHandle};
 use crate::string::JsString;
@@ -44,7 +44,7 @@ pub(crate) fn splice_string_body(
     heap: &mut GcHeap,
     sources: &mut [ContiguousString; 2],
     runs: SpliceRuns<'_>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, OutOfMemory> {
     match runs {
         SpliceRuns::Explicit(runs) => assemble(heap, sources, runs.iter().copied(), external_visit),
@@ -121,7 +121,7 @@ fn assemble(
     heap: &mut GcHeap,
     sources: &mut [ContiguousString; 2],
     runs: impl Iterator<Item = SpliceRun> + Clone,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, OutOfMemory> {
     let mut total = 0usize;
     let mut latin1 = true;
@@ -158,12 +158,9 @@ fn assemble(
         return Ok(empty.handle());
     }
     let length = u32::try_from(total).expect("splice length fits a string");
-    let slots = sources.as_mut_ptr();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        for index in 0..2 {
-            // SAFETY: the source array outlives the allocation. Only the
-            // live parent handle is rewritten by the collector.
-            visitor(unsafe { &raw mut (*slots.add(index)).parent }.cast());
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        for source in sources.iter_mut() {
+            visitor.handle(&mut source.parent);
         }
         external_visit(visitor);
     };

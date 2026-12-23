@@ -38,7 +38,6 @@ use crate::{
     operand_decode::{const_operand, register_operand},
     read_register, regexp, write_register,
 };
-use otter_gc::raw::RawGc;
 
 impl Interpreter {
     /// Publish a detached stack lazily. An active runtime turn already
@@ -101,7 +100,7 @@ impl Interpreter {
     ) -> Result<crate::object::JsObject, otter_gc::OutOfMemory> {
         self.with_handle_scope(|interp, scope| {
             let shape_root = interp.null_prototype_root();
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let obj = crate::object::alloc_host_object_with_shape_roots(
                 &mut interp.gc_heap,
                 shape_root,

@@ -226,7 +226,7 @@ pub fn body_of(slab: ValueSlabHandle) -> Option<*mut ValueSlabBody> {
 pub fn alloc_value_slab(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<ValueSlabHandle, otter_gc::OutOfMemory> {
     heap.alloc_variable_with_roots(
         ValueSlabBody::new(capacity),
@@ -248,7 +248,7 @@ pub fn alloc_value_slab(
 pub fn slab_from_values(
     heap: &mut otter_gc::GcHeap,
     values: &mut [Value],
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<ValueSlabHandle, otter_gc::OutOfMemory> {
     if values.is_empty() {
         return Ok(ValueSlabHandle::null());
@@ -257,7 +257,7 @@ pub fn slab_from_values(
     let slab = alloc_value_slab(heap, count, &mut |visitor| {
         external_visit(visitor);
         for value in values.iter_mut() {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     })?;
     // SAFETY: the freshly allocated slab owns count disjoint trailing words.

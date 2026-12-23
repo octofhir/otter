@@ -68,7 +68,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
 
     let free_before = cage_stats().expect("cage stats").free_pages;
     let old_pages_before = old_space.page_count();
-    let mut root = RawGc(young_offset);
+    let root = std::cell::Cell::new(RawGc(young_offset));
     let mut remembered = vec![RawGc(old_offset)];
 
     let result = unsafe {
@@ -76,8 +76,8 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
             &mut new_space,
             &mut old_space,
             &trace_table,
-            |_| {},
-            &mut |visit| visit(&mut root),
+            |visit| visit(&root),
+            &mut |_| {},
             &mut [],
             &mut otter_gc::finalize::WeakFinalizationRegistry::default(),
             &mut |_| {},
@@ -90,7 +90,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
     };
 
     assert_eq!(result, Err(OutOfMemory::CageExhausted));
-    assert_eq!(root, RawGc(young_offset));
+    assert_eq!(root.get(), RawGc(young_offset));
     let young_header = unsafe { cage_base().add(young_offset as usize).cast::<GcHeader>() };
     assert!(!unsafe { (*young_header).is_forwarded() });
     assert_eq!(old_space.page_count(), old_pages_before);

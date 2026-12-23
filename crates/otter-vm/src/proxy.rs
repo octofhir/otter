@@ -197,7 +197,7 @@ pub fn private_slots_body(slots: PrivateSlotsHandle) -> Option<*mut PrivateSlots
 pub fn alloc_private_slots(
     heap: &mut otter_gc::GcHeap,
     len: usize,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<PrivateSlotsHandle, otter_gc::OutOfMemory> {
     heap.alloc_variable_with_roots(
         PrivateSlotsBody::new(len),
@@ -222,7 +222,7 @@ pub fn alloc_proxy(
     target: Value,
     handler: Value,
 ) -> Result<ProxyHandle, otter_gc::OutOfMemory> {
-    let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+    let mut no_extra_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     alloc_proxy_with_roots(heap, target, handler, &mut no_extra_roots)
 }
 
@@ -232,7 +232,7 @@ pub fn alloc_proxy_with_roots(
     heap: &mut otter_gc::GcHeap,
     target: Value,
     handler: Value,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<ProxyHandle, otter_gc::OutOfMemory> {
     let callable = proxy_target_callable(heap, &target);
     heap.alloc_old_with_roots(

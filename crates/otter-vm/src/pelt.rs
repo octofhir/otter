@@ -210,7 +210,7 @@ mod tests {
     use super::*;
     fn count_slots<F: PeltField>(field: &mut F) -> usize {
         let mut count = 0;
-        field.pelt_trace(&mut otter_gc::raw::body_tracer(&mut |_| count += 1));
+        otter_gc::trace::observe_edges(|trace| field.pelt_trace(trace), |_| count += 1);
         count
     }
 

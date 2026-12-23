@@ -11,7 +11,7 @@
 //! # See also
 //! - [`crate::scavenger`].
 
-use super::{EmptyRoots, GcHeap, RootSlotVisitor};
+use super::{EmptyRoots, GcHeap, PendingRoots};
 use crate::compressed::RawGc;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
@@ -21,8 +21,7 @@ use std::time::Instant;
 impl GcHeap {
     /// Run a minor GC (Cheney scavenge).
     pub fn collect_minor(&mut self, _roots: EmptyRoots) -> Result<(), OutOfMemory> {
-        let empty: fn(&mut dyn FnMut(*mut RawGc)) = |_| {};
-        self.collect_minor_internal(&mut |v| empty(v))
+        self.collect_minor_internal(&mut |_| {})
     }
 
     /// A young large-object page for `aligned` bytes, when the nursery
@@ -32,7 +31,7 @@ impl GcHeap {
     pub(super) fn admit_young_large(
         &mut self,
         aligned: usize,
-        allocation_roots: &mut RootSlotVisitor<'_>,
+        allocation_roots: &mut PendingRoots<'_>,
     ) -> Result<Option<u32>, OutOfMemory> {
         let capacity = self.new_space.capacity_bytes();
         if self.always_allocate_depth != 0 || aligned > capacity {
@@ -86,21 +85,21 @@ impl GcHeap {
     /// Run a minor GC with caller-supplied root visitor.
     pub fn collect_minor_with_roots(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.collect_minor_internal(external_visit)
     }
 
     pub(super) fn collect_minor_internal(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.collect_minor_observed(external_visit, GcPauseTrigger::Explicit)
     }
 
     pub(super) fn collect_minor_observed(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         trigger: GcPauseTrigger,
     ) -> Result<(), OutOfMemory> {
         self.with_gc_pause_result(GcPauseKind::Minor, trigger, |heap| {
@@ -110,7 +109,7 @@ impl GcHeap {
 
     fn collect_minor_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         trigger: GcPauseTrigger,
     ) -> Result<(), OutOfMemory> {
         // The scavenge needs the helpers and promotes into old space.
@@ -228,7 +227,7 @@ mod tests {
         heap.set_gc_stress(0, false);
         heap.new_space = NewSpace::new(2).unwrap();
         let scope = HandleScope::new(heap.handle_stack());
-        let mut roots = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_: &mut crate::BodyTracer<'_>| {};
         let small_tail = PAGE_SIZE / 4;
         let first = scope.local(
             heap.alloc_trailing_with_roots(OpaqueLeaf { payload: 17 }, small_tail, &mut roots)

@@ -707,8 +707,8 @@ impl Interpreter {
             // SAFETY: both locals outlive the allocation and are rewritten in
             // place by the collector.
             unsafe {
-                (*ctx_slot).trace_value_slot_mut(visitor);
-                (*value_slot).trace_value_slot_mut(visitor);
+                (*ctx_slot).trace_body(visitor);
+                (*value_slot).trace_body(visitor);
             }
         })
         .map_err(crate::oom_to_vm)?;

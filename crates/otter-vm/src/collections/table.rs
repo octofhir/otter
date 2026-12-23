@@ -403,7 +403,7 @@ pub fn body_of<E: TableEntry>(table: TableHandle<E>) -> Option<*mut OrderedTable
 pub(super) fn alloc_table<E: TableEntry>(
     heap: &mut otter_gc::GcHeap,
     reservation: Reservation,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<TableHandle<E>, otter_gc::OutOfMemory> {
     let table: TableHandle<E> = heap.alloc_variable_with_roots(
         OrderedTableBody::<E>::new(reservation.capacity, reservation.positions),

@@ -30,8 +30,6 @@
 
 #![forbid(unsafe_code)]
 
-use otter_gc::raw::RawGc;
-
 use crate::binary::typed_array::{JsTypedArray, TypedArrayKind};
 use crate::handles::{HandleScope, Local};
 use crate::promise::JsPromiseHandle;
@@ -48,7 +46,7 @@ impl Interpreter {
         bytes: Vec<u8>,
     ) -> Result<Local<'s>, VmError> {
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
                 bytes,
                 &mut vm.gc_heap,
@@ -81,7 +79,7 @@ impl Interpreter {
         }
         let length = bytes.len() / width;
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
                 bytes,
                 &mut vm.gc_heap,

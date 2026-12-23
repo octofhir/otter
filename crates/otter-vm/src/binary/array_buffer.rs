@@ -235,8 +235,9 @@ pub fn alloc_local_array_buffer(
     bytes: Vec<u8>,
     max_byte_length: Option<usize>,
     external: Option<otter_gc::ExternalMemory>,
+    roots: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<LocalArrayBufferHandle, otter_gc::OutOfMemory> {
-    alloc_local_storage(heap, bytes.into(), max_byte_length, external)
+    alloc_local_storage(heap, bytes.into(), max_byte_length, external, roots)
 }
 
 fn alloc_local_storage(
@@ -244,19 +245,23 @@ fn alloc_local_storage(
     bytes: super::byte_storage::ByteStorage,
     max_byte_length: Option<usize>,
     external: Option<otter_gc::ExternalMemory>,
+    roots: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<LocalArrayBufferHandle, otter_gc::OutOfMemory> {
-    let handle = heap.alloc_old(LocalArrayBufferBodyGc {
-        map: otter_gc::cell_map::TypeMap::NEW,
-        bytes,
-        data: std::cell::Cell::new(std::ptr::null_mut()),
-        byte_len: std::cell::Cell::new(0),
-        detached: false,
-        detach_key: false,
-        max_byte_length,
-        external,
-        expando: None,
-        prototype_override: None,
-    })?;
+    let handle = heap.alloc_old_with_roots(
+        LocalArrayBufferBodyGc {
+            map: otter_gc::cell_map::TypeMap::NEW,
+            bytes,
+            data: std::cell::Cell::new(std::ptr::null_mut()),
+            byte_len: std::cell::Cell::new(0),
+            detached: false,
+            detach_key: false,
+            max_byte_length,
+            external,
+            expando: None,
+            prototype_override: None,
+        },
+        roots,
+    )?;
     // The `Vec`'s buffer is a separate allocation, so moving the body — here
     // and in any later collection — leaves the cached base valid.
     heap.with_payload(handle, |body| body.refresh_byte_cache());
@@ -332,13 +337,17 @@ pub type SharedArrayBufferHandle = otter_gc::Gc<SharedArrayBufferBodyGc>;
 pub fn alloc_shared_array_buffer(
     heap: &mut otter_gc::GcHeap,
     inner: Arc<SharedBody>,
+    roots: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<SharedArrayBufferHandle, otter_gc::OutOfMemory> {
-    heap.alloc_old(SharedArrayBufferBodyGc {
-        map: otter_gc::cell_map::TypeMap::NEW,
-        inner,
-        expando: None,
-        prototype_override: None,
-    })
+    heap.alloc_old_with_roots(
+        SharedArrayBufferBodyGc {
+            map: otter_gc::cell_map::TypeMap::NEW,
+            inner,
+            expando: None,
+            prototype_override: None,
+        },
+        roots,
+    )
 }
 
 /// Cheap-to-copy `ArrayBuffer` / `SharedArrayBuffer` handle.
@@ -458,17 +467,17 @@ impl JsArrayBuffer {
     /// bound `len`.
     pub fn new(heap: &mut otter_gc::GcHeap, len: usize) -> Result<Self, otter_gc::OutOfMemory> {
         let bytes = vec![0u8; len];
-        let handle = alloc_local_array_buffer(heap, bytes, None, None)?;
+        let handle = alloc_local_array_buffer(heap, bytes, None, None, &mut |_| {})?;
         Ok(Self::wrap_local(handle))
     }
 
     /// Fallible fixed-length allocation that accounts the backing
     /// store as external memory and visits caller-provided roots if
-    /// booking triggers emergency GC.
+    /// booking or allocating the wrapper triggers emergency GC.
     pub fn try_new_with_roots(
         len: usize,
         heap: &mut otter_gc::GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Option<Self>, otter_gc::OutOfMemory> {
         if !fits_heap_cap(heap, len) {
             return Ok(None);
@@ -485,7 +494,7 @@ impl JsArrayBuffer {
                 bytes.into()
             }
         };
-        let handle = alloc_local_storage(heap, bytes, None, Some(external))?;
+        let handle = alloc_local_storage(heap, bytes, None, Some(external), external_visit)?;
         Ok(Some(Self::wrap_local(handle)))
     }
 
@@ -497,7 +506,7 @@ impl JsArrayBuffer {
         len: usize,
         max_byte_length: usize,
         heap: &mut otter_gc::GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Option<Self>, otter_gc::OutOfMemory> {
         if !fits_heap_cap(heap, max_byte_length) {
             return Ok(None);
@@ -508,7 +517,13 @@ impl JsArrayBuffer {
             return Ok(None);
         }
         bytes.resize(len, 0u8);
-        let handle = alloc_local_array_buffer(heap, bytes, Some(max_byte_length), Some(external))?;
+        let handle = alloc_local_array_buffer(
+            heap,
+            bytes,
+            Some(max_byte_length),
+            Some(external),
+            external_visit,
+        )?;
         Ok(Some(Self::wrap_local(handle)))
     }
 
@@ -518,10 +533,10 @@ impl JsArrayBuffer {
     pub fn from_bytes_with_roots(
         bytes: Vec<u8>,
         heap: &mut otter_gc::GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         let external = heap.reserve_external_with_roots(bytes.len() as u64, external_visit)?;
-        let handle = alloc_local_array_buffer(heap, bytes, None, Some(external))?;
+        let handle = alloc_local_array_buffer(heap, bytes, None, Some(external), external_visit)?;
         Ok(Self::wrap_local(handle))
     }
 
@@ -530,7 +545,7 @@ impl JsArrayBuffer {
     pub fn try_new_shared_with_roots(
         len: usize,
         heap: &mut otter_gc::GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Option<Self>, otter_gc::OutOfMemory> {
         if !fits_heap_cap(heap, len) {
             return Ok(None);
@@ -547,7 +562,7 @@ impl JsArrayBuffer {
             max_byte_length: None,
             _external: Some(external),
         });
-        let handle = alloc_shared_array_buffer(heap, arc)?;
+        let handle = alloc_shared_array_buffer(heap, arc, external_visit)?;
         Ok(Some(Self::wrap_shared(handle)))
     }
 
@@ -557,7 +572,7 @@ impl JsArrayBuffer {
         len: usize,
         max_byte_length: usize,
         heap: &mut otter_gc::GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Option<Self>, otter_gc::OutOfMemory> {
         if !fits_heap_cap(heap, max_byte_length) {
             return Ok(None);
@@ -575,7 +590,7 @@ impl JsArrayBuffer {
             max_byte_length: Some(max_byte_length),
             _external: Some(external),
         });
-        let handle = alloc_shared_array_buffer(heap, arc)?;
+        let handle = alloc_shared_array_buffer(heap, arc, external_visit)?;
         Ok(Some(Self::wrap_shared(handle)))
     }
 
@@ -952,7 +967,7 @@ impl JsArrayBuffer {
         heap: &mut otter_gc::GcHeap,
         body: Arc<SharedBody>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let handle = alloc_shared_array_buffer(heap, body)?;
+        let handle = alloc_shared_array_buffer(heap, body, &mut |_| {})?;
         Ok(Self::wrap_shared(handle))
     }
 
@@ -1003,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn tracing_visits_the_buffer_storage_in_place() {
+    fn tracing_observes_the_buffer_storage() {
         let mut heap = otter_gc::GcHeap::new().unwrap();
         for shared in [false, true] {
             let mut buffer = if shared {
@@ -1013,14 +1028,15 @@ mod tests {
             } else {
                 JsArrayBuffer::new(&mut heap, 8).unwrap()
             };
-            let expected = match &mut buffer.storage {
-                BufferStorage::Local(handle) => std::ptr::from_mut(handle).cast(),
-                BufferStorage::Shared(handle) => std::ptr::from_mut(handle).cast(),
+            let expected = match &buffer.storage {
+                BufferStorage::Local(handle) => handle.raw(),
+                BufferStorage::Shared(handle) => handle.raw(),
             };
             let mut visited = None;
-            buffer.trace_handle(&mut otter_gc::raw::body_tracer(&mut |slot| {
-                assert!(visited.replace(slot).is_none())
-            }));
+            otter_gc::trace::observe_edges(
+                |trace| buffer.trace_handle(trace),
+                |edge| assert!(visited.replace(edge).is_none()),
+            );
             assert_eq!(visited, Some(expected));
         }
     }
@@ -1046,8 +1062,8 @@ mod tests {
     #[test]
     fn large_heap_shaped_buffers_sit_in_a_reservation() {
         let mut heap = otter_gc::GcHeap::new().expect("heap");
-        let mut closure = |_: &mut dyn FnMut(*mut otter_gc::compressed::RawGc)| {};
-        let visitor: &mut otter_gc::heap::RootSlotVisitor<'_> = &mut &mut closure;
+        let mut closure = |_: &mut otter_gc::BodyTracer<'_>| {};
+        let visitor: &mut otter_gc::heap::PendingRoots<'_> = &mut &mut closure;
         let len = 1 << 24;
         let buffer = JsArrayBuffer::try_new_with_roots(len, &mut heap, visitor)
             .expect("reservation")
@@ -1079,8 +1095,8 @@ mod tests {
     #[test]
     fn resizable_byte_cache_tracks_growth_and_shrink() {
         let mut heap = otter_gc::GcHeap::new().expect("heap");
-        let mut closure = |_: &mut dyn FnMut(*mut otter_gc::compressed::RawGc)| {};
-        let visitor: &mut otter_gc::heap::RootSlotVisitor<'_> = &mut &mut closure;
+        let mut closure = |_: &mut otter_gc::BodyTracer<'_>| {};
+        let visitor: &mut otter_gc::heap::PendingRoots<'_> = &mut &mut closure;
         let buffer = JsArrayBuffer::new_resizable_with_roots(4, 64, &mut heap, visitor)
             .expect("reservation")
             .expect("resizable buffer");

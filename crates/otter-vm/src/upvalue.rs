@@ -84,7 +84,7 @@ pub fn alloc_upvalue(
 pub fn alloc_upvalue_with_roots(
     heap: &mut otter_gc::GcHeap,
     value: Value,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<UpvalueCell, otter_gc::OutOfMemory> {
     heap.alloc_old_with_roots(UpvalueCellBody { value }, external_visit)
 }

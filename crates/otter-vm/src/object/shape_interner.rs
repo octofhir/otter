@@ -31,7 +31,7 @@ use super::{ShapeId, ShapeState};
 use crate::isolate_names::IsolateNames;
 use crate::property_atom::{AtomId, AtomizedPropertyKey};
 use crate::string::{JsStringHandle, gc_body::alloc_old_string_body_with_roots};
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_gc::raw::RawGc;
 use otter_gc::{GcHeap, HandleScope};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -197,7 +197,7 @@ impl ShapeInterner {
         inline_capacity: usize,
         previous_layout_root: ShapeHandle,
         state: ShapeState,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         let root = shape_body::alloc_root_shape_body_with_roots(
             heap,
@@ -216,7 +216,7 @@ impl ShapeInterner {
         heap: &mut GcHeap,
         root: ShapeHandle,
         required: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), otter_gc::OutOfMemory> {
         let mut nodes = vec![root];
         {
@@ -237,9 +237,9 @@ impl ShapeInterner {
             .max()
             .unwrap_or(0);
         let finished = used.max(required).min(capacity);
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
             for node in &mut nodes {
-                visitor(std::ptr::from_mut(node).cast::<RawGc>());
+                visitor.handle(node);
             }
             external_visit(visitor);
         };
@@ -263,7 +263,7 @@ impl ShapeInterner {
         heap: &mut GcHeap,
         source: ShapeHandle,
         state: ShapeState,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
         if shape_body::state_of(source) == state {
             return Ok(source);
@@ -357,7 +357,7 @@ impl ShapeInterner {
     pub(crate) fn intern_key_with_roots(
         heap: &mut GcHeap,
         key: AtomizedPropertyKey<'_>,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(JsStringHandle, AtomId), otter_gc::OutOfMemory> {
         Self::key_string_with_roots(
             heap,
@@ -371,7 +371,7 @@ impl ShapeInterner {
         heap: &mut GcHeap,
         name: &str,
         atom: AtomId,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(JsStringHandle, AtomId), otter_gc::OutOfMemory> {
         if let Some(handle) = IsolateNames::of(heap).key_string(atom) {
             return Ok((handle, atom));
@@ -468,7 +468,7 @@ impl ShapeInterner {
         key: AtomizedPropertyKey<'_>,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         let atom = Self::string_atom(heap, key);
         if atom != AtomId::NONE
@@ -498,7 +498,7 @@ impl ShapeInterner {
         key: crate::symbol::JsSymbol,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         let atom = key.property_atom(heap);
         Self::child_atom_with_roots(
@@ -520,7 +520,7 @@ impl ShapeInterner {
         atom: AtomId,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         Self::child_exact_with_roots(heap, parent, key, atom, flags, is_accessor, external_visit)
     }
@@ -532,7 +532,7 @@ impl ShapeInterner {
         atom: AtomId,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         if let Some(child) = Self::child_exact_if_cached(heap, parent, atom, flags, is_accessor) {
             return Ok((child, true));
@@ -547,7 +547,7 @@ impl ShapeInterner {
         atom: AtomId,
         flags: PropertyFlags,
         is_accessor: bool,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(ShapeHandle, bool), otter_gc::OutOfMemory> {
         let scope = HandleScope::new(heap.handle_stack());
         let parent = scope.local(parent);

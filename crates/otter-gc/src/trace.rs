@@ -42,9 +42,42 @@ use crate::compressed::RawGc;
 use crate::header::GcHeader;
 use std::any::TypeId;
 
-/// Low-level slot operation used by root providers and packed layouts.
-/// Ordinary body implementations receive a [`BodyTracer`] instead.
-pub type SlotVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Only collector code can access a writable word. Parallel workers can
+/// encounter the same edge, so evacuation uses atomic loads and stores.
+/// The lifetime is tied to the owner even for the low word of a tagged cell.
+pub(crate) struct RelocationSlot<'a>(&'a AtomicU32);
+
+impl<'a> RelocationSlot<'a> {
+    #[inline]
+    pub(crate) fn compressed(cell: &'a std::cell::Cell<RawGc>) -> Self {
+        // SAFETY: RawGc is transparent over u32. The cell is writable
+        // throughout this stopped borrow, with no concurrent mutator.
+        Self(unsafe { AtomicU32::from_ptr(cell.as_ptr().cast()) })
+    }
+
+    #[inline]
+    fn handle<T: ?Sized>(field: &'a mut crate::Gc<T>) -> Self {
+        // SAFETY: Gc<T> is a transparent aligned offset borrowed exclusively.
+        Self(unsafe { AtomicU32::from_ptr(std::ptr::from_mut(field).cast()) })
+    }
+
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        self.0.as_ptr().addr()
+    }
+
+    #[inline]
+    pub(crate) fn load(&self) -> RawGc {
+        RawGc(self.0.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub(crate) fn relocate(self, target: RawGc) {
+        self.0.store(target.0, Ordering::Relaxed);
+    }
+}
 
 /// Exclusive, synchronous access to strong fields of one GC body.
 ///
@@ -71,7 +104,7 @@ pub struct BodyTracer<'a> {
 
 enum TraceTarget<'a> {
     Edges(&'a mut dyn FnMut(RawGc)),
-    Slots(&'a mut SlotVisitor<'a>),
+    Slots(&'a mut dyn FnMut(RelocationSlot<'_>)),
 }
 
 impl BodyTracer<'_> {
@@ -81,8 +114,20 @@ impl BodyTracer<'_> {
         if !field.is_null() {
             match &mut self.target {
                 TraceTarget::Edges(visit) => visit(field.raw()),
-                TraceTarget::Slots(visit) => visit(std::ptr::from_mut(field).cast()),
+                TraceTarget::Slots(visit) => visit(RelocationSlot::handle(field)),
             }
+        }
+    }
+
+    /// Trace a handle shared by a pending allocation and its initializer.
+    /// The owner retains the cell and observes any relocation on return.
+    #[inline]
+    pub fn handle_cell<T: ?Sized>(&mut self, cell: &std::cell::Cell<crate::Gc<T>>) {
+        let before = cell.get();
+        let mut current = before;
+        self.handle(&mut current);
+        if before.offset() != current.offset() {
+            cell.set(current);
         }
     }
 
@@ -95,7 +140,9 @@ impl BodyTracer<'_> {
     pub(crate) unsafe fn compressed(&mut self, field: &mut RawGc) {
         match &mut self.target {
             TraceTarget::Edges(visit) => visit(*field),
-            TraceTarget::Slots(visit) => visit(field),
+            TraceTarget::Slots(visit) => {
+                visit(RelocationSlot::compressed(std::cell::Cell::from_mut(field)))
+            }
         }
     }
 
@@ -115,7 +162,13 @@ impl BodyTracer<'_> {
         }
         match &mut self.target {
             TraceTarget::Edges(visit) => visit(RawGc(bits as u32)),
-            TraceTarget::Slots(visit) => visit(cell.as_ptr().cast()),
+            TraceTarget::Slots(visit) => {
+                // SAFETY: the classified, aligned low word is writable for
+                // this call. The callback cannot retain its atomic borrow.
+                visit(RelocationSlot(unsafe {
+                    AtomicU32::from_ptr(cell.as_ptr().cast())
+                }));
+            }
         }
     }
 }
@@ -124,7 +177,7 @@ impl BodyTracer<'_> {
 /// The callback must consume each field synchronously.
 #[doc(hidden)]
 #[inline]
-pub fn body_tracer<'a>(visit: &'a mut SlotVisitor<'_>) -> BodyTracer<'a> {
+pub(crate) fn body_tracer<'a>(visit: &'a mut dyn FnMut(RelocationSlot<'_>)) -> BodyTracer<'a> {
     BodyTracer {
         target: TraceTarget::Slots(visit),
     }
@@ -133,7 +186,7 @@ pub fn body_tracer<'a>(visit: &'a mut SlotVisitor<'_>) -> BodyTracer<'a> {
 /// Run a body walk with a consumer that sees only copied edge words.
 /// No caller can retain a field reference or use it for relocation.
 #[inline]
-pub(crate) fn observe_edges(walk: impl FnOnce(&mut BodyTracer<'_>), mut visit: impl FnMut(RawGc)) {
+pub fn observe_edges(walk: impl FnOnce(&mut BodyTracer<'_>), mut visit: impl FnMut(RawGc)) {
     walk(&mut BodyTracer {
         target: TraceTarget::Edges(&mut visit),
     });
@@ -510,11 +563,9 @@ impl TraceTable {
                         *slot = RawGc(offset);
                     }
                 };
-                // Strong tracers may supply the low word of a tagged value.
-                // Keep that raw access separate from exclusive weak borrows.
-                let mut visit = |slot: *mut RawGc| {
-                    if let Some(offset) = relocation.relocate((*slot).0) {
-                        *slot = RawGc(offset);
+                let mut visit = |slot: RelocationSlot<'_>| {
+                    if let Some(offset) = relocation.relocate(slot.load().0) {
+                        slot.relocate(RawGc(offset));
                     }
                 };
                 if let Some(trace) = T::IMAGE_SLOTS {

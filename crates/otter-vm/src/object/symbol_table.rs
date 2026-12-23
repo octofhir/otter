@@ -18,7 +18,7 @@
 
 use super::{PropertyDescriptor, SlotData, SlotKind};
 use crate::symbol::JsSymbol;
-use otter_gc::{BodyTracer, GcHeap, heap::RootSlotVisitor, raw::RawGc};
+use otter_gc::{BodyTracer, GcHeap, heap::PendingRoots};
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`SymbolPropsBody`].
 pub(crate) const SYMBOL_PROPS_BODY_TYPE_TAG: u8 = 0x3b;
@@ -237,7 +237,7 @@ pub(crate) fn reserve_table(
     handle: &mut SymbolPropsHandle,
     heap: &mut GcHeap,
     additional: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let (len, capacity) = body_of(*handle).map_or((0, 0), |body| {
         // SAFETY: the caller's live typed handle owns this immutable lookup.
@@ -248,10 +248,9 @@ pub(crate) fn reserve_table(
     }
     let grown = (capacity * 2).max(2).max(len + additional);
     let old = *handle;
-    let handle_slot = std::ptr::from_mut(handle).cast::<RawGc>();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(handle_slot);
+        visitor.handle(handle);
     };
     let replacement = heap.alloc_variable_with_roots(
         SymbolPropsBody::new(grown),

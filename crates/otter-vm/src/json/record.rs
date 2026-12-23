@@ -20,7 +20,7 @@
 
 use std::borrow::Cow;
 
-use otter_gc::{GcHeap, OutOfMemory, SitePlacement, heap::RootSlotVisitor};
+use otter_gc::{GcHeap, OutOfMemory, SitePlacement, heap::PendingRoots};
 use smallvec::SmallVec;
 
 use crate::Value;
@@ -45,7 +45,7 @@ pub(super) fn materialize<'input>(
     entries: &[(Cow<'input, str>, RootCell<Value>)],
     last: &mut LastLayout<'input>,
     remaining: &mut u8,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<Option<Value>, OutOfMemory> {
     let shape = if let Some(id) = last.shape
         && entries.len() == last.keys.len()
@@ -89,7 +89,7 @@ fn resolve_layout(
     prototype: Value,
     entries: &[(Cow<'_, str>, RootCell<Value>)],
     remaining: &mut u8,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<Option<object::shape_body::ShapeHandle>, OutOfMemory> {
     if entries.len() > MAX_RECORD_FIELDS
         || entries.iter().enumerate().any(|(index, (key, _))| {

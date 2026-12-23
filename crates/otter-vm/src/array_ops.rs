@@ -36,7 +36,7 @@ impl Interpreter {
     ) -> Result<Value, VmError> {
         let allocate = |vm: &mut Self| {
             vm.with_runtime_roots(|vm| {
-                let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+                let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
                 let arr = array::alloc_array_with_roots(&mut vm.gc_heap, len, &mut external_visit)?;
                 let arr = vm.register_array_prototype_override(arr)?;
                 Ok(Value::array(arr))

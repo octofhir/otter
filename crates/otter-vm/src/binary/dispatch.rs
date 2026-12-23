@@ -82,7 +82,7 @@ pub fn array_buffer_call_with_roots(
     method: otter_bytecode::method_id::ArrayBufferMethod,
     args: ValueWindow<'_>,
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<Value, VmError> {
     use otter_bytecode::method_id::ArrayBufferMethod as M;
     match method {
@@ -172,12 +172,11 @@ pub fn shared_array_buffer_call_with_roots(
     method: otter_bytecode::method_id::SharedArrayBufferMethod,
     args: ValueWindow<'_>,
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<Value, VmError> {
     use otter_bytecode::method_id::SharedArrayBufferMethod as M;
     match method {
         M::Construct => {
-            external_visit(&mut |_| {});
             let length = match args.first() {
                 None => 0u64,
                 Some(v) if v.is_undefined() => 0u64,
@@ -636,7 +635,7 @@ mod tests {
         let mut interp = crate::Interpreter::with_string_heap_cap(1024 * 1024)
             .expect("fixture interpreter bootstrap");
         let args = [Value::number(NumberValue::from_i32(64))];
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+        let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
 
         let before = interp.gc_heap().tracked_bytes();
         let value = array_buffer_call_with_roots(
@@ -693,10 +692,17 @@ mod tests {
         let mut interp = crate::Interpreter::with_string_heap_cap(1024 * 1024)
             .expect("fixture interpreter bootstrap");
         let args = [Value::number(NumberValue::from_i32(64))];
-        let mut visited_roots = false;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            visited_roots = true;
-            visitor(std::ptr::null_mut());
+        let mut pending =
+            crate::object::alloc_fixture_object_with_roots(interp.gc_heap_mut(), &mut |_| {})
+                .unwrap();
+        let before = pending;
+        // Leave exactly enough room for the backing store. The wrapper
+        // must collect, and only its caller keeps the pending object alive.
+        let heap = interp.gc_heap_mut();
+        let reserved = heap.max_heap_bytes() - heap.tracked_bytes() - 64;
+        heap.reserve_bytes(reserved).unwrap();
+        let mut external_visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut pending);
         };
 
         let value = shared_array_buffer_call_with_roots(
@@ -707,7 +713,9 @@ mod tests {
         )
         .expect("shared array buffer");
 
-        assert!(visited_roots);
+        interp.gc_heap_mut().release_bytes(reserved);
+        assert_ne!(pending, before);
+        interp.gc_heap().read_payload(pending, |_| ());
         let Some(buffer) = value.as_array_buffer() else {
             panic!("expected array buffer");
         };
@@ -752,7 +760,7 @@ mod tests {
             Value::number(NumberValue::from_i32(64)),
             Value::object(options),
         ];
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+        let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
 
         let before = interp.gc_heap().tracked_bytes();
         let value = shared_array_buffer_call_with_roots(

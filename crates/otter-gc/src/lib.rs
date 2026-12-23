@@ -153,11 +153,9 @@ pub use trace::{BodyTracer, SafeFinalize, SafeTraceable};
 #[doc(hidden)]
 pub mod raw {
     pub use crate::compressed::RawGc;
-    pub use crate::heap::RootSlotVisitor;
+    pub use crate::heap::PendingRoots;
     pub use crate::image_cage::rebase_image_address;
-    pub use crate::trace::{
-        ConcurrentSlotVisitor, SlotVisitor, TraceTable, body_tracer, load_concurrent_slot,
-    };
+    pub use crate::trace::{ConcurrentSlotVisitor, TraceTable, load_concurrent_slot};
 }
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-use otter_gc::raw::RawGc;
 use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap};
 
@@ -42,6 +41,33 @@ impl SafeTraceable for Holder {
 }
 
 #[test]
+fn initializer_reads_forwarded_pending_handle_after_stress_collection() {
+    let mut heap = GcHeap::new().unwrap();
+    let before = heap
+        .alloc(Leaf {
+            _payload: [73; 3 * 1024],
+        })
+        .unwrap();
+    let child = std::cell::Cell::new(before);
+    heap.set_gc_stress(1, false);
+    let holder = heap
+        .alloc_trailing_with_roots_initialized(
+            Holder {
+                child: Gc::null(),
+                _payload: [0; 3 * 1024],
+            },
+            0,
+            &mut |trace| trace.handle_cell(&child),
+            |body| body.child = child.get(),
+        )
+        .unwrap();
+    assert_ne!(child.get(), before);
+    let installed = heap.read_payload(holder, |body| body.child);
+    assert_eq!(installed, child.get());
+    assert_eq!(heap.read_payload(installed, |leaf| leaf._payload[0]), 73);
+}
+
+#[test]
 fn alloc_with_roots_preserves_external_stack_slot_during_emergency_gc() {
     let mut heap = GcHeap::with_max_heap_bytes(8 * 1024).expect("heap");
 
@@ -56,9 +82,8 @@ fn alloc_with_roots_preserves_external_stack_slot_during_emergency_gc() {
         })
         .expect("second block fits");
 
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        let slot = std::ptr::addr_of_mut!(rooted) as *mut RawGc;
-        visitor(slot);
+    let mut external_visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(&mut rooted);
     };
 
     let third = heap.alloc_with_roots(
@@ -128,9 +153,8 @@ fn reserve_bytes_with_roots_preserves_external_stack_slot_during_emergency_gc() 
         })
         .expect("block fits");
 
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        let slot = std::ptr::addr_of_mut!(rooted) as *mut RawGc;
-        visitor(slot);
+    let mut external_visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(&mut rooted);
     };
     heap.reserve_bytes_with_roots(3 * 1024, &mut external_visit)
         .expect("reservation should fit after collecting only the unrooted block");
@@ -212,7 +236,7 @@ fn try_alloc_no_collect_misses_when_nursery_needs_collection() {
 fn reserve_bytes_with_roots_rejects_impossible_request_without_gc() {
     let mut heap = GcHeap::with_max_heap_bytes(8 * 1024).expect("heap");
     let mut visited = false;
-    let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {
         visited = true;
     };
 

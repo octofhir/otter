@@ -16,11 +16,11 @@
 //! # See also
 //! - `crate::array_prototype::splice_discard` owns argument coercion and realm guards.
 
-use otter_gc::{GcHeap, OutOfMemory, SitePlacement, raw::RawGc};
+use otter_gc::{GcHeap, OutOfMemory, SitePlacement};
 use smallvec::SmallVec;
 
 use super::{
-    DenseElementKind, JsArray, RootSlotVisitor, Value, dense_growth_capacity, dense_kind_for_value,
+    DenseElementKind, JsArray, PendingRoots, Value, dense_growth_capacity, dense_kind_for_value,
     elements,
 };
 
@@ -91,7 +91,7 @@ impl DenseSplice {
         heap: &mut GcHeap,
         items: &mut [Value],
         removed: Option<&mut SmallVec<[Value; 8]>>,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         assert_eq!(items.len(), self.insert, "prepared splice arity");
         if self.insert == 0 && self.delete == 0 {
@@ -175,20 +175,17 @@ impl DenseSplice {
         new_len: usize,
         kind: DenseElementKind,
         removed: Option<&mut SmallVec<[Value; 8]>>,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
-        let array_slot = std::ptr::addr_of_mut!(self.array).cast::<RawGc>();
-        let source_slot = std::ptr::addr_of_mut!(self.slab);
-        let items = std::ptr::from_mut(items);
+        let source_slot = std::cell::Cell::from_mut(&mut self.slab);
+        let items = std::cell::RefCell::new(items);
         let (start, delete) = (self.start, self.delete);
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            visitor(array_slot);
-            visitor(source_slot.cast());
-            // SAFETY: the caller's slice stays in place through the
-            // allocation. The initializer reads it after this visit ends.
-            for item in unsafe { &mut *items } {
-                item.trace_value_slot_mut(visitor);
+            visitor.handle(&mut self.array);
+            visitor.handle_cell(source_slot);
+            for item in items.borrow_mut().iter_mut() {
+                item.trace_body(visitor);
             }
         };
         // SAFETY: the visitor forwards the source and insertion values.
@@ -202,11 +199,11 @@ impl DenseSplice {
                 SitePlacement::Young(0),
                 &mut visit,
                 |target| {
-                    let source = elements::body_of(*source_slot).map(|body| &*body);
+                    let source = elements::body_of(source_slot.get()).map(|body| &*body);
                     if let Some(source) = source {
                         Self::save_removed(source, start, delete, removed);
                     }
-                    target.initialize_spliced(source, start, delete, &*items);
+                    target.initialize_spliced(source, start, delete, &items.borrow());
                 },
             )
         }?;

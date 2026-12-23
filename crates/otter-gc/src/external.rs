@@ -97,7 +97,7 @@ impl ExternalMemory {
     pub(crate) fn new_with_roots(
         heap: &mut GcHeap,
         bytes: u64,
-        external_visit: &mut crate::heap::RootSlotVisitor<'_>,
+        external_visit: &mut crate::heap::PendingRoots<'_>,
     ) -> Result<Self, OutOfMemory> {
         heap.reserve_bytes_with_roots(bytes, external_visit)?;
         Ok(Self {

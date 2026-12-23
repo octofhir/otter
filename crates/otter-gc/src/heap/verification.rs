@@ -140,11 +140,13 @@ impl GcHeap {
                         h,
                         &mut crate::trace::body_tracer(&mut |slot| {
                             if traced {
-                                covered.insert(slot as usize);
+                                covered.insert(slot.address());
                             }
-                            if (*slot).0 != 0 {
-                                holder
-                                    .insert((*slot).0, (h as usize - cage_base() as usize) as u32);
+                            if slot.load().0 != 0 {
+                                holder.insert(
+                                    slot.load().0,
+                                    (h as usize - cage_base() as usize) as u32,
+                                );
                             }
                         }),
                     );
@@ -166,14 +168,14 @@ impl GcHeap {
                     // body: out-of-line storage coverage remains exhaustive.
                     let owner = holder.get(offset);
                     trace_table.trace(h, &mut crate::trace::body_tracer(&mut |slot| {
-                        let raw = (*slot).0;
+                        let raw = slot.load().0;
                         // An unreferenced cell is garbage the next full
                         // collection reclaims. Filter it before probing slot
                         // coverage or dereferencing a possibly stale child.
                         let Some(owner) = owner else {
                             return;
                         };
-                        if raw == 0 || covered.contains(&(slot as usize)) {
+                        if raw == 0 || covered.contains(&(slot.address())) {
                             return;
                         }
                         let child = cage_base().add(raw as usize) as *const GcHeader;
@@ -188,7 +190,7 @@ impl GcHeap {
                                 (*h).type_tag(),
                                 (*h).size_bytes(),
                                 (*child).type_tag(),
-                                slot as usize - h as usize,
+                                slot.address() - h as usize,
                                 owner as usize - cage_base() as usize,
                                 (*owner).type_tag(),
                                 (*owner).is_young(),

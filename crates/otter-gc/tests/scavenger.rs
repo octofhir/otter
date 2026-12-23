@@ -72,12 +72,14 @@ fn scavenge_with_external_root_survives() {
     heap.register_traceable::<Cell>();
     let g = heap.alloc(Cell { payload: 42 }).unwrap();
     let before = g.raw();
-    let mut slot = before;
+    let mut slot = g;
     // Run scavenge feeding `slot` as an external root.
-    heap.collect_minor_with_roots(&mut |v| v(&mut slot))
+    heap.collect_minor_with_roots(&mut |v| v.handle(&mut slot))
         .expect("minor GC");
-    assert_ne!(slot, before);
-    let new_g = heap.cast_raw_if_type::<Cell>(slot).expect("relocated cell");
+    assert_ne!(slot.raw(), before);
+    let new_g = heap
+        .cast_raw_if_type::<Cell>(slot.raw())
+        .expect("relocated cell");
     assert_eq!(heap.read_payload(new_g, |cell| cell.payload), 42);
 }
 

@@ -29,9 +29,11 @@
 //! - [`crate::context`] — the contexts that own extensions and the probe.
 //! - [`crate::eval_ops`] — direct eval and the caller chain it builds.
 
+#![forbid(unsafe_code)]
+
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_macros::Pelt;
 
 use crate::Value;
@@ -71,7 +73,7 @@ pub type EvalExtensionHandle = otter_gc::Gc<EvalExtensionBody>;
 /// Surfaces [`OutOfMemory`] verbatim.
 pub(crate) fn alloc_extension_with_roots(
     heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<EvalExtensionHandle, OutOfMemory> {
     heap.alloc_with_roots(
         EvalExtensionBody {
@@ -222,11 +224,7 @@ mod tests {
             .expect("young object");
         extension_set_or_insert(&mut heap, extension, "o", Value::object(object));
         let mut root = Value::eval_extension(extension);
-        let slot: *mut Value = &mut root;
-        let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            // SAFETY: `root` outlives the collection.
-            unsafe { (*slot).trace_value_slot_mut(visitor) };
-        };
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| root.trace_body(visitor);
         heap.collect_minor_with_roots(&mut roots).expect("scavenge");
         let extension = root.as_eval_extension().expect("extension survives");
         let held = extension_get(&heap, extension, "o")

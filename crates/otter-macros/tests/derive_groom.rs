@@ -13,7 +13,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use otter_gc::raw::SlotVisitor;
 use otter_gc::{SafeFinalize, SafeTraceable};
 use otter_macros::{Groom, Pelt};
 
@@ -115,5 +114,4 @@ fn derive_satisfies_both_traceable_and_finalize() {
     assert_pelt_groom_pair::<NamedBody>();
     assert_pelt_groom_pair::<TupleBody>();
     assert_pelt_groom_pair::<EmptyBody>();
-    let _ = std::mem::size_of::<&mut SlotVisitor<'_>>();
 }

@@ -11,7 +11,7 @@
 //! # See also
 //! - [`super::sweeping`].
 
-use super::{GcHeap, RootSlotVisitor, allocation_limits, sweep};
+use super::{GcHeap, PendingRoots, allocation_limits, sweep};
 use crate::collection_goal::FullGcGoal;
 use crate::compressed::{RawGc, cage_base};
 use crate::header::GcHeader;
@@ -31,7 +31,7 @@ impl GcHeap {
     /// `external_visit` yields every external root slot.
     pub fn collect_full(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.collect_full_observed(
             external_visit,
@@ -45,7 +45,7 @@ impl GcHeap {
     /// capture state and trigger labels never choose the goal.
     pub fn collect_full_observed(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         trigger: GcPauseTrigger,
         goal: FullGcGoal,
     ) -> Result<(), OutOfMemory> {
@@ -56,7 +56,7 @@ impl GcHeap {
 
     pub(super) fn collect_full_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         goal: FullGcGoal,
     ) -> Result<(), OutOfMemory> {
         self.complete_old_sweep();
@@ -86,7 +86,7 @@ impl GcHeap {
     /// while a major GC is already in flight.
     pub(super) fn maybe_major_gc(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         if self.always_allocate_depth != 0 || self.in_major_gc {
             return Ok(());
@@ -180,7 +180,7 @@ impl GcHeap {
     /// collection that finishes the cycle stops them.
     pub(super) fn start_concurrent_marking_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         // Much of the old generation may be reachable only through young
         // cells, which the concurrent marker never enters: a scavenge leaves
@@ -205,7 +205,7 @@ impl GcHeap {
 
     pub(super) fn collect_major_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         if self.always_allocate_depth != 0 || !(self.major_gc_due() || self.marking.is_concurrent())
         {
@@ -251,10 +251,7 @@ impl GcHeap {
     /// [`Self::finish_incremental_mark_phase`]) splits the same work
     /// across multiple safepoints so the mutator can run between
     /// drain steps. Both paths leave the heap in identical states.
-    pub fn mark_phase(
-        &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<(), OutOfMemory> {
+    pub fn mark_phase(&mut self, external_visit: &mut PendingRoots<'_>) -> Result<(), OutOfMemory> {
         self.with_gc_pause_result(GcPauseKind::SplitMark, GcPauseTrigger::Explicit, |heap| {
             heap.mark_phase_work(external_visit)
         })
@@ -262,7 +259,7 @@ impl GcHeap {
 
     pub(super) fn mark_phase_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.start_incremental_mark_phase(external_visit)?;
         // The whole mark runs in this pause: no mutator runs inside it.
@@ -319,7 +316,7 @@ impl GcHeap {
     /// losing a freshly published edge.
     pub fn start_incremental_mark_phase(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.with_gc_pause_result(GcPauseKind::SplitMark, GcPauseTrigger::Explicit, |heap| {
             heap.start_incremental_mark_phase_work(external_visit)
@@ -328,7 +325,7 @@ impl GcHeap {
 
     pub(super) fn start_incremental_mark_phase_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         // Scavenge first: the nursery then holds only survivors, which mark
         // the old generation as roots.
@@ -434,7 +431,7 @@ impl GcHeap {
     /// Same as the scavenge it begins with.
     pub fn finish_incremental_mark_phase(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.with_gc_pause_result(GcPauseKind::SplitMark, GcPauseTrigger::Explicit, |heap| {
             heap.finish_incremental_mark_phase_work(external_visit)
@@ -443,7 +440,7 @@ impl GcHeap {
 
     pub(super) fn finish_incremental_mark_phase_work(
         &mut self,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.marking.set_mutator_phase(false);
         self.marking.stop_concurrent(&mut self.gc_threads);

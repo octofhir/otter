@@ -68,8 +68,6 @@ use crate::ValueWindow;
 use crate::gc_trace::RootCell;
 use std::marker::PhantomData;
 
-use otter_gc::raw::RawGc;
-
 use crate::{
     ActivationStack, ErrorSourcePosition, ExecutionContext, Interpreter, Local, NativeError, Value,
     VmError, array,
@@ -678,7 +676,7 @@ impl<'rt> NativeCtx<'rt> {
         &mut self,
         bytes: u64,
     ) -> Result<otter_gc::ExternalMemory, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         self.heap_mut()
             .reserve_external_with_roots(bytes, &mut external_visit)
     }
@@ -788,7 +786,7 @@ impl<'rt> NativeCtx<'rt> {
         data: T,
     ) -> Result<object::JsObject, otter_gc::OutOfMemory> {
         let shape_root = self.cx.interp.null_prototype_root();
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         object::alloc_traced_host_object_with_shape_roots(
             self.heap_mut(),
             shape_root,
@@ -858,7 +856,7 @@ impl<'rt> NativeCtx<'rt> {
             + Sync
             + 'static,
     {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         let value = native_function::native_value_with_captures_and_roots(
             self.heap_mut(),
             name,
@@ -879,7 +877,7 @@ impl<'rt> NativeCtx<'rt> {
         captures: smallvec::SmallVec<[Value; 4]>,
         call: native_function::NativeCapturesFn,
     ) -> Result<Value, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         let value = native_function::native_value_with_static_captures_and_roots(
             self.heap_mut(),
             name,
@@ -893,13 +891,13 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Allocate a `Map` body through the native root contract.
     pub fn alloc_map(&mut self) -> Result<collections::JsMap, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         collections::alloc_map_with_roots(self.heap_mut(), &mut external_visit)
     }
 
     /// Allocate a `Set` body through the native root contract.
     pub fn alloc_set(&mut self) -> Result<collections::JsSet, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         collections::alloc_set_with_roots(self.heap_mut(), &mut external_visit)
     }
 
@@ -1253,13 +1251,13 @@ impl<'rt> NativeCtx<'rt> {
 
     /// Allocate a `WeakMap` body through the native root contract.
     pub fn alloc_weak_map(&mut self) -> Result<collections::JsWeakMap, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         collections::alloc_weak_map_with_roots(self.heap_mut(), &mut external_visit)
     }
 
     /// Allocate a `WeakSet` body through the native root contract.
     pub fn alloc_weak_set(&mut self) -> Result<collections::JsWeakSet, otter_gc::OutOfMemory> {
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         collections::alloc_weak_set_with_roots(self.heap_mut(), &mut external_visit)
     }
 

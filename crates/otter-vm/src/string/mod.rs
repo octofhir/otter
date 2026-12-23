@@ -105,7 +105,7 @@ pub struct JsString {
     cached_len: u32,
 }
 
-fn no_extra_roots(_v: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {}
+fn no_extra_roots(_v: &mut otter_gc::BodyTracer<'_>) {}
 
 /// Heap embedder root slot holding the shared unit strings.
 const UNIT_STRINGS_SLOT: usize = 1;
@@ -173,7 +173,7 @@ impl JsString {
     pub(crate) fn from_utf16_units_with_roots(
         units: &[u16],
         heap: &mut GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, OutOfMemory> {
         if let Some(shared) = Self::shared_unit_string(units.len(), units.first().copied(), heap) {
             return Ok(shared);
@@ -204,7 +204,7 @@ impl JsString {
     pub(crate) fn from_str_with_roots(
         s: &str,
         heap: &mut GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, OutOfMemory> {
         if s.is_ascii() {
             return Self::from_latin1_with_roots(s.as_bytes(), heap, external_visit);
@@ -271,7 +271,7 @@ impl JsString {
     pub(crate) fn from_latin1_with_roots(
         bytes: &[u8],
         heap: &mut GcHeap,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, OutOfMemory> {
         Self::from_latin1_at(
             bytes,
@@ -289,7 +289,7 @@ impl JsString {
         bytes: &[u8],
         heap: &mut GcHeap,
         placement: otter_gc::SitePlacement,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        external_visit: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, OutOfMemory> {
         let first = bytes.first().map(|&byte| u16::from(byte));
         if let Some(shared) = Self::shared_unit_string(bytes.len(), first, heap) {

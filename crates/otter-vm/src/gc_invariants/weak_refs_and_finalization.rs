@@ -16,16 +16,15 @@ use crate::weak_refs::{
 };
 use crate::{ExecutionContext, Interpreter, Value};
 use otter_bytecode::BytecodeModule;
-use otter_gc::raw::RawGc;
 
 fn full_gc_with_roots(
     heap: &mut otter_gc::GcHeap,
-    roots: &mut [&mut RawGc],
+    roots: &mut [&mut otter_gc::Gc<()>],
 ) -> Vec<crate::weak_refs::FinalizationJob> {
     heap.set_post_mark_processor(post_mark_processor);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         for slot in roots.iter_mut() {
-            visitor(*slot as *mut RawGc);
+            visitor.handle(*slot);
         }
     };
     heap.collect_full(&mut visit).expect("full gc");
@@ -43,7 +42,7 @@ fn weak_ref_does_not_keep_target_alive() {
     let weak_ref = alloc_weak_ref(&mut heap, &Value::object(target)).expect("weak ref");
     assert_eq!(weak_ref_deref(weak_ref, &heap), Value::object(target));
 
-    let mut weak_root = weak_ref.raw();
+    let mut weak_root = weak_ref.erase();
     let jobs = full_gc_with_roots(&mut heap, &mut [&mut weak_root]);
     assert!(jobs.is_empty());
     assert_eq!(weak_ref_deref(weak_ref, &heap), Value::undefined());
@@ -59,8 +58,8 @@ fn weak_ref_returns_target_while_strongly_rooted() {
     let target = alloc_old_object(&mut heap).expect("target");
     let weak_ref = alloc_weak_ref(&mut heap, &Value::object(target)).expect("weak ref");
 
-    let mut weak_root = weak_ref.raw();
-    let mut target_root = target.raw();
+    let mut weak_root = weak_ref.erase();
+    let mut target_root = target.erase();
     let jobs = full_gc_with_roots(&mut heap, &mut [&mut weak_root, &mut target_root]);
     assert!(jobs.is_empty());
     assert_eq!(weak_ref_deref(weak_ref, &heap), Value::object(target));
@@ -518,7 +517,7 @@ fn weak_finalization_registry_prunes_dead_handles_and_keeps_lazy_flag() {
     let registry = alloc_finalization_registry(&mut heap, callback).expect("registry");
     assert_eq!(heap.finalization_registry_count(), 1);
     assert!(heap.has_finalization_registries());
-    let mut registry_root = registry.raw();
+    let mut registry_root = registry.erase();
     full_gc_with_roots(&mut heap, &mut [&mut registry_root]);
     assert_eq!(
         heap.gc_stats().by_type[FINALIZATION_REGISTRY_BODY_TYPE_TAG as usize].alloc_count_total,

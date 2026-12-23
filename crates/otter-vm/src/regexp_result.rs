@@ -230,8 +230,8 @@ pub(crate) fn build_match_result_folded(
     if !interp
         .gc_heap
         .ensure_machine_allocation_with_roots(plan.bytes, &mut |visitor| {
-            receiver.trace_value_slot_mut(visitor);
-            input.trace_value_slot_mut(visitor);
+            receiver.trace_body(visitor);
+            input.trace_body(visitor);
         })?
     {
         return Ok(None);

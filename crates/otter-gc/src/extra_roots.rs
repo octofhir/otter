@@ -353,25 +353,25 @@ mod tests {
         }
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut live = heap.alloc(OpaqueLeaf { payload: 11 }).expect("live").raw();
+        let mut live = heap.alloc(OpaqueLeaf { payload: 11 }).expect("live");
         let original = live;
         let observations = Observations {
-            live: Cell::new(live),
+            live: Cell::new(live.raw()),
             dead: Cell::new(heap.alloc(OpaqueLeaf { payload: 22 }).expect("dead").raw()),
         };
         let composite = Composite(&observations);
         let _registration = heap.register_test_source(&composite);
         let _duplicate = heap.register_test_source(&composite);
         for _ in 0..2 {
-            heap.collect_minor_with_roots(&mut |visitor| visitor(&mut live))
+            heap.collect_minor_with_roots(&mut |visitor| visitor.handle(&mut live))
                 .expect("scavenge");
-            assert_eq!(observations.live.get(), live);
+            assert_eq!(observations.live.get(), live.raw());
             assert_eq!(observations.dead.get(), RawGc::NULL);
         }
         assert_ne!(live, original);
-        heap.collect_full(&mut |visitor| visitor(&mut live))
+        heap.collect_full(&mut |visitor| visitor.handle(&mut live))
             .expect("live full collection");
-        assert_eq!(observations.live.get(), live);
+        assert_eq!(observations.live.get(), live.raw());
         heap.start_incremental_mark_phase(&mut |_| {})
             .expect("split mark");
         heap.finish_incremental_mark_phase(&mut |_| {})
@@ -425,7 +425,7 @@ mod tests {
         let composite = Composite(&source);
         let _first = heap.register_test_source(&composite);
         let _duplicate = heap.register_test_source(&composite);
-        let mut external = |_visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut external = |_visitor: &mut crate::BodyTracer<'_>| {
             assert!(
                 source.pending.get().is_none(),
                 "prepare before external roots can move"

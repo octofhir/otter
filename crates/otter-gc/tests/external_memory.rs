@@ -31,7 +31,7 @@ fn external_memory_refuses_cap_overshoot_without_booking() {
 #[test]
 fn shared_external_memory_release_can_arrive_from_another_thread() {
     let mut heap = otter_gc::GcHeap::with_max_heap_bytes(1024).expect("heap");
-    let mut roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+    let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     let token = heap
         .reserve_shared_external_with_roots(256, &mut roots)
         .expect("reserve");
@@ -51,7 +51,7 @@ fn shared_external_memory_release_can_arrive_from_another_thread() {
 #[test]
 fn diagnostic_alloc_drains_shared_external_releases_before_recount() {
     let mut heap = otter_gc::GcHeap::with_max_heap_bytes(1024).expect("heap");
-    let mut roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+    let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     let token = heap
         .reserve_shared_external_with_roots(256, &mut roots)
         .expect("reserve");
@@ -141,7 +141,7 @@ fn external_ledger_shrinks_on_drained_shared_releases() {
     heap.set_external_bytes_account(&account)
         .expect("install unlimited account");
 
-    let mut roots = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+    let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     let token = heap
         .reserve_shared_external_with_roots(256, &mut roots)
         .expect("reserve");

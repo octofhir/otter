@@ -301,8 +301,8 @@ pub(super) fn define_symbol(
     let mut key = Value::symbol(key);
     if append {
         reserve_symbol_prop_capacity(object, heap, 1, &mut |visitor| {
-            key.trace_value_slot_mut(visitor);
-            descriptor.pelt_trace(&mut otter_gc::raw::body_tracer(visitor));
+            key.trace_body(visitor);
+            descriptor.pelt_trace(visitor);
         })?;
     }
     let current_key = key.as_symbol(heap).expect("rooted key stays a Symbol");

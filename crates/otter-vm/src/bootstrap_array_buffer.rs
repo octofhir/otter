@@ -172,7 +172,7 @@ fn sab_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
             // The RuntimeTurn and handle scope already publish the activation
             // stack plus handle arena. The allocation callback therefore needs
             // no materialised root snapshot.
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             dispatch::shared_array_buffer_call_with_roots(
                 SharedArrayBufferMethod::Construct,
                 ValueWindow::from(&coerced_args),
@@ -416,7 +416,7 @@ fn ab_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
         )?;
         let coerced_args = [scope.raw(length), scope.raw(max_byte_length)];
         let value = scope.with_turn_parts(|interp, _stack| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             dispatch::array_buffer_call_with_roots(
                 ArrayBufferMethod::Construct,
                 ValueWindow::from(&coerced_args),

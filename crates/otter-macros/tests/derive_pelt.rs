@@ -46,7 +46,7 @@ struct RegExpLike {
 
 fn count_slots<T: SafeTraceable>(body: &mut T) -> usize {
     let mut count = 0;
-    body.trace_slots_safe(&mut otter_gc::raw::body_tracer(&mut |_| count += 1));
+    otter_gc::trace::observe_edges(|trace| body.trace_slots_safe(trace), |_| count += 1);
     count
 }
 

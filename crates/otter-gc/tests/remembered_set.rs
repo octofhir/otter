@@ -12,7 +12,6 @@
 //! re-traces the whole parent and reaches the boxed slot through the
 //! refreshed slab base.
 
-use otter_gc::raw::RawGc;
 use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap, HandleScope};
 
@@ -246,7 +245,7 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
                 as *mut Box1;
             let slot_addr = std::ptr::addr_of_mut!((*parent_payload).child);
             (*slot_addr) = child;
-            child_slot = slot_addr as *mut RawGc;
+            child_slot = slot_addr;
             heap.write_barrier(promoted, child);
         }
         otter_gc::with_gc_session(&mut heap, |mut session| {
@@ -259,8 +258,10 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
     // before the remembered parents are scanned. The root phase rewrites
     // parent.child to NewTo; the later remembered-set scan must still
     // re-record the old parent while that child remains young.
-    let mut external = |visit: &mut dyn FnMut(*mut RawGc)| {
-        visit(child_slot);
+    let mut external = |visit: &mut otter_gc::BodyTracer<'_>| {
+        // SAFETY: this old parent stays rooted and stationary. The external
+        // root walk finishes before remembered scanning starts.
+        visit.handle(unsafe { &mut *child_slot });
     };
     heap.collect_minor_with_roots(&mut external)
         .expect("minor GC");

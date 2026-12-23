@@ -68,7 +68,7 @@ pub(crate) fn allocate(
     callee: Value,
     iterator: Option<Value>,
     mapped: Option<MappedArguments>,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let mut values: SmallVec<[Value; 8]> = SmallVec::with_capacity(elements.len() + 3);
     values.extend(elements.iter().copied());

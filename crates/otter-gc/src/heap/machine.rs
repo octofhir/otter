@@ -14,7 +14,7 @@
 //! # See also
 //! - [`crate::lab`].
 
-use super::{CellCarve, GcHeap, LabRefill, MachineAllocationWindow, RootSlotVisitor};
+use super::{CellCarve, GcHeap, LabRefill, MachineAllocationWindow, PendingRoots};
 use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
@@ -223,7 +223,7 @@ impl GcHeap {
     pub fn ensure_machine_allocation_with_roots(
         &mut self,
         aligned: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<bool, OutOfMemory> {
         if aligned == 0
             || !aligned.is_multiple_of(CELL_SIZE)

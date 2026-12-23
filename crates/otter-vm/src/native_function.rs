@@ -56,7 +56,7 @@ use crate::function_metadata::MetadataProperty;
 use crate::object::{JsObject, PartialPropertyDescriptor, PropertyDescriptor};
 use crate::string::JsString;
 use crate::{NativeCtx, Value};
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for
@@ -513,7 +513,7 @@ impl std::fmt::Debug for NativeFunction {
     }
 }
 
-fn no_roots(_: &mut dyn FnMut(*mut RawGc)) {}
+fn no_roots(_: &mut otter_gc::BodyTracer<'_>) {}
 
 struct NativeFields {
     name: JsString,
@@ -545,7 +545,7 @@ impl NativeFunction {
         call: NativeCallStorage,
         captures: SmallVec<[Value; 4]>,
         metadata: NativeFunctionMetadata,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         // Publish pending inputs once. Name and bag allocations now see a
         // typed slab root, not pointers into a temporary capture vector.
@@ -613,7 +613,7 @@ impl NativeFunction {
         call: NativeCallStorage,
         metadata: NativeFunctionMetadata,
         fields: NativeFields,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         let call_header = NativeCallHeader::allocate(heap, call, metadata, length);
         // From here the pending body owns all three edges.
@@ -796,7 +796,7 @@ impl NativeFunction {
         name: &'static str,
         length: u8,
         call: NativeFastFn,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Self::allocate_with_roots(
             heap,
@@ -862,7 +862,7 @@ impl NativeFunction {
     pub(crate) fn throw_type_error_with_roots(
         heap: &mut otter_gc::GcHeap,
         call: NativeFastFn,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Self::allocate_with_roots(
             heap,
@@ -1494,7 +1494,7 @@ pub(crate) fn native_value_with_captures_and_roots<F>(
     name: &'static str,
     length: u8,
     captures: SmallVec<[Value; 4]>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
     call: F,
 ) -> Result<Value, otter_gc::OutOfMemory>
 where
@@ -1525,7 +1525,7 @@ pub(crate) fn native_value_with_static_captures_and_roots(
     name: &'static str,
     length: u8,
     captures: SmallVec<[Value; 4]>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
     call: NativeCapturesFn,
 ) -> Result<Value, otter_gc::OutOfMemory> {
     Ok(Value::native_function(NativeFunction::allocate_with_roots(
@@ -1543,7 +1543,7 @@ pub(crate) fn native_value_with_captures_unchecked_with_roots<F>(
     heap: &mut otter_gc::GcHeap,
     name: &'static str,
     captures: SmallVec<[Value; 4]>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
     call: F,
 ) -> Result<Value, otter_gc::OutOfMemory>
 where
@@ -1570,7 +1570,7 @@ pub(crate) fn local_native_value_with_length<F>(
     name: &'static str,
     length: u8,
     captures: SmallVec<[Value; 4]>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
     call: F,
 ) -> Result<Value, otter_gc::OutOfMemory>
 where

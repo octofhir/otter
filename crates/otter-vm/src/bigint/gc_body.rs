@@ -34,7 +34,7 @@
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`BigIntBody`].
 pub const BIG_INT_BODY_TYPE_TAG: u8 = 0x25;
@@ -93,7 +93,7 @@ impl BigIntBody {
 }
 
 /// A root visitor with nothing to add.
-pub(crate) fn no_roots(_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {}
+pub(crate) fn no_roots(_visitor: &mut otter_gc::BodyTracer<'_>) {}
 
 /// Fill the zeroed trailing digits at their final address. The callback
 /// returns the sign and cannot keep the slice or borrow the allocating heap.
@@ -101,7 +101,7 @@ pub(super) fn alloc_digits<const N: usize>(
     heap: &mut GcHeap,
     capacity: usize,
     inputs: [BigIntHandle; N],
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
     fill: impl Fn([BigIntHandle; N], &mut [u64]) -> bool,
 ) -> Result<BigIntHandle, OutOfMemory> {
     let empty = BigIntBody {

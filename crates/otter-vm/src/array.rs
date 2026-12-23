@@ -87,8 +87,7 @@ use crate::number::NumberValue;
 use crate::object::PropertyFlags;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::RawGc;
+use otter_gc::heap::PendingRoots;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ArrayBody`].
 ///
@@ -618,15 +617,15 @@ fn exotic_body_of(handle: ArrayExoticHandle) -> Option<*mut ArrayExoticSlots> {
 pub(crate) fn ensure_exotic(
     arr: &mut JsArray,
     heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     if !heap.read_payload(*arr, |body| body.exotic.is_null()) {
         return Ok(());
     }
-    let owner_slot = std::ptr::addr_of_mut!(*arr);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor.handle(arr);
     };
     let sidecar: ArrayExoticHandle =
         heap.alloc_variable_with_roots(ArrayExoticSlots::default(), 0, &mut visit)?;
@@ -764,9 +763,9 @@ pub(crate) fn set_prototype_override(
     // The sidecar allocates, so it is reserved here, outside the payload
     // borrow below. This may move `arr`, which is why the local is `mut`.
     let mut arr = arr;
-    let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         if let Some(value) = &mut proto {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     };
     ensure_exotic(&mut arr, heap, &mut roots)?;
@@ -798,7 +797,7 @@ pub(crate) fn alloc_array_old_for_fixture(
 pub(crate) fn alloc_array_with_roots(
     heap: &mut GcHeap,
     len: u32,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsArray, otter_gc::OutOfMemory> {
     let body = ArrayBody {
         logical_length: len,
@@ -844,7 +843,7 @@ pub(crate) fn from_elements_old_for_fixture(
 pub(crate) fn from_elements_with_roots(
     heap: &mut GcHeap,
     values: impl IntoIterator<Item = Value>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsArray, otter_gc::OutOfMemory> {
     let mut collected: smallvec::SmallVec<[Value; 8]> = values.into_iter().collect();
     from_values_with_roots(
@@ -866,7 +865,7 @@ pub(crate) fn from_values_with_roots(
     heap: &mut GcHeap,
     collected: &mut [Value],
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsArray, otter_gc::OutOfMemory> {
     let length = collected.len();
     let kind = initial_dense_kind(collected);
@@ -934,7 +933,7 @@ pub(crate) fn slice_plain_dense(
     heap: &mut GcHeap,
     source: &mut JsArray,
     range: impl FnOnce(usize) -> std::ops::Range<usize>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Option<Result<JsArray, otter_gc::OutOfMemory>> {
     let (start, count, kind) = heap.read_payload(*source, |body| {
         if !body.exotic.is_null() {
@@ -967,12 +966,12 @@ pub(crate) fn slice_plain_dense(
         ));
     }
     let mut source_slab = heap.read_payload(*source, |body| body.slab);
-    let array_slot = std::ptr::from_mut(source).cast::<RawGc>();
-    let slab_slot = std::ptr::addr_of_mut!(source_slab);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let slab_slot = std::cell::Cell::from_mut(&mut source_slab);
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(array_slot);
-        visitor(slab_slot.cast::<RawGc>());
+        visitor.handle(source);
+        visitor.handle_cell(slab_slot);
     };
     // SAFETY: the visitor updates the source slab handle on any movement.
     // The initializer fills the entire exactly sized destination.
@@ -984,7 +983,8 @@ pub(crate) fn slice_plain_dense(
             otter_gc::SitePlacement::Young(0),
             &mut visit,
             |target| {
-                let from = elements::body_of(*slab_slot).expect("a sliced array keeps its slab");
+                let from =
+                    elements::body_of(slab_slot.get()).expect("a sliced array keeps its slab");
                 target.clear_bitmap_suffix(0);
                 target.copy_hole_free_range(&*from, start, count);
             },
@@ -1090,20 +1090,20 @@ fn slab_from_values(
     values: &mut [Value],
     kind: DenseElementKind,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<elements::ElementSlabHandle, otter_gc::OutOfMemory> {
     if values.is_empty() {
         return Ok(elements::ElementSlabHandle::null());
     }
     let count = values.len();
     let base = values.as_mut_ptr();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
         for index in 0..count {
             // SAFETY: `index < count` and the caller's slice outlives
             // this call, so the entry is a live slot to rewrite.
             let value = unsafe { &mut *base.add(index) };
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     };
     // SAFETY: `visit` rewrites the values in this same slice on movement.
@@ -1154,7 +1154,7 @@ fn alloc_body_with_adopted_elements(
     heap: &mut GcHeap,
     body: ArrayBody,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsArray, otter_gc::OutOfMemory> {
     // The elements are a GC body of their own now, so they were counted
     // when they were allocated. All that is left is the array shell.
@@ -1423,7 +1423,7 @@ fn set_index_value(
     idx: usize,
     mut value: Value,
     enforce_writable: bool,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     // Definitions have already validated attributes; assignments consult the
     // numeric indexed descriptor without allocating a property-name string.
@@ -1435,9 +1435,9 @@ fn set_index_value(
     }
     let target_len = idx.saturating_add(1);
     if should_store_sparse(arr, heap, idx) {
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         };
         ensure_exotic(&mut arr, heap, &mut roots)?;
         heap.with_payload(arr, |body| {
@@ -1456,9 +1456,9 @@ fn set_index_value(
     // traced through it or a moved heap object is written back stale.
     let preferred_kind = dense_kind_for_value(value);
     {
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         };
         reserve_dense_capacity(&mut arr, heap, target_len, preferred_kind, &mut roots)?;
     }
@@ -1487,7 +1487,7 @@ pub(crate) fn set_with_roots(
     heap: &mut otter_gc::GcHeap,
     idx: usize,
     value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     set_index_value(arr, heap, idx, value, true, external_visit)
 }
@@ -1554,7 +1554,7 @@ pub(crate) fn fill_dense_range_with_roots(
     start: usize,
     end: usize,
     mut value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     if start >= end {
         return Ok(());
@@ -1566,13 +1566,11 @@ pub(crate) fn fill_dense_range_with_roots(
     };
     let new_slab =
         if start == 0 && !value.is_hole() && heap.read_payload(arr, |body| body.slab.is_null()) {
-            let owner_slot = std::ptr::addr_of_mut!(arr).cast::<RawGc>();
-            let value_slot = std::ptr::addr_of_mut!(value);
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            let value_slot = std::cell::Cell::from_mut(&mut value);
+            let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
                 external_visit(visitor);
-                visitor(owner_slot);
-                // SAFETY: the single mutator owns the value for the whole call.
-                unsafe { (*value_slot).trace_value_slot_mut(visitor) };
+                visitor.handle(&mut arr);
+                Value::trace_body_cell(value_slot, visitor);
             };
             // SAFETY: owner and value are refreshed before initialization. The
             // repeated initializer writes the entire new slab and publishes its
@@ -1584,13 +1582,13 @@ pub(crate) fn fill_dense_range_with_roots(
                     kind,
                     otter_gc::SitePlacement::Young(0),
                     &mut roots,
-                    |slab| slab.initialize_repeated(*value_slot),
+                    |slab| slab.initialize_repeated(value_slot.get()),
                 )
             }?)
         } else {
-            let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
                 external_visit(visitor);
-                value.trace_value_slot_mut(visitor);
+                value.trace_body(visitor);
             };
             reserve_dense_capacity(&mut arr, heap, end, kind, &mut reserve_roots)?;
             None
@@ -1655,8 +1653,8 @@ pub(crate) fn push_with_reserve(
     let target_len = len(arr, heap).saturating_add(1);
     {
         let kind = dense_kind_for_value(value);
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            value.trace_value_slot_mut(visitor);
+        let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            value.trace_body(visitor);
         };
         reserve_dense_capacity(
             &mut arr,
@@ -2172,12 +2170,12 @@ pub(crate) fn set_index_accessor(
     mut getter: Option<Value>,
     mut setter: Option<Value>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         if let Some(value) = &mut getter {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
         if let Some(value) = &mut setter {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     };
     ensure_exotic(&mut arr, heap, &mut roots)?;
@@ -2593,7 +2591,7 @@ fn reserve_dense_values(
     let kind = initial_dense_kind(values);
     reserve_dense_capacity(arr, heap, end, kind, &mut |visitor| {
         for value in values.iter_mut() {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     })?;
     Ok(kind)
@@ -2653,7 +2651,7 @@ fn reserve_dense_capacity(
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
     preferred_kind: DenseElementKind,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let (current_capacity, length, current_kind, mut source_slab) =
         heap.read_payload(*arr, |body| {
@@ -2687,12 +2685,11 @@ fn reserve_dense_capacity(
         return Ok(());
     }
 
-    let owner_slot = std::ptr::from_mut(arr).cast::<RawGc>();
-    let slab_slot = std::ptr::addr_of_mut!(source_slab);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let slab_slot = std::cell::Cell::from_mut(&mut source_slab);
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot);
-        visitor(slab_slot.cast::<RawGc>());
+        visitor.handle(arr);
+        visitor.handle_cell(slab_slot);
     };
     // SAFETY: the visitor keeps both the owner and the source slab current
     // across GC. The initializer writes the live prefix and the hole bitmap.
@@ -2704,7 +2701,7 @@ fn reserve_dense_capacity(
             otter_gc::SitePlacement::Young(0),
             &mut visit,
             |target| {
-                target.initialize_prefix(elements::body_of(*slab_slot).map(|source| &*source));
+                target.initialize_prefix(elements::body_of(slab_slot.get()).map(|source| &*source));
             },
         )
     }?;
@@ -2755,7 +2752,7 @@ pub(crate) fn from_shared_slab(
     heap: &mut otter_gc::GcHeap,
     slab: elements::ElementSlabHandle,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsArray, otter_gc::OutOfMemory> {
     debug_assert!(elements::is_shared(slab));
     let len = elements::len_of_live(slab);
@@ -2819,7 +2816,7 @@ mod tests {
     #[test]
     fn from_vec_with_roots_adopts_dense_elements() {
         let mut heap = fresh_heap();
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let a = from_values_with_roots(
             &mut heap,
             &mut [

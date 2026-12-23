@@ -4,7 +4,7 @@
 //! # Contents
 //!
 //! - [`GcHeap`] — the orchestrator the rest of the runtime sees.
-//! - [`RootSlotVisitor`] — caller-supplied root source closure for full GC.
+//! - [`PendingRoots`] — borrowed operands for allocation and explicit collections.
 //! - [`HeapStats`] — tiny snapshot of accounting (used by tests).
 //! - Bounded default-off collection-service captures with exact trigger metadata.
 //! - Request-owned full-sweep release of unused nursery payload and old holes.
@@ -155,12 +155,17 @@ use verification::debug_assert_handle_live;
 /// but must not allocate in this heap, reenter JavaScript or retain the heap.
 pub type PostMarkProcessor = fn(&mut GcHeap);
 
-/// Type alias for the higher-order visitor closure used by the
-/// GC: it receives a `&mut dyn FnMut(*mut RawGc)` slot visitor
-/// and emits one slot pointer per outgoing reference. Hoisted out
-/// of the public method signatures to keep clippy's
-/// `type_complexity` lint quiet.
-pub type RootSlotVisitor<'a> = dyn FnMut(&mut dyn FnMut(*mut RawGc)) + 'a;
+/// Synchronously lend typed pending operands to the current collector pass.
+/// The marker only receives edge copies. Only evacuation can update fields.
+///
+/// A root provider cannot save the collector's relocation capability.
+///
+/// ```compile_fail,E0521
+/// use otter_gc::{BodyTracer, heap::PendingRoots};
+/// let mut saved: Option<&mut BodyTracer<'_>> = None;
+/// let roots: &mut PendingRoots<'_> = &mut |pass| saved = Some(pass);
+/// ```
+pub type PendingRoots<'a> = dyn FnMut(&mut crate::BodyTracer<'_>) + 'a;
 
 /// Weak-reference processing over one collection's forwarding: the callback
 /// receives a resolver mapping a pre-collection cell to its survivor, or to
@@ -942,7 +947,7 @@ mod tests {
         heap.gc_stress_stride = 1;
         heap.gc_stress_armed = true;
         let before = (heap.gc_stats().minor_gc_cycles, heap.gc_stats().gc_cycles);
-        let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut noop = |_visitor: &mut crate::BodyTracer<'_>| {};
         {
             let _scope = heap.always_allocate_scope();
             // Stride 1 would collect on every allocation, and this many

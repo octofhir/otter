@@ -381,7 +381,7 @@ pub fn body_of<K: WeakTableKind>(table: WeakTableHandle<K>) -> Option<*mut WeakT
 pub fn alloc_weak_table<K: WeakTableKind>(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<WeakTableHandle<K>, otter_gc::OutOfMemory> {
     let table: WeakTableHandle<K> = heap.alloc_variable_with_roots(
         WeakTableBody::<K>::new(capacity),

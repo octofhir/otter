@@ -180,7 +180,7 @@ impl Interpreter {
                 };
                 // The handle arena/runtime provider is already published by
                 // with_handle_scope. Shapes pin themselves for the runtime turn.
-                let mut external = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+                let mut external = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
                 let root = vm.shape_runtime.new_root(
                     &mut vm.gc_heap,
                     prototype_kind,
@@ -210,7 +210,7 @@ impl Interpreter {
                 vm.gc_heap.record_write(selected, &prototype_now);
             }
             vm.select_constructor_layout_head(vm.escape_scoped(target), head, selected, base);
-            let mut external = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+            let mut external = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let _ = super::try_finalize_root(
                 selected,
                 &mut vm.gc_heap,

@@ -323,7 +323,7 @@ pub(crate) fn try_finalize_root(
     layout: ConstructorLayout,
     heap: &mut GcHeap,
     shapes: &crate::object::ShapeRuntime,
-    roots: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    roots: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> bool {
     let Some((root, required)) = heap.read_payload(layout, |body| {
         (body.samples_remaining == 0 && !body.finalized())

@@ -24,8 +24,8 @@
 //! - [`crate::pretenuring`] owns survival feedback and decisions.
 //! - [`crate::scavenger`] counts and clears site tags.
 
-use super::{GcHeap, RootSlotVisitor, TrailingInit};
-use crate::compressed::{Gc, RawGc, cage_base};
+use super::{GcHeap, PendingRoots, TrailingInit};
+use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::oom::OutOfMemory;
@@ -69,7 +69,7 @@ impl GcHeap {
         value: T,
         extra_bytes: usize,
         placement: SitePlacement,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_trailing_at_site(
@@ -100,7 +100,7 @@ impl GcHeap {
         value: T,
         extra_bytes: usize,
         placement: SitePlacement,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_trailing_at_site(
@@ -119,7 +119,7 @@ impl GcHeap {
         extra_bytes: usize,
         placement: SitePlacement,
         tail: TrailingInit,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         match placement {
@@ -155,7 +155,7 @@ impl GcHeap {
         mut value: T,
         extra_bytes: usize,
         tail: TrailingInit,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         if !self.trace_table.registered_as::<T>() {
@@ -174,10 +174,10 @@ impl GcHeap {
                 initialize,
             ));
         }
-        let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut allocation_roots = |visitor: &mut crate::BodyTracer<'_>| {
             external_visit(visitor);
             // The payload is still on the stack. Its tail does not exist.
-            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
+            value.trace_pending_slots_safe(visitor);
         };
         // Old growth answers to the old-generation limit, a large body's
         // page included.

@@ -1983,23 +1983,6 @@ impl Value {
     // GC tracing
     // -----------------------------------------------------------------------
 
-    /// Trace a collector-writable tagged word through its interior-mutable
-    /// storage. Both allocation callbacks borrow the same cells, so the
-    /// initializer sees any relocation performed during root traversal.
-    #[inline]
-    pub(crate) fn trace_root_cell(
-        cell: &std::cell::Cell<Self>,
-        visitor: &mut otter_gc::raw::SlotVisitor<'_>,
-    ) {
-        let value = cell.get();
-        if is_cell_bits(value.0) {
-            debug_assert_eq!(value.0 >> 32, (otter_gc::cage_base() as u64) >> 32);
-            // Value is transparent over u64. The compressed offset is its
-            // low word on all supported little-endian targets.
-            visitor(cell.as_ptr().cast());
-        }
-    }
-
     /// Snapshot one complete property or element word for concurrent marking.
     ///
     /// # Safety
@@ -2050,13 +2033,6 @@ impl Value {
             visit(&mut offset);
             self.0 = (self.0 & !u64::from(u32::MAX)) | u64::from(offset.0);
         }
-    }
-
-    /// Visit this value as an explicitly mutable root slot. Copied image words
-    /// first rebase their authenticated capture-process cage prefix; ordinary
-    /// tracing still rejects a foreign prefix under the existing assertion.
-    pub(crate) fn trace_value_slot_mut(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        self.trace_body(&mut otter_gc::raw::body_tracer(visitor));
     }
 
     #[inline]
@@ -2197,22 +2173,23 @@ mod tests {
     fn tagged_body_lends_only_the_real_cell_offset() {
         use std::cell::Cell;
         let mut heap = otter_gc::GcHeap::new().unwrap();
-        let first = crate::object::alloc_object_old_for_fixture(&mut heap).unwrap();
-        let second = crate::object::alloc_object_old_for_fixture(&mut heap).unwrap();
+        let first = crate::object::alloc_fixture_object_with_roots(&mut heap, &mut |_| {}).unwrap();
         let cell = Cell::new(Value::object(first));
         let mut count = 0;
-        Value::trace_body_cell(
-            &cell,
-            &mut otter_gc::raw::body_tracer(&mut |slot| {
-                assert_eq!(slot, cell.as_ptr().cast());
+        otter_gc::trace::observe_edges(
+            |trace| Value::trace_body_cell(&cell, trace),
+            |edge| {
+                assert_eq!(edge, first.raw());
                 count += 1;
-                // SAFETY: this test owns the paused cell and both targets are
-                // live object offsets in the same cage.
-                unsafe { *slot = otter_gc::raw::RawGc(second.offset()) };
-            }),
+            },
         );
         assert_eq!(count, 1);
-        assert_eq!(cell.get(), Value::object(second));
+        assert_eq!(cell.get(), Value::object(first));
+        heap.collect_minor_with_roots(&mut |trace| Value::trace_body_cell(&cell, trace))
+            .unwrap();
+        let moved = cell.get().as_object().unwrap();
+        assert_ne!(moved, first);
+        heap.read_payload(moved, |_| ());
 
         for value in [
             Value::number_i32(first.offset() as i32),
@@ -2221,9 +2198,9 @@ mod tests {
             Value::undefined(),
         ] {
             cell.set(value);
-            Value::trace_body_cell(
-                &cell,
-                &mut otter_gc::raw::body_tracer(&mut |_| panic!("immediate")),
+            otter_gc::trace::observe_edges(
+                |trace| Value::trace_body_cell(&cell, trace),
+                |_| panic!("immediate"),
             );
             assert_eq!(cell.get().to_bits(), value.to_bits());
         }
@@ -2354,10 +2331,9 @@ mod tests {
     fn cell_offset_round_trips_through_full_address() {
         use crate::object::alloc_fixture_object_with_roots as alloc_object_with_roots;
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("alloc");
         let offset = obj.raw().0;
         let v = Value::object(obj);
@@ -2392,10 +2368,9 @@ mod tests {
     fn object_round_trip_via_real_heap() {
         use crate::object::alloc_fixture_object_with_roots as alloc_object_with_roots;
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("alloc");
         let v = Value::object(obj);
         assert!(v.is_object_like());
@@ -2416,10 +2391,9 @@ mod tests {
         use crate::object::alloc_fixture_object_with_roots as alloc_object_with_roots;
         use crate::{Value as LegacyValue, alloc_closure};
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("obj");
         let closure =
             alloc_closure(&mut heap, 1, LegacyValue::undefined(), None, None).expect("closure");
@@ -2509,10 +2483,9 @@ mod tests {
     fn string_gc_round_trip_via_real_heap() {
         use crate::string::alloc_flat_string_body_with_roots;
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let units = [b'a' as u16, b'b' as u16, b'c' as u16];
         let body =
             alloc_flat_string_body_with_roots(&mut heap, &units, &mut roots).expect("string");
@@ -2541,9 +2514,9 @@ mod tests {
         use crate::symbol::{WellKnown, alloc_symbol};
         use crate::{Value as LegacyValue, alloc_closure};
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
+
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let closure =
             alloc_closure(&mut heap, 1, LegacyValue::undefined(), None, None).expect("clo");
         assert_eq!(Value::closure(closure).typeof_pure(), Some("function"));
@@ -2584,9 +2557,9 @@ mod tests {
         use crate::string::alloc_flat_string_body_with_roots;
         use crate::{Value as LegacyValue, alloc_closure};
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
+
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("obj");
         let closure =
             alloc_closure(&mut heap, 1, LegacyValue::undefined(), None, None).expect("clo");
@@ -2604,10 +2577,9 @@ mod tests {
         use crate::object::alloc_fixture_object_with_roots as alloc_object_with_roots;
         use crate::{Value as LegacyValue, alloc_closure};
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
 
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("alloc");
         let closure =
             alloc_closure(&mut heap, 1, LegacyValue::undefined(), None, None).expect("closure");
@@ -2661,7 +2633,10 @@ mod tests {
             (otter_gc::cage_base() as u64 + (1 << 32)) | 0x4_0040,
             std::marker::PhantomData,
         );
-        value.trace_value_slot_mut(&mut |_| panic!("foreign slot reached the visitor"));
+        otter_gc::trace::observe_edges(
+            |trace| value.trace_body(trace),
+            |_| panic!("foreign slot reached the visitor"),
+        );
     }
 
     #[test]
@@ -2680,9 +2655,9 @@ mod tests {
         use crate::{Value as LegacyValue, alloc_closure};
         use num_bigint::BigInt;
         use otter_gc::GcHeap;
-        use otter_gc::raw::RawGc;
+
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_v: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("obj");
         let closure =
             alloc_closure(&mut heap, 1, LegacyValue::undefined(), None, None).expect("clo");

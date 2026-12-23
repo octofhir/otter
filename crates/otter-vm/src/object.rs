@@ -111,8 +111,7 @@ use crate::string::{JsString, to_utf16_vec};
 use crate::symbol::JsSymbol;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::RawGc;
+use otter_gc::heap::PendingRoots;
 use smallvec::SmallVec;
 
 mod descriptor;
@@ -1550,7 +1549,7 @@ fn slot_meta_table_from(
     heap: &mut otter_gc::GcHeap,
     metas: &[SlotMeta],
     capacity: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<SlotMetaHandle, otter_gc::OutOfMemory> {
     let capacity = capacity.max(metas.len()).max(1);
     heap.alloc_variable_with_roots_initialized(
@@ -1579,7 +1578,7 @@ fn reserve_symbol_prop_capacity(
     object: &mut JsObject,
     heap: &mut otter_gc::GcHeap,
     additional: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     ensure_exotic_with_roots(object, heap, external_visit)?;
     let mut table = heap.read_payload(*object, |body| {
@@ -1656,7 +1655,7 @@ pub fn ensure_exotic(
 pub(crate) fn ensure_exotic_with_roots(
     object: &mut JsObject,
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     if !heap.read_payload(*object, |body| body.exotic.is_null()) {
         return Ok(());
@@ -2611,10 +2610,10 @@ pub(crate) fn with_rooted_receiver<R>(
 }
 
 /// Borrow unpublished values exclusively for the allocating operation.
-fn pending_roots(pending: &mut [Value]) -> impl FnMut(&mut dyn FnMut(*mut RawGc)) + '_ {
+fn pending_roots(pending: &mut [Value]) -> impl FnMut(&mut otter_gc::BodyTracer<'_>) + '_ {
     move |visitor| {
         for value in pending.iter_mut() {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     }
 }
@@ -2899,7 +2898,7 @@ fn debug_assert_object_shape_handle(shape: ShapeHandle, context: &str) {
 fn alloc_object_body_with_roots(
     heap: &mut GcHeap,
     pending: PendingObject,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let extra = pending.trailing_bytes();
     let PendingObject { body } = pending;
@@ -2922,7 +2921,7 @@ fn alloc_object_body_old(
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let extra = pending.trailing_bytes();
     let PendingObject { body } = pending;
-    let mut no_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+    let mut no_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     heap.alloc_variable_with_roots_initialized(body, extra, &mut no_roots, |body| {
         body.init_cell();
         for index in 0..body.inline_capacity() {
@@ -2976,7 +2975,7 @@ pub(crate) fn intern_fixture_key<'a>(heap: &mut GcHeap, name: &'a str) -> Atomiz
 #[cfg(test)]
 pub(crate) fn alloc_fixture_object_with_roots(
     heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let root = fixture_root_shape(heap)?;
     alloc_object_with_roots(heap, root, external_visit)
@@ -3004,7 +3003,7 @@ pub(crate) fn alloc_object_old(
 pub(crate) fn alloc_object_with_roots(
     heap: &mut GcHeap,
     root: ShapeHandle,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     alloc_object_body_with_roots(heap, empty_object_body(root), external_visit)
 }
@@ -3014,7 +3013,7 @@ pub(crate) fn alloc_object_with_roots(
 /// transitions through.
 pub(crate) fn alloc_dictionary_object_with_roots(
     heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let shape = shape_body::dictionary_of(shape_body::null_root(heap));
     alloc_object_with_roots(heap, shape, external_visit)
@@ -3024,7 +3023,7 @@ pub(crate) fn alloc_dictionary_object_with_roots(
 /// Shape preparation and object allocation share the same pending roots.
 pub(crate) fn alloc_non_extensible_dictionary(
     heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let source = shape_body::dictionary_of(shape_body::null_root(heap));
     let target = shape_body::state_of(source).with_extensible(false);
@@ -3037,7 +3036,7 @@ pub(crate) fn alloc_non_extensible_dictionary(
 pub(crate) fn alloc_object_with_shape_roots(
     heap: &mut GcHeap,
     shape: ShapeHandle,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let mut values = vec![Value::undefined(); shape_property_count(shape, heap) as usize];
     alloc_object_with_shape_and_values_roots(
@@ -3062,7 +3061,7 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
     shape: ShapeHandle,
     values: &mut [Value],
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     debug_assert_eq!(
         shape_property_count(shape, heap) as usize,
@@ -3073,16 +3072,16 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
     let mut shape = shape;
     let capacity = shape_body::inline_capacity_of(shape);
     let count = values.len();
-    let shape_slot = std::ptr::addr_of_mut!(shape).cast::<RawGc>();
+
     let slab = if count <= capacity {
         slot_slab::SlotSlabHandle::null()
     } else {
         let (inline, tail) = values.split_at_mut(capacity);
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            visitor(shape_slot);
+            visitor.handle(&mut shape);
             for value in &mut *inline {
-                value.trace_value_slot_mut(visitor);
+                value.trace_body(visitor);
             }
         };
         slot_slab::alloc_slot_slab_with_values(heap, count - capacity, tail, &mut visit)?
@@ -3092,11 +3091,11 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
     // The tail borrow ended. The collector and initializer share a
     // single slice of cells, with no second buffer or raw slice traversal.
     let values = std::cell::Cell::from_mut(values).as_slice_of_cells();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(shape_slot);
+        visitor.handle(&mut shape);
         for value in values {
-            Value::trace_root_cell(value, visitor);
+            Value::trace_body_cell(value, visitor);
         }
     };
     heap.alloc_trailing_at_site_with_roots_initialized(
@@ -3315,7 +3314,7 @@ fn host_object_body(shape: ShapeHandle, sidecar: ExoticSlot) -> PendingObject {
 pub(crate) fn alloc_host_object_with_roots<T: HostObjectData>(
     heap: &mut otter_gc::GcHeap,
     data: T,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let shape = shape_body::dictionary_of(fixture_root_shape(heap)?);
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
@@ -3326,13 +3325,12 @@ pub(crate) fn alloc_host_object_with_roots<T: HostObjectData>(
     let shape = scope.local(shape);
     let mut sidecar: ExoticHandle =
         heap.alloc_variable_with_roots(ExoticSlots::default(), 0, external_visit)?;
-    let sidecar_slot = std::ptr::addr_of_mut!(sidecar);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        visitor(sidecar_slot.cast::<RawGc>());
-    };
     let mut slot = ExoticSlot::null();
     slot.set(sidecar);
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        external_visit(visitor);
+        visitor.handle(&mut sidecar);
+    };
     let object =
         alloc_object_body_with_roots(heap, host_object_body(shape.get(), slot), &mut visit)?;
     heap.with_payload(sidecar, |exotic| {
@@ -3350,7 +3348,7 @@ pub(crate) fn alloc_host_object_with_shape_roots<T: HostObjectData>(
     heap: &mut otter_gc::GcHeap,
     shape: ShapeHandle,
     data: T,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let source = scope.local(shape);
@@ -3362,13 +3360,12 @@ pub(crate) fn alloc_host_object_with_shape_roots<T: HostObjectData>(
     // the host payload needs no second allocation point inside a borrow.
     let mut sidecar: ExoticHandle =
         heap.alloc_variable_with_roots(ExoticSlots::default(), 0, external_visit)?;
-    let sidecar_slot = std::ptr::addr_of_mut!(sidecar);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        visitor(sidecar_slot.cast::<RawGc>());
-    };
     let mut slot = ExoticSlot::null();
     slot.set(sidecar);
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        external_visit(visitor);
+        visitor.handle(&mut sidecar);
+    };
     let object =
         alloc_object_body_with_roots(heap, host_object_body(shape.get(), slot), &mut visit)?;
     heap.with_payload(sidecar, |exotic| {
@@ -3385,14 +3382,14 @@ pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>
     heap: &mut otter_gc::GcHeap,
     shape: ShapeHandle,
     mut data: T,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsObject, otter_gc::OutOfMemory> {
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let source = scope.local(shape);
-    let mut pending_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut pending_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
         data.trace_gc_slots(&mut HostDataTracer {
-            visitor: &mut |value| value.trace_value_slot_mut(visitor),
+            visitor: &mut |value| value.trace_body(visitor),
         });
     };
     let host_state = shape_body::state_of(source.get()).with_lookup(LookupFact::HostLookup, true);
@@ -4947,9 +4944,8 @@ pub(crate) fn set_error_stack(
         });
     }
     ensure_exotic(obj, heap)?;
-    let object_slot = std::ptr::from_mut(obj);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visitor(object_slot.cast::<RawGc>());
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
+        visitor.handle(obj);
     };
     let stack = heap.alloc_variable_with_roots::<ErrorStackBody>(
         ErrorStackBody {
@@ -5721,7 +5717,7 @@ pub(crate) fn root_for_prototype(
     heap: &mut GcHeap,
     prototype: Option<JsObject>,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     heap_instance_root(
         prototype.map_or(ObjectPrototype::Null, ObjectPrototype::Object),
@@ -5738,7 +5734,7 @@ pub(crate) fn root_for_prototype_value(
     heap: &mut GcHeap,
     proto: Option<Value>,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     heap_instance_root(
         object_prototype_of_value(proto),
@@ -5776,7 +5772,7 @@ pub(crate) fn heap_instance_root(
     heap: &mut GcHeap,
     capacity: usize,
     state: ShapeState,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
     let prototype_value = match prototype {
         ObjectPrototype::Null => Value::null(),
@@ -8119,7 +8115,7 @@ mod tests {
     #[test]
     fn host_object_data_downcasts_and_mutates() {
         let mut heap = fresh_heap();
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let object =
             alloc_host_object_with_roots(&mut heap, Counter { value: 1 }, &mut roots).unwrap();
 
@@ -8146,7 +8142,7 @@ mod tests {
             HostObjectError::Missing
         );
 
-        let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         let wrong = WrongHostData("not a counter".to_string());
         assert_eq!(wrong.0, "not a counter");
         let object = alloc_host_object_with_roots(&mut heap, wrong, &mut roots).unwrap();

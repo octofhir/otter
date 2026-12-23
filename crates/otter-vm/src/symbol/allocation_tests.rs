@@ -140,19 +140,22 @@ fn run(constructor: Constructor) {
             "successful source allocation charges its exact footprint once"
         );
         assert!(!heap.oom_flag().load(std::sync::atomic::Ordering::Relaxed));
-        // SAFETY: the old-space symbol is live; allocation's publication is
-        // complete and no intervening collection occurred.
-        assert!(unsafe { (*symbol.handle().as_header_ptr()).is_old() });
         (symbol, reserved, actual.offset())
     };
     // The description scope is gone. Only this old symbol body now owns its
     // moving young description, so the next minor requires its remembered edge.
     let owner = outer.local(symbol.handle());
+    let symbol_offset = owner.get().offset();
     assert_eq!(heap.handle_stack().len(), 1);
     heap.release_bytes(reserved);
     let before = heap.gc_cycle_counts();
     heap.collect_minor_with_roots(&mut |_| {}).unwrap();
     assert!(heap.gc_cycle_counts().0 > before.0);
+    assert_eq!(
+        owner.get().offset(),
+        symbol_offset,
+        "the fixed-size symbol must stay in old space while its description moves"
+    );
     let rebuilt = JsSymbol::from_handle(&heap, owner.get());
     constructor.check(rebuilt);
     assert_ne!(

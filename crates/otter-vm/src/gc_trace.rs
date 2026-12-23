@@ -12,7 +12,7 @@
 //!
 //! # See also
 //! - [crate::runtime_state::RuntimeState::trace_roots].
-//! - [otter_gc::heap::RootSlotVisitor].
+//! - [otter_gc::heap::PendingRoots].
 
 #![forbid(unsafe_code)]
 
@@ -114,8 +114,8 @@ pub(crate) fn trace_value_cell(
 }
 
 impl RootCell<crate::Value> {
-    pub(crate) fn trace_pending(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        crate::Value::trace_root_cell(&self.0, visitor);
+    pub(crate) fn trace_pending(&self, visitor: &mut otter_gc::BodyTracer<'_>) {
+        crate::Value::trace_body_cell(&self.0, visitor);
     }
 
     pub(crate) fn trace_extra(&self, trace: &mut otter_gc::RootTrace<'_>) {

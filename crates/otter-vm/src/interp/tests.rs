@@ -2659,8 +2659,14 @@ fn call_method_typed_array_own_non_callable_shadows_builtin() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let buffer = crate::binary::alloc_local_array_buffer(interp.gc_heap_mut(), vec![0], None, None)
-        .expect("array buffer");
+    let buffer = crate::binary::alloc_local_array_buffer(
+        interp.gc_heap_mut(),
+        vec![0],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .expect("array buffer");
     let buffer = crate::binary::JsArrayBuffer::from_local_handle(buffer);
     let typed_array = crate::binary::JsTypedArray::new(
         interp.gc_heap_mut(),
@@ -2751,8 +2757,14 @@ fn call_method_typed_array_callback_prototype_non_callable_shadows_builtin() {
         )
         .expect("fixture assignment allocation")
     );
-    let buffer = crate::binary::alloc_local_array_buffer(interp.gc_heap_mut(), vec![0], None, None)
-        .expect("array buffer");
+    let buffer = crate::binary::alloc_local_array_buffer(
+        interp.gc_heap_mut(),
+        vec![0],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .expect("array buffer");
     let buffer = crate::binary::JsArrayBuffer::from_local_handle(buffer);
     let typed_array = crate::binary::JsTypedArray::new(
         interp.gc_heap_mut(),
@@ -2831,8 +2843,14 @@ fn call_method_typed_array_slice_prototype_non_callable_shadows_builtin() {
         )
         .expect("fixture assignment allocation")
     );
-    let buffer = crate::binary::alloc_local_array_buffer(interp.gc_heap_mut(), vec![0], None, None)
-        .expect("array buffer");
+    let buffer = crate::binary::alloc_local_array_buffer(
+        interp.gc_heap_mut(),
+        vec![0],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .expect("array buffer");
     let buffer = crate::binary::JsArrayBuffer::from_local_handle(buffer);
     let typed_array = crate::binary::JsTypedArray::new(
         interp.gc_heap_mut(),
@@ -3389,8 +3407,14 @@ fn call_method_array_buffer_prototype_non_callable_shadows_builtin() {
         )
         .expect("fixture assignment allocation")
     );
-    let buffer = crate::binary::alloc_local_array_buffer(interp.gc_heap_mut(), vec![0], None, None)
-        .expect("array buffer");
+    let buffer = crate::binary::alloc_local_array_buffer(
+        interp.gc_heap_mut(),
+        vec![0],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .expect("array buffer");
     let buffer = crate::binary::JsArrayBuffer::from_local_handle(buffer);
 
     let context = interp
@@ -3458,8 +3482,14 @@ fn call_method_data_view_prototype_non_callable_shadows_builtin() {
         )
         .expect("fixture assignment allocation")
     );
-    let buffer = crate::binary::alloc_local_array_buffer(interp.gc_heap_mut(), vec![0], None, None)
-        .expect("array buffer");
+    let buffer = crate::binary::alloc_local_array_buffer(
+        interp.gc_heap_mut(),
+        vec![0],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .expect("array buffer");
     let buffer = crate::binary::JsArrayBuffer::from_local_handle(buffer);
     let view =
         crate::binary::JsDataView::new(interp.gc_heap_mut(), buffer, 0, 1).expect("data view");
@@ -5880,7 +5910,7 @@ fn native_construct_context_walks_the_live_caller_stack() {
             "recordDepth",
             0,
             record_depth,
-            &mut |_: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {},
+            &mut |_: &mut otter_gc::BodyTracer<'_>| {},
         )
         .expect("native constructor"),
     );

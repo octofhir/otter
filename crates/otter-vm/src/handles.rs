@@ -60,8 +60,6 @@
 
 use std::marker::PhantomData;
 
-use otter_gc::raw::RawGc;
-
 use crate::{Interpreter, JsString, Value, VmError};
 
 /// The hidden class for a fixed list of own data properties, in order.
@@ -576,7 +574,7 @@ impl Interpreter {
         }
         // Both layout builders publish the runtime. The shape interner
         // roots its parent across key preparation and child allocation.
-        let mut external_visit = |_: &mut dyn FnMut(*mut RawGc)| {};
+        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
         self.shape_runtime
             .child_with_roots(
                 &mut self.gc_heap,
@@ -860,7 +858,7 @@ impl Interpreter {
     ) -> Result<Local<'s>, VmError> {
         let len = u32::try_from(len).map_err(|_| self.err_range("Invalid array length".into()))?;
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let array =
                 crate::array::alloc_array_with_roots(&mut vm.gc_heap, len, &mut external_visit)
                     .map_err(VmError::from)?;
@@ -891,7 +889,7 @@ impl Interpreter {
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let set =
                 crate::collections::alloc_set_with_roots(&mut vm.gc_heap, &mut external_visit)?;
             Ok(vm.scoped_value(scope, Value::set(set)))
@@ -904,7 +902,7 @@ impl Interpreter {
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let map =
                 crate::collections::alloc_map_with_roots(&mut vm.gc_heap, &mut external_visit)?;
             Ok(vm.scoped_value(scope, Value::map(map)))
@@ -925,7 +923,7 @@ impl Interpreter {
             return Err(VmError::TypeMismatch);
         }
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             let proxy = crate::proxy::alloc_proxy_with_roots(
                 &mut vm.gc_heap,
                 target,
@@ -1485,7 +1483,7 @@ impl Interpreter {
             .ok_or(VmError::TypeMismatch)?;
         let stored = self.handle_arena.get(value.index());
         self.with_runtime_roots(|vm| {
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             crate::array::set_with_roots(array, &mut vm.gc_heap, index, stored, &mut external_visit)
                 .map_err(VmError::from)
         })
@@ -1567,14 +1565,11 @@ impl Interpreter {
     /// host-side scope is responsible for installing. Used to prove the
     /// set-boxing hole is closed at the scope boundary.
     pub(crate) fn collect_minor_rooting_only_receiver(&mut self, receiver: Local<'_>) {
-        let mut raw = self
-            .handle_arena
-            .get(receiver.index())
-            .as_raw_gc()
-            .expect("receiver is a heap cell");
+        let mut value = self.handle_arena.get(receiver.index());
+        assert!(value.is_cell());
         self.gc_heap
             .collect_minor_with_roots(&mut |visitor| {
-                visitor(&mut raw as *mut RawGc);
+                value.trace_body(visitor);
             })
             .expect("minor GC");
     }

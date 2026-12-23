@@ -62,8 +62,7 @@ use crate::object::JsObject;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
-use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::RawGc;
+use otter_gc::heap::PendingRoots;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`JsClosureBody`].
 pub const JS_CLOSURE_BODY_TYPE_TAG: u8 = 0x23;
@@ -751,7 +750,7 @@ pub fn alloc_closure_with_roots(
     context: Value,
     bound_this: Option<Value>,
     bound_new_target: Option<Value>,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsClosure, OutOfMemory> {
     let body = JsClosureBody::new(
         function_id,
@@ -764,12 +763,11 @@ pub fn alloc_closure_with_roots(
         bound_this.unwrap_or_else(Value::undefined),
         bound_new_target.unwrap_or_else(Value::undefined),
     ];
-    let bound_slot = bound.as_mut_ptr();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let bound = std::cell::Cell::from_mut(&mut bound[..words]).as_slice_of_cells();
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        for index in 0..words {
-            // SAFETY: `index < 2`; the local array outlives the allocation.
-            unsafe { (*bound_slot.add(index)).trace_value_slot_mut(visitor) };
+        for value in bound {
+            Value::trace_body_cell(value, visitor);
         }
     };
     let handle = heap.alloc_trailing_with_roots_initialized(
@@ -778,10 +776,10 @@ pub fn alloc_closure_with_roots(
         &mut visit,
         |body| {
             let base = body.bound_words_ptr();
-            for index in 0..words {
+            for (index, value) in bound.iter().enumerate() {
                 // SAFETY: the cell reserved `words` trailing words; the local
                 // array was rewritten by any collection the allocation ran.
-                unsafe { *base.add(index) = *bound_slot.add(index) };
+                unsafe { *base.add(index) = value.get() };
             }
         },
     )?;
@@ -802,11 +800,7 @@ mod tests {
             .expect("young bound this");
         let mut bound_this = Value::object(this_object);
         let context = {
-            let slot: *mut Value = &mut bound_this;
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                // SAFETY: the local outlives the allocation.
-                unsafe { (*slot).trace_value_slot_mut(visitor) };
-            };
+            let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| bound_this.trace_body(visitor);
             crate::context::alloc_context_with_roots(
                 &mut heap,
                 crate::context::ContextShape {
@@ -829,14 +823,9 @@ mod tests {
         ));
         let mut context_value = Value::context(context);
         let mut external = if with_external_roots {
-            let this_slot: *mut Value = &mut bound_this;
-            let context_slot: *mut Value = &mut context_value;
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                // SAFETY: the locals outlive the allocation.
-                unsafe {
-                    (*this_slot).trace_value_slot_mut(visitor);
-                    (*context_slot).trace_value_slot_mut(visitor);
-                }
+            let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+                bound_this.trace_body(visitor);
+                context_value.trace_body(visitor);
             };
             Some(Value::object(
                 crate::object::alloc_fixture_object_with_roots(&mut heap, &mut roots)
@@ -853,17 +842,11 @@ mod tests {
                           bound_this: &mut Value,
                           context_value: &mut Value,
                           external: &mut Option<Value>| {
-            let this_slot: *mut Value = bound_this;
-            let context_slot: *mut Value = context_value;
-            let external_slot: *mut Option<Value> = external;
-            let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
                 use crate::pelt::PeltField as _;
-                // SAFETY: the locals outlive the allocation.
-                unsafe {
-                    (*this_slot).trace_value_slot_mut(visitor);
-                    (*context_slot).trace_value_slot_mut(visitor);
-                    (*external_slot).pelt_trace(&mut otter_gc::raw::body_tracer(visitor));
-                }
+                bound_this.trace_body(visitor);
+                context_value.trace_body(visitor);
+                external.pelt_trace(visitor);
             };
             heap.alloc_old_with_roots(
                 crate::upvalue::UpvalueCellBody {
@@ -892,9 +875,9 @@ mod tests {
         let collections_before = heap.gc_stats().gc_cycles;
 
         let closure = if with_external_roots {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+            let mut external_visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
                 use crate::pelt::PeltField as _;
-                external.pelt_trace(&mut otter_gc::raw::body_tracer(visitor));
+                external.pelt_trace(visitor);
             };
             alloc_closure_with_roots(
                 &mut heap,

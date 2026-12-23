@@ -68,7 +68,7 @@
 
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_gc::raw::RawGc;
 
 mod splice;
@@ -622,7 +622,7 @@ impl otter_gc::SafeTraceable for JsStringBody {
 pub(super) fn alloc_utf8_string_with_roots(
     heap: &mut GcHeap,
     text: &str,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(JsStringHandle, u32), otter_gc::OutOfMemory> {
     // Continuations and Latin-1 leading bytes are all below 0xC4.
     // Supplementary scalars have one leading byte >= 0xF0 and need two units.
@@ -681,7 +681,7 @@ pub(super) fn alloc_utf8_string_with_roots(
 pub fn alloc_flat_string_body_with_roots(
     heap: &mut GcHeap,
     units: &[u16],
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     alloc_flat_string_body_at(
         heap,
@@ -701,7 +701,7 @@ pub fn alloc_flat_string_body_with_roots(
 pub(crate) fn alloc_old_string_body_with_roots(
     heap: &mut GcHeap,
     units: &[u16],
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     let latin1 = units.iter().all(|&unit| unit <= 0xFF);
     let handle = heap.alloc_old_trailing_with_roots(
@@ -724,7 +724,7 @@ pub(crate) fn alloc_old_string_body_with_roots(
 pub fn alloc_latin1_string_body_with_roots(
     heap: &mut GcHeap,
     bytes: &[u8],
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     alloc_latin1_string_body_at(
         heap,
@@ -742,7 +742,7 @@ pub(crate) fn alloc_latin1_string_body_at(
     heap: &mut GcHeap,
     bytes: &[u8],
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // SAFETY: the initializer copies the entire bytes slice into an exactly
     // sized sequential cell before publication. The source is independent
@@ -780,7 +780,7 @@ pub(crate) fn alloc_flat_string_body_at(
     heap: &mut GcHeap,
     units: &[u16],
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsStringHandle, otter_gc::OutOfMemory> {
     // SAFETY: the initializer copies the entire units slice into an exactly
     // sized sequential cell before publication. The source is independent
@@ -2123,7 +2123,7 @@ pub(crate) const fn fold_hash(hash: u64) -> u32 {
 mod tests {
     use super::*;
 
-    fn empty_roots(_v: &mut dyn FnMut(*mut RawGc)) {}
+    fn empty_roots(_v: &mut otter_gc::BodyTracer<'_>) {}
 
     fn is_young(handle: JsStringHandle) -> bool {
         // SAFETY: each tested handle names a live body in its owning heap.

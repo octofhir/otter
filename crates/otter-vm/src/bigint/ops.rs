@@ -35,7 +35,7 @@ use otter_gc::{GcHeap, heap::read_payload};
 use super::BigIntValue;
 use super::digits::{self, Scratch};
 use super::gc_body::{BigIntBody, alloc_digits, no_roots};
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 
 /// The largest BigInt, in bits.
 pub const MAX_BITS: u64 = 1 << 30;
@@ -66,7 +66,7 @@ pub type Binary = fn(
     &mut GcHeap,
     BigIntValue,
     BigIntValue,
-    &mut RootSlotVisitor<'_>,
+    &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError>;
 
 /// A binary operator compiled code names by number.
@@ -146,7 +146,7 @@ fn binary_into(
     a: BigIntValue,
     b: BigIntValue,
     capacity: usize,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
     fill: impl Fn(&BigIntBody, &BigIntBody, &mut [u64]) -> bool,
 ) -> Result<BigIntValue, OpError> {
     if capacity > MAX_DIGITS {
@@ -167,7 +167,7 @@ fn unary_into(
     heap: &mut GcHeap,
     a: BigIntValue,
     capacity: usize,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
     fill: impl Fn(&BigIntBody, &mut [u64]) -> bool,
 ) -> Result<BigIntValue, OpError> {
     if capacity > MAX_DIGITS {
@@ -184,7 +184,7 @@ pub fn add(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     add_signed(heap, lhs, rhs, false, roots)
 }
@@ -194,7 +194,7 @@ pub fn sub(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     add_signed(heap, lhs, rhs, true, roots)
 }
@@ -204,7 +204,7 @@ fn add_signed(
     lhs: BigIntValue,
     rhs: BigIntValue,
     negate_rhs: bool,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let capacity = sign_len(heap, lhs).1.max(sign_len(heap, rhs).1) + 1;
     binary_into(heap, lhs, rhs, capacity, roots, |a, b, out| {
@@ -244,7 +244,7 @@ pub fn mul(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let (a_len, b_len) = (sign_len(heap, lhs).1, sign_len(heap, rhs).1);
     if a_len == 0 {
@@ -277,7 +277,7 @@ pub fn div(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     if divisor_order(heap, lhs, rhs)?.is_lt() {
         return Ok(BigIntValue::from_handle(alloc_digits(
@@ -300,7 +300,7 @@ pub fn rem(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     if divisor_order(heap, lhs, rhs)?.is_lt() {
         return Ok(lhs);
@@ -317,7 +317,7 @@ pub fn pow(
     heap: &mut GcHeap,
     base: BigIntValue,
     exponent: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let (negative, exponent) = exponent.read(heap, |negative, d| {
         (
@@ -414,7 +414,7 @@ pub fn bitwise_and(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let ((a_neg, a_len), (b_neg, b_len)) = (sign_len(heap, lhs), sign_len(heap, rhs));
     let capacity = match (a_neg, b_neg) {
@@ -454,7 +454,7 @@ pub fn bitwise_or(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let ((a_neg, a_len), (b_neg, b_len)) = (sign_len(heap, lhs), sign_len(heap, rhs));
     let capacity = match (a_neg, b_neg) {
@@ -496,7 +496,7 @@ pub fn bitwise_xor(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let ((a_neg, a_len), (b_neg, b_len)) = (sign_len(heap, lhs), sign_len(heap, rhs));
     let capacity = a_len.max(b_len) + usize::from(a_neg != b_neg);
@@ -542,7 +542,7 @@ pub fn shl(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let (right, count) = shift_count(heap, rhs);
     shift(heap, lhs, right, count, roots)
@@ -554,7 +554,7 @@ pub fn shr(
     heap: &mut GcHeap,
     lhs: BigIntValue,
     rhs: BigIntValue,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let (left, count) = shift_count(heap, rhs);
     shift(heap, lhs, !left, count, roots)
@@ -565,7 +565,7 @@ fn shift(
     value: BigIntValue,
     right: bool,
     count: Option<usize>,
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Result<BigIntValue, OpError> {
     let (negative, len) = sign_len(heap, value);
     if len == 0 || count == Some(0) {

@@ -20,8 +20,7 @@
 use super::{
     JsArray, Value, elements, len, record_array_write, record_slab_contents, reserve_dense_capacity,
 };
-use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::RawGc;
+use otter_gc::heap::PendingRoots;
 
 #[cfg(test)]
 mod tests;
@@ -33,7 +32,7 @@ pub(crate) fn append_plain_dense(
     mut dst: JsArray,
     mut src: JsArray,
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<bool, otter_gc::OutOfMemory> {
     let Some((count, kind)) = heap.read_payload(src, |body| {
         let count = body.dense_len();
@@ -63,10 +62,9 @@ pub(crate) fn append_plain_dense(
         body.length() == 0 && body.dense_len() == 0 && target_len > body.dense_capacity()
     });
     {
-        let src_slot = std::ptr::addr_of_mut!(src);
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            visitor(src_slot.cast::<RawGc>());
+            visitor.handle(&mut src);
         };
         reserve_dense_capacity(&mut dst, heap, target_len, kind, &mut reserve_roots)?;
     }

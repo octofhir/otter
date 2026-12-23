@@ -89,13 +89,13 @@
 //!   object-granular remembered set this scavenger drains.
 //! - [`crate::gc_threads`] — the helper threads.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::compressed::{RawGc, cage_base};
 use crate::gc_threads::{GcThreads, WorkPool};
 use crate::header::{ForwardingClaim, GcHeader};
-use crate::heap::RootSlotVisitor;
+use crate::heap::PendingRoots;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, Page, SpaceKind, align_up};
 use crate::space::{NewSpace, OldSpace};
@@ -237,34 +237,7 @@ struct Worker<'s, 'heap> {
     parent_old: bool,
 }
 
-/// A writable edge confined to a single stopped trace callback. Multiple
-/// workers can see the same edge, so this never creates a unique reference.
-struct RelocationSlot<'slot>(&'slot AtomicU32);
-
-impl RelocationSlot<'_> {
-    /// # Safety
-    /// The tracer lends an initialized, writable, atomically aligned word
-    /// until the callback returns. Concurrent accesses must also be atomic.
-    #[inline(always)]
-    unsafe fn visit<R>(
-        ptr: *mut RawGc,
-        visit: impl for<'slot> FnOnce(RelocationSlot<'slot>) -> R,
-    ) -> R {
-        // SAFETY: the caller supplies the word for this call only. The
-        // higher-ranked visitor cannot retain its borrow.
-        visit(RelocationSlot(unsafe { AtomicU32::from_ptr(ptr.cast()) }))
-    }
-
-    #[inline(always)]
-    fn load(&self) -> RawGc {
-        RawGc(self.0.load(Ordering::Relaxed))
-    }
-
-    #[inline(always)]
-    fn relocate(self, target: RawGc) {
-        self.0.store(target.0, Ordering::Relaxed);
-    }
-}
+use crate::trace::RelocationSlot;
 
 /// Run a full scavenge.
 ///
@@ -285,9 +258,8 @@ impl RelocationSlot<'_> {
 ///
 /// - The mutator must be paused for the duration of the call.
 /// - Each cell from `visit_cells` must hold a live target or zero and must not
-///   be accessed concurrently. Every `*mut RawGc` from `visit_roots`
-///   must be a writable, atomically aligned word containing a live
-///   compressed target or zero. Slots may live outside the cage.
+///   be accessed concurrently. Pending roots lend live typed fields for
+///   synchronous relocation before worker dispatch.
 /// - The trace table must register every type tag occurring in
 ///   from-space and old-space, and its trace callbacks must be object-local.
 #[allow(clippy::too_many_arguments)]
@@ -296,7 +268,7 @@ pub unsafe fn scavenge(
     old_space: &mut OldSpace,
     trace_table: &TraceTable,
     visit_cells: impl FnOnce(&mut dyn FnMut(&std::cell::Cell<RawGc>)),
-    visit_roots: &mut RootSlotVisitor<'_>,
+    visit_roots: &mut PendingRoots<'_>,
     tables: &mut [RawGc],
     weak_registry: &mut crate::finalize::WeakFinalizationRegistry,
     process_weak: &mut crate::heap::WeakRefProcessor<'_>,
@@ -377,13 +349,13 @@ pub unsafe fn scavenge(
     let mut main = Worker::new(&shared);
 
     // 1) Visit all roots before dispatching helpers.
-    let mut root = |ptr| {
+    let mut root = |slot: RelocationSlot<'_>| {
         main.stats.root_slots_scanned += 1;
-        // SAFETY: the root provider lends a live slot for this call.
-        unsafe { RelocationSlot::visit(ptr, |slot| main.visit(slot, None)) };
+        // SAFETY: roots name live targets of this stopped heap.
+        unsafe { main.visit(slot, None) };
     };
-    visit_cells(&mut |cell| root(cell.as_ptr()));
-    visit_roots(&mut root);
+    visit_cells(&mut |cell| root(RelocationSlot::compressed(cell)));
+    visit_roots(&mut crate::trace::body_tracer(&mut root));
 
     // 2) Remembered parents and every copied body, on every worker.
     if workers > 1 {
@@ -567,7 +539,7 @@ pub(crate) fn gc_verify_enabled() -> bool {
 #[cold]
 unsafe fn verify_child_slot(
     table: &TraceTable,
-    slot: *mut RawGc,
+    slot: usize,
     raw: u32,
     header_ptr: *const GcHeader,
     parent_header: Option<*mut GcHeader>,
@@ -578,7 +550,7 @@ unsafe fn verify_child_slot(
     if table.header_could_be_live(raw, size, tag) {
         return; // plausible object
     }
-    let slot_off = (slot as usize).wrapping_sub(cage_base() as usize);
+    let slot_off = slot.wrapping_sub(cage_base() as usize);
     let region = if slot_off < (1usize << 32) {
         "object-field (in-cage)"
     } else {
@@ -596,14 +568,11 @@ unsafe fn verify_child_slot(
         }
     });
     let parent_slot = parent_header.map_or(String::new(), |parent| {
-        format!(
-            " slot_in_parent={}",
-            (slot as usize).wrapping_sub(parent as usize)
-        )
+        format!(" slot_in_parent={}", slot.wrapping_sub(parent as usize))
     });
     eprintln!(
         "OTTER_GC_VERIFY: corrupt slot -> raw_offset={raw:#x} target_size={size} target_tag={tag} \
-         slot={slot:p} region={region} parent_offset={parent_offset:#x} \
+         slot={slot:#x} region={region} parent_offset={parent_offset:#x} \
          parent_size={parent_size} parent_tag={parent_tag}{parent_slot}"
     );
     if std::env::var_os("OTTER_GC_VERIFY_BT").is_some() {
@@ -670,7 +639,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             if self.shared.verify {
                 verify_child_slot(
                     self.shared.trace_table,
-                    slot.0.as_ptr().cast(),
+                    slot.address(),
                     raw,
                     header_ptr,
                     parent_header,
@@ -1043,9 +1012,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
         unsafe {
             self.parent_old = is_old_body(header);
             let table = self.shared.trace_table;
-            let mut visitor = |ptr| {
-                RelocationSlot::visit(ptr, |slot| self.visit(slot, Some(header)));
-            };
+            let mut visitor = |slot: RelocationSlot<'_>| self.visit(slot, Some(header));
             let mut visitor = crate::trace::body_tracer(&mut visitor);
             match kind {
                 TraceKind::Full => table.trace(header, &mut visitor),
@@ -1175,7 +1142,10 @@ impl<'s, 'heap> Worker<'s, 'heap> {
                         *key = target;
                     }
                     values(&mut |edge| {
-                        RelocationSlot::visit(edge, |slot| self.visit(slot, Some(header)));
+                        self.visit(
+                            RelocationSlot::compressed(std::cell::Cell::from_mut(edge)),
+                            Some(header),
+                        );
                     });
                 };
             table.trace_ephemerons(header, &mut visitor);
@@ -1351,14 +1321,14 @@ mod tests {
             "test must leave to-space without evacuation room"
         );
 
-        let mut root = RawGc(offset);
+        let root = std::cell::Cell::new(RawGc(offset));
         let stats = unsafe {
             scavenge(
                 &mut new_space,
                 &mut old_space,
                 &trace_table,
-                |_| {},
-                &mut |visit| visit(&mut root),
+                |visit| visit(&root),
+                &mut |_| {},
                 &mut [],
                 &mut crate::finalize::WeakFinalizationRegistry::default(),
                 &mut |_| {},
@@ -1371,6 +1341,7 @@ mod tests {
         }
         .expect("promotion preflight");
 
+        let root = root.get();
         assert_eq!(stats.promoted_bytes, total);
         assert_eq!(stats.copied_bytes, 0);
 

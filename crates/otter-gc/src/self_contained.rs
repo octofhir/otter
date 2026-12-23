@@ -48,7 +48,9 @@
 
 use std::fmt::Write as _;
 
-use crate::compressed::{RawGc, cage_base_addr, cage_size};
+#[cfg(test)]
+use crate::compressed::RawGc;
+use crate::compressed::{cage_base_addr, cage_size};
 use crate::header::FREE_TAG;
 use crate::heap::GcHeap;
 
@@ -180,9 +182,9 @@ unsafe fn out_of_cage_slots(
     unsafe {
         trace(
             header,
-            &mut crate::trace::body_tracer(&mut |slot: *mut RawGc| {
+            &mut crate::trace::body_tracer(&mut |slot| {
                 *slots_seen += 1;
-                let addr = slot as usize;
+                let addr = slot.address();
                 if addr < cage_lo || addr >= cage_hi {
                     out.push(addr);
                 }

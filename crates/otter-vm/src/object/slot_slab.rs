@@ -173,7 +173,7 @@ impl otter_gc::SafeTraceable for SlotSlabBody {
 pub fn alloc_slot_slab(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<SlotSlabHandle, otter_gc::OutOfMemory> {
     heap.alloc_variable_with_roots_initialized(
         SlotSlabBody::new(capacity),
@@ -207,14 +207,14 @@ pub fn alloc_slot_slab_with_values(
     heap: &mut otter_gc::GcHeap,
     capacity: usize,
     values: &mut [Value],
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<SlotSlabHandle, otter_gc::OutOfMemory> {
     assert!(values.len() <= capacity);
     let values = std::cell::Cell::from_mut(values).as_slice_of_cells();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
         for value in values {
-            Value::trace_root_cell(value, visitor);
+            Value::trace_body_cell(value, visitor);
         }
     };
     heap.alloc_variable_with_roots_initialized(

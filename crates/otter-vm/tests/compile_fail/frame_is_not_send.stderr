@@ -22,7 +22,7 @@ error[E0277]: `*const ()` cannot be sent between threads safely
 8 |     assert_send::<otter_vm::Frame>();
   |                   ^^^^^^^^^^^^^^^ `*const ()` cannot be sent between threads safely
   |
-  = help: within `Frame`, the trait `Send` is not implemented for `*const ()`
+  = help: within `otter_vm::Value`, the trait `Send` is not implemented for `*const ()`
 note: required because it appears within the type `PhantomData<*const ()>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_vm::Value`
@@ -30,6 +30,7 @@ note: required because it appears within the type `otter_vm::Value`
   |
   | pub struct Value(u64, std::marker::PhantomData<*const ()>);
   |            ^^^^^
+  = note: required for `std::cell::Cell<otter_vm::Value>` to implement `Send`
 note: required because it appears within the type `Frame`
  --> src/native_abi/frame.rs
   |
@@ -47,7 +48,7 @@ error[E0277]: `*const ObjectBody` cannot be sent between threads safely
 8 |     assert_send::<otter_vm::Frame>();
   |                   ^^^^^^^^^^^^^^^ `*const ObjectBody` cannot be sent between threads safely
   |
-  = help: within `Frame`, the trait `Send` is not implemented for `*const ObjectBody`
+  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*const ObjectBody`
 note: required because it appears within the type `PhantomData<*const ObjectBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ObjectBody>`
@@ -55,6 +56,7 @@ note: required because it appears within the type `otter_gc::compressed::Gc<Obje
   |
   | pub struct Gc<T: ?Sized> {
   |            ^^
+  = note: required for `std::cell::Cell<otter_gc::compressed::Gc<ObjectBody>>` to implement `Send`
 note: required because it appears within the type `Frame`
  --> src/native_abi/frame.rs
   |
@@ -72,7 +74,7 @@ error[E0277]: `*const otter_vm::constructor_layout::ConstructorLayoutBody` canno
 8 |     assert_send::<otter_vm::Frame>();
   |                   ^^^^^^^^^^^^^^^ `*const otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
   |
-  = help: within `Frame`, the trait `Send` is not implemented for `*const otter_vm::constructor_layout::ConstructorLayoutBody`
+  = help: within `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`, the trait `Send` is not implemented for `*const otter_vm::constructor_layout::ConstructorLayoutBody`
 note: required because it appears within the type `PhantomData<*const otter_vm::constructor_layout::ConstructorLayoutBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`
@@ -80,6 +82,7 @@ note: required because it appears within the type `otter_gc::compressed::Gc<otte
   |
   | pub struct Gc<T: ?Sized> {
   |            ^^
+  = note: required for `std::cell::Cell<otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>>` to implement `Send`
 note: required because it appears within the type `Frame`
  --> src/native_abi/frame.rs
   |
@@ -97,7 +100,7 @@ error[E0277]: `*const ContextBody` cannot be sent between threads safely
 8 |     assert_send::<otter_vm::Frame>();
   |                   ^^^^^^^^^^^^^^^ `*const ContextBody` cannot be sent between threads safely
   |
-  = help: within `Frame`, the trait `Send` is not implemented for `*const ContextBody`
+  = help: within `otter_gc::compressed::Gc<ContextBody>`, the trait `Send` is not implemented for `*const ContextBody`
 note: required because it appears within the type `PhantomData<*const ContextBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ContextBody>`
@@ -105,6 +108,7 @@ note: required because it appears within the type `otter_gc::compressed::Gc<Cont
   |
   | pub struct Gc<T: ?Sized> {
   |            ^^
+  = note: required for `std::cell::Cell<otter_gc::compressed::Gc<ContextBody>>` to implement `Send`
 note: required because it appears within the type `Frame`
  --> src/native_abi/frame.rs
   |

@@ -584,7 +584,7 @@ fn finish_array(
     gc_heap: &mut otter_gc::GcHeap,
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
-    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         object_proto.trace_pending(visitor);
         trace_builder_stack(stack, visitor);
     };
@@ -610,7 +610,7 @@ fn finish_object<'input>(
     gc_heap: &mut otter_gc::GcHeap,
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
-    let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         object_proto.trace_pending(visitor);
         trace_builder_stack(stack, visitor);
         for (_, value) in &entries {
@@ -699,15 +699,12 @@ fn finish_object<'input>(
     )
 }
 
-fn trace_builder_stack(
-    stack: &mut [Builder<'_>],
-    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-) {
+fn trace_builder_stack(stack: &mut [Builder<'_>], visitor: &mut otter_gc::BodyTracer<'_>) {
     for builder in stack {
         match builder {
             Builder::Array { elements } => {
                 for value in elements {
-                    value.trace_value_slot_mut(visitor);
+                    value.trace_body(visitor);
                 }
             }
             Builder::Object { entries, .. } => {
@@ -884,7 +881,7 @@ fn read_string(
         // only in Rust-side `Vec`s until the container closes) must be exposed
         // as roots, or a moving GC leaves the finished container with dangling
         // element / property pointers.
-        let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             object_proto.trace_pending(visitor);
             trace_builder_stack(stack, visitor);
         };
@@ -918,7 +915,7 @@ fn read_string_with_escapes(
         match b {
             b'"' => {
                 cursor.pos += 1;
-                let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+                let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
                     object_proto.trace_pending(visitor);
                     trace_builder_stack(stack, visitor);
                 };

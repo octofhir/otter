@@ -79,11 +79,13 @@ fn unreferenced_old_array_trace_does_not_read_its_stale_slab() {
             .cast::<ArrayBody>()
     };
     let mut visits = 0;
-    body.trace_slots_safe(&mut otter_gc::raw::body_tracer(&mut |slot| {
-        visits += 1;
-        // SAFETY: the tracer supplied an initialized slot of the old body.
-        assert_eq!(unsafe { (*slot).0 }, before);
-    }));
+    otter_gc::trace::observe_edges(
+        |trace| body.trace_slots_safe(trace),
+        |edge| {
+            visits += 1;
+            assert_eq!(edge.0, before);
+        },
+    );
     assert_eq!(visits, 1);
     assert_eq!(body.elements_ptr.get(), base_before);
     assert_eq!(

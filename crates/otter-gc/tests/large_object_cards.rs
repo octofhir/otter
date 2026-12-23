@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use otter_gc::raw::RawGc;
 use otter_gc::trace::{BodyTracer, SafeTraceable};
 use otter_gc::{Gc, GcHeap};
 
@@ -104,11 +103,11 @@ fn reachable_young_large_body_is_promoted_in_place_and_keeps_its_edges() {
     unsafe { (*payload(big)).child = child };
 
     let original = big.raw();
-    let mut root = original;
-    let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| visitor(&mut root);
+    let mut root = big;
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| visitor.handle(&mut root);
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
-    assert_eq!(root, original, "a large body is never copied");
+    assert_eq!(root.raw(), original, "a large body is never copied");
     // SAFETY: the root kept the cell alive at its address.
     unsafe {
         assert!((*big.as_header_ptr()).is_old(), "promoted in place");
@@ -127,7 +126,7 @@ fn reachable_young_large_body_is_promoted_in_place_and_keeps_its_edges() {
     // SAFETY: both cells are live.
     unsafe { (*payload(big)).child = fresh };
     heap.write_barrier(big, fresh);
-    let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| visitor(&mut root);
+    let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| visitor.handle(&mut root);
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
     // SAFETY: the root kept the cell alive.
     unsafe {

@@ -1009,7 +1009,7 @@ fn full_collection_forgets_entries_naming_dead_shapes() {
     assert_eq!(slot.entry_count(), 1);
     // The turn that built the shapes ends; only its pins kept them strong.
     crate::object::shape_interner::ShapeInterner::unpin_turn_shapes(&heap);
-    let mut no_roots = |_: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
+    let mut no_roots = |_: &mut otter_gc::BodyTracer<'_>| {};
     heap.mark_phase(&mut no_roots).expect("mark phase");
     slot.sweep_dead(&heap);
     heap.sweep_phase();

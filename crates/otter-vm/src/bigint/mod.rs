@@ -68,7 +68,7 @@ impl BigIntValue {
         heap: &mut otter_gc::GcHeap,
         negative: bool,
         magnitude: &[u64],
-        roots: &mut otter_gc::heap::RootSlotVisitor<'_>,
+        roots: &mut otter_gc::heap::PendingRoots<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         let len = digits::significant_len(magnitude);
         gc_body::alloc_digits(heap, len, [], roots, |[], digits| {

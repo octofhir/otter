@@ -703,11 +703,7 @@ mod tests {
         let mut value = Value::context(target);
         let before = value.to_bits();
         for _ in 0..2 {
-            let slot: *mut Value = &mut value;
-            let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                // SAFETY: `value` lives across the collection.
-                unsafe { (*slot).trace_value_slot_mut(visitor) };
-            };
+            let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| value.trace_body(visitor);
             heap.collect_minor_with_roots(&mut roots).expect("scavenge");
         }
         assert_ne!(value.to_bits(), before, "the young context moved");

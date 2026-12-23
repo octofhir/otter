@@ -11,9 +11,9 @@
 //! # See also
 //! - [`super::machine`].
 
-use super::{GcHeap, LabRefill, RootSlotVisitor, TrailingInit};
+use super::{GcHeap, LabRefill, PendingRoots, TrailingInit};
 use crate::collection_goal::FullGcGoal;
-use crate::compressed::{Gc, RawGc, cage_base};
+use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
@@ -37,7 +37,7 @@ impl GcHeap {
     ///   a fresh page request.
     #[inline]
     pub fn alloc<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
-        let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
         self.alloc_with_roots(value, &mut empty)
     }
 
@@ -192,7 +192,7 @@ impl GcHeap {
     pub fn alloc_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_trailing_with_roots(value, 0, external_visit)
     }
@@ -216,7 +216,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_trailing_with_roots_inner(
             value,
@@ -250,7 +250,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_trailing_with_roots_inner(
@@ -268,7 +268,7 @@ impl GcHeap {
         value: T,
         extra_bytes: usize,
         tail: TrailingInit,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         // Lazy register so callers never forget. Idempotent.
@@ -313,7 +313,7 @@ impl GcHeap {
         aligned: usize,
         extra_bytes: usize,
         tail: TrailingInit,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         if self.tenure_all {
@@ -326,10 +326,10 @@ impl GcHeap {
                 initialize,
             );
         }
-        let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut allocation_roots = |visitor: &mut crate::BodyTracer<'_>| {
             external_visit(visitor);
             // The payload is still on the stack. Its tail does not exist.
-            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
+            value.trace_pending_slots_safe(visitor);
         };
 
         // GC-stress ("gc-zeal"): force a collection so any unrooted

@@ -11,9 +11,8 @@
 //! # See also
 //! - [`super::allocation_limits`].
 
-use super::{GcHeap, HeapStats, RootSlotVisitor};
+use super::{GcHeap, HeapStats, PendingRoots};
 use crate::collection_goal::FullGcGoal;
-use crate::compressed::RawGc;
 use crate::external::{ExternalMemory, SharedExternalMemory, SharedExternalState};
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
 use crate::oom::OutOfMemory;
@@ -188,7 +187,7 @@ impl GcHeap {
     /// emergency full GC.
     pub fn reserve_bytes(&mut self, bytes: u64) -> Result<(), OutOfMemory> {
         self.drain_shared_external_releases();
-        let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut noop = |_visitor: &mut crate::BodyTracer<'_>| {};
         self.maybe_major_gc(&mut noop)?;
         self.admit_external_growth(bytes)?;
         if self.max_heap_bytes == 0 {
@@ -228,7 +227,7 @@ impl GcHeap {
     pub fn reserve_bytes_with_roots(
         &mut self,
         bytes: u64,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         self.drain_shared_external_releases();
         self.maybe_major_gc(external_visit)?;
@@ -272,7 +271,7 @@ impl GcHeap {
     pub fn reserve_external_with_roots(
         &mut self,
         bytes: u64,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<ExternalMemory, OutOfMemory> {
         ExternalMemory::new_with_roots(self, bytes, external_visit)
     }
@@ -285,7 +284,7 @@ impl GcHeap {
     pub fn reserve_shared_external_with_roots(
         &mut self,
         bytes: u64,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<SharedExternalMemory, OutOfMemory> {
         self.reserve_bytes_with_roots(bytes, external_visit)?;
         Ok(SharedExternalMemory::new(
@@ -358,7 +357,7 @@ impl GcHeap {
     pub(super) fn can_admit_with_roots(
         &mut self,
         bytes: u64,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<bool, OutOfMemory> {
         self.drain_shared_external_releases();
         let cap = self.max_heap_bytes;
@@ -419,7 +418,7 @@ impl GcHeap {
     pub(super) fn account_or_collect_with_roots(
         &mut self,
         bytes: u64,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
         if self.can_admit_with_roots(bytes, external_visit)? {
             self.tracked_bytes = self.tracked_bytes.saturating_add(bytes);
@@ -439,7 +438,7 @@ impl GcHeap {
         // global handle table are walked from inside
         // `collect_full`, and the embedder has no opportunity to
         // re-enter the heap during a refused allocation.
-        let mut noop = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut noop = |_visitor: &mut crate::BodyTracer<'_>| {};
         self.account_or_collect_with_roots(bytes, &mut noop)
     }
 

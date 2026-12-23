@@ -11,8 +11,8 @@
 //! # See also
 //! - [`super::accounting`].
 
-use super::{GcHeap, RootSlotVisitor, TrailingInit};
-use crate::compressed::{Gc, RawGc, cage_base};
+use super::{GcHeap, PendingRoots, TrailingInit};
+use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
 use crate::page::LARGE_OBJECT_THRESHOLD;
@@ -36,7 +36,7 @@ impl GcHeap {
     ///   a fresh page request.
     #[inline]
     pub fn alloc_old<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
-        let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
         self.alloc_old_with_roots_inner(value, true, 0, TrailingInit::Zeroed, &mut empty, |_| {})
     }
 
@@ -53,7 +53,7 @@ impl GcHeap {
     pub fn alloc_old_with_roots<T: SafeTraceable>(
         &mut self,
         value: T,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_old_trailing_with_roots(value, 0, external_visit)
     }
@@ -69,7 +69,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_old_with_roots_inner(
             value,
@@ -99,7 +99,7 @@ impl GcHeap {
         extra_bytes: usize,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
         let out = self.alloc_old_with_roots_inner(
             value,
             false,
@@ -148,7 +148,7 @@ impl GcHeap {
         value: T,
         extra_bytes: usize,
     ) -> Result<Gc<T>, OutOfMemory> {
-        let mut empty = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
         let out = self.alloc_old_with_roots_inner(
             value,
             false,
@@ -177,17 +177,17 @@ impl GcHeap {
         enforce_cap: bool,
         extra_bytes: usize,
         tail: TrailingInit,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
         let aligned = Self::checked_cell_bytes::<T>(extra_bytes)?;
-        let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut allocation_roots = |visitor: &mut crate::BodyTracer<'_>| {
             external_visit(visitor);
             // The payload is still on the stack. Its tail does not exist.
-            value.trace_pending_slots_safe(&mut crate::trace::body_tracer(visitor));
+            value.trace_pending_slots_safe(visitor);
         };
         if enforce_cap && self.max_heap_bytes != 0 {
             self.account_or_collect_with_roots(aligned as u64, &mut allocation_roots)?;
@@ -260,7 +260,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_old_with_roots_inner(
             value,
@@ -288,7 +288,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        external_visit: &mut RootSlotVisitor<'_>,
+        external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         self.alloc_old_with_roots_inner(

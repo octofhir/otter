@@ -154,9 +154,11 @@ mod tests {
         // SAFETY: sysconf has no preconditions.
         let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         let before = copied_pages(start, BYTES, page_size);
-        let mut root = restored.raw();
-        target.collect_full(&mut |visit| visit(&mut root)).unwrap();
-        assert_eq!(root, restored.raw());
+        let mut root = restored;
+        target
+            .collect_full(&mut |visit| visit.handle(&mut root))
+            .unwrap();
+        assert_eq!(root.raw(), restored.raw());
         let after_gc = copied_pages(start, BYTES, page_size);
         target.with_payload(restored, |body| {
             body.set(len / 2, restored.raw());

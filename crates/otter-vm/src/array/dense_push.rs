@@ -21,7 +21,7 @@ use super::{
     dense_kind_for_value, elements, record_array_write, reserve_dense_capacity,
 };
 use crate::Value;
-use otter_gc::{GcHeap, OutOfMemory, heap::RootSlotVisitor};
+use otter_gc::{GcHeap, OutOfMemory, heap::PendingRoots};
 
 impl ArrayBody {
     /// Append to already reserved storage without allocating or collecting.
@@ -94,7 +94,7 @@ pub(crate) fn append_code_units(
     mut arr: JsArray,
     heap: &mut GcHeap,
     units: &[u16],
-    roots: &mut RootSlotVisitor<'_>,
+    roots: &mut PendingRoots<'_>,
 ) -> Option<Result<(), OutOfMemory>> {
     let start = heap.read_payload(arr, |body| {
         let len = body.length();

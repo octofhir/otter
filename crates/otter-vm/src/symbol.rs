@@ -46,7 +46,7 @@
 //! - <https://tc39.es/ecma262/#sec-symbol.for>
 //! - <https://tc39.es/ecma262/#sec-symbol.keyfor>
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![forbid(unsafe_code)]
 
 use crate::gc_trace::RootCell;
 use std::cell::RefCell;
@@ -808,14 +808,14 @@ mod tests {
         let mut root = symbol.handle();
 
         gc.collect_minor_with_roots(&mut |visitor| {
-            visitor(&mut root as *mut SymbolHandle as *mut otter_gc::raw::RawGc);
+            visitor.handle(&mut root);
         })
         .expect("minor GC");
         let symbol = JsSymbol::from_handle(&gc, root);
         assert_eq!(symbol.descriptive_string(&gc), "Symbol(rooted-description)");
 
         gc.collect_full(&mut |visitor| {
-            visitor(&mut root as *mut SymbolHandle as *mut otter_gc::raw::RawGc);
+            visitor.handle(&mut root);
         })
         .expect("full GC");
         let symbol = JsSymbol::from_handle(&gc, root);

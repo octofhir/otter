@@ -43,7 +43,7 @@ use crate::Value;
 use crate::string::JsString;
 use crate::symbol::JsSymbol;
 use otter_gc::BodyTracer;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`MapBody`].
@@ -565,7 +565,7 @@ pub fn alloc_map(heap: &mut otter_gc::GcHeap) -> Result<JsMap, otter_gc::OutOfMe
 /// Allocate a fresh empty `Map` while exposing caller-owned roots.
 pub(crate) fn alloc_map_with_roots(
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsMap, otter_gc::OutOfMemory> {
     heap.alloc_with_roots(MapBody::default(), external_visit)
 }
@@ -695,16 +695,16 @@ pub(crate) fn map_set_with_roots(
     heap: &mut otter_gc::GcHeap,
     mut key: Value,
     mut value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     if map_set_if_room(*map, heap, key, value) {
         return Ok(());
     }
     let target_len = heap.read_payload(*map, |body| body.entries().len().saturating_add(1));
-    let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        key.trace_value_slot_mut(visitor);
-        value.trace_value_slot_mut(visitor);
+        key.trace_body(visitor);
+        value.trace_body(visitor);
     };
     reserve_map_for_target_len_with_roots(map, heap, target_len, &mut reserve_roots)?;
 
@@ -959,7 +959,7 @@ pub fn alloc_set(heap: &mut otter_gc::GcHeap) -> Result<JsSet, otter_gc::OutOfMe
 /// Allocate a fresh empty `Set` while exposing caller-owned roots.
 pub(crate) fn alloc_set_with_roots(
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsSet, otter_gc::OutOfMemory> {
     heap.alloc_with_roots(SetBody::default(), external_visit)
 }
@@ -1043,7 +1043,7 @@ pub(crate) fn set_add_with_roots(
     set: &mut JsSet,
     heap: &mut otter_gc::GcHeap,
     mut value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     if set_is_readonly(*set, heap) {
         return Ok(());
@@ -1059,9 +1059,9 @@ pub(crate) fn set_add_with_roots(
         return Ok(());
     }
 
-    let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+    let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        value.trace_value_slot_mut(visitor);
+        value.trace_body(visitor);
     };
     reserve_set_for_target_len_with_roots(set, heap, target_len, &mut reserve_roots)?;
 
@@ -1299,7 +1299,7 @@ pub fn alloc_weak_map(heap: &mut otter_gc::GcHeap) -> Result<JsWeakMap, otter_gc
 /// Allocate a fresh empty `WeakMap` while exposing caller-owned roots.
 pub(crate) fn alloc_weak_map_with_roots(
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsWeakMap, otter_gc::OutOfMemory> {
     let map = heap.alloc_with_roots(WeakMapBody::default(), external_visit)?;
     heap.register_ephemeron_table(map);
@@ -1400,16 +1400,16 @@ pub(crate) fn weak_map_set_with_roots(
     heap: &mut otter_gc::GcHeap,
     mut key: Value,
     mut value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), CollectionError> {
     let lookup = weak_collection_key(&key, heap)?;
     let exists = with_weak_map_table(heap, *map, false, |table| table.position(&lookup).is_some());
     if !exists {
         let target_len = with_weak_map_table(heap, *map, 0, |table| table.len()).saturating_add(1);
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            key.trace_value_slot_mut(visitor);
-            value.trace_value_slot_mut(visitor);
+            key.trace_body(visitor);
+            value.trace_body(visitor);
         };
         reserve_weak_map_for_target_len_with_roots(map, heap, target_len, &mut reserve_roots)?;
     }
@@ -1517,7 +1517,7 @@ pub fn alloc_weak_set(heap: &mut otter_gc::GcHeap) -> Result<JsWeakSet, otter_gc
 /// Allocate a fresh empty `WeakSet` while exposing caller-owned roots.
 pub(crate) fn alloc_weak_set_with_roots(
     heap: &mut otter_gc::GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<JsWeakSet, otter_gc::OutOfMemory> {
     let set = heap.alloc_with_roots(WeakSetBody::default(), external_visit)?;
     heap.register_ephemeron_table(set);
@@ -1583,15 +1583,15 @@ pub(crate) fn weak_set_add_with_roots(
     set: &mut JsWeakSet,
     heap: &mut otter_gc::GcHeap,
     mut value: Value,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), CollectionError> {
     let key = weak_collection_key(&value, heap)?;
     let exists = with_weak_set_table(heap, *set, false, |table| table.position(&key).is_some());
     if !exists {
         let target_len = with_weak_set_table(heap, *set, 0, |table| table.len()).saturating_add(1);
-        let mut reserve_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
+        let mut reserve_roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
             external_visit(visitor);
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         };
         reserve_weak_set_for_target_len_with_roots(set, heap, target_len, &mut reserve_roots)?;
     }
@@ -1780,16 +1780,16 @@ fn reserve_map_for_target_len_with_roots(
     map: &mut JsMap,
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let previous = heap.read_payload(*map, |body| body.table);
     let Some(reservation) = table::reservation_for(heap, previous, target_len) else {
         return Ok(());
     };
-    let owner_slot = std::ptr::addr_of_mut!(*map);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor.handle(map);
     };
     let table = table::alloc_table::<MapEntry>(heap, reservation, &mut visit)?;
     let owner = *map;
@@ -1830,16 +1830,16 @@ fn reserve_set_for_target_len_with_roots(
     set: &mut JsSet,
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let previous = heap.read_payload(*set, |body| body.table);
     let Some(reservation) = table::reservation_for(heap, previous, target_len) else {
         return Ok(());
     };
-    let owner_slot = std::ptr::addr_of_mut!(*set);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor.handle(set);
     };
     let table = table::alloc_table::<SetEntry>(heap, reservation, &mut visit)?;
     let owner = *set;
@@ -1881,17 +1881,17 @@ fn reserve_weak_map_for_target_len_with_roots(
     map: &mut JsWeakMap,
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let capacity = with_weak_map_table(heap, *map, 0, |table| table.capacity());
     if target_len <= capacity {
         return Ok(());
     }
     let grown = target_len.max(capacity.saturating_mul(2)).max(4);
-    let owner_slot = std::ptr::addr_of_mut!(*map);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor.handle(map);
     };
     let table = weak_table::alloc_weak_table::<weak_table::MapKind>(heap, grown, &mut visit)?;
     let owner = *map;
@@ -1913,17 +1913,17 @@ fn reserve_weak_set_for_target_len_with_roots(
     set: &mut JsWeakSet,
     heap: &mut otter_gc::GcHeap,
     target_len: usize,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let capacity = with_weak_set_table(heap, *set, 0, |table| table.capacity());
     if target_len <= capacity {
         return Ok(());
     }
     let grown = target_len.max(capacity.saturating_mul(2)).max(4);
-    let owner_slot = std::ptr::addr_of_mut!(*set);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
+
+    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
         external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
+        visitor.handle(set);
     };
     let table = weak_table::alloc_weak_table::<weak_table::SetKind>(heap, grown, &mut visit)?;
     let owner = *set;
@@ -1976,7 +1976,7 @@ mod tests {
     }
 
     fn young_object_value(heap: &mut otter_gc::GcHeap) -> Value {
-        let mut no_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut no_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         Value::object(crate::object::alloc_fixture_object_with_roots(heap, &mut no_roots).unwrap())
     }
 
@@ -2139,14 +2139,14 @@ mod tests {
 
         map_set(m, &mut heap, key, n(42)).unwrap();
 
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(m) as *mut RawGc);
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut m);
             // Root the live local `key` through a real mutable raw pointer to
             // the local itself. The scavenger rewrites this slot in place to the
             // relocated address; deriving the slot from a shared `&self`
             // is undefined behavior: the optimizer can invalidate the update by
             // assuming `key` is unchanged across the collection.
-            visitor(std::ptr::addr_of_mut!(key) as *mut RawGc);
+            key.trace_body(visitor);
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
@@ -2166,9 +2166,9 @@ mod tests {
 
         set_add(s, &mut heap, key).unwrap();
 
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(s) as *mut RawGc);
-            visitor(std::ptr::addr_of_mut!(key) as *mut RawGc);
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut s);
+            key.trace_body(visitor);
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
@@ -2209,9 +2209,9 @@ mod tests {
 
         weak_map_set(wm, &mut heap, key, value).unwrap();
 
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(wm) as *mut RawGc);
-            visitor(std::ptr::addr_of_mut!(key) as *mut RawGc);
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut wm);
+            key.trace_body(visitor);
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
@@ -2262,8 +2262,8 @@ mod tests {
 
         weak_map_set(wm, &mut heap, key, value).unwrap();
 
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(wm) as *mut RawGc);
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut wm);
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
@@ -2279,9 +2279,9 @@ mod tests {
 
         weak_set_add(ws, &mut heap, key).unwrap();
 
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(ws) as *mut RawGc);
-            visitor(std::ptr::addr_of_mut!(key) as *mut RawGc);
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut ws);
+            key.trace_body(visitor);
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
@@ -2324,13 +2324,10 @@ mod tests {
         }
         assert_eq!(weak_map_len(wm, &heap), 32);
         // Relocation invalidates the identity hashes behind the chains.
-        let keys_base = keys.as_mut_ptr();
-        let keys_len = keys.len();
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(wm) as *mut RawGc);
-            for index in 0..keys_len {
-                // SAFETY: `index < keys_len`, and the vec outlives the walk.
-                unsafe { (*keys_base.add(index)).trace_value_slot_mut(visitor) };
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut wm);
+            for key in &mut keys {
+                key.trace_body(visitor);
             }
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");
@@ -2361,13 +2358,10 @@ mod tests {
             assert!(weak_set_delete(ws, &mut heap, key).unwrap());
         }
         assert_eq!(weak_set_len(ws, &heap), 32);
-        let keys_base = keys.as_mut_ptr();
-        let keys_len = keys.len();
-        let mut roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visitor(std::ptr::addr_of_mut!(ws) as *mut RawGc);
-            for index in 0..keys_len {
-                // SAFETY: `index < keys_len`, and the vec outlives the walk.
-                unsafe { (*keys_base.add(index)).trace_value_slot_mut(visitor) };
+        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
+            visitor.handle(&mut ws);
+            for key in &mut keys {
+                key.trace_body(visitor);
             }
         };
         heap.collect_minor_with_roots(&mut roots).expect("minor GC");

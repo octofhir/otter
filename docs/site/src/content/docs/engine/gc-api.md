@@ -356,9 +356,19 @@ Reload after a safepoint. The dispatch loop operates on cells, and a
 step tracer can read copies through `StepEvent::register` or iterate
 with `StepEvent::registers` without allocating a snapshot per instruction.
 
-Runtime and realm state still have internal word maps. `root_words`
-confines their raw access to a closed set of owners. The marker never
-receives their addresses.
+Runtime and realm roots use `RootTrace`. Marking visits copied edges.
+Relocation updates typed cells, including cached symbol descriptions and
+compiled constants. Pinned shapes and constructor families participate
+only in marking. Snapshot capture and restore walk the fixed typed
+positions in the same order, including empty cells. Restore checks the
+relocated body type before installing each populated handle.
+
+For engine allocation code, `PendingRoots` borrows a `BodyTracer` for each
+collection. Lend the pending handle with `trace.handle(&mut owner)`.
+When the initializer also needs the handle, use `Cell::from_mut` and
+`trace.handle_cell` and reload the cell inside the initializer. No
+callback runs on an allocation that needs no root walk.
+
 Do not derive writable slots from shared references. For a pending write,
 lend the actual mutable input to the allocator and use its relocated value
 for both storage and the write barrier. For example, a weak map must reload
@@ -373,7 +383,7 @@ The following are collector or audited VM-adapter internals:
 
 - `RawGc`
 - `TraceTable`
-- raw slot visitors (`*mut RawGc`)
+- atomic relocation slots borrowed for one collector callback
 - `GcHeap::write_barrier_raw`
 - direct handle-table mutation
 - context-free weak upgrades

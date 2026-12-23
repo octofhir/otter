@@ -44,7 +44,7 @@
 
 use crate::Value;
 use otter_gc::BodyTracer;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(test)]
@@ -1225,7 +1225,7 @@ pub(crate) fn alloc_element_slab(
     capacity: usize,
     kind: DenseElementKind,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
     debug_assert!(capacity != 0);
     if !ElementSlabBody::is_large(capacity, kind) {
@@ -1257,7 +1257,7 @@ pub(super) unsafe fn alloc_initialized_slab(
     capacity: usize,
     kind: DenseElementKind,
     placement: otter_gc::SitePlacement,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
     initialize: impl FnOnce(&mut ElementSlabBody),
 ) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
     debug_assert!(capacity != 0);
@@ -1280,7 +1280,7 @@ pub(crate) fn alloc_shared_slab(
     heap: &mut otter_gc::GcHeap,
     values: &[Value],
     kind: DenseElementKind,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ElementSlabHandle, otter_gc::OutOfMemory> {
     debug_assert!(values.iter().all(|value| {
         value.as_raw_gc().is_none_or(|raw| {

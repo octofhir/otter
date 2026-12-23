@@ -11,7 +11,7 @@
 //! # See also
 //! - [`crate::extra_roots`].
 
-use super::{GcHeap, RootSlotVisitor};
+use super::{GcHeap, PendingRoots};
 use crate::compressed::RawGc;
 use crate::extra_roots::RootTrace;
 use crate::frame_roots::FrameRoots;
@@ -235,7 +235,7 @@ impl GcHeap {
             .for_each_unique(|source| source.prepare_collection(self));
     }
 
-    pub(super) fn shade_roots(&mut self, external_visit: &mut RootSlotVisitor<'_>) {
+    pub(super) fn shade_roots(&mut self, external_visit: &mut PendingRoots<'_>) {
         let marking = &mut self.marking;
         // SAFETY: during this pause every source supplies a live target or
         // null. The marker receives a copy, never a writable root address.
@@ -249,9 +249,7 @@ impl GcHeap {
         if let Some(data) = &self.isolate_data {
             data.visit_old_roots(&mut mark);
         }
-        // SAFETY: external slots follow the same stopped contract.
-        let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
-        external_visit(&mut shade);
+        crate::trace::observe_edges(external_visit, &mut mark);
         self.extra_roots.for_each_unique(|source| {
             source.trace_extra_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())))
         });

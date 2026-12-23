@@ -21,7 +21,7 @@
 //! - `crate::property_atom` owns spelling and atom identity.
 
 use otter_gc::BodyTracer;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 use otter_gc::{Gc, GcHeap};
 
 use crate::Value;
@@ -220,7 +220,7 @@ pub(super) fn body_of(handle: DictKeysHandle) -> Option<*mut DictKeysBody> {
 fn allocate(
     heap: &mut GcHeap,
     capacity: usize,
-    visit: &mut RootSlotVisitor<'_>,
+    visit: &mut PendingRoots<'_>,
 ) -> Result<DictKeysHandle, otter_gc::OutOfMemory> {
     debug_assert!(capacity.is_power_of_two());
     let bucket_mask = u32::try_from(capacity - 1).expect("dictionary bucket count exceeds u32");

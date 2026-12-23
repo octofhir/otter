@@ -53,7 +53,7 @@ use super::shape_body::ShapeHandle;
 pub use super::shape_key_storage::ShapeKeysBody;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::RootSlotVisitor;
+use otter_gc::heap::PendingRoots;
 
 use crate::property_atom::AtomId;
 
@@ -182,7 +182,7 @@ pub(crate) fn keys_for_child(
     parent_count: u32,
     first_prefix: impl FnOnce(ShapeHandle) -> [KeyEntry; SHAPE_KEYS_MIN as usize - 1],
     entry: &mut KeyEntry,
-    external_visit: &mut RootSlotVisitor<'_>,
+    external_visit: &mut PendingRoots<'_>,
 ) -> Result<ShapeKeysHandle, otter_gc::OutOfMemory> {
     let count = parent_count + 1;
     if count < SHAPE_KEYS_MIN {
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn a_shape_reads_only_its_own_prefix_of_a_shared_table() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_: &mut otter_gc::raw::SlotVisitor<'_>| {};
+        let mut roots = |_: &mut otter_gc::BodyTracer<'_>| {};
         let prefix = |_| std::array::from_fn(|i| entry(i as u32));
         let table = keys_for_child(
             &mut heap,
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn a_short_lineage_names_no_table() {
         let mut heap = GcHeap::new().expect("heap");
-        let mut roots = |_: &mut otter_gc::raw::SlotVisitor<'_>| {};
+        let mut roots = |_: &mut otter_gc::BodyTracer<'_>| {};
         let table = keys_for_child(
             &mut heap,
             ShapeHandle::null(),

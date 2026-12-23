@@ -86,7 +86,7 @@ impl Interpreter {
                                 symbol,
                                 object::PropertyFlags::data_default(),
                                 false,
-                                &mut |visitor| value.trace_value_slot_mut(visitor),
+                                &mut |visitor| value.trace_body(visitor),
                             )
                         }
                         None => vm.shape_runtime.child_with_roots(
@@ -95,7 +95,7 @@ impl Interpreter {
                             key,
                             object::PropertyFlags::data_default(),
                             false,
-                            &mut |visitor| value.trace_value_slot_mut(visitor),
+                            &mut |visitor| value.trace_body(visitor),
                         ),
                     }
                 })
@@ -1411,7 +1411,7 @@ fn allocate_expando(
 ) -> Result<JsObject, VmError> {
     Ok(crate::object::alloc_dictionary_object_with_roots(
         heap,
-        &mut |visitor| receiver.trace_value_slot_mut(visitor),
+        &mut |visitor| receiver.trace_body(visitor),
     )?)
 }
 

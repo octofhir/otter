@@ -13,7 +13,7 @@
 //! - [`super::shape_keys`] owns tracing, lookup, and transition semantics.
 
 use super::shape_keys::{KeyEntry, ShapeKeysHandle};
-use otter_gc::{GcHeap, heap::RootSlotVisitor};
+use otter_gc::{GcHeap, heap::PendingRoots};
 
 /// Fixed header followed by entries and then the packed atom index.
 #[repr(C, align(8))]
@@ -34,7 +34,7 @@ impl ShapeKeysBody {
     pub(super) fn allocate(
         heap: &mut GcHeap,
         capacity: u32,
-        roots: &mut RootSlotVisitor<'_>,
+        roots: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut Self),
     ) -> Result<ShapeKeysHandle, otter_gc::OutOfMemory> {
         assert!(capacity.is_power_of_two() && capacity <= 2 * (u32::from(u16::MAX) + 1));

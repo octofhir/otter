@@ -50,7 +50,6 @@ use crate::promise::{
 };
 use crate::runtime_activation::CommittedValueError;
 use crate::{Interpreter, Local, NativeCtx, Value};
-use otter_gc::raw::RawGc;
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -512,7 +511,7 @@ where
         ) -> Result<Value, NativeError>
         + 'static,
 {
-    let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+    let mut no_extra_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
     let value = local_native_value_with_length(
         interp.gc_heap_mut(),
         name,
@@ -989,12 +988,12 @@ fn new_generic_promise_capability(
         // The executor's shared state is a plain object in its capture
         // list; the native body traces it, so no side hook is needed.
         let state_obj = {
-            let mut no_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+            let mut no_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
             crate::object::alloc_dictionary_object_with_roots(interp.gc_heap_mut(), &mut no_roots)?
         };
         let state_handle = interp.scoped_value(scope, Value::object(state_obj));
         let state_raw = interp.escape_scoped(state_handle);
-        let mut no_extra_roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
+        let mut no_extra_roots = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
         // §27.2.1.5.1 — the GetCapabilitiesExecutor has length 2. The
         // state value rides the capture list, which the allocation
         // itself roots.

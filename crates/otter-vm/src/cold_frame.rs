@@ -32,8 +32,6 @@
 use std::cell::{Ref, RefCell};
 use std::num::NonZeroU32;
 
-use otter_gc::raw::SlotVisitor;
-
 use crate::frame_state::{
     AsyncFrameState, PendingBindFunction, PendingGetIterator, PendingIteratorNext,
     PendingToPrimitive,
@@ -268,7 +266,7 @@ impl ColdFramePool {
     /// what keeps a cold record filled during frame construction — before
     /// the frame is pushed onto any traced stack — alive and forwarded
     /// across a collection.
-    pub fn trace_all(&self, visitor: &mut SlotVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for slot in self.slots.borrow_mut().iter_mut() {
             if slot.acquired {
                 slot.trace_cold_slots(visitor);

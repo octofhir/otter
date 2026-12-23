@@ -52,12 +52,20 @@ impl<'a> RuntimeState<'a> {
         Self { interp }
     }
 
-    /// A pinned cache can keep objects alive but has no relocation homes.
+    /// Mark pinned edges by value. Typed roots and remaining word maps participate in both passes.
     pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         if let otter_gc::RootTrace::Mark(mark) = trace {
             self.mark_pinned(*mark);
         }
-        crate::root_words::RootWords::Interpreter(self.interp).trace(trace);
+        let vm = self.interp;
+        vm.handle_arena.trace_roots(trace);
+        vm.persistent_roots_for_trace().trace_roots(trace);
+        // Nested turns share the interpreter's cold pool and pending queues.
+        vm.cold_frames().trace_roots(trace);
+        vm.microtasks().trace_roots(trace);
+        vm.timer_callbacks().trace_roots(trace);
+        vm.dynamic_import_registry().trace_roots(trace);
+        crate::root_words::RootWords::Interpreter(vm).trace(trace);
     }
 
     fn mark_pinned(&self, mark: &mut dyn FnMut(otter_gc::GcEdge)) {
@@ -94,8 +102,7 @@ impl<'a> RuntimeState<'a> {
     /// - active call frames (locals + register window +
     ///   accumulator + `this` + bytecode-module reference);
     /// - parked async / generator frames in promise reactions;
-    /// - microtask queue;
-    /// - dynamic-import registry and module evaluation error cache;
+    /// - module evaluation error cache;
     /// - symbol registry + well-known symbols;
     /// - error-class registry;
     /// - function-user-prop bag;
@@ -142,14 +149,6 @@ impl<'a> RuntimeState<'a> {
         for value in interp.number_strings_for_trace() {
             value.trace(visitor);
         }
-        // 2b-quater) Shared scope-handle arena — native value-building and
-        // serializer scratch roots.
-        // Every collection that can run while a native call holds handles must
-        // trace these, or a parked handle goes stale across a move. The
-        // registered Interpreter provider reaches this arena lazily.
-        interp.handle_arena_trace(visitor);
-        // 2b-quinquies) Host-resource persistent roots.
-        interp.persistent_roots_for_trace().trace_gc_slots(visitor);
         // 2c) Global declarative-record cells (§9.1.1.4 script
         // top-level lexical bindings).
         for slot in interp
@@ -167,15 +166,6 @@ impl<'a> RuntimeState<'a> {
         for promise in interp.module_async_init_promises_for_trace() {
             promise.trace_handle(visitor);
         }
-        // The pool belongs to the interpreter. Nested turns share it,
-        // so visit it once through the deduplicated interpreter source.
-        interp.cold_frames().trace_all(visitor);
-        // 3) Microtask queue.
-        interp.microtasks().trace_gc_slots(visitor);
-        // 3b) Timer callbacks waiting on host-side fire.
-        interp.timer_callbacks().trace_gc_slots(visitor);
-        // 3c) Pending dynamic-import promises waiting on host load.
-        interp.dynamic_import_registry().trace_gc_slots(visitor);
         // 4) Symbol registry + well-known table.
         interp.symbol_registry_for_trace().trace_slots(visitor);
         if let Some(symbol) = &interp.intl_fallback_symbol {

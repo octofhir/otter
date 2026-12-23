@@ -242,6 +242,13 @@ present field containing undefined must remain distinct.
 Marking reports copied edges. Relocation forwards a copy and writes the
 new handle back to the owner. Never keep a slot address in a visitor.
 
+The handle arena, persistent roots, timers and pending imports use this
+typed walk directly. Persistent weak entries trace the `WeakRef` cell,
+never the target as a strong edge. The cold frame pool and both microtask
+deques borrow owned records for the pause. Their `FrameEdges` walk
+reports a copy on mark and updates the actual field on relocation.
+Release all queue and frame borrows before running JavaScript.
+
 An allocation stub publishes its spill map and local argument cells for
 the call. Array growth owns the receiver and pending element during
 reservation. JSON parsing keeps source text in Rust storage and traces the

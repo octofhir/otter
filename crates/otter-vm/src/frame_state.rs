@@ -88,14 +88,23 @@ impl FrameEdges for otter_gc::BodyTracer<'_> {
     }
 }
 
-impl FrameEdges for SlotVisitor<'_> {
+impl FrameEdges for otter_gc::RootTrace<'_> {
     fn value(&mut self, value: &mut Value) {
-        value.trace_value_slot_mut(self);
+        use otter_gc::GcStore;
+        match self {
+            Self::Mark(mark) => value.visit_gc_edges(*mark),
+            Self::Relocate(pass) => value.relocate_root(pass),
+        }
     }
 
     fn handle<T>(&mut self, handle: &mut otter_gc::Gc<T>) {
-        if !handle.is_null() {
-            self(std::ptr::from_mut(handle).cast());
+        match self {
+            Self::Mark(mark) => {
+                if let Some(edge) = otter_gc::GcEdge::from_gc(*handle) {
+                    mark(edge);
+                }
+            }
+            Self::Relocate(pass) => handle.relocate_root(pass),
         }
     }
 }

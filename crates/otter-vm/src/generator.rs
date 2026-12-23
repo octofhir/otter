@@ -660,9 +660,10 @@ pub fn alloc_parked_frame(
             cold: None,
         },
         &mut |visitor| {
-            frame.trace_slots(visitor);
+            let mut trace = otter_gc::raw::body_tracer(visitor);
+            frame.trace_slots(&mut trace);
             if let Some(cold) = &mut cold {
-                cold.trace_cold_slots(visitor);
+                cold.trace_cold_slots(&mut trace);
             }
         },
     )?;

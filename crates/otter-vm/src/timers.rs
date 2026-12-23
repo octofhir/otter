@@ -54,7 +54,6 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use otter_gc::raw::RawGc;
 use smallvec::SmallVec;
 
 use crate::execution_context::ExecutionContext;
@@ -334,9 +333,9 @@ impl TimerCallbacks {
     /// [`crate::runtime_state::RuntimeState::trace_roots`] so
     /// callbacks survive across collections that occur between
     /// scheduling and firing.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         for root in self.entries.values().flat_map(TimerEntry::roots) {
-            root.trace(visitor);
+            root.trace_extra(trace);
         }
     }
 }

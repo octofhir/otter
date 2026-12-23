@@ -3,15 +3,15 @@
 //! # Why this shape
 //!
 //! This queue deliberately stays isolate-local. `Microtask` records
-//! carry [`crate::Value`] and parked [`crate::Frame`] state, both of
+//! carry [`crate::Value`] and owned suspended frame state, both of
 //! which can contain GC handles. Host async work must therefore post
 //! owned runtime messages through `otter-runtime` and re-enter the
 //! isolate before enqueueing a `Microtask`; there is no public
 //! cross-thread `Sender<Microtask>` surface.
 //!
-//! The hot path is a plain `VecDeque<Microtask>` mutated through
-//! `&mut self` on the active runtime turn. Native callback enqueue and
-//! promise reaction publication share this queue and its traced ownership.
+//! Pending and in-flight deques own their jobs until dispatch. The
+//! collector borrows them exclusively during a pause, marking edges by
+//! value or forwarding fields in place through [`otter_gc::RootTrace`].
 //!
 //! # Drain semantics
 //!
@@ -20,8 +20,7 @@
 //!   each generation runs to completion before the next. Waiting
 //!   tasks stay owned by the queue — never by a driver-local batch —
 //!   so the GC root walk sees them while their predecessors execute
-//!   (parked async frames in the queue carry raw register slots a
-//!   scavenge must rewrite).
+//!   (a scavenge must update suspended register snapshots too).
 //! - A host step transfers only the first pending job. The tail stays
 //!   traced ahead of newly enqueued jobs, without a linear queue rebuild.
 //! - **Reentrant `drain_depth`**: nested `drain_microtasks()` calls
@@ -61,7 +60,7 @@ use smallvec::SmallVec;
 
 use crate::Value;
 use crate::execution_context::ExecutionContext;
-use otter_gc::raw::RawGc;
+use crate::frame_state::FrameEdges;
 
 /// One queued microtask.
 ///
@@ -276,7 +275,7 @@ impl MicrotaskQueue {
     /// generation into the queue-owned `in_flight` deque and returns
     /// its task count. The driver pulls tasks one at a time through
     /// [`Self::next_in_flight`]; tasks still waiting stay traced by
-    /// [`Self::trace_gc_slots`] while their predecessors execute.
+    /// [`Self::trace_roots`] while their predecessors execute.
     ///
     /// Returns `None` when this is a reentrant call (drain already
     /// in progress on an outer frame); the caller should yield
@@ -385,17 +384,17 @@ impl Microtask {
     }
 
     /// Trace every GC-bearing value slot held by this queued task.
-    pub(crate) fn trace_gc_slots(&mut self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.callee.trace_value_slot_mut(visitor);
-        self.this_value.trace_value_slot_mut(visitor);
-        self.async_context.trace_value_slot_mut(visitor);
+    pub(crate) fn trace_roots(&mut self, visitor: &mut otter_gc::RootTrace<'_>) {
+        visitor.value(&mut self.callee);
+        visitor.value(&mut self.this_value);
+        visitor.value(&mut self.async_context);
         for arg in &mut self.args {
-            arg.trace_value_slot_mut(visitor);
+            visitor.value(arg);
         }
         if let Some(capability) = &mut self.result_capability {
-            capability.promise.trace_value_slot_mut(visitor);
-            capability.resolve.trace_value_slot_mut(visitor);
-            capability.reject.trace_value_slot_mut(visitor);
+            visitor.value(&mut capability.promise);
+            visitor.value(&mut capability.resolve);
+            visitor.value(&mut capability.reject);
         }
         match &mut self.kind {
             MicrotaskKind::Call
@@ -415,7 +414,7 @@ impl Microtask {
                 if let Some(c) = cold {
                     c.trace_cold_slots(visitor);
                 }
-                crate::frame_state::FrameEdges::handle(visitor, owner.body_handle_mut());
+                FrameEdges::handle(visitor, owner.body_handle_mut());
             }
         }
     }
@@ -435,12 +434,12 @@ impl MicrotaskQueue {
 
     /// Trace every queued isolate-local task — both the pending
     /// generation and the in-flight one a drain is executing.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for task in self.pending.borrow_mut().iter_mut() {
-            task.trace_gc_slots(visitor);
+            task.trace_roots(visitor);
         }
         for task in self.in_flight.borrow_mut().iter_mut() {
-            task.trace_gc_slots(visitor);
+            task.trace_roots(visitor);
         }
     }
 }

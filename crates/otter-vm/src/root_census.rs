@@ -108,6 +108,13 @@ fn count(visit: impl FnOnce(&mut dyn FnMut(*mut otter_gc::raw::RawGc))) -> u64 {
     slots
 }
 
+/// Count actual edges, excluding immediate values and cleared slots.
+fn count_edges(visit: impl FnOnce(&mut otter_gc::RootTrace<'_>)) -> u64 {
+    let mut edges = 0;
+    visit(&mut otter_gc::RootTrace::Mark(&mut |_| edges += 1));
+    edges
+}
+
 impl Interpreter {
     /// Inventory every root source this isolate holds.
     ///
@@ -188,10 +195,13 @@ impl Interpreter {
                 }
             }),
         );
-        push("handle_arena", count(|v| self.handle_arena_trace(v)));
+        push(
+            "handle_arena",
+            count_edges(|trace| self.handle_arena.trace_roots(trace)),
+        );
         push(
             "persistent_roots",
-            count(|v| self.persistent_roots_for_trace().trace_gc_slots(v)),
+            count_edges(|trace| self.persistent_roots_for_trace().trace_roots(trace)),
         );
         push(
             "global_lexicals",
@@ -233,15 +243,21 @@ impl Interpreter {
                 }
             }),
         );
-        push("cold_frames", count(|v| self.cold_frames().trace_all(v)));
-        push("microtasks", count(|v| self.microtasks().trace_gc_slots(v)));
+        push(
+            "cold_frames",
+            count_edges(|trace| self.cold_frames().trace_roots(trace)),
+        );
+        push(
+            "microtasks",
+            count_edges(|trace| self.microtasks().trace_roots(trace)),
+        );
         push(
             "timer_callbacks",
-            count(|v| self.timer_callbacks().trace_gc_slots(v)),
+            count_edges(|trace| self.timer_callbacks().trace_roots(trace)),
         );
         push(
             "dynamic_import_registry",
-            count(|v| self.dynamic_import_registry().trace_gc_slots(v)),
+            count_edges(|trace| self.dynamic_import_registry().trace_roots(trace)),
         );
         push(
             "symbol_registry",

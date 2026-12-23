@@ -51,8 +51,6 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use otter_gc::raw::RawGc;
-
 use crate::JsPromiseHandle;
 use crate::execution_context::ExecutionContext;
 
@@ -225,9 +223,9 @@ impl DynamicImportRegistry {
     /// [`crate::runtime_state::RuntimeState::trace_roots`] so the
     /// pending promise survives any GC between scheduling and
     /// settlement.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         for entry in self.entries.values() {
-            entry.promise.trace_handle(visitor);
+            entry.promise.trace_extra(trace);
         }
     }
 }

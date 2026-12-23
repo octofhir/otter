@@ -161,10 +161,10 @@ impl CallRequest {
         ] {
             value.trace_value_slot_mut(visitor);
         }
-        use crate::frame_state::FrameEdges;
-        visitor.handle(&mut self.arguments_object);
-        visitor.handle(&mut self.construct_layout);
-        visitor.handle(&mut self.derived_this_context);
+        let mut trace = otter_gc::raw::body_tracer(visitor);
+        trace.handle(&mut self.arguments_object);
+        trace.handle(&mut self.construct_layout);
+        trace.handle(&mut self.derived_this_context);
         assert!(self.initial_register_count <= u32::from(self.header.register_count));
         for (pointer, count) in [
             (self.arguments, self.argument_count),

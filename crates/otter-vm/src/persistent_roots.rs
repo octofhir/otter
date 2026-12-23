@@ -10,7 +10,7 @@
 //! - [`PersistentRoots`] - per-isolate strong/weak root table with free-list reuse.
 //!
 //! # Invariants
-//! - The table stores only VM [`Value`] roots and lives on the isolate.
+//! - The isolate owns strong [`Value`] roots and typed [`JsWeakRef`] cells.
 //! - Host data stores ids, never raw [`Value`] handles.
 //! - Each table has a fresh owner identity, including nested temporary tables.
 //!   Keys resolve only in their issuing table.
@@ -21,6 +21,8 @@
 //!
 //! # See also
 //! - [`crate::timers`] for callback-specific traced state.
+
+#![forbid(unsafe_code)]
 
 use crate::gc_trace::RootCell;
 use crate::{JsWeakRef, Value, weak_refs};
@@ -47,7 +49,7 @@ impl PersistentRootId {
 #[derive(Debug)]
 enum PersistentRootValue {
     Strong(RootCell<Value>),
-    Weak(RootCell<Value>),
+    Weak(RootCell<JsWeakRef>),
 }
 
 impl PersistentRootValue {
@@ -55,11 +57,7 @@ impl PersistentRootValue {
         match self {
             Self::Strong(value) => Some(value.get()),
             Self::Weak(cell) => {
-                let weak_ref = cell
-                    .get()
-                    .as_weak_ref()
-                    .expect("weak root contains a WeakRef cell");
-                let value = weak_refs::weak_ref_deref(weak_ref, heap);
+                let value = weak_refs::weak_ref_deref(cell.get(), heap);
                 (!value.is_undefined()).then_some(value)
             }
         }
@@ -95,9 +93,10 @@ impl PersistentRoots {
     /// The cell itself remains rooted so its target slot can be forwarded or
     /// cleared by moving/full GC. The target is not made strongly reachable.
     pub fn insert_weak(&mut self, weak_ref: JsWeakRef) -> PersistentRootId {
-        PersistentRootId(self.entries.insert(PersistentRootValue::Weak(RootCell::new(
-            Value::weak_ref(weak_ref),
-        ))))
+        PersistentRootId(
+            self.entries
+                .insert(PersistentRootValue::Weak(RootCell::new(weak_ref))),
+        )
     }
 
     pub fn get(&self, id: PersistentRootId, heap: &otter_gc::GcHeap) -> Option<Value> {
@@ -126,10 +125,12 @@ impl PersistentRoots {
         }
     }
 
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         for entry in self.entries.values() {
-            let (PersistentRootValue::Strong(value) | PersistentRootValue::Weak(value)) = entry;
-            value.trace(visitor);
+            match entry {
+                PersistentRootValue::Strong(value) => value.trace_extra(trace),
+                PersistentRootValue::Weak(cell) => cell.trace_extra(trace),
+            }
         }
     }
 }

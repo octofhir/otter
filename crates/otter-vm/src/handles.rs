@@ -56,6 +56,8 @@
 //! - [`crate::runtime_state`] — the root walker that traces the arena.
 //! - [`crate::allocation_ops`] — direct-provider host allocation helpers.
 
+#![forbid(unsafe_code)]
+
 use std::marker::PhantomData;
 
 use otter_gc::raw::RawGc;
@@ -215,12 +217,12 @@ impl HandleArena {
 
     /// Visit every live slot as a GC root. Called from the runtime root walk;
     /// the collector rewrites each slot to the relocated offset on a move.
-    pub(crate) fn trace(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
         for slot in &self.slots {
-            slot.trace(visitor);
+            slot.trace_extra(trace);
         }
         for table in &self.pending {
-            table.trace_gc_slots(visitor);
+            table.trace_roots(trace);
         }
     }
 

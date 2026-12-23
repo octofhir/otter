@@ -249,6 +249,12 @@ range that closes as a unit. Pending and persistent roots can be released
 in any order, so they use `RootArena` keys that check both the issuing
 arena and the slot generation. Neither kind of handle pins the object.
 
+The collector marks these arenas, timers, pending imports, queued jobs
+and cold frame records by reading edges. During a move the same walk updates each owning cell. A weak
+persistent entry keeps a typed `JsWeakRef` cell alive, not its target.
+Resolving the entry after the last strong reference disappears can return
+`None` even while the entry's key is still valid.
+
 An interpreter frame is different: the trampoline keeps its address stable,
 not the addresses of objects in its registers. `DispatchFrame` lends the
 frame or the stack for a short borrow. End register borrows before calling

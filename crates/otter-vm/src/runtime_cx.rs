@@ -4140,6 +4140,8 @@ mod tests {
     #[test]
     fn weak_persistent_root_observes_strongly_rooted_target() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+        // Keep both the target and its WeakRef young until the explicit scavenge.
+        interp.gc_heap_mut().set_gc_stress(0, false);
         let (weak_root, strong_root) = with_default_ctx(&mut interp, |ctx| {
             let target = Value::object(ctx.alloc_object().expect("shared target"));
             let strong_root = ctx.persistent_root_insert(target);
@@ -4148,6 +4150,16 @@ mod tests {
                 .expect("weak persistent root");
             (weak_root, strong_root)
         });
+
+        let before = interp
+            .persistent_root_get(strong_root)
+            .expect("young target");
+        interp.collect_minor_tracing_runtime_roots();
+        let moved = interp
+            .persistent_root_get(strong_root)
+            .expect("moved target");
+        assert_ne!(before, moved);
+        assert_eq!(interp.persistent_root_get(weak_root), Some(moved));
 
         interp.force_gc().expect("full GC");
         let weak_value = interp

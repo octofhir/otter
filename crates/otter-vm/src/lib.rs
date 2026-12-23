@@ -1550,12 +1550,6 @@ impl Interpreter {
             .map(|(_, address)| address)
     }
 
-    /// Trace every live scope-handle slot as a GC root. Called from the runtime
-    /// root walk so the collector rewrites parked handles on a move.
-    pub(crate) fn handle_arena_trace(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-        self.handle_arena.trace(visitor);
-    }
-
     pub(crate) fn load_string_constant_value(
         &mut self,
         context: &ExecutionContext,

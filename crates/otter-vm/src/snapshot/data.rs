@@ -454,8 +454,6 @@ impl<'a> GlobalData<'a> {
                         PROMISE => {
                             let handle = crate::promise_dispatch::pending_runtime_rooted(
                                 scope.context().interp_mut(),
-                                &mut [],
-                                &mut [],
                             )?;
                             scope.value(Value::promise(handle))
                         }

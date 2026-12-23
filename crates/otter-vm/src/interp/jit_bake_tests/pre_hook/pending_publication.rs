@@ -173,8 +173,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
                 .expect("fill remaining cap");
             assert_eq!(vm.gc_heap.gc_stats().minor_gc_cycles, minor_before);
             assert_eq!(vm.gc_heap.gc_stats().gc_cycles, full_before);
-            let outcome =
-                crate::promise_dispatch::pending_runtime_rooted(&mut vm, &mut [], &mut []);
+            let outcome = crate::promise_dispatch::pending_runtime_rooted(&mut vm);
             vm.gc_heap.release_bytes(reserve);
             // Retaining the late compiler constant may legitimately change
             // whether emergency collection frees enough room for the promise.

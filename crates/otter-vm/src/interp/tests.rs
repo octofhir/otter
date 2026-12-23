@@ -2182,7 +2182,7 @@ fn call_method_promise_expando_non_callable_shadows_builtin() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let promise = promise_dispatch::pending_runtime_rooted(&mut interp, &mut [], &mut []).unwrap();
+    let promise = promise_dispatch::pending_runtime_rooted(&mut interp).unwrap();
     let mut bag = property_dispatch::promise_ensure_expando_pub(interp.gc_heap_mut(), &promise)
         .expect("promise expando");
     assert!(
@@ -2246,7 +2246,7 @@ fn call_method_promise_prototype_non_callable_shadows_builtin() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let promise = promise_dispatch::pending_runtime_rooted(&mut interp, &mut [], &mut []).unwrap();
+    let promise = promise_dispatch::pending_runtime_rooted(&mut interp).unwrap();
     let mut proto = interp
         .constructor_prototype_value("Promise")
         .expect("Promise.prototype")
@@ -4660,11 +4660,8 @@ fn await_non_promise_queues_its_resumption_at_once() {
         function_source: None,
     };
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let result_promise = {
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-        JsPromiseHandle::pending_with_roots(interp.gc_heap_mut(), &mut external_visit)
-            .expect("result promise")
-    };
+    let result_promise =
+        promise_dispatch::pending_runtime_rooted(&mut interp).expect("result promise");
     let mut frame = interp
         .test_frame_for_function(&module.functions[0])
         .unwrap();

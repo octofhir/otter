@@ -4736,23 +4736,17 @@ mod inbox_tests {
             .runtime
             .run_script_with_context(SourceInput::from_javascript("0"), "<late-dynamic-import>")
             .expect("establish dynamic-import context");
-        let load_promise = otter_vm::promise_dispatch::pending_runtime_rooted(
-            &mut runner.runtime.interp,
-            &mut [],
-            &mut [],
-        )
-        .expect("load promise");
+        let load_promise =
+            otter_vm::promise_dispatch::pending_runtime_rooted(&mut runner.runtime.interp)
+                .expect("load promise");
         let load_token = runner.runtime.interp.dynamic_import_registry_mut().insert(
             load_promise,
             context.clone(),
             0,
         );
-        let prepared_promise = otter_vm::promise_dispatch::pending_runtime_rooted(
-            &mut runner.runtime.interp,
-            &mut [],
-            &mut [],
-        )
-        .expect("prepared promise");
+        let prepared_promise =
+            otter_vm::promise_dispatch::pending_runtime_rooted(&mut runner.runtime.interp)
+                .expect("prepared promise");
         let prepared_token = runner.runtime.interp.dynamic_import_registry_mut().insert(
             prepared_promise,
             context,

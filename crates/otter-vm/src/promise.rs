@@ -35,7 +35,6 @@
 use crate::Value;
 use crate::execution_context::ExecutionContext;
 use crate::microtask::{Microtask, MicrotaskKind};
-use otter_gc::heap::RootSlotVisitor;
 use otter_gc::raw::{RawGc, SlotVisitor};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`PurePromiseBody`].
@@ -426,12 +425,16 @@ impl PurePromiseBody {
 }
 
 impl PurePromise {
-    /// Construct a fresh pending promise.
-    pub fn pending(heap: &mut otter_gc::GcHeap) -> Result<Self, otter_gc::OutOfMemory> {
+    /// The pending body traces its own state across collection before
+    /// publication. Only the initial state differs between the three paths.
+    fn allocate(
+        heap: &mut otter_gc::GcHeap,
+        state: PromiseState,
+    ) -> Result<Self, otter_gc::OutOfMemory> {
         Ok(Self {
             inner: heap.alloc_old(PurePromiseBody {
                 map: otter_gc::cell_map::TypeMap::NEW,
-                state: PromiseState::Pending,
+                state,
                 fulfill_reactions: Vec::new(),
                 reject_reactions: Vec::new(),
                 is_handled: false,
@@ -441,25 +444,9 @@ impl PurePromise {
         })
     }
 
-    /// Construct a fresh pending promise while exposing caller-owned roots.
-    pub(crate) fn pending_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self {
-            inner: heap.alloc_old_with_roots(
-                PurePromiseBody {
-                    map: otter_gc::cell_map::TypeMap::NEW,
-                    state: PromiseState::Pending,
-                    fulfill_reactions: Vec::new(),
-                    reject_reactions: Vec::new(),
-                    is_handled: false,
-                    expando: None,
-                    prototype_override: None,
-                },
-                external_visit,
-            )?,
-        })
+    /// Construct a fresh pending promise.
+    pub fn pending(heap: &mut otter_gc::GcHeap) -> Result<Self, otter_gc::OutOfMemory> {
+        Self::allocate(heap, PromiseState::Pending)
     }
 
     /// Construct a pre-fulfilled promise.
@@ -467,39 +454,7 @@ impl PurePromise {
         heap: &mut otter_gc::GcHeap,
         value: Value,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self {
-            inner: heap.alloc_old(PurePromiseBody {
-                map: otter_gc::cell_map::TypeMap::NEW,
-                state: PromiseState::Fulfilled(value),
-                fulfill_reactions: Vec::new(),
-                reject_reactions: Vec::new(),
-                is_handled: false,
-                expando: None,
-                prototype_override: None,
-            })?,
-        })
-    }
-
-    /// Construct a pre-fulfilled promise while exposing caller-owned roots.
-    pub(crate) fn fulfilled_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        value: Value,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self {
-            inner: heap.alloc_old_with_roots(
-                PurePromiseBody {
-                    map: otter_gc::cell_map::TypeMap::NEW,
-                    state: PromiseState::Fulfilled(value),
-                    fulfill_reactions: Vec::new(),
-                    reject_reactions: Vec::new(),
-                    is_handled: false,
-                    expando: None,
-                    prototype_override: None,
-                },
-                external_visit,
-            )?,
-        })
+        Self::allocate(heap, PromiseState::Fulfilled(value))
     }
 
     /// Construct a pre-rejected promise.
@@ -507,39 +462,7 @@ impl PurePromise {
         heap: &mut otter_gc::GcHeap,
         reason: Value,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self {
-            inner: heap.alloc_old(PurePromiseBody {
-                map: otter_gc::cell_map::TypeMap::NEW,
-                state: PromiseState::Rejected(reason),
-                fulfill_reactions: Vec::new(),
-                reject_reactions: Vec::new(),
-                is_handled: false,
-                expando: None,
-                prototype_override: None,
-            })?,
-        })
-    }
-
-    /// Construct a pre-rejected promise while exposing caller-owned roots.
-    pub(crate) fn rejected_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        reason: Value,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self {
-            inner: heap.alloc_old_with_roots(
-                PurePromiseBody {
-                    map: otter_gc::cell_map::TypeMap::NEW,
-                    state: PromiseState::Rejected(reason),
-                    fulfill_reactions: Vec::new(),
-                    reject_reactions: Vec::new(),
-                    is_handled: false,
-                    expando: None,
-                    prototype_override: None,
-                },
-                external_visit,
-            )?,
-        })
+        Self::allocate(heap, PromiseState::Rejected(reason))
     }
 
     /// Raw handle used by root tracing.
@@ -895,17 +818,6 @@ impl JsPromiseHandle {
         Ok(Self::from_pure(PurePromise::pending(heap)?))
     }
 
-    /// Convenience: pending pure promise with caller-owned roots.
-    pub(crate) fn pending_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self::from_pure(PurePromise::pending_with_roots(
-            heap,
-            external_visit,
-        )?))
-    }
-
     /// Convenience: pre-fulfilled pure promise.
     pub fn fulfilled(
         heap: &mut otter_gc::GcHeap,
@@ -914,38 +826,12 @@ impl JsPromiseHandle {
         Ok(Self::from_pure(PurePromise::fulfilled(heap, value)?))
     }
 
-    /// Convenience: pre-fulfilled pure promise with caller-owned roots.
-    pub(crate) fn fulfilled_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        value: Value,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self::from_pure(PurePromise::fulfilled_with_roots(
-            heap,
-            value,
-            external_visit,
-        )?))
-    }
-
     /// Convenience: pre-rejected pure promise.
     pub fn rejected(
         heap: &mut otter_gc::GcHeap,
         reason: Value,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Ok(Self::from_pure(PurePromise::rejected(heap, reason)?))
-    }
-
-    /// Convenience: pre-rejected pure promise with caller-owned roots.
-    pub(crate) fn rejected_with_roots(
-        heap: &mut otter_gc::GcHeap,
-        reason: Value,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Self, otter_gc::OutOfMemory> {
-        Ok(Self::from_pure(PurePromise::rejected_with_roots(
-            heap,
-            reason,
-            external_visit,
-        )?))
     }
 
     /// Borrow the underlying pure promise.

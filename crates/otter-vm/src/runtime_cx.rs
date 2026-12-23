@@ -1066,8 +1066,8 @@ impl<'rt> NativeCtx<'rt> {
         let builder =
             crate::promise_dispatch::PromiseBuilder::with_context(self.context_ref().cloned());
         builder
-            .construct_native_rooted(self, &mut [], &mut [])
-            .map(|(promise, resolve, reject)| (Value::promise(promise), resolve, reject))
+            .capability(self.interp_mut())
+            .map(|cap| (cap.promise, cap.resolve, cap.reject))
             .map_err(|error| NativeError::OutOfMemory {
                 name: "Promise",
                 requested_bytes: error.requested_bytes(),

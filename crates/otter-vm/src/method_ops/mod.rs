@@ -220,7 +220,6 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: Option<&ExecutionContext>,
         g: crate::generator::JsGenerator,
-        mut recv_value: Value,
         kind: GeneratorResumeKind,
     ) -> Result<Value, CommittedValueError> {
         let source_function = g.with_body(&self.gc_heap, |body| {
@@ -236,45 +235,34 @@ impl Interpreter {
         let context = source.as_ref();
         let is_async_gen = g.is_async(&self.gc_heap);
         if is_async_gen {
-            // §27.6.3 — async-generator method calls always
-            // return a Promise. Queue the request; only a
-            // suspended generator resumes immediately. The capability
-            // allocation below can move the request's argument, so it
-            // rides an anchor slot and the kind is rebuilt afterwards.
-            let arg_slot = match &kind {
-                GeneratorResumeKind::Next(v)
-                | GeneratorResumeKind::Return(v)
-                | GeneratorResumeKind::Throw(v) => self.push_iteration_anchor(*v) - 1,
-            };
-            let cap = match promise_dispatch::PromiseBuilder::with_context(context.cloned())
-                .capability_stack_rooted(self, stack, &mut [&mut recv_value], &mut [])
-            {
-                Ok(cap) => cap,
-                Err(err) => {
-                    self.pop_iteration_anchors_to(arg_slot);
-                    return Err(CommittedValueError::JavaScript(err.into()));
+            return self.with_handle_scope(|vm, scope| {
+                let receiver = vm.scoped_value(scope, Value::generator(g));
+                let arg = match &kind {
+                    GeneratorResumeKind::Next(v)
+                    | GeneratorResumeKind::Return(v)
+                    | GeneratorResumeKind::Throw(v) => vm.scoped_value(scope, *v),
+                };
+                let cap = promise_dispatch::PromiseBuilder::with_context(context.cloned())
+                    .capability_on_stack(vm, stack)
+                    .map_err(|err| CommittedValueError::JavaScript(err.into()))?;
+                let arg = vm.escape_scoped(arg);
+                let kind = match kind {
+                    GeneratorResumeKind::Next(_) => GeneratorResumeKind::Next(arg),
+                    GeneratorResumeKind::Return(_) => GeneratorResumeKind::Return(arg),
+                    GeneratorResumeKind::Throw(_) => GeneratorResumeKind::Throw(arg),
+                };
+                let promise = vm.scoped_value(scope, cap.promise);
+                let generator = vm
+                    .escape_scoped(receiver)
+                    .as_generator()
+                    .expect("rooted generator");
+                // Only the queue front drives ResumeNext. Later requests wait
+                // for the active request's settlement chain.
+                if generator.enqueue_async_request(&mut vm.gc_heap, kind, cap) == 1 {
+                    vm.async_generator_resume_next(stack, context, &generator)?;
                 }
-            };
-            let arg = self.iteration_anchor(arg_slot);
-            self.pop_iteration_anchors_to(arg_slot);
-            let kind = match kind {
-                GeneratorResumeKind::Next(_) => GeneratorResumeKind::Next(arg),
-                GeneratorResumeKind::Return(_) => GeneratorResumeKind::Return(arg),
-                GeneratorResumeKind::Throw(_) => GeneratorResumeKind::Throw(arg),
-            };
-            let promise = cap.promise;
-
-            // §27.6.3.3 AsyncGeneratorEnqueue — every request queues; the
-            // shared resume-next walk drives the generator only when this
-            // request is the queue front. An earlier unsettled request owns
-            // the next resume through its settlement chain (§27.6.3.5.2),
-            // and resuming here would deliver this request's completion to
-            // that earlier request's suspension point.
-            let queued = g.enqueue_async_request(&mut self.gc_heap, kind, cap.clone());
-            if queued == 1 {
-                self.async_generator_resume_next(stack, context, &g)?;
-            }
-            return Ok(promise);
+                Ok(vm.escape_scoped(promise))
+            });
         }
         self.resume_generator(stack, context, &g, kind)
     }
@@ -720,8 +708,7 @@ impl Interpreter {
                 _ => None,
             };
             if let Some(kind) = kind {
-                let result =
-                    self.generator_resume_request(stack, Some(context), g, recv_value, kind)?;
+                let result = self.generator_resume_request(stack, Some(context), g, kind)?;
                 let frame = stack
                     .last_mut()
                     .ok_or(VmError::InvalidOperand)

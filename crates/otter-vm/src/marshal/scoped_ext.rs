@@ -28,6 +28,8 @@
 //! - [`crate::handles`] — the sibling scoped creation methods.
 //! - [`crate::binary::typed_array`] — view representation + kinds.
 
+#![forbid(unsafe_code)]
+
 use otter_gc::raw::RawGc;
 
 use crate::binary::typed_array::{JsTypedArray, TypedArrayKind};
@@ -123,25 +125,12 @@ impl Interpreter {
         context: Option<&ExecutionContext>,
     ) -> Result<Local<'s>, VmError> {
         self.with_runtime_roots(|vm| {
-            // The payload local is stored into the promise body by the same
-            // allocation that can move it; tracing it rewrites this frame's
-            // copy in place, so the stored value is current.
-            let payload_root = payload;
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                payload_root.trace_value_slots(visitor);
-            };
+            // The pending body owns the payload before the allocation can
+            // collect. Never publish a pointer to a shared stack copy.
             let promise = if fulfilled {
-                JsPromiseHandle::fulfilled_with_roots(
-                    &mut vm.gc_heap,
-                    payload_root,
-                    &mut external_visit,
-                )?
+                JsPromiseHandle::fulfilled(&mut vm.gc_heap, payload)?
             } else {
-                JsPromiseHandle::rejected_with_roots(
-                    &mut vm.gc_heap,
-                    payload_root,
-                    &mut external_visit,
-                )?
+                JsPromiseHandle::rejected(&mut vm.gc_heap, payload)?
             };
             let local = vm.scoped_value(scope, Value::promise(promise));
             if !fulfilled {

@@ -3075,7 +3075,7 @@ fn async_generator_validate(
         let reason = scope.raw(reason);
         let promise = scope.with_turn_parts(|interp, stack| {
             crate::promise_dispatch::PromiseBuilder::with_context(exec_ctx)
-                .rejected_stack_rooted(interp, stack, reason, &mut [], &mut [])
+                .rejected_stack_rooted(interp, stack, reason)
                 .map_err(crate::NativeError::from)
         })?;
         Ok(Some(Value::promise(promise)))
@@ -3104,13 +3104,7 @@ fn async_generator_resumption(
             .as_generator()
             .ok_or(crate::NativeError::InvalidOperand)?;
         interp
-            .generator_resume_request(
-                stack,
-                exec_ctx.as_ref(),
-                generator,
-                receiver,
-                resume(argument),
-            )
+            .generator_resume_request(stack, exec_ctx.as_ref(), generator, resume(argument))
             .map_err(|error| error.into_native(interp, name))
     });
     match result {
@@ -3134,7 +3128,7 @@ fn async_generator_resumption(
             let reason = scope.raw(reason);
             let promise = scope.with_turn_parts(|interp, stack| {
                 crate::promise_dispatch::PromiseBuilder::with_context(exec_ctx)
-                    .rejected_stack_rooted(interp, stack, reason, &mut [], &mut [])
+                    .rejected_stack_rooted(interp, stack, reason)
                     .map_err(crate::NativeError::from)
             })?;
             Ok(Value::promise(promise))

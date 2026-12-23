@@ -77,7 +77,7 @@ impl Interpreter {
         let this_value_slot = self.push_iteration_anchor(this_value) - 1;
         let capability =
             match crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                .capability_stack_rooted(self, stack, &mut [], &mut [])
+                .capability_on_stack(self, stack)
             {
                 Ok(capability) => capability,
                 Err(error) => {
@@ -393,7 +393,7 @@ impl Interpreter {
             let rejected_slot = self.push_iteration_anchor(on_rejected) - 1;
             let capability =
                 crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                    .capability_stack_rooted(self, stack, &mut [], &mut [])
+                    .capability_on_stack(self, stack)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             let inner_value = self.iteration_anchor(inner_slot);
             let inner = inner_value

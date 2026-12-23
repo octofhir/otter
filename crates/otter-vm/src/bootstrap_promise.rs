@@ -161,14 +161,12 @@ fn promise_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<V
             });
         }
 
-        let mut executor_value = scope.raw(executor);
-        let (handle, resolve_value, reject_value) =
-            PromiseBuilder::with_context(Some(context.clone()))
-                .construct_native_rooted(scope.context(), &mut [&mut executor_value], &mut [])
-                .map_err(|_| oom("Promise"))?;
-        let promise = scope.value(Value::promise(handle));
-        let resolve = scope.value(resolve_value);
-        let reject = scope.value(reject_value);
+        let capability = PromiseBuilder::with_context(Some(context.clone()))
+            .capability(scope.context().interp_mut())
+            .map_err(|_| oom("Promise"))?;
+        let promise = scope.value(capability.promise);
+        let resolve = scope.value(capability.resolve);
+        let reject = scope.value(capability.reject);
 
         if let Some(proto) =
             crate::bootstrap::native_new_target_prototype(scope.context(), "Promise")?

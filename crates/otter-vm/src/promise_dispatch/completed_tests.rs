@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 /// Allocate a pending Promise under the runtime roots and park it in `scope`.
 fn pending_promise<'s>(scope: &mut NativeScope<'s, '_>) -> Result<Local<'s>, NativeError> {
-    let handle = pending_runtime_rooted(scope.context().interp_mut(), &mut [], &mut [])?;
+    let handle = pending_runtime_rooted(scope.context().interp_mut())?;
     Ok(scope.value(Value::promise(handle)))
 }
 
@@ -194,7 +194,7 @@ fn promise_constructor_lookup_reloads_moved_receiver_after_proxy_getmethod() {
     )
     .expect("actual PromiseResolve through collecting Proxy lookup");
     // Promise bodies are allocated in non-moving old space
-    // (`PurePromise::pending_with_roots`; see
+    // (`PurePromise::pending`; see
     // `promise_fulfilled_of_allocates_the_body_in_old_space`): the trap's
     // actual minor collection runs without relocating the promise.
     assert_eq!(

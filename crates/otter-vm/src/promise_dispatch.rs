@@ -303,9 +303,8 @@ fn collect_keys(heap: &otter_gc::GcHeap, keys: crate::array::JsArray) -> Vec<Val
 
 /// Root-aware helper for constructing ECMA-262 §27.2.1.5
 /// `NewPromiseCapability` records with an explicit optional source.
-/// Each method routes through the appropriate root walker
-/// (runtime / stack / native) so heap allocations remain visible to
-/// GC during the construction sequence.
+/// One handle scope owns the promise, shared settlement flag, and resolving
+/// pair during construction. Detached callers publish their frame chain once.
 #[derive(Debug, Clone, Default)]
 pub struct PromiseBuilder {
     context: Option<ExecutionContext>,
@@ -325,33 +324,12 @@ impl PromiseBuilder {
         Self { context }
     }
 
-    pub(crate) fn pending_runtime_rooted(
-        &self,
-        interp: &mut Interpreter,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        interp.with_runtime_roots(|interp| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                visit_pending_roots(visitor, value_roots, slice_roots);
-            };
-            JsPromiseHandle::pending_with_roots(interp.gc_heap_mut(), &mut external_visit)
-        })
-    }
-
     pub(crate) fn pending_stack_rooted(
         &self,
         interp: &mut Interpreter,
         stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        interp.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                visit_pending_roots(visitor, value_roots, slice_roots);
-            };
-            JsPromiseHandle::pending_with_roots(vm.gc_heap_mut(), &mut external_visit)
-        })
+        interp.with_allocation_roots(stack, |vm| JsPromiseHandle::pending(vm.gc_heap_mut()))
     }
 
     pub(crate) fn fulfilled_stack_rooted(
@@ -359,14 +337,9 @@ impl PromiseBuilder {
         interp: &mut Interpreter,
         stack: &ActivationStack,
         value: Value,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
         interp.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                visit_pending_roots(visitor, value_roots, slice_roots);
-            };
-            JsPromiseHandle::fulfilled_with_roots(vm.gc_heap_mut(), value, &mut external_visit)
+            JsPromiseHandle::fulfilled(vm.gc_heap_mut(), value)
         })
     }
 
@@ -375,242 +348,43 @@ impl PromiseBuilder {
         interp: &mut Interpreter,
         stack: &ActivationStack,
         reason: Value,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        interp.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                visit_pending_roots(visitor, value_roots, slice_roots);
-            };
-            let promise = JsPromiseHandle::rejected_with_roots(
-                vm.gc_heap_mut(),
-                reason,
-                &mut external_visit,
-            )?;
-            vm.note_born_rejection(promise, self.context.as_ref());
-            Ok(promise)
-        })
+        interp.with_allocation_roots(stack, |vm| self.rejected(vm, reason))
     }
 
-    pub(crate) fn rejected_runtime_rooted(
+    fn rejected(
         &self,
         interp: &mut Interpreter,
         reason: Value,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        interp.with_runtime_roots(|interp| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                visit_pending_roots(visitor, value_roots, slice_roots);
-            };
-            let promise = JsPromiseHandle::rejected_with_roots(
-                interp.gc_heap_mut(),
-                reason,
-                &mut external_visit,
-            )?;
-            interp.note_born_rejection(promise, self.context.as_ref());
-            Ok(promise)
+        let promise = JsPromiseHandle::rejected(interp.gc_heap_mut(), reason)?;
+        interp.note_born_rejection(promise, self.context.as_ref());
+        Ok(promise)
+    }
+
+    pub(crate) fn capability(
+        &self,
+        interp: &mut Interpreter,
+    ) -> Result<PromiseCapability, otter_gc::OutOfMemory> {
+        interp.with_handle_scope(|vm, scope| {
+            let promise = JsPromiseHandle::pending(vm.gc_heap_mut())?;
+            let promise = vm.scoped_value(scope, Value::promise(promise));
+            let (resolve, reject) = resolving_functions(vm, scope, promise, self.context.clone())?;
+            Ok(CapabilityHandles {
+                promise,
+                resolve,
+                reject,
+            }
+            .current(vm, self.context.clone()))
         })
     }
 
-    pub(crate) fn pending_native_rooted(
-        &self,
-        ctx: &mut NativeCtx<'_>,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            crate::runtime_cx::visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        JsPromiseHandle::pending_with_roots(ctx.heap_mut(), &mut external_visit)
-    }
-
-    pub(crate) fn construct_runtime_rooted(
-        &self,
-        interp: &mut Interpreter,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<(JsPromiseHandle, Value, Value), otter_gc::OutOfMemory> {
-        let promise = self.pending_runtime_rooted(interp, value_roots, slice_roots)?;
-        let root_base = interp.json_root_push(Value::promise(promise));
-        let result = (|| {
-            let already_resolved = alloc_already_resolved_cell(interp.gc_heap_mut())?;
-            let flag_root = interp.json_root_push(already_resolved);
-            let promise = interp
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives allocation");
-            let already_resolved = interp.json_root_get(flag_root);
-            let resolve = make_resolve_native_runtime_rooted(
-                interp,
-                promise,
-                already_resolved,
-                self.context.clone(),
-                value_roots,
-                slice_roots,
-            )?;
-            let resolve_root = interp.json_root_push(resolve);
-            let promise = interp
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives resolve allocation");
-            let already_resolved = interp.json_root_get(flag_root);
-            let reject = make_reject_native_runtime_rooted(
-                interp,
-                promise,
-                already_resolved,
-                value_roots,
-                slice_roots,
-            )?;
-            Ok((
-                interp
-                    .json_root_get(root_base)
-                    .as_promise()
-                    .expect("rooted promise survives reject allocation"),
-                interp.json_root_get(resolve_root),
-                reject,
-            ))
-        })();
-        interp.json_root_pop_to(root_base);
-        result
-    }
-
-    pub(crate) fn construct_stack_rooted(
+    pub(crate) fn capability_on_stack(
         &self,
         interp: &mut Interpreter,
         stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<(JsPromiseHandle, Value, Value), otter_gc::OutOfMemory> {
-        let promise = self.pending_stack_rooted(interp, stack, value_roots, slice_roots)?;
-        let root_base = interp.json_root_push(Value::promise(promise));
-        let result = (|| {
-            let already_resolved = alloc_already_resolved_cell(interp.gc_heap_mut())?;
-            let flag_root = interp.json_root_push(already_resolved);
-            let promise = interp
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives allocation");
-            let already_resolved = interp.json_root_get(flag_root);
-            let resolve = make_resolve_native_stack_rooted(
-                interp,
-                stack,
-                promise,
-                already_resolved,
-                self.context.clone(),
-                value_roots,
-                slice_roots,
-            )?;
-            let resolve_root = interp.json_root_push(resolve);
-            let promise = interp
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives resolve allocation");
-            let already_resolved = interp.json_root_get(flag_root);
-            let reject = make_reject_native_stack_rooted(
-                interp,
-                stack,
-                promise,
-                already_resolved,
-                value_roots,
-                slice_roots,
-            )?;
-            Ok((
-                interp
-                    .json_root_get(root_base)
-                    .as_promise()
-                    .expect("rooted promise survives reject allocation"),
-                interp.json_root_get(resolve_root),
-                reject,
-            ))
-        })();
-        interp.json_root_pop_to(root_base);
-        result
-    }
-
-    pub(crate) fn construct_native_rooted(
-        &self,
-        ctx: &mut NativeCtx<'_>,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<(JsPromiseHandle, Value, Value), otter_gc::OutOfMemory> {
-        let promise = self.pending_native_rooted(ctx, value_roots, slice_roots)?;
-        let root_base = ctx.interp_mut().json_root_push(Value::promise(promise));
-        let result = (|| {
-            let already_resolved = alloc_already_resolved_cell(ctx.interp_mut().gc_heap_mut())?;
-            let flag_root = ctx.interp_mut().json_root_push(already_resolved);
-            let promise = ctx
-                .interp_mut()
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives allocation");
-            let already_resolved = ctx.interp_mut().json_root_get(flag_root);
-            let resolve = make_resolve_native_native_rooted(
-                ctx,
-                promise,
-                already_resolved,
-                self.context.clone(),
-                value_roots,
-                slice_roots,
-            )?;
-            let resolve_root = ctx.interp_mut().json_root_push(resolve);
-            let promise = ctx
-                .interp_mut()
-                .json_root_get(root_base)
-                .as_promise()
-                .expect("rooted promise survives resolve allocation");
-            let already_resolved = ctx.interp_mut().json_root_get(flag_root);
-            let reject = make_reject_native_native_rooted(
-                ctx,
-                promise,
-                already_resolved,
-                value_roots,
-                slice_roots,
-            )?;
-            Ok((
-                ctx.interp_mut()
-                    .json_root_get(root_base)
-                    .as_promise()
-                    .expect("rooted promise survives reject allocation"),
-                ctx.interp_mut().json_root_get(resolve_root),
-                reject,
-            ))
-        })();
-        ctx.interp_mut().json_root_pop_to(root_base);
-        result
-    }
-
-    pub(crate) fn capability_runtime_rooted(
-        &self,
-        interp: &mut Interpreter,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<PromiseCapability, otter_gc::OutOfMemory> {
-        let (handle, resolve, reject) =
-            self.construct_runtime_rooted(interp, value_roots, slice_roots)?;
-        Ok(PromiseCapability {
-            promise: Value::promise(handle),
-            resolve,
-            reject,
-            context: self.context.clone(),
-        })
-    }
-
-    pub(crate) fn capability_stack_rooted(
-        &self,
-        interp: &mut Interpreter,
-        stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<PromiseCapability, otter_gc::OutOfMemory> {
-        let (handle, resolve, reject) =
-            self.construct_stack_rooted(interp, stack, value_roots, slice_roots)?;
-        Ok(PromiseCapability {
-            promise: Value::promise(handle),
-            resolve,
-            reject,
-            context: self.context.clone(),
-        })
+        interp.with_allocation_roots(stack, |vm| self.capability(vm))
     }
 }
 
@@ -685,7 +459,7 @@ impl Interpreter {
                 }
             }
             let promise = PromiseBuilder::with_context(context.cloned())
-                .pending_stack_rooted(interp, stack, &mut [], &mut [])
+                .pending_stack_rooted(interp, stack)
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             let promise = interp.scoped_value(scope, Value::promise(promise));
             let handle = interp
@@ -699,129 +473,11 @@ impl Interpreter {
     }
 }
 
-/// Construct a pending promise while visiting the interpreter runtime roots and
-/// caller-provided temporary roots.
+/// Allocate a pending promise with the interpreter's roots published.
 pub fn pending_runtime_rooted(
     interp: &mut Interpreter,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
 ) -> Result<JsPromiseHandle, otter_gc::OutOfMemory> {
-    PromiseBuilder::new().pending_runtime_rooted(interp, value_roots, slice_roots)
-}
-
-// Runtime roots remain in the lexical provider; this list holds only stable
-// slots from a caller's unregistered stack, followed by its pending values.
-fn visit_pending_roots(
-    visitor: &mut dyn FnMut(*mut RawGc),
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) {
-    for value in value_roots.iter_mut() {
-        value.trace_value_slot_mut(visitor);
-    }
-    for slice in slice_roots.iter_mut() {
-        for value in slice.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    }
-}
-
-fn promise_native_runtime<F>(
-    interp: &mut Interpreter,
-    name: &'static str,
-    length: u8,
-    captures: smallvec::SmallVec<[Value; 4]>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-    call: F,
-) -> Result<Value, otter_gc::OutOfMemory>
-where
-    F: for<'rt> Fn(
-            &mut NativeCtx<'rt>,
-            ValueWindow<'_>,
-            ValueWindow<'_>,
-        ) -> Result<Value, NativeError>
-        + 'static,
-{
-    interp.with_runtime_roots(|interp| {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, slice_roots);
-        };
-        let value = local_native_value_with_length(
-            interp.gc_heap_mut(),
-            name,
-            length,
-            captures,
-            &mut external_visit,
-            call,
-        )?;
-        Ok(interp.stamp_native_creation_realm(value))
-    })
-}
-
-fn promise_native_stack<F>(
-    interp: &mut Interpreter,
-    stack: &ActivationStack,
-    name: &'static str,
-    length: u8,
-    captures: smallvec::SmallVec<[Value; 4]>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-    call: F,
-) -> Result<Value, otter_gc::OutOfMemory>
-where
-    F: for<'rt> Fn(
-            &mut NativeCtx<'rt>,
-            ValueWindow<'_>,
-            ValueWindow<'_>,
-        ) -> Result<Value, NativeError>
-        + 'static,
-{
-    interp.with_allocation_roots(stack, |vm| {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, slice_roots);
-        };
-        let value = local_native_value_with_length(
-            vm.gc_heap_mut(),
-            name,
-            length,
-            captures,
-            &mut external_visit,
-            call,
-        )?;
-        Ok(vm.stamp_native_creation_realm(value))
-    })
-}
-
-fn promise_native_ctx<F>(
-    ctx: &mut NativeCtx<'_>,
-    name: &'static str,
-    length: u8,
-    captures: smallvec::SmallVec<[Value; 4]>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-    call: F,
-) -> Result<Value, otter_gc::OutOfMemory>
-where
-    F: for<'rt> Fn(
-            &mut NativeCtx<'rt>,
-            ValueWindow<'_>,
-            ValueWindow<'_>,
-        ) -> Result<Value, NativeError>
-        + 'static,
-{
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        crate::runtime_cx::visit_native_value_roots(visitor, value_roots, slice_roots);
-    };
-    let value = local_native_value_with_length(
-        ctx.heap_mut(),
-        name,
-        length,
-        captures,
-        &mut external_visit,
-        call,
-    )?;
-    Ok(ctx.interp_mut().stamp_native_creation_realm(value))
+    interp.with_runtime_roots(|vm| JsPromiseHandle::pending(vm.gc_heap_mut()))
 }
 
 /// Rebuild an element function's capability from its LIVE captures.
@@ -1178,19 +834,12 @@ fn make_then_finally(
 ) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![constructor, on_finally];
     let exec_for_call = exec.cloned();
-    let mut constructor_root = constructor;
-    let mut on_finally_root = on_finally;
     interp.with_runtime_roots(|interp| {
-        let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, &mut []);
-        };
-        let value = local_native_value_with_length(
-            interp.gc_heap_mut(),
+        Ok(promise_element_function(
+            interp,
             "",
             1,
             captures,
-            &mut external_visit,
             move |ctx, args, captures| {
                 ctx.scope(|mut scope| {
                     let c = scope.value(captures[0]);
@@ -1218,8 +867,7 @@ fn make_then_finally(
                     Ok(scope.finish(result))
                 })
             },
-        )?;
-        Ok(interp.stamp_native_creation_realm(value))
+        )?)
     })
 }
 
@@ -1231,19 +879,12 @@ fn make_catch_finally(
 ) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![constructor, on_finally];
     let exec_for_call = exec.cloned();
-    let mut constructor_root = constructor;
-    let mut on_finally_root = on_finally;
     interp.with_runtime_roots(|interp| {
-        let value_roots: &mut [&mut Value] = &mut [&mut constructor_root, &mut on_finally_root];
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, &mut []);
-        };
-        let value = local_native_value_with_length(
-            interp.gc_heap_mut(),
+        Ok(promise_element_function(
+            interp,
             "",
             1,
             captures,
-            &mut external_visit,
             move |ctx, args, captures| {
                 ctx.scope(|mut scope| {
                     let c = scope.value(captures[0]);
@@ -1271,26 +912,19 @@ fn make_catch_finally(
                     Ok(scope.finish(result))
                 })
             },
-        )?;
-        Ok(interp.stamp_native_creation_realm(value))
+        )?)
     })
 }
 
 fn make_value_thunk(ctx: &mut NativeCtx<'_>, value: Value) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![value];
-    let mut value_root = value;
-    let (interp, _) = ctx.interp_mut_and_context();
-    interp.with_runtime_roots(|interp| {
-        let value_roots: &mut [&mut Value] = &mut [&mut value_root];
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, &mut []);
-        };
-        let value = local_native_value_with_length(
+    ctx.interp_mut().with_runtime_roots(|interp| {
+        let value = crate::native_function::native_value_with_static_captures_and_roots(
             interp.gc_heap_mut(),
             "",
             0,
             captures,
-            &mut external_visit,
+            &mut |_| {},
             move |_ctx, _args, captures| Ok(captures[0]),
         )?;
         Ok(interp.stamp_native_creation_realm(value))
@@ -1299,19 +933,13 @@ fn make_value_thunk(ctx: &mut NativeCtx<'_>, value: Value) -> Result<Value, Nati
 
 fn make_thrower(ctx: &mut NativeCtx<'_>, reason: Value) -> Result<Value, NativeError> {
     let captures: SmallVec<[Value; 4]> = smallvec![reason];
-    let mut reason_root = reason;
-    let (interp, _) = ctx.interp_mut_and_context();
-    interp.with_runtime_roots(|interp| {
-        let value_roots: &mut [&mut Value] = &mut [&mut reason_root];
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_pending_roots(visitor, value_roots, &mut []);
-        };
-        let value = local_native_value_with_length(
+    ctx.interp_mut().with_runtime_roots(|interp| {
+        let value = crate::native_function::native_value_with_static_captures_and_roots(
             interp.gc_heap_mut(),
             "",
             0,
             captures,
-            &mut external_visit,
+            &mut |_| {},
             move |ctx, _args, captures| {
                 let reason = captures[0];
                 // Stash the original Value so the microtask drain can
@@ -1758,14 +1386,8 @@ fn static_reject(
     args: ValueWindow<'_>,
 ) -> Result<JsPromiseHandle, NativeError> {
     let reason = args.first().cloned().unwrap_or(Value::undefined());
-    Ok(
-        PromiseBuilder::with_context(context).rejected_runtime_rooted(
-            interp,
-            reason,
-            &mut [],
-            &mut [],
-        )?,
-    )
+    Ok(interp
+        .with_runtime_roots(|vm| PromiseBuilder::with_context(context).rejected(vm, reason))?)
 }
 
 fn static_resolve_generic(
@@ -3052,11 +2674,7 @@ fn static_with_resolvers(
     interp: &mut Interpreter,
     context: Option<ExecutionContext>,
 ) -> Result<Value, NativeError> {
-    let cap = PromiseBuilder::with_context(context).capability_runtime_rooted(
-        interp,
-        &mut [],
-        &mut [],
-    )?;
+    let cap = PromiseBuilder::with_context(context).capability(interp)?;
     capability_record_scoped(interp, &cap, "Promise.withResolvers")
 }
 
@@ -3185,11 +2803,7 @@ fn perform_then_with_handlers(
         let promise = interp.scoped_value(scope, Value::promise(*promise));
         let on_fulfilled = on_fulfilled.map(|value| interp.scoped_value(scope, value));
         let on_rejected = on_rejected.map(|value| interp.scoped_value(scope, value));
-        let derived = PromiseBuilder::with_context(context.clone()).pending_runtime_rooted(
-            interp,
-            &mut [],
-            &mut [],
-        )?;
+        let derived = JsPromiseHandle::pending(interp.gc_heap_mut())?;
         let derived = interp.scoped_value(scope, Value::promise(derived));
         let promise = interp
             .escape_scoped(promise)
@@ -3304,66 +2918,36 @@ fn consume_already_resolved(interp: &mut Interpreter, captures: ValueWindow<'_>)
     true
 }
 
-fn make_resolve_native_runtime_rooted(
+/// Both functions share one settlement flag. Reload the two captures after
+/// allocating resolve; neither callback retains a copied JS handle in Rust.
+fn resolving_functions<'s>(
     interp: &mut Interpreter,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
+    scope: &'s crate::handles::HandleScope,
+    promise: Local<'s>,
     context: Option<ExecutionContext>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    let captured_context = context;
-    promise_native_runtime(
+) -> Result<(Local<'s>, Local<'s>), otter_gc::OutOfMemory> {
+    let flag = alloc_already_resolved_cell(interp.gc_heap_mut())?;
+    let flag = interp.scoped_value(scope, flag);
+    let captures = |vm: &Interpreter| smallvec![vm.escape_scoped(promise), vm.escape_scoped(flag)];
+    let resolve = promise_element_function(
         interp,
         "",
         1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| resolve_native_body(ctx, args, captures, &captured_context),
-    )
-}
-
-fn make_resolve_native_stack_rooted(
-    interp: &mut Interpreter,
-    stack: &ActivationStack,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
-    context: Option<ExecutionContext>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    let captured_context = context;
-    promise_native_stack(
-        interp,
-        stack,
+        captures(interp),
+        move |ctx, args, captures| resolve_native_body(ctx, args, captures, &context),
+    )?;
+    let resolve = interp.scoped_value(scope, resolve);
+    let inputs = captures(interp);
+    let reject = crate::native_function::native_value_with_static_captures_and_roots(
+        interp.gc_heap_mut(),
         "",
         1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| resolve_native_body(ctx, args, captures, &captured_context),
-    )
-}
-
-fn make_resolve_native_native_rooted(
-    ctx: &mut NativeCtx<'_>,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
-    context: Option<ExecutionContext>,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    let captured_context = context;
-    promise_native_ctx(
-        ctx,
-        "",
-        1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| resolve_native_body(ctx, args, captures, &captured_context),
-    )
+        inputs,
+        &mut |_| {},
+        |ctx, args, captures| Ok(reject_native_body(ctx, args, captures)),
+    )?;
+    let reject = interp.stamp_native_creation_realm(reject);
+    Ok((resolve, interp.scoped_value(scope, reject)))
 }
 
 /// §27.2.1.3.2 Promise Resolve Functions. The pair's `[[AlreadyResolved]]`
@@ -3556,30 +3140,8 @@ pub(crate) fn run_resolve_thenable_job(
             }
             return Ok(());
         }
-        let already_resolved =
-            alloc_already_resolved_cell(interp.gc_heap_mut()).map_err(crate::oom_to_vm)?;
-        let already_resolved = interp.scoped_value(scope, already_resolved);
-        let on_fulfill = make_resolve_native_stack_rooted(
-            interp,
-            stack,
-            target(interp)?,
-            interp.escape_scoped(already_resolved),
-            context.cloned(),
-            &mut [],
-            &mut [],
-        )
-        .map_err(crate::oom_to_vm)?;
-        let on_fulfill = interp.scoped_value(scope, on_fulfill);
-        let on_reject = make_reject_native_stack_rooted(
-            interp,
-            stack,
-            target(interp)?,
-            interp.escape_scoped(already_resolved),
-            &mut [],
-            &mut [],
-        )
-        .map_err(crate::oom_to_vm)?;
-        let on_reject = interp.scoped_value(scope, on_reject);
+        let (on_fulfill, on_reject) = resolving_functions(interp, scope, promise, context.cloned())
+            .map_err(crate::oom_to_vm)?;
         let call = interp.run_callable_sync_rooted(
             stack,
             context,
@@ -3614,62 +3176,6 @@ pub(crate) fn run_resolve_thenable_job(
             }
         }
     })
-}
-
-fn make_reject_native_runtime_rooted(
-    interp: &mut Interpreter,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    promise_native_runtime(
-        interp,
-        "",
-        1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| Ok(reject_native_body(ctx, args, captures)),
-    )
-}
-
-fn make_reject_native_stack_rooted(
-    interp: &mut Interpreter,
-    stack: &ActivationStack,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    promise_native_stack(
-        interp,
-        stack,
-        "",
-        1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| Ok(reject_native_body(ctx, args, captures)),
-    )
-}
-
-fn make_reject_native_native_rooted(
-    ctx: &mut NativeCtx<'_>,
-    promise: JsPromiseHandle,
-    already_resolved: Value,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<Value, otter_gc::OutOfMemory> {
-    promise_native_ctx(
-        ctx,
-        "",
-        1,
-        smallvec![Value::promise(promise), already_resolved],
-        value_roots,
-        slice_roots,
-        move |ctx, args, captures| Ok(reject_native_body(ctx, args, captures)),
-    )
 }
 
 /// §27.2.1.3.1 Promise Reject Functions — consume the pair's
@@ -3811,7 +3317,7 @@ mod tests {
         let before = interp.gc_heap().stats().new_allocated_bytes;
 
         let cap = PromiseBuilder::new()
-            .capability_runtime_rooted(&mut interp, &mut [], &mut [])
+            .capability(&mut interp)
             .expect("capability");
 
         let after = interp.gc_heap().stats().new_allocated_bytes;
@@ -3834,10 +3340,7 @@ mod tests {
     fn promise_constructor_builder_uses_native_rooted_young_allocation() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let before = interp.gc_heap().stats().new_allocated_bytes;
-        let mut executor = Value::number_i32(17);
-        let mut args = vec![executor];
-
-        let (handle, resolve, reject) = NativeCtx::with_host_context(
+        let capability = NativeCtx::with_host_context(
             &mut interp,
             NativeCallInfo::construct(
                 Value::number(NumberValue::from_i32(1)),
@@ -3846,11 +3349,14 @@ mod tests {
             None,
             |ctx| {
                 PromiseBuilder::new()
-                    .construct_native_rooted(ctx, &mut [&mut executor], &mut [args.as_mut_slice()])
+                    .capability(ctx.interp_mut())
                     .expect("native-rooted promise constructor plumbing")
             },
         );
 
+        let handle = capability.promise.as_promise().unwrap();
+        let resolve = capability.resolve;
+        let reject = capability.reject;
         let after = interp.gc_heap().stats().new_allocated_bytes;
         if std::env::var_os("OTTER_GC_STRESS").is_none() {
             assert!(

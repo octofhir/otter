@@ -121,7 +121,7 @@ impl Interpreter {
         } else {
             let result_promise =
                 crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                    .pending_stack_rooted(self, activation.stack(), &mut [], &mut [])?;
+                    .pending_stack_rooted(self, activation.stack())?;
             self.frame_set_async_state(
                 activation.frame_mut(),
                 crate::frame_state::AsyncFrameState { result_promise },

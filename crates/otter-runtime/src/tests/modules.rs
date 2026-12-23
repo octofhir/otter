@@ -289,17 +289,15 @@ fn layer_a_fatal_cleanup_removes_current_and_queued_import_roots() {
     let (_, context) = runtime
         .run_script_with_context(SourceInput::from_javascript("0"), "<dynamic-cleanup>")
         .expect("establish execution context");
-    let current_promise =
-        otter_vm::promise_dispatch::pending_runtime_rooted(&mut runtime.interp, &mut [], &mut [])
-            .expect("current pending promise");
+    let current_promise = otter_vm::promise_dispatch::pending_runtime_rooted(&mut runtime.interp)
+        .expect("current pending promise");
     let current_token =
         runtime
             .interp
             .dynamic_import_registry_mut()
             .insert(current_promise, context.clone(), 0);
-    let queued_promise =
-        otter_vm::promise_dispatch::pending_runtime_rooted(&mut runtime.interp, &mut [], &mut [])
-            .expect("queued pending promise");
+    let queued_promise = otter_vm::promise_dispatch::pending_runtime_rooted(&mut runtime.interp)
+        .expect("queued pending promise");
     let queued_token =
         runtime
             .interp

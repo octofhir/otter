@@ -3400,7 +3400,7 @@ impl Interpreter {
             let rejected_root = vm.scoped_value(scope, on_rejected);
             let capability =
                 crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                    .capability_stack_rooted(vm, stack, &mut [], &mut [])
+                    .capability_on_stack(vm, stack)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             let inner = vm
                 .escape_scoped(inner_root)
@@ -3641,7 +3641,7 @@ impl Interpreter {
             let rejected_root = vm.scoped_value(scope, on_rejected);
             let capability =
                 crate::promise_dispatch::PromiseBuilder::with_context(context.cloned())
-                    .capability_stack_rooted(vm, stack, &mut [], &mut [])
+                    .capability_on_stack(vm, stack)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             let inner = vm
                 .escape_scoped(inner_root)

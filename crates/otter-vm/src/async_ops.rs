@@ -679,16 +679,12 @@ mod tests {
 
     fn park_regular_async_frame(
         interp: &mut Interpreter,
-        context: &ExecutionContext,
         mut frame: crate::test_support::FrameFixture,
     ) -> (
         Box<ParkedFrameState>,
         Option<Box<crate::cold_frame::ColdFrame>>,
     ) {
-        let result_promise =
-            crate::promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                .pending_runtime_rooted(interp, &mut [], &mut [])
-                .unwrap();
+        let result_promise = crate::promise_dispatch::pending_runtime_rooted(interp).unwrap();
         interp.frame_set_async_state(&mut frame, AsyncFrameState { result_promise });
         let cold = interp.frame_detach_cold(&mut frame);
         let parked = Box::new(interp.park_active_frame(&frame));
@@ -727,7 +723,7 @@ mod tests {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let context = empty_context();
         let frame = interp.test_frame_for_function(&function(1)).unwrap();
-        let (parked, cold) = park_regular_async_frame(&mut interp, &context, frame);
+        let (parked, cold) = park_regular_async_frame(&mut interp, frame);
 
         assert_eq!(interp.cold_frames.live_len(), 0);
 

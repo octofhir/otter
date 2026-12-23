@@ -247,7 +247,7 @@ impl Interpreter {
 
             let capability =
                 crate::promise_dispatch::PromiseBuilder::with_context(context.cloned())
-                    .capability_stack_rooted(vm, stack, &mut [], &mut [])
+                    .capability_on_stack(vm, stack)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
             let promise_root = vm.scoped_value(scope, capability.promise);
             let inner = vm
@@ -301,12 +301,12 @@ fn rejected_promise(
 fn reject_with(
     ctx: &mut NativeCtx<'_>,
     context: Option<&ExecutionContext>,
-    mut reason: Value,
+    reason: Value,
     name: &'static str,
 ) -> Result<Value, NativeError> {
     ctx.with_turn_parts(|interp, stack| {
         crate::promise_dispatch::PromiseBuilder::with_context(context.cloned())
-            .rejected_stack_rooted(interp, stack, reason, &mut [&mut reason], &mut [])
+            .rejected_stack_rooted(interp, stack, reason)
             .map(Value::promise)
             .map_err(|error| {
                 CommittedValueError::JavaScript(VmError::from(error)).into_native(interp, name)
@@ -388,14 +388,13 @@ fn step_return(
             // A sync iterator with no `return` is already finished, and the
             // answer is still a promise.
             let context = ctx.execution_context().cloned();
-            let mut record =
-                match iter_result_object(ctx, arg.unwrap_or_else(Value::undefined), true) {
-                    Ok(record) => record,
-                    Err(err) => return Some(Err(err)),
-                };
+            let record = match iter_result_object(ctx, arg.unwrap_or_else(Value::undefined), true) {
+                Ok(record) => record,
+                Err(err) => return Some(Err(err)),
+            };
             Some(ctx.with_turn_parts(|interp, stack| {
                 crate::promise_dispatch::PromiseBuilder::with_context(context)
-                    .fulfilled_stack_rooted(interp, stack, record, &mut [&mut record], &mut [])
+                    .fulfilled_stack_rooted(interp, stack, record)
                     .map(Value::promise)
                     .map_err(|error| {
                         CommittedValueError::JavaScript(VmError::from(error))

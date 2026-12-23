@@ -160,17 +160,17 @@ impl PrivateSlotsBody {
 impl otter_gc::SafeTraceable for PrivateSlotsBody {
     const TYPE_TAG: u8 = PRIVATE_SLOTS_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         for slot in self.slots_mut() {
             slot.name.trace_slots(visitor);
-            slot.value.trace_value_slot_mut(visitor);
+            slot.value.trace_body(visitor);
         }
     }
 
     /// The trailing array lives in the heap cell, not in this body, so a
     /// pending copy on the stack has nothing to trace: everything
     /// `trace_slots_safe` walks is storage that does not exist yet.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 /// The private-slots payload behind `slots`, or `None` for a null handle.

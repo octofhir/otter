@@ -982,7 +982,7 @@ mod tests {
         struct Owned(u64);
         impl crate::SafeTraceable for Owned {
             const TYPE_TAG: u8 = 1;
-            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {
+            fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {
                 // The donor is never traced with this sentinel until after
                 // capture. Every restored visit must see the replacement.
                 assert_ne!(self.0, 99);
@@ -1038,35 +1038,35 @@ mod tests {
     #[test]
     fn restore_retraces_only_bodies_that_may_need_derived_addresses() {
         struct Direct {
-            edge: RawGc,
+            edge: crate::Gc<OpaqueLeaf>,
             visits: u32,
             image_visits: u32,
         }
         impl crate::SafeTraceable for Direct {
             const TYPE_TAG: u8 = 1;
             const IMAGE_TRACE_ONCE: bool = true;
-            const IMAGE_SLOTS: Option<fn(&mut Self, &mut crate::trace::SlotVisitor<'_>)> =
+            const IMAGE_SLOTS: Option<fn(&mut Self, &mut crate::BodyTracer<'_>)> =
                 Some(|body, visit| {
                     body.image_visits += 1;
-                    visit(&mut body.edge);
+                    visit.handle(&mut body.edge);
                 });
 
-            fn trace_slots_safe(&mut self, visit: &mut crate::trace::SlotVisitor<'_>) {
+            fn trace_slots_safe(&mut self, visit: &mut crate::BodyTracer<'_>) {
                 self.visits += 1;
-                visit(&mut self.edge);
+                visit.handle(&mut self.edge);
             }
         }
         struct Derived {
-            edge: RawGc,
+            edge: crate::Gc<Direct>,
             cached: RawGc,
         }
         impl crate::SafeTraceable for Derived {
             const TYPE_TAG: u8 = 2;
 
-            fn trace_slots_safe(&mut self, visit: &mut crate::trace::SlotVisitor<'_>) {
+            fn trace_slots_safe(&mut self, visit: &mut crate::BodyTracer<'_>) {
                 // Mirrors an address computed before the visitor rewrites a slot.
-                self.cached = self.edge;
-                visit(&mut self.edge);
+                self.cached = self.edge.raw();
+                visit.handle(&mut self.edge);
             }
         }
 
@@ -1076,14 +1076,14 @@ mod tests {
         let leaf = source.alloc(OpaqueLeaf { payload: 42 }).unwrap();
         let direct = source
             .alloc(Direct {
-                edge: leaf.raw(),
+                edge: leaf,
                 visits: 0,
                 image_visits: 0,
             })
             .unwrap();
         let derived = source
             .alloc(Derived {
-                edge: direct.raw(),
+                edge: direct,
                 cached: RawGc::NULL,
             })
             .unwrap();
@@ -1100,10 +1100,10 @@ mod tests {
         target.read_payload(direct, |body| {
             assert_eq!(body.visits, before);
             assert_eq!(body.image_visits, 1);
-            assert_eq!(body.edge, map.relocate_raw(leaf.raw()).unwrap());
+            assert_eq!(body.edge.raw(), map.relocate_raw(leaf.raw()).unwrap());
         });
         target.read_payload(derived, |body| {
-            assert_eq!(body.edge, direct.raw());
+            assert_eq!(body.edge.raw(), direct.raw());
             assert_eq!(body.cached, direct.raw());
         });
     }

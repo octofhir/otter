@@ -6,10 +6,9 @@
 //! - tuple struct with `Gc<T>`,
 //! - body with no traced slots (no fields after `#[pelt(skip)]`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use otter_gc::SafeTraceable;
-use otter_gc::raw::{RawGc, SlotVisitor};
 use otter_macros::Pelt;
 use otter_vm::Value;
 
@@ -45,14 +44,10 @@ struct RegExpLike {
     flags: u32,
 }
 
-fn collect<T: SafeTraceable>(body: &mut T) -> Vec<*mut RawGc> {
-    let mut out: Vec<*mut RawGc> = Vec::new();
-    {
-        let mut push = |p: *mut RawGc| out.push(p);
-        let v: &mut SlotVisitor<'_> = &mut push;
-        body.trace_slots_safe(v);
-    }
-    out
+fn count_slots<T: SafeTraceable>(body: &mut T) -> usize {
+    let mut count = 0;
+    body.trace_slots_safe(&mut otter_gc::raw::body_tracer(&mut |_| count += 1));
+    count
 }
 
 #[test]
@@ -76,13 +71,13 @@ fn proxy_like_traces_immediate_values_as_noop() {
         revoked: true,
     };
     // Immediate `Value`s carry no slot; visitor must not fire.
-    assert!(collect(&mut body).is_empty());
+    assert_eq!(count_slots(&mut body), 0);
 }
 
 #[test]
 fn counter_like_with_only_skipped_fields_compiles_and_is_noop() {
     let mut body = CounterLike { count: 42 };
-    assert!(collect(&mut body).is_empty());
+    assert_eq!(count_slots(&mut body), 0);
 }
 
 #[test]
@@ -93,6 +88,40 @@ fn regexp_like_walks_refcell_and_option() {
         flags: 0,
     };
     // Both `Value`s are immediate — still a no-op, but exercises the
-    // expansion path through `RefCell::borrow_mut()` and `Option::Some`.
-    assert!(collect(&mut body).is_empty());
+    // expansion path through `RefCell::get_mut()` and `Option::Some`.
+    assert_eq!(count_slots(&mut body), 0);
+}
+
+#[derive(Pelt)]
+#[pelt(tag = 0xC4)]
+struct Aliases {
+    direct: Cell<otter_gc::Gc<CounterLike>>,
+    nested: RefCell<Option<otter_gc::Gc<CounterLike>>>,
+}
+
+#[test]
+fn relocation_rewrites_both_cell_fields_in_place() {
+    use otter_gc::{EmptyRoots, GcHeap, HandleScope};
+
+    let mut heap = GcHeap::new().expect("heap");
+    heap.register_traceable::<CounterLike>();
+    heap.register_traceable::<Aliases>();
+    let scope = HandleScope::new(heap.handle_stack());
+    let child = heap.alloc(CounterLike { count: 42 }).expect("child");
+    let owner = scope.local(
+        heap.alloc(Aliases {
+            direct: Cell::new(child),
+            nested: RefCell::new(Some(child)),
+        })
+        .expect("owner"),
+    );
+    let before = heap.read_payload(owner.get(), |a| a.direct.get().offset());
+    heap.collect_minor(EmptyRoots).expect("minor");
+    let moved = heap.read_payload(owner.get(), |a| {
+        let handle = a.direct.get();
+        assert_ne!(before, handle.offset());
+        assert_eq!(a.nested.borrow().expect("alias").offset(), handle.offset());
+        handle
+    });
+    assert_eq!(heap.read_payload(moved, |c| c.count), 42);
 }

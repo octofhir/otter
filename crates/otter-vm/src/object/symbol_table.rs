@@ -18,11 +18,7 @@
 
 use super::{PropertyDescriptor, SlotData, SlotKind};
 use crate::symbol::JsSymbol;
-use otter_gc::{
-    GcHeap,
-    heap::RootSlotVisitor,
-    raw::{RawGc, SlotVisitor},
-};
+use otter_gc::{BodyTracer, GcHeap, heap::RootSlotVisitor, raw::RawGc};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`SymbolPropsBody`].
 pub(crate) const SYMBOL_PROPS_BODY_TYPE_TAG: u8 = 0x3b;
@@ -148,7 +144,7 @@ const _: () = assert!(
 impl otter_gc::SafeTraceable for SymbolPropsBody {
     const TYPE_TAG: u8 = SYMBOL_PROPS_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, v: &mut BodyTracer<'_>) {
         for (sym, slot) in self.entries_mut() {
             // The key's symbol handle (and its description string) must
             // relocate with the table: symbol property lookup is handle
@@ -156,13 +152,13 @@ impl otter_gc::SafeTraceable for SymbolPropsBody {
             // relocated well-known symbol after a snapshot restore.
             sym.trace_slots(v);
             match &mut slot.kind {
-                SlotKind::Data => slot.value.trace_value_slot_mut(v),
+                SlotKind::Data => slot.value.trace_body(v),
                 SlotKind::Accessor(pair) => {
                     if let Some(g) = &mut pair.getter {
-                        g.trace_value_slot_mut(v);
+                        g.trace_body(v);
                     }
                     if let Some(s) = &mut pair.setter {
-                        s.trace_value_slot_mut(v);
+                        s.trace_body(v);
                     }
                 }
             }
@@ -172,7 +168,7 @@ impl otter_gc::SafeTraceable for SymbolPropsBody {
     /// The trailing array lives in the heap cell, not in this body, so a
     /// pending copy on the stack has nothing to trace: everything
     /// `trace_slots_safe` walks is storage that does not exist yet.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl SymbolPropsBody {

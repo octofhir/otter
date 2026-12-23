@@ -9,6 +9,7 @@
 //!
 //! - [`TraceFn`] / [`EphemeronTraceFn`] — function-pointer
 //!   signatures stored in the table.
+//! - [`BodyTracer`] — exclusive field borrows for [`SafeTraceable`] bodies.
 //! - [`SlotVisitor`] — visitor type alias the marker / scavenger
 //!   pass to a `TraceFn`. Each call hands the visitor a `*mut
 //!   RawGc` so the GC can update the slot in place when an object
@@ -48,6 +49,57 @@ use std::any::TypeId;
 /// offset, mark/copy the referenced object, and rewrite the slot
 /// in place when the scavenger relocates an object.
 pub type SlotVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
+
+/// Exclusive, synchronous access to strong fields of one GC body.
+///
+/// The collector selects the operation. Implementations lend handles, never
+/// slot addresses. Null handles are skipped. The borrow of a field ends on
+/// return, including when a moving pass updates it.
+///
+/// ```compile_fail,E0308
+/// use otter_gc::{BodyTracer, Gc};
+/// fn shared(trace: &mut BodyTracer<'_>, field: &Gc<()>) {
+///     trace.handle(field);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use otter_gc::{BodyTracer, Gc};
+/// fn raw(trace: &mut BodyTracer<'_>, pointer: *mut Gc<()>) {
+///     trace.handle(pointer);
+/// }
+/// ```
+pub struct BodyTracer<'a> {
+    visit: &'a mut SlotVisitor<'a>,
+}
+
+impl BodyTracer<'_> {
+    /// Visit the actual compressed field, preserving its payload type.
+    #[inline]
+    pub fn handle<T: ?Sized>(&mut self, field: &mut crate::Gc<T>) {
+        if !field.is_null() {
+            (self.visit)(std::ptr::from_mut(field).cast());
+        }
+    }
+
+    /// Visit the compressed portion of a tagged or type-erased field.
+    ///
+    /// # Safety
+    /// The word must hold a valid GC edge for this pass, not an immediate
+    /// or an arbitrary integer. The caller must maintain any enclosing tag.
+    #[inline]
+    pub unsafe fn compressed(&mut self, field: &mut RawGc) {
+        (self.visit)(field);
+    }
+}
+
+/// Bind a collector-owned slot operation for the duration of a body walk.
+/// The callback must consume each field synchronously.
+#[doc(hidden)]
+#[inline]
+pub fn body_tracer<'a>(visit: &'a mut SlotVisitor<'_>) -> BodyTracer<'a> {
+    BodyTracer { visit }
+}
 
 /// Read-only concurrent marking consumes one already classified offset.
 pub type ConcurrentSlotVisitor<'a> = dyn FnMut(RawGc) + 'a;
@@ -143,7 +195,7 @@ pub trait Traceable: 'static {
     /// Optional strong-slot walk for whole-image relocation. An owner may
     /// omit duplicate visits to slots in another body traced by the image.
     /// The default uses ordinary tracing.
-    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> = None;
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut BodyTracer<'_>)> = None;
 
     /// Walk the young edges of an old object recorded by the write barrier.
     ///
@@ -283,9 +335,10 @@ pub trait SafeFinalize: SafeTraceable {
     fn finalize_safe(&mut self);
 }
 
-/// Safe-only counterpart of [`Traceable`] — the trait downstream
-/// crates that keep `forbid(unsafe_code)` (e.g. `otter-vm`) impl
-/// to register a GC-managed type.
+/// Typed counterpart of [`Traceable`] for ordinary GC-managed types.
+///
+/// Strong fields are lent to [`BodyTracer`] for the duration of a visit.
+/// Implementations must enumerate all live fields, not copies of handles.
 ///
 /// The blanket impl below converts every `SafeTraceable` into a
 /// `Traceable`, so types only need to spell one trait. The
@@ -303,21 +356,19 @@ pub trait SafeTraceable: 'static {
     /// all strong and weak edges in the image have reached their final homes.
     const IMAGE_TRACE_ONCE: bool = false;
 
-    /// Walk every outgoing GC reference owned by `self`,
-    /// yielding the slot's address (`*mut RawGc`) to `visitor`.
-    /// Must not allocate or retain the visitor (same contract
-    /// as [`Traceable::trace_slots`], minus the pointer-validity
-    /// precondition).
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>);
+    /// Lend every outgoing strong handle to the collector. Do not allocate
+    /// or retain the tracer. Tagged and aggregate fields use their own
+    /// typed field walks.
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>);
 
     /// See [`Traceable::IMAGE_SLOTS`]. Every slot stored in this body must
     /// still be relocated, including handles to separate backing stores.
-    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> = None;
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut BodyTracer<'_>)> = None;
 
     /// Safe counterpart to [`Traceable::trace_remembered_slots`]. The default
     /// visits every strong slot; specialized bodies must preserve every young
     /// edge, including targets left young by the visitor.
-    fn trace_remembered_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_remembered_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         self.trace_slots_safe(visitor);
     }
 
@@ -328,7 +379,7 @@ pub trait SafeTraceable: 'static {
     /// A body with no trailing array keeps this default. A body that
     /// traces a trailing array must override it, or the collector walks
     /// the stack past the payload.
-    fn trace_pending_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_pending_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         self.trace_slots_safe(visitor);
     }
 
@@ -358,7 +409,7 @@ pub trait SafeTraceable: 'static {
 
 impl<T: SafeTraceable> Traceable for T {
     const TYPE_TAG: u8 = <Self as SafeTraceable>::TYPE_TAG;
-    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> =
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut BodyTracer<'_>)> =
         <Self as SafeTraceable>::IMAGE_SLOTS;
     const IMAGE_TRACE_ONCE: bool = <Self as SafeTraceable>::IMAGE_TRACE_ONCE;
     const MAP_WORD: crate::cell_map::MapWord = <Self as SafeTraceable>::MAP_WORD;
@@ -371,10 +422,10 @@ impl<T: SafeTraceable> Traceable for T {
     /// caller (the GC's mark / scavenge dispatch) upholds it.
     unsafe fn trace_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
         // SAFETY: per the Traceable contract, `this` references
-        // a fully-constructed `Self`; we re-borrow as `&Self`
+        // a fully-constructed `Self`; we re-borrow as `&mut Self`
         // for the duration of the safe call.
         unsafe {
-            (*this).trace_slots_safe(visitor);
+            (*this).trace_slots_safe(&mut body_tracer(visitor));
         }
     }
 
@@ -382,7 +433,7 @@ impl<T: SafeTraceable> Traceable for T {
         // SAFETY: same bridge contract as `trace_slots`, minus the
         // in-heap requirement.
         unsafe {
-            (*this).trace_pending_slots_safe(visitor);
+            (*this).trace_pending_slots_safe(&mut body_tracer(visitor));
         }
     }
 
@@ -395,7 +446,7 @@ impl<T: SafeTraceable> Traceable for T {
 
     unsafe fn trace_remembered_slots(this: *mut Self, visitor: &mut SlotVisitor<'_>) {
         // SAFETY: same payload-validity contract as `trace_slots`.
-        unsafe { (*this).trace_remembered_slots_safe(visitor) }
+        unsafe { (*this).trace_remembered_slots_safe(&mut body_tracer(visitor)) }
     }
 
     const CONCURRENT_MARKING: bool = <Self as SafeTraceable>::CONCURRENT_MARKING;
@@ -585,7 +636,7 @@ impl TraceTable {
                     // As in trace_wrapper, registration guarantees that the
                     // header precedes a fully initialized, exclusive T.
                     let payload = header.cast::<u8>().add(size_of::<GcHeader>()).cast::<T>();
-                    trace(&mut *payload, &mut visit);
+                    trace(&mut *payload, &mut body_tracer(&mut visit));
                 } else {
                     trace_wrapper::<T>(header, &mut visit);
                 }

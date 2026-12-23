@@ -55,10 +55,10 @@
 //! - `crate::context_ops` — the interpreter kernels over contexts.
 //! - `benchmarks/measurements/2026-09-27-environments-contract.md`.
 
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::SlotVisitor;
 
 use crate::Value;
 use crate::eval_env::EvalExtensionHandle;
@@ -120,21 +120,21 @@ const _: [(); 8] = [(); std::mem::align_of::<ContextBody>()];
 impl otter_gc::SafeTraceable for ContextBody {
     const TYPE_TAG: u8 = CONTEXT_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
-        self.parent.trace_value_slot_mut(visitor);
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.parent.trace_body(visitor);
         let base = self.slots_ptr();
         for index in 0..self.traced_word_count() {
             // SAFETY: an allocated context owns exactly `slot_count`
             // initialized slots after the fixed body; the visitor rewrites
             // the slot in place.
-            unsafe { (*base.add(index)).trace_value_slot_mut(visitor) };
+            unsafe { (*base.add(index)).trace_body(visitor) };
         }
     }
 
     /// A pending body on the allocator's stack has no slot array or
     /// extension word yet; only its parent exists.
-    fn trace_pending_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
-        self.parent.trace_value_slot_mut(visitor);
+    fn trace_pending_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.parent.trace_body(visitor);
     }
 }
 

@@ -21,7 +21,7 @@ struct Child {
 
 impl SafeTraceable for Child {
     const TYPE_TAG: u8 = 0xe7;
-    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 fn old_array(heap: &mut GcHeap, value: Value) -> JsArray {

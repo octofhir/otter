@@ -12,7 +12,7 @@
 
 use otter_gc::raw::RawGc;
 use otter_gc::test_support::OpaqueVector;
-use otter_gc::trace::{SlotVisitor, Traceable};
+use otter_gc::trace::{BodyTracer, SlotVisitor, Traceable};
 use otter_gc::{GcHeap, OutOfMemory};
 
 /// Count the slots a trace yields.
@@ -89,13 +89,13 @@ fn young_trailing_allocation_uses_pending_trace_before_publication() {
     }
     impl otter_gc::SafeTraceable for Tail {
         const TYPE_TAG: u8 = 0xF8;
-        fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {
+        fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {
             assert!(
                 self.published,
                 "heap tracer received an unpublished stack body"
             );
         }
-        fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {
+        fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {
             assert!(!self.published);
             PENDING.fetch_add(1, Ordering::Relaxed);
         }

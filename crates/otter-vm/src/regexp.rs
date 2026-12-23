@@ -36,7 +36,8 @@
 use std::cell::Cell;
 
 use engine::Regex;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::BodyTracer;
+use otter_gc::raw::RawGc;
 
 /// VM-agnostic matching with owned result batches and exact work accounting.
 pub(crate) mod engine;
@@ -198,7 +199,7 @@ pub struct RegExpPatternBody {
 impl otter_gc::SafeTraceable for RegExpPatternBody {
     const TYPE_TAG: u8 = REGEXP_PATTERN_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl RegExpPatternBody {

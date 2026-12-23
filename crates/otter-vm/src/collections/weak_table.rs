@@ -43,7 +43,7 @@
 
 use std::marker::PhantomData;
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 use super::WeakCollectionKey;
 use crate::Value;
@@ -349,7 +349,7 @@ impl<K: WeakTableKind> otter_gc::SafeTraceable for WeakTableBody<K> {
     /// kept alive by the table, and values become live only through
     /// the fixpoint once their key is. The collection body's
     /// `ephemeron_via` hook walks them through the handle.
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 /// The table payload behind `table`, or `None` for a null handle.

@@ -138,10 +138,8 @@ impl JsString {
     /// and never change under a move, so only the handle needs updating. Used
     /// where a `JsString` is stored in a collector-visited slot that is not a
     /// `Value` (e.g. `MapKey::String`).
-    pub(crate) fn trace_handle_slot(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        if !self.handle.is_null() {
-            visitor(std::ptr::from_mut(&mut self.handle).cast());
-        }
+    pub(crate) fn trace_handle_slot(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
+        visitor.handle(&mut self.handle);
     }
 }
 

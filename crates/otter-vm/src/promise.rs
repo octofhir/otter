@@ -35,7 +35,8 @@
 use crate::Value;
 use crate::execution_context::ExecutionContext;
 use crate::microtask::{Microtask, MicrotaskKind};
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::BodyTracer;
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`PurePromiseBody`].
 pub const PURE_PROMISE_BODY_TYPE_TAG: u8 = 0x19;
@@ -61,9 +62,9 @@ impl PromiseState {
 }
 
 impl crate::pelt::PeltField for PromiseState {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         match self {
-            Self::Fulfilled(value) | Self::Rejected(value) => value.trace_value_slot_mut(visitor),
+            Self::Fulfilled(value) | Self::Rejected(value) => value.trace_body(visitor),
             Self::Pending => {}
         }
     }
@@ -106,12 +107,12 @@ pub struct PromiseReaction {
 }
 
 impl crate::pelt::PeltField for PromiseReaction {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        self.capability.promise.trace_value_slot_mut(visitor);
-        self.capability.resolve.trace_value_slot_mut(visitor);
-        self.capability.reject.trace_value_slot_mut(visitor);
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.capability.promise.trace_body(visitor);
+        self.capability.resolve.trace_body(visitor);
+        self.capability.reject.trace_body(visitor);
         self.handler.trace_value_slots_mut(visitor);
-        self.async_context.trace_value_slot_mut(visitor);
+        self.async_context.trace_body(visitor);
     }
 }
 
@@ -156,17 +157,15 @@ pub enum PromiseReactionHandler {
 }
 
 impl PromiseReactionHandler {
-    fn trace_value_slots_mut(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_value_slots_mut(&mut self, visitor: &mut BodyTracer<'_>) {
         match self {
-            Self::Call(Some(handler)) => handler.trace_value_slot_mut(visitor),
+            Self::Call(Some(handler)) => handler.trace_body(visitor),
             Self::Call(None) => {}
             Self::AsyncResume { parked, .. } => {
-                let p = parked as *mut crate::generator::ParkedFrame as *mut RawGc;
-                visitor(p);
+                visitor.handle(parked);
             }
             Self::AsyncGenResume { parked, owner, .. } => {
-                let p = parked as *mut crate::generator::ParkedFrame as *mut RawGc;
-                visitor(p);
+                visitor.handle(parked);
                 owner.trace_value_slots_mut(visitor);
             }
         }

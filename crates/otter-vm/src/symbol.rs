@@ -343,8 +343,8 @@ impl JsSymbol {
     }
 
     /// Forward the handle and the cached description in a writable owner.
-    pub(crate) fn trace_slots(&mut self, visitor: &mut SlotVisitor<'_>) {
-        visitor(std::ptr::from_mut(&mut self.inner).cast());
+    pub(crate) fn trace_slots(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
+        visitor.handle(&mut self.inner);
         if let Some(description) = &mut self.description {
             description.trace_handle_slot(visitor);
         }
@@ -697,7 +697,7 @@ impl SymbolRegistry {
     /// Borrow the registry exclusively for the duration of forwarding.
     pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
         for (_, symbol) in self.entries.borrow_mut().iter_mut() {
-            symbol.trace_slots(visitor);
+            symbol.trace_slots(&mut otter_gc::raw::body_tracer(visitor));
         }
     }
 

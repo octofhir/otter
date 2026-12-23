@@ -231,19 +231,11 @@ so denied imports fail at resolve time, not at call time.
 
 ### `Pelt` derive — `SafeTraceable` body
 
-Replaces hand-written `Traceable` impls on GC body structs. The
-derive walks fields:
-
-- `Gc<T>` / `Value` → call `PeltField::pelt_trace` on the mutable field
-- `Option<Gc<T>>` → emit conditional trace
-- `[Gc<T>; N]` / `SmallVec<[Gc<T>; _]>` → emit per-element trace
-- Plain `Copy` primitives / non-GC fields → skip
-- Foreign types → require `#[pelt(skip)]` annotation or compile
-  error pointing at the field
-
-Compile-fail tests cover: untagged foreign type, wrong inner type
-for `Option<…>`, missing `#[pelt(skip)]` annotation on a primitive
-union with unclear safety.
+The derive implements `SafeTraceable`. Each field is passed by exclusive
+borrow to `PeltField::pelt_trace` or its `#[pelt(via = path)]` function.
+Both receive a `BodyTracer`, not a raw slot callback. Containers recurse
+through their own field implementations. Use `#[pelt(skip)]` only for
+fields with no managed edges.
 
 ### `Groom` derive — `Finalize` impl
 

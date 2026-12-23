@@ -45,7 +45,7 @@ use crate::{
     ActivationStack, Interpreter, JsObject, Local, Value, VmError, closure::JsClosure,
     handles::HandleScope, object,
 };
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ClosureRareBody`].
 pub const CLOSURE_RARE_BODY_TYPE_TAG: u8 = 0x30;
@@ -99,7 +99,7 @@ impl Default for ClosureRareBody {
 impl otter_gc::SafeTraceable for ClosureRareBody {
     const TYPE_TAG: u8 = CLOSURE_RARE_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         use crate::pelt::PeltField as _;
         self.own_props.pelt_trace(visitor);
         self.constructor_layouts.pelt_trace(visitor);

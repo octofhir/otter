@@ -23,7 +23,7 @@
 
 #![forbid(unsafe_code)]
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 use super::array_buffer::JsArrayBuffer;
 
@@ -65,7 +65,7 @@ impl otter_gc::SafeTraceable for DataViewBodyGc {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(DATA_VIEW_BODY_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         // The backing `JsArrayBuffer` owns its own GC handles
         // (`LocalArrayBufferHandle` / `SharedArrayBufferHandle`);
         // forward the trace so its body survives the cycle.
@@ -73,11 +73,10 @@ impl otter_gc::SafeTraceable for DataViewBodyGc {
         if let Some(expando) = &mut self.expando
             && !expando.is_null()
         {
-            let p = expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(expando);
         }
         if let Some(proto) = &mut self.custom_proto {
-            proto.trace_value_slot_mut(visitor);
+            proto.trace_body(visitor);
         }
     }
 }

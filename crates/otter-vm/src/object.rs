@@ -109,9 +109,10 @@ use crate::property_atom::{AtomId, AtomizedPropertyKey};
 use crate::proxy::JsProxy;
 use crate::string::{JsString, to_utf16_vec};
 use crate::symbol::JsSymbol;
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 use smallvec::SmallVec;
 
 mod descriptor;
@@ -319,7 +320,7 @@ pub trait TracedHostObjectData: Any {
 trait ErasedTracedHostObjectData {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    fn trace_gc_slots_erased(&mut self, visitor: &mut SlotVisitor<'_>);
+    fn trace_gc_slots_erased(&mut self, visitor: &mut BodyTracer<'_>);
     fn visit_function_ids_erased(&self, visitor: &mut dyn FnMut(u32));
 }
 
@@ -332,9 +333,9 @@ impl<T: TracedHostObjectData> ErasedTracedHostObjectData for T {
         self
     }
 
-    fn trace_gc_slots_erased(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_gc_slots_erased(&mut self, visitor: &mut BodyTracer<'_>) {
         let mut tracer = HostDataTracer {
-            visitor: &mut |value| value.trace_value_slot_mut(visitor),
+            visitor: &mut |value| value.trace_body(visitor),
         };
         self.trace_gc_slots(&mut tracer);
     }
@@ -407,7 +408,7 @@ impl HostData {
         }
     }
 
-    fn trace_gc_slots(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_gc_slots(&mut self, visitor: &mut BodyTracer<'_>) {
         if let Self::Traced(data) = self {
             data.trace_gc_slots_erased(visitor);
         }
@@ -1066,11 +1067,6 @@ impl ExoticSlot {
     pub fn set(&mut self, handle: ExoticHandle) {
         self.handle = handle;
     }
-
-    /// Address of the handle, for the tracer.
-    fn slot_ptr(&mut self) -> *mut RawGc {
-        &mut self.handle as *mut ExoticHandle as *mut RawGc
-    }
 }
 
 /// Rare/exotic object state, kept out of [`ObjectBody`] so ordinary
@@ -1209,47 +1205,41 @@ impl otter_gc::SafeTraceable for ExoticSlots {
     const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = EXOTIC_SLOTS_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, v: &mut BodyTracer<'_>) {
         if !self.instance_root.is_null() {
-            let slot = &mut self.instance_root as *mut ShapeHandle as *mut RawGc;
-            v(slot);
+            v.handle(&mut self.instance_root);
         }
         if !self.symbol_props.is_null() {
-            let slot = &mut self.symbol_props as *mut SymbolPropsHandle as *mut RawGc;
-            v(slot);
+            v.handle(&mut self.symbol_props);
         }
         // The metadata records hold no GC references, but the table CELL
         // is a heap object this sidecar keeps alive — an untraced handle
         // here is a table the next full collection frees out from under
         // the object.
         if !self.slots.is_null() {
-            let slot = &mut self.slots as *mut SlotMetaHandle as *mut RawGc;
-            v(slot);
+            v.handle(&mut self.slots);
         }
         if !self.dictionary_keys.is_null() {
-            let slot = &mut self.dictionary_keys as *mut DictKeysHandle as *mut RawGc;
-            v(slot);
+            v.handle(&mut self.dictionary_keys);
         }
         if !self.error_stack_frames.is_null() {
-            let slot = &mut self.error_stack_frames as *mut ErrorStackHandle as *mut RawGc;
-            v(slot);
+            v.handle(&mut self.error_stack_frames);
         }
         if let Some(stack) = &mut self.error_stack_string {
             stack.trace_handle_slot(v);
         }
         if let Some(native) = &mut self.call_native {
-            native.trace_value_slot_mut(v);
+            native.trace_body(v);
         }
         if let Some(native) = &mut self.constructor_native {
-            native.trace_value_slot_mut(v);
+            native.trace_body(v);
         }
         if let Some(data) = self
             .host_data
             .as_mut()
             .and_then(|data| data.downcast_mut::<MappedArgumentsData>())
         {
-            let p = &mut data.context as *mut crate::context::ContextHandle as *mut RawGc;
-            v(p);
+            v.handle(&mut data.context);
         }
         if let Some(data) = self.host_data.as_mut() {
             data.trace_gc_slots(v);
@@ -1411,7 +1401,7 @@ impl otter_gc::SafeTraceable for ErrorStackBody {
     const TYPE_TAG: u8 = ERROR_STACK_BODY_TYPE_TAG;
 
     /// Deliberately empty: records and name bytes hold no GC references.
-    fn trace_slots_safe(&mut self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _v: &mut BodyTracer<'_>) {}
 }
 
 /// The payload behind `handle`, or `None` for a null handle.
@@ -1532,7 +1522,7 @@ impl otter_gc::SafeTraceable for SlotMetaBody {
     const TYPE_TAG: u8 = SLOT_META_BODY_TYPE_TAG;
 
     /// Deliberately empty: [`SlotMeta`] holds no GC references.
-    fn trace_slots_safe(&mut self, _v: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _v: &mut BodyTracer<'_>) {}
 }
 
 /// The table payload behind `handle`, or `None` for a null handle.
@@ -2457,7 +2447,7 @@ impl std::fmt::Debug for ObjectBody {
 
 impl ObjectBody {
     /// Trace the fixed body's handles: shape, prototype, slab, sidecar.
-    fn trace_fixed_slots(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_fixed_slots(&mut self, v: &mut BodyTracer<'_>) {
         // No shape-validity assert here: an image restore traces bodies
         // while their handles still carry the capture isolate's offsets,
         // so a trace-entry read of the shape cell would dereference
@@ -2465,8 +2455,7 @@ impl ObjectBody {
         // Every object names its shape, a dictionary object its lineage's
         // dictionary shape; the shape keeps the prototype alive.
         if !self.shape.is_null() {
-            let p = &mut self.shape as *mut ShapeHandle as *mut RawGc;
-            v(p);
+            v.handle(&mut self.shape);
         }
         // The out-of-line slab is an ordinary GC body: trace the handle so a
         // moving collection rewrites it, and let the slab trace its own
@@ -2477,19 +2466,18 @@ impl ObjectBody {
                 "ObjectBody.slab holds a garbage handle {:#x}",
                 self.slab.offset(),
             );
-            let p = &mut self.slab as *mut slot_slab::SlotSlabHandle as *mut RawGc;
-            v(p);
+            v.handle(&mut self.slab);
         }
         // The exotic sidecar is its own GC body: trace the handle so a
         // moving collection rewrites it, and let the sidecar trace its own
         // slots through its `Traceable` impl.
         if !self.exotic.is_null() {
-            v(self.exotic.slot_ptr());
+            v.handle(&mut self.exotic.handle);
         }
     }
 
     #[inline]
-    fn trace_owned_slots<const FOLLOW_SLAB: bool>(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_owned_slots<const FOLLOW_SLAB: bool>(&mut self, v: &mut BodyTracer<'_>) {
         self.trace_fixed_slots(v);
         // Fixed handles have been rewritten before capacity/count are read.
         // Live slots fill the in-object prefix first, then the slab suffix
@@ -2503,14 +2491,14 @@ impl ObjectBody {
         for index in 0..count.min(inline) {
             // SAFETY: `index` is below both the live count and the reserved
             // in-object capacity.
-            unsafe { (*values.add(index)).trace_value_slot_mut(v) };
+            unsafe { (*values.add(index)).trace_body(v) };
         }
         if FOLLOW_SLAB && count > inline {
             // SAFETY: every live overflow slot has a reserved suffix slab.
             let words = unsafe { (*self.slab_body_ptr()).words_ptr() };
             for index in 0..count - inline {
                 // SAFETY: the suffix holds `count - inline` live words.
-                unsafe { (*words.add(index)).trace_value_slot_mut(v) };
+                unsafe { (*words.add(index)).trace_body(v) };
             }
         }
     }
@@ -2531,17 +2519,17 @@ impl otter_gc::SafeTraceable for ObjectBody {
     /// values its slot stores recorded may sit in an old slab the scavenge
     /// never visits on its own. Once an object has spilled, its in-object
     /// words remain live and are traced independently of the overflow suffix.
-    fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, v: &mut BodyTracer<'_>) {
         self.trace_owned_slots::<true>(v);
     }
 
     // Whole-image relocation visits every SlotSlabBody independently.
-    const IMAGE_SLOTS: Option<fn(&mut Self, &mut SlotVisitor<'_>)> =
+    const IMAGE_SLOTS: Option<fn(&mut Self, &mut BodyTracer<'_>)> =
         Some(Self::trace_owned_slots::<false>);
 
     /// The pending payload has no in-object tail yet: its slot values are
     /// the allocation caller's rooted buffer, copied in by the initializer.
-    fn trace_pending_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_pending_slots_safe(&mut self, v: &mut BodyTracer<'_>) {
         self.trace_fixed_slots(v);
     }
 

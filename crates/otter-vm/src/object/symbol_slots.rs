@@ -234,7 +234,7 @@ pub(super) fn define_shaped(
             *key,
             flags,
             is_accessor,
-            &mut |visitor| descriptor.pelt_trace(visitor),
+            &mut |visitor| descriptor.pelt_trace(&mut otter_gc::raw::body_tracer(visitor)),
         )
     })?;
     let scope = otter_gc::HandleScope::new(heap.handle_stack());

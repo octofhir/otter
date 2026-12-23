@@ -18,12 +18,11 @@
 //! # Invariants
 //!
 //! - `pelt_trace` must not allocate inside the GC heap.
-//! - The visitor receives slot pointers (`*mut RawGc`); the
-//!   scavenger may rewrite them in place when objects move.
+//! - The tracer borrows each live field exclusively for in-place relocation.
 //! - Primitive leaf types implement `PeltField` as no-ops so the
 //!   derive can call uniformly without per-field carve-outs at the
 //!   AST level.
-//! - Interior-mutability wrappers are traced through `RefCell::borrow_mut`
+//! - Interior-mutability wrappers are traced through `RefCell::get_mut`
 //!   and `Cell::get_mut`, which reach the cell's own storage; the
 //!   visitor never sees a `Cell::get` copy, which would break
 //!   relocation. `UnsafeCell<…>` fields stay on a hand-rolled
@@ -36,53 +35,52 @@
 //! - [`otter_gc::SafeTraceable`] — trait the derive implements on
 //!   the body type.
 
+#![forbid(unsafe_code)]
+
 use std::cell::{Cell, RefCell};
 
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::BodyTracer;
 
 use crate::{Value, string::JsString};
 
 /// Field-level hook the [`Pelt`](otter_macros::Pelt) derive
-/// dispatches on. Implementors yield one slot pointer per outgoing
-/// `Gc<…>` reference owned by `self`.
+/// dispatches on. Lend each live managed field to the tracer. Shared
+/// owners are not leaves: silently skipping them could drop live edges.
+///
+/// ```compile_fail,E0277
+/// use otter_vm::pelt::PeltField;
+/// fn field<T: PeltField>() {}
+/// field::<std::sync::Arc<otter_gc::Gc<()>>>();
+/// ```
 pub trait PeltField {
     /// Visit every GC slot reachable through `self`.
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>);
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>);
 }
 
 impl PeltField for Value {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        self.trace_value_slot_mut(visitor);
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.trace_body(visitor);
     }
 }
 
 impl PeltField for JsString {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         self.trace_handle_slot(visitor);
     }
 }
 
 impl<T: ?Sized> PeltField for otter_gc::Gc<T> {
-    /// `Gc<T>` is `#[repr(transparent)]` over a 4-byte compressed
-    /// offset that aliases `RawGc`. The visitor receives the address
-    /// of the inline field so the scavenger can rewrite the offset
-    /// in place. Null handles are skipped to match the hand-written
-    /// guards (`if !handle.is_null() { … }`) the derive replaces.
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        if self.is_null() {
-            return;
-        }
-        let slot = self as *mut otter_gc::Gc<T> as *mut RawGc;
-        visitor(slot);
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(self);
     }
 }
 
 impl<T: PeltField> PeltField for Option<T> {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         if let Some(inner) = self {
             inner.pelt_trace(visitor);
         }
@@ -91,7 +89,7 @@ impl<T: PeltField> PeltField for Option<T> {
 
 impl<T: PeltField> PeltField for Vec<T> {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         for item in self {
             item.pelt_trace(visitor);
         }
@@ -100,7 +98,7 @@ impl<T: PeltField> PeltField for Vec<T> {
 
 impl<T: PeltField, const N: usize> PeltField for [T; N] {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         for item in self {
             item.pelt_trace(visitor);
         }
@@ -109,7 +107,7 @@ impl<T: PeltField, const N: usize> PeltField for [T; N] {
 
 impl<A: smallvec::Array<Item = T>, T: PeltField> PeltField for smallvec::SmallVec<A> {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         for item in self {
             item.pelt_trace(visitor);
         }
@@ -120,7 +118,7 @@ impl<K, V: PeltField, S> PeltField for std::collections::HashMap<K, V, S> {
     /// Walks values only — keys never carry GC slots in current
     /// bodies; if that changes the body owner adds a custom impl.
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         for value in self.values_mut() {
             value.pelt_trace(visitor);
         }
@@ -129,7 +127,7 @@ impl<K, V: PeltField, S> PeltField for std::collections::HashMap<K, V, S> {
 
 impl<K, V: PeltField, S> PeltField for indexmap::IndexMap<K, V, S> {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         for value in self.values_mut() {
             value.pelt_trace(visitor);
         }
@@ -138,7 +136,7 @@ impl<K, V: PeltField, S> PeltField for indexmap::IndexMap<K, V, S> {
 
 impl<A: PeltField, B: PeltField> PeltField for (A, B) {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         self.0.pelt_trace(visitor);
         self.1.pelt_trace(visitor);
     }
@@ -146,45 +144,32 @@ impl<A: PeltField, B: PeltField> PeltField for (A, B) {
 
 impl<A: PeltField, B: PeltField, C: PeltField> PeltField for (A, B, C) {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         self.0.pelt_trace(visitor);
         self.1.pelt_trace(visitor);
         self.2.pelt_trace(visitor);
     }
 }
 
-impl<T: ?Sized> PeltField for std::sync::Arc<T> {
-    /// Arc-shared payloads never carry inline GC slots — backing
-    /// stores (`Arc<[u8]>` JSON source bytes, `Arc<libloading::Library>`,
-    /// `Arc<NativeFn>` closures) own foreign data. Bodies that wrap a
-    /// value with GC slots inside an `Arc` must reach in through a
-    /// hand-written impl rather than this no-op.
-    #[inline]
-    fn pelt_trace(&mut self, _visitor: &mut SlotVisitor<'_>) {}
-}
-
 impl<T: PeltField + ?Sized> PeltField for Box<T> {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         (**self).pelt_trace(visitor);
     }
 }
 
 impl<T: PeltField> PeltField for RefCell<T> {
-    /// `RefCell::borrow()` returns a `Ref<T>` whose deref target is
-    /// the cell's inner storage — slot pointers handed to the
-    /// visitor reach the live heap word.
+    /// Exclusive access reaches the live field without a dynamic borrow.
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        self.borrow_mut().pelt_trace(visitor);
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.get_mut().pelt_trace(visitor);
     }
 }
 
 impl<T: PeltField> PeltField for Cell<T> {
-    /// `Cell::get_mut` is the cell's own storage, so slot pointers handed
-    /// to the visitor reach the live heap word.
+    /// Borrow the live field rather than tracing a copy.
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         self.get_mut().pelt_trace(visitor);
     }
 }
@@ -199,7 +184,7 @@ macro_rules! pelt_noop {
         $(
             impl PeltField for $t {
                 #[inline]
-                fn pelt_trace(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+                fn pelt_trace(&mut self, _visitor: &mut BodyTracer<'_>) {}
             }
         )*
     };
@@ -217,45 +202,40 @@ pelt_noop! {
 
 impl<const TAG: u8> PeltField for otter_gc::cell_map::TypeMap<TAG> {
     #[inline]
-    fn pelt_trace(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn pelt_trace(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otter_gc::raw::RawGc;
-
-    fn collect_slots<F: PeltField>(field: &mut F) -> Vec<*mut RawGc> {
-        let mut out: Vec<*mut RawGc> = Vec::new();
-        {
-            let mut push = |p: *mut RawGc| out.push(p);
-            field.pelt_trace(&mut push);
-        }
-        out
+    fn count_slots<F: PeltField>(field: &mut F) -> usize {
+        let mut count = 0;
+        field.pelt_trace(&mut otter_gc::raw::body_tracer(&mut |_| count += 1));
+        count
     }
 
     #[test]
     fn primitives_are_no_ops() {
-        assert!(collect_slots(&mut 42u32).is_empty());
-        assert!(collect_slots(&mut true).is_empty());
-        assert!(collect_slots(&mut "hello".to_string()).is_empty());
+        assert_eq!(count_slots(&mut 42u32), 0);
+        assert_eq!(count_slots(&mut true), 0);
+        assert_eq!(count_slots(&mut "hello".to_string()), 0);
     }
 
     #[test]
     fn value_undefined_skips_visitor() {
         let mut v = Value::UNDEFINED;
-        assert!(collect_slots(&mut v).is_empty());
+        assert_eq!(count_slots(&mut v), 0);
     }
 
     #[test]
     fn option_some_value_visits_once() {
         let mut v = Some(Value::undefined()); // immediate, no slot
-        assert!(collect_slots(&mut v).is_empty());
+        assert_eq!(count_slots(&mut v), 0);
     }
 
     #[test]
     fn vec_iterates_in_order() {
         let mut xs: Vec<Value> = vec![Value::UNDEFINED, Value::NULL, Value::TRUE];
-        assert!(collect_slots(&mut xs).is_empty());
+        assert_eq!(count_slots(&mut xs), 0);
     }
 }

@@ -297,31 +297,17 @@ non-`#[pelt(skip)]` field is funneled through
 `otter_vm::pelt::PeltField::pelt_trace`, which has blanket impls for
 the leaf shapes every body actually uses:
 
-- `Value` → calls `Value::trace_value_slot_mut` on the actual field, not a copy.
-- `Gc<T>` (and aliases such as `JsObject = Gc<ObjectBody>`,
-  `UpvalueCell = Gc<UpvalueCellBody>`) → visitor receives the inline
-  field address as `*mut RawGc`; `Gc::null()` is skipped so the
-  derived body matches the hand-written `if !handle.is_null() { … }`
-  guards byte-for-byte.
-- `Option<T>` / `Vec<T>` / `[T; N]` / `Box<T>` / `RefCell<T>` →
-  derive recurses into the inner `T` (each must implement
-  `PeltField`).
-- `bool` / `char` / `String` / every integer / `f32` / `f64` / `()`
-  → no-op impls so the derive can call uniformly; tag these with
-  `#[pelt(skip)]` only when you want to document intent.
+- `Gc<T>` and its aliases lend the actual field to `BodyTracer::handle`.
+  Null handles are skipped. Tagged `Value` fields preserve their tag.
+- `Option<T>`, `Vec<T>`, arrays and boxes recurse into the stored elements.
+- `Cell<T>` and `RefCell<T>` use `get_mut`. Tracing a copy would lose
+  relocation updates.
+- Primitive fields do not emit edges.
 
-Fields whose type does **not** implement `PeltField` (foreign
-records, ICU formatter state, `BigInt`, `JsString` until it lands
-on a GC body, custom enums) must carry `#[pelt(skip)]` — otherwise
-the derive fails at compile time with the field span underlined.
-This is the load-bearing safety property: silent omissions become
-loud trait-bound errors.
-
-`Cell<Value>` is intentionally **not** covered by a blanket impl:
-visiting through `Cell::get()` would walk a value *copy*, not the
-live cell slot, breaking relocation. Bodies with that shape stay
-on a hand-written `SafeTraceable` impl until a safe escape hatch
-(e.g. `#[pelt(via = path)]`) ships.
+Use `#[pelt(via = path)]` for a custom walk accepting `&mut FieldType`
+and `&mut otter_gc::BodyTracer<'_>`. Only skip fields that contain no
+edges the collector must follow. An unsupported field without an explicit
+walk or skip fails to compile.
 
 ```rust,ignore
 use otter_macros::Pelt;

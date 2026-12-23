@@ -196,13 +196,12 @@ impl otter_gc::SafeTraceable for LocalArrayBufferBodyGc {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(LOCAL_ARRAY_BUFFER_BODY_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         if let Some(expando) = &mut self.expando {
-            let p = expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(expando);
         }
         if let Some(proto) = &mut self.prototype_override {
-            proto.trace_value_slot_mut(visitor);
+            proto.trace_body(visitor);
         }
         // No outgoing GC slots — the byte storage and its cached base are
         // plain data.
@@ -302,13 +301,12 @@ impl otter_gc::SafeTraceable for SharedArrayBufferBodyGc {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(SHARED_ARRAY_BUFFER_BODY_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         if let Some(expando) = &mut self.expando {
-            let p = expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(expando);
         }
         if let Some(proto) = &mut self.prototype_override {
-            proto.trace_value_slot_mut(visitor);
+            proto.trace_body(visitor);
         }
         // Bytes live behind an `Arc` outside the cage.
     }
@@ -966,10 +964,10 @@ impl JsArrayBuffer {
     }
 
     /// Forward the handle in the owning view, not a copy of the enum payload.
-    pub(super) fn trace_handle(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    pub(super) fn trace_handle(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         match &mut self.storage {
-            BufferStorage::Local(handle) => visitor(std::ptr::from_mut(handle).cast()),
-            BufferStorage::Shared(handle) => visitor(std::ptr::from_mut(handle).cast()),
+            BufferStorage::Local(handle) => visitor.handle(handle),
+            BufferStorage::Shared(handle) => visitor.handle(handle),
         }
     }
 }
@@ -1020,7 +1018,9 @@ mod tests {
                 BufferStorage::Shared(handle) => std::ptr::from_mut(handle).cast(),
             };
             let mut visited = None;
-            buffer.trace_handle(&mut |slot| assert!(visited.replace(slot).is_none()));
+            buffer.trace_handle(&mut otter_gc::raw::body_tracer(&mut |slot| {
+                assert!(visited.replace(slot).is_none())
+            }));
             assert_eq!(visited, Some(expected));
         }
     }

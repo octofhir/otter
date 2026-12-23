@@ -59,10 +59,11 @@
 use crate::Value;
 use crate::closure_construct::{ClosureRareBody, ClosureRareHandle};
 use crate::object::JsObject;
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`JsClosureBody`].
 pub const JS_CLOSURE_BODY_TYPE_TAG: u8 = 0x23;
@@ -206,7 +207,7 @@ impl otter_gc::SafeTraceable for JsClosureBody {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(JS_CLOSURE_BODY_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         use crate::pelt::PeltField as _;
         self.trace_fixed_fields(visitor);
         let words = self.call_header.bound_words();
@@ -220,7 +221,7 @@ impl otter_gc::SafeTraceable for JsClosureBody {
 
     /// The pending payload has no trailing words yet: its bound values are
     /// the allocator's rooted locals, copied in by the initializer.
-    fn trace_pending_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_pending_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         self.trace_fixed_fields(visitor);
     }
 }
@@ -302,11 +303,11 @@ impl JsClosureBody {
         unsafe { (self as *const Self).add(1).cast_mut().cast::<Value>() }
     }
 
-    fn trace_fixed_fields(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_fixed_fields(&mut self, visitor: &mut BodyTracer<'_>) {
         use crate::pelt::PeltField as _;
         self.call_header.context.pelt_trace(visitor);
         if !self.rare.is_null() {
-            visitor(&mut self.rare as *mut ClosureRareHandle as *mut RawGc);
+            visitor.handle(&mut self.rare);
         }
     }
 
@@ -861,7 +862,7 @@ mod tests {
                 unsafe {
                     (*this_slot).trace_value_slot_mut(visitor);
                     (*context_slot).trace_value_slot_mut(visitor);
-                    (*external_slot).pelt_trace(visitor);
+                    (*external_slot).pelt_trace(&mut otter_gc::raw::body_tracer(visitor));
                 }
             };
             heap.alloc_old_with_roots(
@@ -893,7 +894,7 @@ mod tests {
         let closure = if with_external_roots {
             let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
                 use crate::pelt::PeltField as _;
-                external.pelt_trace(visitor);
+                external.pelt_trace(&mut otter_gc::raw::body_tracer(visitor));
             };
             alloc_closure_with_roots(
                 &mut heap,

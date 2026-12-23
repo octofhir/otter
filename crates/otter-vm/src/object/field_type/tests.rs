@@ -511,7 +511,7 @@ fn numeric_birth_rewrites_disjoint_inline_and_overflow_input_roots() {
     struct Reclaimable([u64; 16384]);
     impl otter_gc::SafeTraceable for Reclaimable {
         const TYPE_TAG: u8 = 0xe8;
-        fn trace_slots_safe(&mut self, _: &mut otter_gc::raw::SlotVisitor<'_>) {
+        fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {
             let _ = self.0[0];
         }
     }

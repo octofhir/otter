@@ -38,7 +38,7 @@
 //!
 //! - [`crate::object::slot_slab`] — the same shape for property storage.
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 use crate::Value;
 
@@ -145,20 +145,20 @@ impl otter_gc::SafeTraceable for ValueSlabBody {
     const IMAGE_TRACE_ONCE: bool = true;
     const TYPE_TAG: u8 = VALUE_SLAB_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         let base = self.values_ptr();
         for index in 0..self.len() {
             // SAFETY: `index < len <= capacity`, and every value in that
             // prefix was written before the slab became reachable.
             let value = unsafe { &mut *base.add(index) };
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     }
 
     /// The trailing array lives in the heap cell, not in this body, so a
     /// pending copy on the stack has nothing to trace: everything
     /// `trace_slots_safe` walks is storage that does not exist yet.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 /// Process address of `slab`'s first value, or null for a null handle.

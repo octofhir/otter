@@ -280,7 +280,7 @@ mod tests {
     impl crate::trace::SafeTraceable for OtherLeaf {
         const TYPE_TAG: u8 = OpaqueLeaf::TYPE_TAG;
 
-        fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+        fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
     }
 
     #[test]

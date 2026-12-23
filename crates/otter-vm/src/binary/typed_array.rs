@@ -457,21 +457,18 @@ impl otter_gc::SafeTraceable for TypedArrayBodyGc {
         count: TypedArrayKind::COUNT,
     };
 
-    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         // Forward to the buffer's GC handle so the backing ArrayBuffer
         // body survives the cycle.
         self.buffer.trace_handle(visitor);
         if !self.expando.is_null() {
-            let p = &mut self.expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(&mut self.expando);
         }
         if let Some(proto) = &mut self.custom_proto {
-            proto.trace_value_slot_mut(visitor);
+            proto.trace_body(visitor);
         }
         if !self.lookup_start.is_null() {
-            let p =
-                &mut self.lookup_start as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(&mut self.lookup_start);
         }
     }
 }
@@ -840,7 +837,7 @@ impl JsTypedArray {
     }
 
     /// Visit the embedded GC handle slot during root tracing.
-    pub(crate) fn trace_handle(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        visitor(std::ptr::from_mut(&mut self.handle).cast());
+    pub(crate) fn trace_handle(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
+        visitor.handle(&mut self.handle);
     }
 }

@@ -54,7 +54,7 @@ mod tests;
 
 use crate::mutator_owned::MutatorCell;
 use crate::{Value, object::ShapeHandle};
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 use otter_gc::{Gc, GcHeap};
 use rustc_hash::FxHashMap;
 
@@ -187,7 +187,7 @@ impl ConstructorLayoutBody {
 
 impl otter_gc::SafeTraceable for ConstructorLayoutBody {
     const TYPE_TAG: u8 = CONSTRUCTOR_LAYOUT_BODY_TYPE_TAG;
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         use crate::pelt::PeltField as _;
         self.prototype.pelt_trace(visitor);
         self.next.pelt_trace(visitor);

@@ -105,9 +105,9 @@ impl IteratorBody {
         heap.record_write(owner, &bag);
     }
 
-    fn trace_properties(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        self.prototype.trace_value_slot_mut(visitor);
-        self.properties.trace_value_slot_mut(visitor);
+    fn trace_properties(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
+        self.prototype.trace_body(visitor);
+        self.properties.trace_body(visitor);
     }
 }
 
@@ -132,17 +132,17 @@ impl otter_gc::SafeTraceable for IteratorBody {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(ITERATOR_STATE_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         self.trace_properties(visitor);
         self.state.trace_slots_safe(visitor);
     }
 
-    fn trace_remembered_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_remembered_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         self.trace_properties(visitor);
         self.state.trace_remembered_slots_safe(visitor);
     }
 
-    fn trace_pending_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_pending_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         self.trace_properties(visitor);
         self.state.trace_pending_slots_safe(visitor);
     }

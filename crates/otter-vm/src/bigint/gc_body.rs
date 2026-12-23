@@ -26,10 +26,10 @@
 //!
 //! - ECMA-262 §6.1.6.2 — The BigInt Type.
 
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::SlotVisitor;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`BigIntBody`].
 pub const BIG_INT_BODY_TYPE_TAG: u8 = 0x25;
@@ -62,7 +62,7 @@ impl otter_gc::SafeTraceable for BigIntBody {
     const MAP_WORD: otter_gc::cell_map::MapWord =
         otter_gc::cell_map::MapWord::of_type(BIG_INT_BODY_TYPE_TAG);
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl BigIntBody {

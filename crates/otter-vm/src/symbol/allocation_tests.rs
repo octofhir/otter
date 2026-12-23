@@ -23,7 +23,7 @@ struct FundingCell {
 }
 impl SafeTraceable for FundingCell {
     const TYPE_TAG: u8 = 0xea;
-    fn trace_slots_safe(&mut self, _: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {}
 }
 #[derive(Clone, Copy, Debug)]
 enum Constructor {

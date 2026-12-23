@@ -20,8 +20,8 @@
 //! - `super::descriptor_install` owns slot and key publication.
 //! - `crate::property_atom` owns spelling and atom identity.
 
+use otter_gc::BodyTracer;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::SlotVisitor;
 use otter_gc::{Gc, GcHeap};
 
 use crate::Value;
@@ -200,7 +200,7 @@ impl DictKeysBody {
 impl otter_gc::SafeTraceable for DictKeysBody {
     const TYPE_TAG: u8 = DICT_KEYS_BODY_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 pub(super) fn body_of(handle: DictKeysHandle) -> Option<*mut DictKeysBody> {

@@ -45,7 +45,8 @@ use crate::collections::{
 };
 use crate::execution_context::ExecutionContext;
 use crate::object::{OBJECT_BODY_TYPE_TAG, ObjectBody};
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::BodyTracer;
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`WeakRefBody`].
 pub const WEAK_REF_BODY_TYPE_TAG: u8 = 0x17;
@@ -156,11 +157,11 @@ pub struct FinalizerCell {
 
 impl crate::pelt::PeltField for FinalizerCell {
     #[inline]
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         // `target` + `unregister_token` are weak per §27.7.4.
         let _ = self.target;
         let _ = self.unregister_token;
-        self.held_value.trace_value_slot_mut(visitor);
+        self.held_value.trace_body(visitor);
     }
 }
 

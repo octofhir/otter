@@ -143,7 +143,7 @@ pub use self_contained::{EscapeRow, SelfContainmentAudit};
 pub use snapshot::{HeapSnapshot, SnapshotObject};
 pub use stats::{GcStats, TYPE_TAG_COUNT, TypeStats};
 pub use store::{GcEdge, GcStore};
-pub use trace::{SafeFinalize, SafeTraceable, Traceable};
+pub use trace::{BodyTracer, SafeFinalize, SafeTraceable, Traceable};
 
 /// Raw collector backend types used by audited VM adapter layers.
 ///
@@ -156,7 +156,7 @@ pub mod raw {
     pub use crate::heap::RootSlotVisitor;
     pub use crate::image_cage::rebase_image_address;
     pub use crate::trace::{
-        ConcurrentSlotVisitor, SlotVisitor, TraceFn, TraceTable, load_concurrent_slot,
+        ConcurrentSlotVisitor, SlotVisitor, TraceFn, TraceTable, body_tracer, load_concurrent_slot,
     };
 }
 

@@ -29,7 +29,8 @@
 #![forbid(unsafe_code)]
 
 use crate::{GeneratorResumeKind, frame_state::ParkedFrameState};
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::BodyTracer;
+use otter_gc::raw::RawGc;
 use std::collections::VecDeque;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`GeneratorBody`].
@@ -168,7 +169,7 @@ impl GeneratorBody {
 
 fn trace_parked_frame_state(
     field: &mut Option<Box<ParkedFrameState>>,
-    visitor: &mut SlotVisitor<'_>,
+    visitor: &mut BodyTracer<'_>,
 ) {
     if let Some(state) = field {
         state.trace_slots(visitor);
@@ -206,7 +207,7 @@ fn record_parked_frame_writes<T: ?Sized>(
 
 fn trace_generator_cold(
     field: &mut Option<Box<crate::cold_frame::ColdFrame>>,
-    visitor: &mut SlotVisitor<'_>,
+    visitor: &mut BodyTracer<'_>,
 ) {
     if let Some(cold) = field {
         cold.trace_cold_slots(visitor);
@@ -215,17 +216,17 @@ fn trace_generator_cold(
 
 fn trace_async_generator_queue(
     field: &mut VecDeque<AsyncGeneratorRequest>,
-    visitor: &mut SlotVisitor<'_>,
+    visitor: &mut BodyTracer<'_>,
 ) {
     for request in field {
         match &mut request.resume {
             GeneratorResumeKind::Next(value)
             | GeneratorResumeKind::Return(value)
-            | GeneratorResumeKind::Throw(value) => value.trace_value_slot_mut(visitor),
+            | GeneratorResumeKind::Throw(value) => value.trace_body(visitor),
         }
-        request.capability.promise.trace_value_slot_mut(visitor);
-        request.capability.resolve.trace_value_slot_mut(visitor);
-        request.capability.reject.trace_value_slot_mut(visitor);
+        request.capability.promise.trace_body(visitor);
+        request.capability.resolve.trace_body(visitor);
+        request.capability.reject.trace_body(visitor);
     }
 }
 
@@ -350,9 +351,8 @@ impl JsGenerator {
     }
 
     /// Trace this handle as a mutable root slot.
-    pub(crate) fn trace_value_slots_mut(&mut self, visitor: &mut SlotVisitor<'_>) {
-        let p = &mut self.inner as *mut otter_gc::Gc<GeneratorBody> as *mut RawGc;
-        visitor(p);
+    pub(crate) fn trace_value_slots_mut(&mut self, visitor: &mut BodyTracer<'_>) {
+        visitor.handle(&mut self.inner);
     }
 
     /// Read-only body access.

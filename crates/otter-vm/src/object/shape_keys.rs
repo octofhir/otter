@@ -45,9 +45,10 @@
 //! # See also
 //! - [`super::shape_body`] — the chain the table flattens.
 
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 use crate::property_atom::AtomId;
 
@@ -192,22 +193,22 @@ impl otter_gc::SafeTraceable for ShapeKeysBody {
     const TYPE_TAG: u8 = SHAPE_KEYS_BODY_TYPE_TAG;
 
     #[inline]
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         for slot in 0..self.len as usize {
             // SAFETY: entries `0..len` are initialized and live with the body.
             let entry = unsafe { &mut *self.entries_ptr().add(slot) };
             if !entry.key.is_null() {
-                visitor(entry.key.slot());
+                entry.key.trace(visitor);
             }
             if !entry.owner.is_null() {
-                visitor((&mut entry.owner as *mut super::shape_body::ShapeHandle).cast::<RawGc>());
+                visitor.handle(&mut entry.owner);
             }
         }
     }
 
     /// The entries live in the heap cell, not in this header, so a pending
     /// copy on the stack has nothing to trace.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 /// The table a new child of `parent` names once its key is `entry`:

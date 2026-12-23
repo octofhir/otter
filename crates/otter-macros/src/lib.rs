@@ -408,17 +408,16 @@ pub fn lodge(input: TokenStream) -> TokenStream {
 /// ```rust,ignore
 /// impl otter_gc::SafeTraceable for ProxyBodyGc {
 ///     const TYPE_TAG: u8 = PROXY_BODY_TYPE_TAG;
-///     fn trace_slots_safe(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-///         otter_vm::pelt::PeltField::pelt_trace(&self.target, visitor);
-///         otter_vm::pelt::PeltField::pelt_trace(&self.handler, visitor);
+///     fn trace_slots_safe(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
+///         otter_vm::pelt::PeltField::pelt_trace(&mut self.target, visitor);
+///         otter_vm::pelt::PeltField::pelt_trace(&mut self.handler, visitor);
 ///     }
 /// }
 /// ```
 ///
-/// Per-field tracers that need custom logic (Cell-shaped interior
-/// mutability, ephemeron entries, etc.) keep their hand-written
-/// `SafeTraceable` impl. See [`docs/book/src/macros/design.md`] for the
-/// full surface and the planned `#[pelt(via = path)]` extension.
+/// Use `#[pelt(via = path)]` for a custom strong field walk. The
+/// function borrows the field and the same `BodyTracer` as the derive.
+/// `Cell` and `RefCell` already have field implementations.
 #[proc_macro_derive(Pelt, attributes(pelt))]
 pub fn pelt_derive(input: TokenStream) -> TokenStream {
     derive_pelt::expand(input)

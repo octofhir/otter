@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 use otter_gc::{GcHeap, HandleScope, SafeFinalize, SafeTraceable};
 
 static FINALIZE_COUNT_REGISTERED: AtomicU32 = AtomicU32::new(0);
@@ -20,7 +20,7 @@ struct RegisteredFinalizerBody(#[allow(dead_code)] u64);
 impl SafeTraceable for RegisteredFinalizerBody {
     const TYPE_TAG: u8 = FINALIZER_REGISTERED_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl SafeFinalize for RegisteredFinalizerBody {
@@ -34,7 +34,7 @@ struct UnregisteredFinalizerBody(#[allow(dead_code)] u64);
 impl SafeTraceable for UnregisteredFinalizerBody {
     const TYPE_TAG: u8 = FINALIZER_UNREGISTERED_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl SafeFinalize for UnregisteredFinalizerBody {
@@ -48,7 +48,7 @@ struct YoungFinalizerBody(#[allow(dead_code)] u64);
 impl SafeTraceable for YoungFinalizerBody {
     const TYPE_TAG: u8 = FINALIZER_YOUNG_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 impl SafeFinalize for YoungFinalizerBody {

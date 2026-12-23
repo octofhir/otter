@@ -3,7 +3,7 @@
 use otter_gc::test_support::OpaqueLeaf;
 
 use otter_gc::raw::RawGc;
-use otter_gc::trace::{EphemeronVisitor, SafeTraceable, SlotVisitor};
+use otter_gc::trace::{BodyTracer, EphemeronVisitor, SafeTraceable};
 
 #[test]
 fn weak_ref_registry_updates_forwarded_young_handles() {
@@ -69,7 +69,7 @@ struct Entry {
 impl SafeTraceable for Entry {
     const TYPE_TAG: u8 = 0x60;
 
-    fn trace_slots_safe(&mut self, _: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
 
     fn trace_ephemeron_slots_safe(&mut self, visit: &mut EphemeronVisitor<'_>) {
         visit(&mut self.key, &mut |strong| strong(&mut self.value));

@@ -2056,9 +2056,16 @@ impl Value {
     /// first rebase their authenticated capture-process cage prefix; ordinary
     /// tracing still rejects a foreign prefix under the existing assertion.
     pub(crate) fn trace_value_slot_mut(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        self.trace_body(&mut otter_gc::raw::body_tracer(visitor));
+    }
+
+    #[inline]
+    pub(crate) fn trace_body(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         if self.prepare_cell_trace() {
-            let slot = &mut self.0 as *mut u64 as *mut otter_gc::raw::RawGc;
-            visitor(slot);
+            let slot = std::ptr::from_mut(&mut self.0).cast::<otter_gc::raw::RawGc>();
+            // SAFETY: the checked pointer tag identifies a compressed edge in the
+            // low word on little-endian targets. The exclusive borrow covers both words.
+            unsafe { visitor.compressed(&mut *slot) };
         }
     }
 }

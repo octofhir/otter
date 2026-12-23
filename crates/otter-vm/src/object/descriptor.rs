@@ -182,15 +182,15 @@ pub enum DescriptorKind {
 }
 
 impl crate::pelt::PeltField for DescriptorKind {
-    fn pelt_trace(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         match self {
-            Self::Data { value } => value.trace_value_slot_mut(visitor),
+            Self::Data { value } => value.trace_body(visitor),
             Self::Accessor { getter, setter } => {
                 if let Some(g) = getter {
-                    g.trace_value_slot_mut(visitor);
+                    g.trace_body(visitor);
                 }
                 if let Some(s) = setter {
-                    s.trace_value_slot_mut(visitor);
+                    s.trace_body(visitor);
                 }
             }
         }
@@ -198,7 +198,7 @@ impl crate::pelt::PeltField for DescriptorKind {
 }
 
 impl crate::pelt::PeltField for PropertyDescriptor {
-    fn pelt_trace(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         self.kind.pelt_trace(visitor);
     }
 }
@@ -422,15 +422,15 @@ fn normalized_accessor_slot(value: Option<Value>) -> Option<Value> {
 }
 
 impl crate::pelt::PeltField for PartialPropertyDescriptor {
-    fn pelt_trace(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         if let Some(value) = &mut self.value {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
         if let Some(getter) = &mut self.get {
-            getter.trace_value_slot_mut(visitor);
+            getter.trace_body(visitor);
         }
         if let Some(setter) = &mut self.set {
-            setter.trace_value_slot_mut(visitor);
+            setter.trace_body(visitor);
         }
     }
 }

@@ -78,6 +78,16 @@ pub(crate) trait FrameEdges {
     fn handle<T>(&mut self, handle: &mut otter_gc::Gc<T>);
 }
 
+impl FrameEdges for otter_gc::BodyTracer<'_> {
+    fn value(&mut self, value: &mut Value) {
+        value.trace_body(self);
+    }
+
+    fn handle<T>(&mut self, handle: &mut otter_gc::Gc<T>) {
+        self.handle(handle);
+    }
+}
+
 impl FrameEdges for SlotVisitor<'_> {
     fn value(&mut self, value: &mut Value) {
         value.trace_value_slot_mut(self);

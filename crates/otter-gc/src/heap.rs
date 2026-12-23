@@ -813,7 +813,7 @@ mod tests {
         struct Owned(u32);
         impl crate::SafeTraceable for Owned {
             const TYPE_TAG: u8 = 1;
-            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+            fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
         }
         impl Drop for Owned {
             fn drop(&mut self) {
@@ -823,7 +823,7 @@ mod tests {
         struct Finalized(u32);
         impl crate::SafeTraceable for Finalized {
             const TYPE_TAG: u8 = 2;
-            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+            fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
         }
         impl crate::trace::SafeFinalize for Finalized {
             fn finalize_safe(&mut self) {
@@ -897,7 +897,7 @@ mod tests {
         struct Resource(Arc<AtomicUsize>);
         impl crate::SafeTraceable for Resource {
             const TYPE_TAG: u8 = 1;
-            fn trace_slots_safe(&mut self, _: &mut crate::trace::SlotVisitor<'_>) {}
+            fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
         }
         impl crate::trace::SafeFinalize for Resource {
             fn finalize_safe(&mut self) {

@@ -72,9 +72,10 @@
 
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 use crate::code_dependencies::{ShapeFact, ShapeWatchers};
 use crate::property_atom::AtomId;
@@ -436,31 +437,27 @@ impl otter_gc::SafeTraceable for ShapeBody {
     const TYPE_TAG: u8 = SHAPE_BODY_TYPE_TAG;
 
     #[inline]
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         use crate::pelt::PeltField as _;
         if !self.parent.is_null() {
-            let p = &mut self.parent as *mut ShapeHandle as *mut RawGc;
-            visitor(p);
+            visitor.handle(&mut self.parent);
         }
         if !self.transition_key.is_null() {
-            let p = &mut self.transition_key.0 as *mut RawGc;
-            visitor(p);
+            self.transition_key.trace(visitor);
         }
         if !self.prototype.is_null() {
-            let p = &mut self.prototype as *mut super::JsObject as *mut RawGc;
-            visitor(p);
+            visitor.handle(&mut self.prototype);
         }
         self.prototype_value.pelt_trace(visitor);
         if !self.previous_layout_root.is_null() {
-            visitor((&mut self.previous_layout_root as *mut ShapeHandle).cast::<RawGc>());
+            visitor.handle(&mut self.previous_layout_root);
         }
         if !self.dictionary.is_null() {
-            let p = &mut self.dictionary as *mut ShapeHandle as *mut RawGc;
-            visitor(p);
+            visitor.handle(&mut self.dictionary);
         }
         self.enum_cache.pelt_trace(visitor);
         if !self.keys.is_null() {
-            visitor((&mut self.keys as *mut super::shape_keys::ShapeKeysHandle).cast::<RawGc>());
+            visitor.handle(&mut self.keys);
         }
     }
 }
@@ -821,19 +818,12 @@ pub(crate) fn lineage_root_of(heap: &GcHeap, shape: ShapeHandle) -> ShapeHandle 
 
 /// Record the old-to-young edge from a new old-space shape to its prototype.
 fn remember_prototype(heap: &mut GcHeap, shape: ShapeHandle, prototype: ShapePrototype) {
-    use crate::pelt::PeltField as _;
-    let mut value = match prototype {
+    let value = match prototype {
         ShapePrototype::Null => return,
         ShapePrototype::Object(object) => crate::Value::object(object),
         ShapePrototype::Value(value) => value,
     };
-    let mut record = |slot: *mut RawGc| {
-        // SAFETY: the slot points into the local copy of the value; it is read
-        // to record the edge only.
-        let raw = unsafe { *slot };
-        heap.record_write_edge(shape, raw);
-    };
-    value.pelt_trace(&mut record);
+    heap.record_write(shape, &value);
 }
 
 /// Allocate a child shape for adding `key` to `parent`.
@@ -1248,6 +1238,13 @@ pub(crate) fn shape_slot_of_atom(
 pub(crate) struct ShapeKey(pub(super) RawGc);
 
 impl ShapeKey {
+    pub(super) fn trace(&mut self, visitor: &mut BodyTracer<'_>) {
+        if !self.is_null() {
+            // SAFETY: every non-null shape key encodes a compressed GC edge.
+            unsafe { visitor.compressed(&mut self.0) };
+        }
+    }
+
     /// The root's key.
     pub(crate) const NULL: Self = Self(RawGc::NULL);
 

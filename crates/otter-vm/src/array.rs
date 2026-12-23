@@ -85,9 +85,10 @@ use std::cell::Cell;
 use crate::Value;
 use crate::number::NumberValue;
 use crate::object::PropertyFlags;
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ArrayBody`].
 ///
@@ -169,17 +170,15 @@ impl otter_gc::SafeTraceable for ArrayBody {
     /// element base. Movement preserves capacity, kind and indexed semantics;
     /// their scalar caches are already current and belong to mutation owners.
     /// Restore rebuilds the own-slot guard after indexed host metadata returns.
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         if !self.slab.is_null() {
-            let p = &mut self.slab as *mut elements::ElementSlabHandle as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(&mut self.slab);
         }
         if !self.exotic.is_null() {
-            let p = &mut self.exotic as *mut ArrayExoticHandle as *mut otter_gc::raw::RawGc;
-            visitor(p);
+            visitor.handle(&mut self.exotic);
         }
         if !self.expando.is_null() {
-            visitor(std::ptr::from_mut(&mut self.expando).cast());
+            visitor.handle(&mut self.expando);
         }
         self.elements_ptr.set(elements::traced_data_base(self.slab));
     }
@@ -563,26 +562,26 @@ impl otter_gc::trace::SeverRestoredPayload for ArrayExoticSlots {
 impl otter_gc::SafeTraceable for ArrayExoticSlots {
     const TYPE_TAG: u8 = ARRAY_EXOTIC_SLOTS_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         // Mutable visits throughout so moving collections and page-image
         // relocation can rewrite every slot in place.
         if let Some(sparse) = &mut self.sparse_elements {
             for value in sparse.values_mut() {
-                value.trace_value_slot_mut(visitor);
+                value.trace_body(visitor);
             }
         }
         if let Some(accessors) = &mut self.accessors {
             for (getter, setter) in accessors.values_mut() {
                 if let Some(g) = getter {
-                    g.trace_value_slot_mut(visitor);
+                    g.trace_body(visitor);
                 }
                 if let Some(s) = setter {
-                    s.trace_value_slot_mut(visitor);
+                    s.trace_body(visitor);
                 }
             }
         }
         if let Some(proto) = &mut self.prototype_override {
-            proto.trace_value_slot_mut(visitor);
+            proto.trace_body(visitor);
         }
     }
 }

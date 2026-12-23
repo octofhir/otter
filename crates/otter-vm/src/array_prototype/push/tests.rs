@@ -25,7 +25,7 @@ struct StressPrime {
 impl otter_gc::SafeTraceable for StressPrime {
     const TYPE_TAG: u8 = 0xeb;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 fn collecting_setter(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {

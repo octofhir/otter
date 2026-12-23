@@ -126,7 +126,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
             fn trace_slots_safe(
                 &mut self,
-                visitor: &mut ::otter_gc::raw::SlotVisitor<'_>,
+                visitor: &mut ::otter_gc::BodyTracer<'_>,
             ) {
                 #trace_body
             }

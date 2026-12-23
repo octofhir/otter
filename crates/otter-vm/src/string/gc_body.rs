@@ -65,9 +65,10 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-ecmascript-language-types-string-type>
 
+use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 mod splice;
 
@@ -537,22 +538,27 @@ impl otter_gc::SafeTraceable for JsStringBody {
     const TYPE_TAG: u8 = JS_STRING_BODY_TYPE_TAG;
 
     #[inline]
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         match self.kind {
             STRING_REPR_CONS | STRING_REPR_BUFFERED => {
                 let slots = self.pair_slots();
-                visitor(slots);
-                // SAFETY: a cons reserved two trailing handle words.
-                visitor(unsafe { slots.add(1) });
+                // SAFETY: both representations store two initialized trailing edges.
+                unsafe {
+                    visitor.compressed(&mut *slots);
+                    visitor.compressed(&mut *slots.add(1));
+                }
             }
-            STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => visitor(self.pair_slots()),
+            STRING_REPR_SLICED_FLAT | STRING_REPR_SLICED_LATIN1 => {
+                // SAFETY: slices store the backing string in the first trailing word.
+                unsafe { visitor.compressed(&mut *self.pair_slots()) };
+            }
             _ => {}
         }
     }
 
     /// A pending body is the fixed part alone: a rope's children are written
     /// by its initializer, rooted by its allocator until then.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 
     /// Visited concurrently under the layout lock: flattening rewrites a
     /// rope's pointer words in place through

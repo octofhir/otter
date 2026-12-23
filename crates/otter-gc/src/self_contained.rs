@@ -360,7 +360,7 @@ mod tests {
         heap.register_traceable::<EscapingBody>();
         let leaf = heap.alloc(OpaqueLeaf { payload: 3 }).expect("leaf");
         heap.alloc(EscapingBody {
-            outside: vec![leaf.raw(), leaf.raw()],
+            outside: vec![leaf, leaf],
         })
         .expect("escaping body");
         let audit = heap.audit_self_containment();
@@ -394,15 +394,15 @@ mod tests {
     /// The shape the audit exists to catch: references parked in a `Vec`
     /// the collector does not own.
     struct EscapingBody {
-        outside: Vec<RawGc>,
+        outside: Vec<Gc<OpaqueLeaf>>,
     }
 
     impl crate::trace::SafeTraceable for EscapingBody {
         const TYPE_TAG: u8 = 0xC7;
 
-        fn trace_slots_safe(&mut self, visitor: &mut crate::trace::SlotVisitor<'_>) {
+        fn trace_slots_safe(&mut self, visitor: &mut crate::BodyTracer<'_>) {
             for slot in &mut self.outside {
-                visitor(slot as *mut RawGc);
+                visitor.handle(slot);
             }
         }
     }
@@ -416,10 +416,11 @@ mod tests {
     impl crate::trace::SafeTraceable for ForwardingBody {
         const TYPE_TAG: u8 = 0xC8;
 
-        fn trace_slots_safe(&mut self, visitor: &mut crate::trace::SlotVisitor<'_>) {
+        fn trace_slots_safe(&mut self, visitor: &mut crate::BodyTracer<'_>) {
             let tag = self.tagged & 0b111;
             let mut bare = RawGc(self.tagged & !0b111);
-            visitor(std::ptr::addr_of_mut!(bare));
+            // SAFETY: the tag has been stripped from this child edge.
+            unsafe { visitor.compressed(&mut bare) };
             self.tagged = bare.0 | tag;
         }
     }

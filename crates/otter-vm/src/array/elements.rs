@@ -43,8 +43,8 @@
 //! - [`crate::value_slab`] — tagged-only storage used by native captures.
 
 use crate::Value;
+use otter_gc::BodyTracer;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::SlotVisitor;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(test)]
@@ -1023,7 +1023,7 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
     /// re-trace reads only the dirty interval, and a slab initialized while
     /// young carries none, so a child that stays young past the promotion
     /// (one a root already copied) would otherwise never be updated again.
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         if self.kind != DenseElementKind::Tagged {
             return;
         }
@@ -1038,7 +1038,7 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
             // SAFETY: the physical tagged interval is initialized and lives in this
             // GC cell, so the collector may rewrite each slot in place.
             let value = unsafe { &mut *self.values_ptr().add(index) };
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
             if old
                 && let Some(raw) = value.as_raw_gc()
                 // SAFETY: the visitor has returned a current, live cell offset.
@@ -1077,12 +1077,12 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
         true
     }
 
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {
         // A stack-resident header has no trailing storage. Callers root pending
         // source values explicitly until they have been copied into the slab.
     }
 
-    fn trace_remembered_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_remembered_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         let start = std::mem::replace(&mut self.dirty_start, u32::MAX).min(self.len);
         let end = std::mem::replace(&mut self.dirty_end, 0).min(self.len);
         if self.kind != DenseElementKind::Tagged {
@@ -1091,7 +1091,7 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
         for index in start..end {
             // SAFETY: the interval is clipped to the initialized tagged prefix.
             let value = unsafe { &mut *self.values_ptr().add(index as usize) };
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
             // The root walk precedes remembered parents. A child it already
             // copied to young to-space will stay young on this visit, so its
             // slot must remain dirty even though this pass rewrote it.

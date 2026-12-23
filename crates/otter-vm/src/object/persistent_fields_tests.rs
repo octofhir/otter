@@ -24,7 +24,7 @@ struct Child {
 impl SafeTraceable for Child {
     const TYPE_TAG: u8 = 0xe8;
 
-    fn trace_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 fn capacity_root(heap: &mut GcHeap, capacity: usize) -> ShapeHandle {

@@ -33,7 +33,7 @@
 //! - Old space: a backing store lives as long as the object that owns it,
 //!   so a semispace copy of one is pure overhead.
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 use super::{FieldLayout, FieldLocation};
 use crate::Value;
@@ -118,7 +118,7 @@ impl otter_gc::SafeTraceable for SlotSlabBody {
     const TYPE_TAG: u8 = SLOT_SLAB_BODY_TYPE_TAG;
 
     #[inline]
-    fn trace_slots_safe(&mut self, v: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, v: &mut BodyTracer<'_>) {
         let base = self.words_ptr();
         for index in 0..self.capacity() {
             // SAFETY: `index < capacity`, and the array is live for the
@@ -130,14 +130,14 @@ impl otter_gc::SafeTraceable for SlotSlabBody {
             // SAFETY: same in-range word as above. `Value` owns the precise
             // cell/immediate discrimination and exposes its embedded moving
             // GC offset directly to the collector.
-            unsafe { (*word).trace_value_slot_mut(v) };
+            unsafe { (*word).trace_body(v) };
         }
     }
 
     /// The trailing array lives in the heap cell, not in this body, so a
     /// pending copy on the stack has nothing to trace: everything
     /// `trace_slots_safe` walks is storage that does not exist yet.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 
     const CONCURRENT_MARKING: bool = true;
 

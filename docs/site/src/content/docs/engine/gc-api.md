@@ -149,10 +149,16 @@ and only then touch JS values.
 
 ## Trace Ergonomics
 
-Today, VM payloads implement the current tracing traits manually or reuse
-existing wrappers. `GcTrace` derive macros must generate normal trace
-code over the safe visitor path. Do not add contributor macros
-that expose raw trace tables, raw slot visitors, or manual barrier calls.
+Use `#[derive(Pelt)]` for ordinary VM bodies. Manual implementations of
+`SafeTraceable::trace_slots_safe` take `&mut self` and `&mut BodyTracer<'_>`.
+Pass each strong handle as `visitor.handle(&mut self.child)`. The tracer
+skips nulls and can rewrite the field before returning. Passing a copy
+loses that update. For a tagged `Value` use `PeltField::pelt_trace`.
+
+Pending, remembered and image walks use the same field API. A pending
+body must not access trailing storage that has not been allocated yet.
+Only layout code that proves the representation of a packed edge may use
+the unsafe compressed-word operation.
 
 ## Internal Only
 

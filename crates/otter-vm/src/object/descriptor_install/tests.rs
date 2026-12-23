@@ -24,7 +24,7 @@ use otter_gc::SafeTraceable;
 struct Reclaimable([u64; 16384]);
 impl SafeTraceable for Reclaimable {
     const TYPE_TAG: u8 = 0xe8;
-    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, _visitor: &mut otter_gc::BodyTracer<'_>) {
         let _ = self.0[0];
     }
 }

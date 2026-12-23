@@ -415,7 +415,7 @@ impl Microtask {
                 if let Some(c) = cold {
                     c.trace_cold_slots(visitor);
                 }
-                owner.trace_value_slots_mut(visitor);
+                crate::frame_state::FrameEdges::handle(visitor, owner.body_handle_mut());
             }
         }
     }

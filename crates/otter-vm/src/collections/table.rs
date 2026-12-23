@@ -42,7 +42,7 @@ pub(super) use order::reservation_for;
 
 use std::marker::PhantomData;
 
-use otter_gc::raw::SlotVisitor;
+use otter_gc::BodyTracer;
 
 /// End of a collision chain, and the value of an unused bucket.
 pub const EMPTY: u32 = u32::MAX;
@@ -56,7 +56,7 @@ pub trait TableEntry: Sized + Clone + 'static {
     const TABLE_TYPE_TAG: u8;
 
     /// Visit every GC reference this entry holds.
-    fn trace_entry(&mut self, visitor: &mut SlotVisitor<'_>);
+    fn trace_entry(&mut self, visitor: &mut BodyTracer<'_>);
 
     /// Visit every immediate bytecode function id this entry holds.
     fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32));
@@ -350,7 +350,7 @@ impl<E: TableEntry> OrderedTableBody<E> {
 impl<E: TableEntry> otter_gc::SafeTraceable for OrderedTableBody<E> {
     const TYPE_TAG: u8 = E::TABLE_TYPE_TAG;
 
-    fn trace_slots_safe(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         let mut moved = false;
         for entry in self.entries_mut() {
             let before = entry.identity_key();
@@ -365,7 +365,7 @@ impl<E: TableEntry> otter_gc::SafeTraceable for OrderedTableBody<E> {
     /// The entry array lives in the heap cell, not in this body, so a
     /// pending copy on the stack has nothing to trace: everything
     /// `trace_slots_safe` walks is storage that does not exist yet.
-    fn trace_pending_slots_safe(&mut self, _visitor: &mut SlotVisitor<'_>) {}
+    fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
 /// Handle to a collection's table.

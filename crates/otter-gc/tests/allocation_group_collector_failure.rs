@@ -22,7 +22,7 @@ struct Cell {
 }
 impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xec;
-    fn trace_slots_safe(&mut self, _: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 #[test]

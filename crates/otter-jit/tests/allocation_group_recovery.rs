@@ -50,7 +50,7 @@ struct PressureCell {
 }
 impl SafeTraceable for PressureCell {
     const TYPE_TAG: u8 = 0xeb;
-    fn trace_slots_safe(&mut self, _: &mut otter_gc::raw::SlotVisitor<'_>) {}
+    fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {}
 }
 
 fn source() -> (BytecodeModule, Box<[u32]>) {

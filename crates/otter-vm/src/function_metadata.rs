@@ -47,7 +47,7 @@ pub(crate) enum MetadataProperty {
 }
 
 impl crate::pelt::PeltField for MetadataProperty {
-    fn pelt_trace(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
         if let Self::Overridden(desc) = self {
             desc.pelt_trace(visitor);
         }

@@ -42,8 +42,9 @@
 use crate::Value;
 use crate::string::JsString;
 use crate::symbol::JsSymbol;
+use otter_gc::BodyTracer;
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`MapBody`].
 pub const MAP_BODY_TYPE_TAG: u8 = 0x13;
@@ -301,7 +302,7 @@ impl table::TableEntry for MapEntry {
         self.is_live()
     }
 
-    fn trace_entry(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_entry(&mut self, visitor: &mut BodyTracer<'_>) {
         <Self as crate::pelt::PeltField>::pelt_trace(self, visitor);
     }
 
@@ -343,10 +344,10 @@ impl table::TableEntry for MapEntry {
 }
 
 impl crate::pelt::PeltField for MapEntry {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         if self.is_live() {
-            self.key.trace_value_slot_mut(visitor);
-            self.value.trace_value_slot_mut(visitor);
+            self.key.trace_body(visitor);
+            self.value.trace_body(visitor);
         }
     }
 }
@@ -856,7 +857,7 @@ impl table::TableEntry for SetEntry {
         self.value.is_some()
     }
 
-    fn trace_entry(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn trace_entry(&mut self, visitor: &mut BodyTracer<'_>) {
         <Self as crate::pelt::PeltField>::pelt_trace(self, visitor);
     }
 
@@ -898,12 +899,12 @@ impl table::TableEntry for SetEntry {
 }
 
 impl crate::pelt::PeltField for SetEntry {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         if let Some(key_hash) = &mut self.key_hash {
             <MapKey as crate::pelt::PeltField>::pelt_trace(key_hash, visitor);
         }
         if let Some(value) = &mut self.value {
-            value.trace_value_slot_mut(visitor);
+            value.trace_body(visitor);
         }
     }
 }
@@ -1715,10 +1716,10 @@ fn weak_collection_key(
 }
 
 impl crate::pelt::PeltField for MapKey {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
+    fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         match self {
             // The object key holds a live `Value` slot the collector rewrites.
-            MapKey::ObjectValue(value) => value.trace_value_slot_mut(visitor),
+            MapKey::ObjectValue(value) => value.trace_body(visitor),
             // A string key's body handle moves under a young-gen scavenge, so
             // its slot must be traced too (the equality path reads the body).
             MapKey::String(s, _) => s.trace_handle_slot(visitor),

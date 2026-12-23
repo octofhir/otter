@@ -1,0 +1,29 @@
+otter_cli_startup phase=parse_args elapsed_us=432
+otter_cli_startup phase=build_capabilities elapsed_us=565
+otter_cli_startup phase=vm_gc_heap elapsed_us=43
+otter_cli_startup phase=vm_shape_runtime elapsed_us=115
+otter_cli_startup phase=vm_well_known_symbols elapsed_us=140
+otter_cli_startup phase=vm_error_classes elapsed_us=203
+otter_cli_startup phase=vm_global_this elapsed_us=669
+otter_cli_startup phase=runtime_build elapsed_us=5252
+otter_cli_startup phase=runtime_run_file elapsed_us=3651854
+{"durationMs":3641.3072079999997,"exitCode":0,"stats":{"propertyLoadHits":533666,"propertyLoadMisses":50626,"propertyLoadInstalls":22406,"propertyLoadDisables":2154,"propertyStoreHits":144755,"propertyStoreMisses":91983,"propertyStoreInstalls":2942,"propertyStoreDisables":87,"workUnitsExecuted":50276073,"regexBacktrackSteps":91486,"gcWorkUnits":4205314,"forcedYields":0,"budgetRejections":0,"bytecodeCalls":50261439,"nativeCalls":1570776,"constructCalls":52888,"maxStackDepthObserved":350,"maxTurnAllocatedBytes":344134312,"maxTurnNanos":3620062292,"jitRuntimeCalls":0,"jitGeneratedCalls":50078542,"jitGeneratedCallDeopts":0,"jitCallerInvalidations":0,"jitToRustCallTransitions":0,"jitGeneratedTemplateEntries":50078542,"jitGeneratedTemplateReturns":50078542,"jitGeneratedTemplateDeopts":0,"jitGeneratedOptimizingEntries":0,"jitGeneratedOptimizingReturns":0,"jitGeneratedOptimizingDeopts":0,"jitOptimizedEntries":0,"jitOptimizedOsrEntries":0,"jitOptimizedDeopts":0,"jitCompileAttempts":3731,"jitCodeGenerations":3726,"jitOsrAttempts":14633,"jitRuntimePropertyStubs":927139,"jitRuntimeStubTransitions":1728932,"jitLeafStubTransitions":2100,"jitAllocStubTransitions":0,"jitReentrantStubTransitions":1726832,"jitAllocValueStubOk":481268,"jitAllocValueStubMiss":312,"jitAllocValueStubOutOfMemory":0,"jitAllocValueStubOther":0,"jitReceiverAllocGuardMisses":10,"jitReceiverAllocSpaceMisses":169,"jitReceiverAllocCanonical":475,"jitReceiverAllocDeopts":0,"jitCollectionMethodIcSlots":1042,"jitCollectionMethodIcEmptySlots":60,"jitCollectionMethodIcCollectionSlots":186,"jitCollectionMethodIcLeafStubSlots":122,"jitCollectionMethodIcAllocStubSlots":186,"gcAllocBytesTotal":344953480,"gcLiveObjects":1708780,"gcLiveBytes":158466464,"gcCycles":3,"gcLastPauseMs":7.037790775299072,"gcFullPauseNsTotal":15821082,"gcMinorCycles":21,"gcMinorPauseNsTotal":46040332,"gcMinorRootSlotsScanned":92127,"gcMinorRootSlotsPeak":28805,"gcMinorSlotUpdates":1871309,"gcMinorDirtyCardsScanned":180928,"gcMinorOldHeadersWalked":0,"gcMinorObjectsRetraced":180928,"gcMinorSlotsScanned":4200898}}
+otter_cli_startup phase=done elapsed_us=3652962
+        3.66 real         3.91 user         0.15 sys
+           387334144  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               27985  page reclaims
+                  43  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   3  voluntary context switches
+                6947  involuntary context switches
+         31752071364  instructions retired
+         12289767547  cycles elapsed
+           370264448  peak memory footprint

@@ -1,0 +1,12 @@
+{
+  "baseCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+  "baselineBinarySha256": "986866b77707558586355df759f4a3d8db0b90849cc894dc04d6822f3c8e5c44",
+  "binarySha256": "0b904ad05259dd29ed6c6e467bbe0e7baaba50b4455624d8c53edeb02139fc92",
+  "build": "cargo build --offline --locked --release -p otter-cli --bin otter",
+  "changedSourceSha256": {
+    "crates/otter-vm/src/string/mod.rs": "6922ba1c0b81bc411241b5b8697b731eb80abde35aef9339d05495106a62b50a",
+    "crates/otter-vm/src/string/search.rs": "4565331a45e06ddec5aa910b59c2d3f98fe576791fe2112d830dd1f0436af702",
+    "crates/otter-difftest/corpus/string_search_mixed_width.js": "c5a2954a0108f4e1711a12ade3b21c9ed9d9ffb56e40bdee30fd129f674a62f4"
+  },
+  "comparisonDriverSha256": "0a27bf2e1dc8e7b3e1d863789640a162bad5170362b94dd8fdc7e3ad6af2612c"
+}

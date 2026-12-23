@@ -1,0 +1,245 @@
+{
+  "total": 6859,
+  "top": [
+    {
+      "samples": 513,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 485,
+      "functionName": "scanJSDocCommentTextToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1064362
+    },
+    {
+      "samples": 460,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973120
+    },
+    {
+      "samples": 150,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973133
+    },
+    {
+      "samples": 89,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 88,
+      "functionName": "scanJSDocCommentTextToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1064362
+    },
+    {
+      "samples": 82,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973120
+    },
+    {
+      "samples": 56,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 48,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 45,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 41,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1001242
+    },
+    {
+      "samples": 36,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 11684700
+    },
+    {
+      "samples": 32,
+      "functionName": "doJSDocScan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 2065843
+    },
+    {
+      "samples": 28,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 27,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973133
+    },
+    {
+      "samples": 27,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973120
+    },
+    {
+      "samples": 26,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 24,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 24,
+      "functionName": "scanJSDocCommentTextToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1064400
+    },
+    {
+      "samples": 22,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 22,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973120
+    },
+    {
+      "samples": 21,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 972422
+    },
+    {
+      "samples": 20,
+      "functionName": "scanJsDocToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1065355
+    },
+    {
+      "samples": 18,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 17,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 14,
+      "functionName": "scan",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1007982
+    },
+    {
+      "samples": 12,
+      "functionName": "scanJsDocToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1065355
+    },
+    {
+      "samples": 12,
+      "functionName": "scanIdentifier",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1020135
+    },
+    {
+      "samples": 12,
+      "functionName": "iterateCommentRanges",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 973120
+    },
+    {
+      "samples": 12,
+      "functionName": "getUnmatchedProperties",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/ts-zod.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 3617454
+    }
+  ]
+}

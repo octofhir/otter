@@ -1,0 +1,69 @@
+{
+  "css-live": {
+    "threads": {
+      "Main Thread": 17,
+      "tokio-rt-worker": 1,
+      "otter-isolate": 6295,
+      "otter-jit-compiler-0": 15,
+      "otter-jit-compiler-1": 17,
+      "otter-jit-compiler-3": 18,
+      "otter-jit-compiler-2": 13,
+      "otter-gc-1": 536,
+      "otter-gc-3": 541,
+      "otter-gc-2": 528
+    },
+    "mapFindSamples": 12,
+    "arrayShiftSamples": 35,
+    "collectionPaths": {
+      "otter_vm::collections::map_get::{closure#0}": 43,
+      "otter_vm::collections::map_key_hash": 7,
+      "otter_vm::collections::map_find_entry": 12,
+      "otter_vm::collections::map_set_existing::{closure#0}": 40,
+      "otter_vm::collections::map_set_existing": 12,
+      "otter_vm::collections::map_get": 34,
+      "<otter_vm::collections::MapKey>::matches": 7,
+      "<otter_vm::collections::MapKey>::from_value": 6,
+      "otter_vm::collections::map_set_with_roots::{closure#0}": 1,
+      "otter_vm::collections::map_set_with_roots::{closure#3}": 1,
+      "otter_vm::collections::map_set_with_roots": 1
+    }
+  },
+  "ts-zod": {
+    "threads": {
+      "Main Thread": 10,
+      "otter-isolate": 8865,
+      "otter-jit-compiler-1": 519,
+      "otter-jit-compiler-0": 530,
+      "otter-jit-compiler-3": 553,
+      "otter-jit-compiler-2": 515,
+      "otter-gc-3": 291,
+      "otter-gc-2": 297,
+      "otter-gc-1": 294
+    },
+    "mapFindSamples": 82,
+    "arrayShiftSamples": 0,
+    "collectionPaths": {
+      "otter_vm::collections::set_add_with_roots": 1,
+      "otter_vm::collections::map_get::{closure#0}": 196,
+      "otter_vm::collections::map_set_with_roots": 83,
+      "otter_vm::collections::map_find_entry": 82,
+      "<otter_vm::collections::MapKey>::from_value": 36,
+      "<otter_vm::collections::MapKey>::matches": 21,
+      "otter_vm::collections::map_get": 33,
+      "otter_vm::collections::map_set_with_roots::{closure#0}": 24,
+      "otter_vm::collections::map_set_existing::{closure#0}": 43,
+      "otter_vm::collections::map_set_with_roots::{closure#3}": 18,
+      "otter_vm::collections::set_add": 13,
+      "otter_vm::collections::set_delete::{closure#0}": 2,
+      "otter_vm::collections::map_key_hash": 23,
+      "otter_vm::collections::map_set_existing": 34,
+      "otter_vm::collections::set_find_entry": 10,
+      "otter_vm::collections::set_has::{closure#0}": 4,
+      "otter_vm::collections::map_has::{closure#0}": 5,
+      "otter_vm::collections::set_add::{closure#3}": 5,
+      "otter_vm::collections::set_has": 2,
+      "otter_vm::collections::set_add::{closure#0}": 1,
+      "otter_vm::collections::set_delete": 1
+    }
+  }
+}

@@ -1,0 +1,614 @@
+[
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 0,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 0,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 0,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 1,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 1,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 1,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 2,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 2,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 2,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 3,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 3,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 3,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 4,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 4,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 4,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 5,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 5,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 5,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 6,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 6,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 6,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 7,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 7,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 7,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 8,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 8,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 8,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 9,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 9,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 9,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 10,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 10,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 10,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 11,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 11,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 11,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 12,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 12,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 12,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 13,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 13,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 13,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 14,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 14,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 14,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 15,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 15,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 15,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 16,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 16,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_insert_after_growth.js",
+    "stride": 16,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 0,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 0,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 0,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 1,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 1,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 1,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 2,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 2,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 2,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 3,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 3,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 3,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 4,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 4,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 4,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 5,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 5,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 5,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 6,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 6,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 6,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 7,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 7,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 7,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 8,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 8,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 8,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 9,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 9,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 9,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 10,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 10,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 10,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 11,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 11,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 11,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 12,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 12,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 12,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 13,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 13,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 13,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 14,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 14,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 14,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 15,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 15,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 15,
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 16,
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 16,
+    "mode": "template",
+    "exit": 0
+  },
+  {
+    "case": "collection_rope_keys_after_allocation.js",
+    "stride": 16,
+    "mode": "tiered",
+    "exit": 0
+  }
+]

@@ -1,0 +1,1647 @@
+{
+  "test262": [
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A10.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A10.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A11.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A11.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T10.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T10.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T12.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T12.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T5.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T5.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T6.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T6.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T7.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T7.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T8.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T8.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T9.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A1_T9.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T3.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T3.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A2_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T3.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A3_T3.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T3.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T3.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T5.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A4_T5.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T3.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T3.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T5.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T5.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T6.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A5_T6.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A6.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A6.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A7.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A7.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A8.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A8.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A9.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "S15.5.4.7_A9.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "name.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "name.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "not-a-constructor.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "not-a-constructor.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-bigint.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-bigint.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-errors.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-errors.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-toprimitive.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-toprimitive.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-wrapped-values.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger-wrapped-values.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "position-tointeger.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-bigint.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-bigint.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-errors.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-errors.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-toprimitive.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-toprimitive.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-wrapped-values.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring-wrapped-values.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "searchstring-tostring.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "this-value-not-obj-coercible.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "indexOf",
+      "test": "this-value-not-obj-coercible.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A10.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A10.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A11.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A11.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T10.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T10.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T12.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T12.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T5.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T5.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T6.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T6.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T7.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T7.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T8.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T8.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T9.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A1_T9.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T1.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T1.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T2.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T2.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T3.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T3.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T4.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T4.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T5.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A4_T5.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A6.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A6.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A7.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A7.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A8.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A8.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A9.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "S15.5.4.8_A9.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "name.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "name.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "not-a-constructor.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "not-a-constructor.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "not-a-substring.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "not-a-substring.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "this-value-not-obj-coercible.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "lastIndexOf",
+      "test": "this-value-not-obj-coercible.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailBadLocation.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailBadLocation.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailLocation.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailLocation.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailMissingLetter.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_FailMissingLetter.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_Success.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_Success.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_SuccessNoLocation.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_SuccessNoLocation.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_lengthProp.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "String.prototype.includes_lengthProp.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "coerced-values-of-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "coerced-values-of-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "includes.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "includes.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "length.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "length.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "name.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "name.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "not-a-constructor.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "not-a-constructor.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-position-as-symbol.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-position-as-symbol.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring-as-symbol.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring-as-symbol.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring-regexp-test.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring-regexp-test.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-searchstring.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-this-as-symbol.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-this-as-symbol.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-this.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-abrupt-from-this.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-false-with-out-of-bounds-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-false-with-out-of-bounds-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-true-if-searchstring-is-empty.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "return-true-if-searchstring-is-empty.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-found-with-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-found-with-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-found-without-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-found-without-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-is-regexp-throws.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-is-regexp-throws.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-not-found-with-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-not-found-with-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-not-found-without-position.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "searchstring-not-found-without-position.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "this-is-null-throws.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "this-is-null-throws.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "this-is-undefined-throws.js",
+      "strict": false,
+      "status": 0,
+      "stderr": ""
+    },
+    {
+      "method": "includes",
+      "test": "this-is-undefined-throws.js",
+      "strict": true,
+      "status": 0,
+      "stderr": ""
+    }
+  ],
+  "mixedWidthStress": [
+    {
+      "mode": "interpreter",
+      "stride": 0,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 0,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 0,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 1,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 1,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 1,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 2,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 2,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 2,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 3,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 3,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 3,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 4,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 4,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 4,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 5,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 5,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 5,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 6,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 6,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 6,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 7,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 7,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 7,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 8,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 8,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 8,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 9,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 9,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 9,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 10,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 10,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 10,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 11,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 11,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 11,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 12,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 12,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 12,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 13,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 13,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 13,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 14,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 14,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 14,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 15,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 15,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 15,
+      "status": 0
+    },
+    {
+      "mode": "interpreter",
+      "stride": 16,
+      "status": 0
+    },
+    {
+      "mode": "template",
+      "stride": 16,
+      "status": 0
+    },
+    {
+      "mode": "tiered",
+      "stride": 16,
+      "status": 0
+    }
+  ]
+}

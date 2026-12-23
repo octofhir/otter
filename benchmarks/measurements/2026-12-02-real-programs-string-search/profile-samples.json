@@ -1,0 +1,14 @@
+{
+  "before": {
+    "isolate": 13002,
+    "inLastIndexOf": 3531,
+    "materializingLastIndexOf": 0,
+    "memmoveInLastIndexOf": 3399
+  },
+  "otter": {
+    "isolate": 9353,
+    "inLastIndexOf": 13,
+    "materializingLastIndexOf": 0,
+    "memmoveInLastIndexOf": 0
+  }
+}

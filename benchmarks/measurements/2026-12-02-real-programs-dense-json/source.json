@@ -1,0 +1,36 @@
+{
+  "baseCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+  "build": "cargo build --offline --locked --release -p otter-cli --bin otter",
+  "rustc": [
+    "rustc 1.100.0-beta.7 (fd8e211ae 2026-10-17)",
+    "binary: rustc",
+    "commit-hash: fd8e211ae301c84a86d13cf52a6d3ce08c589e2e",
+    "commit-date: 2026-10-17",
+    "host: aarch64-apple-darwin",
+    "release: 1.100.0-beta.7",
+    "LLVM version: 23.1.4"
+  ],
+  "binarySha256": "986866b77707558586355df759f4a3d8db0b90849cc894dc04d6822f3c8e5c44",
+  "changedSourceSha256": {
+    "crates/otter-difftest/corpus/for_in_empty_array.js": "9ad975fb81f565d5aec5b7a5b2db07e1b26420f2a6b47e46fe5cbec5f1b56bf5",
+    "crates/otter-difftest/corpus/json_record_layout.js": "bacaf0fc301557970adfc8bc97e9416396e4d56b85d8ba6d9ee4222e054d5be7",
+    "crates/otter-jit/src/graph/builder.rs": "01f3a307a07f99225a35a0e85968ee984a8ecebdc47573f0132c2dd546cf2d68",
+    "crates/otter-jit/src/graph/exact_integer_arithmetic.rs": "76a1b4713dab26ecdef707665f08afc5339de2feb112bbc6e85672017a3a3180",
+    "crates/otter-jit/src/graph/fold.rs": "fcd6977373e8eed2c8bd9b10bd585a0736ed4961290477b8ebefcab4c7b33188",
+    "crates/otter-jit/src/graph/mod.rs": "c6c18c4f42afded9eaa632e6a9a4d671ed1c412acde57e3f5860c22ec1e44bf3",
+    "crates/otter-jit/src/graph/phi_repr.rs": "a404de08d4ab92087902dd3087ac6cdb5ed5d2993b742fc0687ea5986ab07048",
+    "crates/otter-vm/src/array.rs": "8ddb448416ad9c07c7569169d9ed3f3389fd3f1469df8a9e074ca918988d5109",
+    "crates/otter-vm/src/array/dense_append.rs": "6bd793c12634118ab33dc0fb8f88981695e030a2efba112d97ebeec532e3b915",
+    "crates/otter-vm/src/array/dense_guard.rs": "355be8e0f24aa1854b44edb1b6a071789b1a36c0372eca596ad7764ac39d7ee7",
+    "crates/otter-vm/src/array/dense_guard/tests.rs": "1e43def1476d5174a07b4f179904ef93016d4f7961783f81742c5f006893d1f3",
+    "crates/otter-vm/src/array/dense_push.rs": "9bf00a50f1c28a65a439a3bf47cbe0ea7f2978d9ad900b0afb8d5f8f09f95044",
+    "crates/otter-vm/src/json/mod.rs": "19fe63d6de245a6ef9de57cb363af4928b9de153891fc824be80e36e39a53b50",
+    "crates/otter-vm/src/json/parse.rs": "a6b27be832254a3f7451ba5c3c3233770032894e6dddb315196a5acc439c2140",
+    "crates/otter-vm/src/json/record.rs": "6a1aa57c38ac849448b06ff2defeb4c590e79f3df1d8fec21ab973322770ddcd",
+    "crates/otter-vm/src/json/stringify.rs": "e746684729fb64b09cdbf19d5c7ea6c2996968476a4f6397336b351e8a4e5234",
+    "crates/otter-vm/src/object.rs": "3048bfe3603223b4ce3f1f066ac8df98564cff93c3ee9f9a7283621fcc4b054d",
+    "crates/otter-vm/src/object/dictionary.rs": "1eac4e1857bb5f8ce1a26698a42141c9c667fd24b86710c935e26688f6ec85c0",
+    "crates/otter-vm/src/object_internal_ops/for_in.rs": "56c64f29491574d7ec435c8e8f34a647b57d59825dce2d4c900a8ab122506252",
+    "crates/otter-vm/src/property_dispatch/elements.rs": "0a45a6a59862ebfa5cdf0a2199c17bd5f3de3be89d19f4e106daa10de2d902c1"
+  }
+}

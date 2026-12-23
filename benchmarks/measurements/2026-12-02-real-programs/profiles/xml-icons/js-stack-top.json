@@ -1,0 +1,245 @@
+{
+  "total": 2686,
+  "top": [
+    {
+      "samples": 1474,
+      "functionName": "tagExpWithClosingIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 46197
+    },
+    {
+      "samples": 936,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1221842
+    },
+    {
+      "samples": 55,
+      "functionName": "getAllMatches",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 2759
+    },
+    {
+      "samples": 42,
+      "functionName": "replaceEntitiesValue",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 44547
+    },
+    {
+      "samples": 19,
+      "functionName": "getAllMatches",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 2759
+    },
+    {
+      "samples": 16,
+      "functionName": "replaceEntitiesValue",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 44547
+    },
+    {
+      "samples": 13,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 35692
+    },
+    {
+      "samples": 8,
+      "functionName": "getAllMatches",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 2595
+    },
+    {
+      "samples": 5,
+      "functionName": "getAllMatches",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 2595
+    },
+    {
+      "samples": 4,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 42313
+    },
+    {
+      "samples": 4,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 38140
+    },
+    {
+      "samples": 4,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 40349
+    },
+    {
+      "samples": 3,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 40338
+    },
+    {
+      "samples": 3,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 40686
+    },
+    {
+      "samples": 3,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 35792
+    },
+    {
+      "samples": 3,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 40623
+    },
+    {
+      "samples": 3,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1221822
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 38866
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 43714
+    },
+    {
+      "samples": 2,
+      "functionName": "buildAttributesMap",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 33679
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 43117
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 35851
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 37184
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 42670
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 38684
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 38670
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 39643
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 40568
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 39846
+    },
+    {
+      "samples": 2,
+      "functionName": "parseXml",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/xml-icons.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 43690
+    }
+  ]
+}

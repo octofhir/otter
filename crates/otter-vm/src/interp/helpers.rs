@@ -435,8 +435,6 @@ pub(crate) fn install_string_iterator_post_bootstrap(
     } else if let Some(string_ctor) = string_ctor.as_native_function() {
         string_ctor
             .own_property_descriptor(heap, "prototype")
-            .ok()
-            .flatten()
             .and_then(|desc| match desc.kind {
                 crate::object::DescriptorKind::Data { value } => value.as_object(),
                 crate::object::DescriptorKind::Accessor { .. } => None,

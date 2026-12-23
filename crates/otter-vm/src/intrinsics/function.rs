@@ -134,9 +134,7 @@ fn install_function_prototype_callable_and_accessors(
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     scope.local(global);
     scope.local(ctor.handle());
-    let descriptor = ctor
-        .own_property_descriptor(heap, "prototype")
-        .map_err(JsSurfaceError::from)?;
+    let descriptor = ctor.own_property_descriptor(heap, "prototype");
     let prototype = match descriptor.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,

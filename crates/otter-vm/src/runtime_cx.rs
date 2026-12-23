@@ -4543,8 +4543,7 @@ mod tests {
                     .as_native_function()
                     .expect("function survives relocation");
                 let descriptor = native
-                    .own_property_descriptor(scope.context().heap_mut(), "payload")
-                    .expect("descriptor lookup")
+                    .own_property_descriptor(scope.context().heap(), "payload")
                     .expect("payload descriptor");
                 match &descriptor.kind {
                     crate::object::DescriptorKind::Data { value } => {

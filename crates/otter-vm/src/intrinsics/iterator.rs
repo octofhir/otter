@@ -302,8 +302,6 @@ pub fn install_iterator_well_knowns_post_bootstrap(
     let iter_value = object::get(global, heap, "Iterator");
     let prototype = if let Some(ctor) = iter_value.as_ref().and_then(|v| v.as_native_function()) {
         ctor.own_property_descriptor(heap, "prototype")
-            .ok()
-            .flatten()
             .and_then(|d| match d.kind {
                 crate::object::DescriptorKind::Data { value } => value.as_object(),
                 _ => None,

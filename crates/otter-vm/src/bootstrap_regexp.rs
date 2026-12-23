@@ -391,9 +391,7 @@ pub fn install_regexp_well_knowns_post_bootstrap(
     else {
         return Ok(());
     };
-    let descriptor = ctor
-        .own_property_descriptor(heap, "prototype")
-        .map_err(JsSurfaceError::from)?;
+    let descriptor = ctor.own_property_descriptor(heap, "prototype");
     let prototype = match descriptor.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,

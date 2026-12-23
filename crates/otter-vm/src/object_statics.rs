@@ -911,12 +911,7 @@ fn native_prototype_property_is_enumerable(
         let key_owned = key_owned_result
             .map_err(|err| object_native_error(ctx.cx.interp, "propertyIsEnumerable", err))?;
         let desc = match key_owned {
-            PropertyKey::String(key) => {
-                let native_desc_result = native.own_property_descriptor(ctx.heap_mut(), &key);
-                native_desc_result.map_err(|err| {
-                    object_native_error(ctx.cx.interp, "propertyIsEnumerable", err.into())
-                })?
-            }
+            PropertyKey::String(key) => native.own_property_descriptor(ctx.heap(), &key),
             PropertyKey::Symbol(sym) => native.own_symbol_property_descriptor(ctx.heap(), sym),
         };
         desc.as_ref().is_some_and(PropertyDescriptor::enumerable)
@@ -1342,11 +1337,7 @@ fn native_function_has_own(
     key: Option<&Value>,
 ) -> bool {
     match expect_property_key(key, gc_heap) {
-        Ok(PropertyKey::String(key)) => native
-            .own_property_descriptor(gc_heap, &key)
-            .ok()
-            .flatten()
-            .is_some(),
+        Ok(PropertyKey::String(key)) => native.own_property_descriptor(gc_heap, &key).is_some(),
         Ok(PropertyKey::Symbol(sym)) => native
             .own_symbol_property_descriptor(gc_heap, sym)
             .is_some(),
@@ -1501,16 +1492,17 @@ fn call_rooted(
                     .expect("receiver stays a class constructor across the define");
                 Ok(Value::class_constructor(class))
             } else if let Some(native) = first.and_then(|v| v.as_native_function()) {
+                let scope = otter_gc::HandleScope::new(gc_heap.handle_stack());
+                let receiver = scope.local(native.handle());
                 let ok = match &key {
-                    PropertyKey::String(key) => native.define_own_property(
-                        gc_heap,
-                        key,
-                        descriptor.complete_for_new_property(),
-                    )?,
+                    PropertyKey::String(key) => {
+                        native.define_own_property_partial(gc_heap, key, descriptor)?
+                    }
                     PropertyKey::Symbol(sym) => {
                         native.define_own_symbol_property(gc_heap, *sym, descriptor)?
                     }
                 };
+                let native = crate::native_function::NativeFunction::from_gc(receiver.get());
                 if !ok {
                     let msg = format!(
                         "Cannot define property '{}' on function {}",
@@ -1753,7 +1745,7 @@ fn call_rooted(
                 let PropertyKey::String(key) = &key else {
                     return Ok(Value::undefined());
                 };
-                match native.own_property_descriptor(gc_heap, key)? {
+                match native.own_property_descriptor(gc_heap, key) {
                     Some(desc) => Ok(Value::object(descriptor_to_object(&desc, interp)?)),
                     None => Ok(Value::undefined()),
                 }

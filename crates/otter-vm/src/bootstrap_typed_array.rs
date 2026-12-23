@@ -174,8 +174,6 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
                     object::get(obj, heap, "prototype")
                 } else if let Some(nf) = ctor.as_native_function() {
                     nf.own_property_descriptor(heap, "prototype")
-                        .ok()
-                        .flatten()
                         .and_then(|d| match d.kind {
                             crate::object::DescriptorKind::Data { value } => Some(value),
                             _ => None,
@@ -1350,10 +1348,7 @@ fn get_abstract_typed_array_prototype(
     heap: &mut otter_gc::GcHeap,
 ) -> Option<JsObject> {
     let ctor = object::get(global, heap, ABSTRACT_CTOR_SLOT)?.as_native_function()?;
-    let desc = ctor
-        .own_property_descriptor(heap, "prototype")
-        .ok()
-        .flatten()?;
+    let desc = ctor.own_property_descriptor(heap, "prototype")?;
     match desc.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,
@@ -1370,8 +1365,6 @@ fn abstract_typed_array_proto_lookup(global: JsObject, heap: &mut otter_gc::GcHe
         .expect("abstract %TypedArray% ctor must be installed before per-kind installers");
     let desc = ctor
         .own_property_descriptor(heap, "prototype")
-        .ok()
-        .flatten()
         .expect("abstract %TypedArray%.prototype must exist");
     match desc.kind {
         crate::object::DescriptorKind::Data { value } => value

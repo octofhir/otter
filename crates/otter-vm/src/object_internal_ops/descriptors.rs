@@ -450,13 +450,11 @@ impl Interpreter {
                     _ => None,
                 });
             };
-            return function_metadata::bound_own_property_descriptor(
+            return Ok(function_metadata::bound_own_property_descriptor(
                 &bound,
-                &mut self.gc_heap,
+                &self.gc_heap,
                 key,
-            )
-            .map_err(VmError::from)
-            .map_err(CommittedValueError::JavaScript);
+            ));
         }
         if let Some(native) = target.as_native_function() {
             return Ok(if let VmPropertyKey::Symbol(sym) = key {
@@ -465,9 +463,7 @@ impl Interpreter {
                 let key = key
                     .string_name()
                     .expect("non-symbol key has string spelling");
-                native
-                    .own_property_descriptor(&mut self.gc_heap, key)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                native.own_property_descriptor(&self.gc_heap, key)
             });
         }
         if let Some(class) = target.as_class_constructor() {
@@ -505,18 +501,14 @@ impl Interpreter {
                     .map_err(CommittedValueError::JavaScript);
             }
             if let Some(native) = ctor.as_native_function() {
-                return native
-                    .own_property_descriptor(&mut self.gc_heap, key)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()));
+                return Ok(native.own_property_descriptor(&self.gc_heap, key));
             }
             if let Some(bound) = ctor.as_bound_function() {
-                return function_metadata::bound_own_property_descriptor(
+                return Ok(function_metadata::bound_own_property_descriptor(
                     &bound,
-                    &mut self.gc_heap,
+                    &self.gc_heap,
                     key,
-                )
-                .map_err(VmError::from)
-                .map_err(CommittedValueError::JavaScript);
+                ));
             }
         }
         Ok(None)

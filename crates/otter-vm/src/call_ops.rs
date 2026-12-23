@@ -1030,18 +1030,14 @@ impl Interpreter {
             return self.construct_prototype_via_get(stack, context, callee);
         }
         if let Some(native) = callee.as_native_function() {
-            return native
-                .own_property_descriptor(&mut self.gc_heap, "prototype")
-                .map_err(|_| VmError::InvalidOperand)
-                .map(|desc| {
-                    desc.and_then(|d| match d.kind {
-                        crate::object::DescriptorKind::Data { value } if value.is_object_type() => {
-                            Some(value)
-                        }
-                        _ => None,
-                    })
-                })
-                .map_err(CommittedValueError::JavaScript);
+            return Ok(native
+                .own_property_descriptor(&self.gc_heap, "prototype")
+                .and_then(|d| match d.kind {
+                    crate::object::DescriptorKind::Data { value } if value.is_object_type() => {
+                        Some(value)
+                    }
+                    _ => None,
+                }));
         }
         Ok(None)
     }

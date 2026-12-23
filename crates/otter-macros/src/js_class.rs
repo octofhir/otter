@@ -1021,8 +1021,6 @@ fn expand_inner(args: &ClassArgs, class_impl: &mut ItemImpl) -> Result<proc_macr
                     .expect("js_class parent must be installed before the subclass");
                 let desc = ctor
                     .own_property_descriptor(heap, "prototype")
-                    .ok()
-                    .flatten()
                     .expect("js_class parent prototype must exist");
                 match desc.kind {
                     ::otter_vm::__macro_support::object::DescriptorKind::Data { value } => value

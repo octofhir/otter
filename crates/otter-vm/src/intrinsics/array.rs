@@ -41,10 +41,7 @@ fn install_array_prototype_length(
     _global: object::JsObject,
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
-    let Some(descriptor) = ctor
-        .own_property_descriptor(&mut *heap, "prototype")
-        .map_err(|_| JsSurfaceError::DefinePropertyFailed("prototype"))?
-    else {
+    let Some(descriptor) = ctor.own_property_descriptor(&*heap, "prototype") else {
         return Err(JsSurfaceError::DefinePropertyFailed("prototype"));
     };
     let object::DescriptorKind::Data { value } = descriptor.kind else {

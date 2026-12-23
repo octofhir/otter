@@ -89,11 +89,7 @@ pub(crate) fn native_new_target_prototype(
                 object::get(obj, scope.context().heap(), "prototype")
             } else if let Some(native) = new_target_raw.as_native_function() {
                 native
-                    .own_property_descriptor(scope.context().heap_mut(), "prototype")
-                    .map_err(|err| NativeError::TypeError {
-                        name,
-                        reason: err.to_string(),
-                    })?
+                    .own_property_descriptor(scope.context().heap(), "prototype")
                     .map(|descriptor| descriptor_value(&descriptor))
             } else {
                 None

@@ -46,8 +46,6 @@ pub fn install_date_well_knowns_post_bootstrap(
     let prototype = if let Some(date_ctor) = date_ctor_value.as_native_function() {
         date_ctor
             .own_property_descriptor(heap, "prototype")
-            .ok()
-            .flatten()
             .and_then(|desc| match desc.kind {
                 object::DescriptorKind::Data { value } => value.as_object(),
                 _ => None,

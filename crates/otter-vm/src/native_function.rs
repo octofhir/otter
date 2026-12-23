@@ -50,6 +50,7 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
+use crate::function_metadata::MetadataProperty;
 use crate::object::{JsObject, PartialPropertyDescriptor, PropertyDescriptor};
 use crate::string::JsString;
 use crate::{NativeCtx, Value};
@@ -80,21 +81,6 @@ pub(crate) type LocalNativeFn = dyn for<'rt> Fn(
     ValueWindow<'_>,
     ValueWindow<'_>,
 ) -> Result<Value, NativeError>;
-
-#[derive(Debug, Clone)]
-enum NativeOwnProperty {
-    Builtin,
-    Deleted,
-    Overridden(PropertyDescriptor),
-}
-
-impl crate::pelt::PeltField for NativeOwnProperty {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        if let Self::Overridden(desc) = self {
-            <PropertyDescriptor as crate::pelt::PeltField>::pelt_trace(desc, visitor);
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct NativeFunctionMetadata {
@@ -269,9 +255,9 @@ pub struct NativeFunctionBody {
     /// Display name retained and traced by this body.
     name: JsString,
     /// Own property state for the built-in `name` property.
-    name_property: NativeOwnProperty,
+    name_property: MetadataProperty,
     /// Own property state for the built-in `length` property.
-    length_property: NativeOwnProperty,
+    length_property: MetadataProperty,
     /// Ordinary own properties installed on native callables, such
     /// as `%Proxy%.revocable`.
     own_properties: JsObject,
@@ -330,7 +316,7 @@ const _: () = {
 impl NativeFunctionBody {
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for property in [&self.name_property, &self.length_property] {
-            if let NativeOwnProperty::Overridden(descriptor) = property {
+            if let MetadataProperty::Overridden(descriptor) = property {
                 crate::code_liveness::visit_descriptor(descriptor, visitor);
             }
         }
@@ -508,14 +494,6 @@ impl otter_gc::trace::ReleaseHostRefs for NativeFunctionBody {
     }
 }
 
-fn default_name_property() -> NativeOwnProperty {
-    NativeOwnProperty::Builtin
-}
-
-fn default_length_property() -> NativeOwnProperty {
-    NativeOwnProperty::Builtin
-}
-
 /// Cheap-to-clone native-function handle.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -592,8 +570,8 @@ impl NativeFunction {
                     call_header,
                     name: name_string,
                     captures: captures_slab,
-                    name_property: default_name_property(),
-                    length_property: default_length_property(),
+                    name_property: MetadataProperty::Builtin,
+                    length_property: MetadataProperty::Builtin,
                     own_properties,
                     fixed_instance_prototype: JsObject::null(),
                     prototype_override: None,
@@ -1120,67 +1098,34 @@ impl NativeFunction {
         })
     }
 
-    /// Return an own property descriptor for native function object
-    /// metadata. Built-in `name` / `length` are non-writable,
-    /// non-enumerable, configurable data properties.
+    /// Read the descriptor directly from the existing metadata or property bag.
+    /// Neither built-in needs string materialization or a collecting heap borrow.
+    #[must_use]
     pub fn own_property_descriptor(
         &self,
-        heap: &mut otter_gc::GcHeap,
+        heap: &otter_gc::GcHeap,
         key: &str,
-    ) -> Result<Option<PropertyDescriptor>, otter_gc::OutOfMemory> {
-        let mut external_visit = no_roots;
-        self.own_property_descriptor_with_roots(heap, key, &mut external_visit)
-    }
-
-    fn own_property_descriptor_with_roots(
-        &self,
-        heap: &mut otter_gc::GcHeap,
-        key: &str,
-        external_visit: &mut RootSlotVisitor<'_>,
-    ) -> Result<Option<PropertyDescriptor>, otter_gc::OutOfMemory> {
-        // Read property metadata under a shared payload borrow, then
-        // build the descriptor outside the borrow so the heap remains
-        // mutable for `native_builtin_descriptor`'s string alloc.
-        enum Slot {
-            Builtin,
-            Deleted,
-            Overridden(PropertyDescriptor),
-            Expando(Option<PropertyDescriptor>),
-        }
-        let body_inner = self.inner;
-        let slot = heap.read_payload(body_inner, |body| {
-            let property = match key {
+    ) -> Option<PropertyDescriptor> {
+        heap.read_payload(self.inner, |body| {
+            let slot = match key {
                 "name" => &body.name_property,
                 "length" => &body.length_property,
-                _ => {
-                    return Slot::Expando(crate::object::get_own_descriptor(
-                        body.own_properties,
-                        heap,
-                        key,
-                    ));
-                }
+                _ => return crate::object::get_own_descriptor(body.own_properties, heap, key),
             };
-            match property {
-                NativeOwnProperty::Builtin => Slot::Builtin,
-                NativeOwnProperty::Deleted => Slot::Deleted,
-                NativeOwnProperty::Overridden(desc) => Slot::Overridden(desc.clone()),
-            }
-        });
-        match slot {
-            Slot::Builtin => {
-                let body_snapshot: NativeFunctionBodySnapshot =
-                    heap.read_payload(body_inner, |body| NativeFunctionBodySnapshot {
-                        name: body.name,
-                        length: body.call_header.length,
-                        name_configurable: body.call_header.name_configurable(),
-                        length_configurable: body.call_header.length_configurable(),
-                    });
-                native_builtin_descriptor(&body_snapshot, heap, key, external_visit).map(Some)
-            }
-            Slot::Deleted => Ok(None),
-            Slot::Overridden(d) => Ok(Some(d)),
-            Slot::Expando(o) => Ok(o),
-        }
+            slot.descriptor(|| {
+                if key == "name" {
+                    (
+                        Value::string(body.name),
+                        body.call_header.name_configurable(),
+                    )
+                } else {
+                    (
+                        Value::number_i32(i32::from(body.call_header.length)),
+                        body.call_header.length_configurable(),
+                    )
+                }
+            })
+        })
     }
 
     /// Return an own symbol-keyed property descriptor stored on the
@@ -1203,10 +1148,10 @@ impl NativeFunction {
     pub(crate) fn enumerable_own_property_keys(&self, heap: &otter_gc::GcHeap) -> Vec<String> {
         heap.read_payload(self.inner, |body| {
             let mut keys = Vec::new();
-            if native_own_property_is_enumerable(&body.name_property, false) {
+            if body.name_property.enumerable() {
                 keys.push("name".to_string());
             }
-            if native_own_property_is_enumerable(&body.length_property, false) {
+            if body.length_property.enumerable() {
                 keys.push("length".to_string());
             }
             keys.extend(crate::object::with_properties(
@@ -1224,10 +1169,10 @@ impl NativeFunction {
     pub(crate) fn own_property_keys(&self, heap: &otter_gc::GcHeap) -> Vec<String> {
         heap.read_payload(self.inner, |body| {
             let mut keys = Vec::new();
-            if !matches!(body.length_property, NativeOwnProperty::Deleted) {
+            if !matches!(body.length_property, MetadataProperty::Deleted) {
                 keys.push("length".to_string());
             }
-            if !matches!(body.name_property, NativeOwnProperty::Deleted) {
+            if !matches!(body.name_property, MetadataProperty::Deleted) {
                 keys.push("name".to_string());
             }
             keys.extend(crate::object::with_properties(
@@ -1241,13 +1186,8 @@ impl NativeFunction {
 
     /// Define or redefine one of the native function object's own properties.
     ///
-    /// The target and descriptor are traced while materializing the built-in
-    /// `name` descriptor, whose string allocation can move either value.
-    ///
-    /// `pub` because the `couch!` macro expands generated `install`
-    /// bodies to pin static methods on the constructor through this
-    /// method. Hand-written installers call it through the same
-    /// path.
+    /// Metadata reads never collect. Ordinary keys keep the function live
+    /// until the property bag has published the new descriptor.
     pub fn define_own_property(
         &self,
         heap: &mut otter_gc::GcHeap,
@@ -1269,67 +1209,24 @@ impl NativeFunction {
         key: &str,
         descriptor: PartialPropertyDescriptor,
     ) -> Result<bool, otter_gc::OutOfMemory> {
-        let mut target = Value::native_function(*self);
-        let mut descriptor = descriptor;
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: these actual local slots remain stationary through descriptor
-        // materialization and ordinary property-bag allocation.
-        unsafe {
-            crate::rooting::RootScopeExt::add_value(&mut roots, &mut target);
-            crate::rooting::RootScopeExt::add_pelt(&mut roots, &mut descriptor);
+        if key != "name" && key != "length" {
+            let scope = otter_gc::HandleScope::new(heap.handle_stack());
+            let owner = scope.local(self.inner);
+            let mut bag = heap.read_payload(owner.get(), |body| body.own_properties);
+            return crate::object::define_own_property_partial(&mut bag, heap, key, descriptor);
         }
-        let native = target
-            .as_native_function()
-            .expect("native function value must decode");
-        let existing = {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                target.trace_value_slot_mut(visitor);
-                crate::pelt::PeltField::pelt_trace(&mut descriptor, visitor);
-            };
-            native.own_property_descriptor_with_roots(heap, key, &mut external_visit)?
-        };
-        let completed = match existing.as_ref() {
-            Some(current) => descriptor.complete_against_current(current),
-            None => descriptor.complete_for_new_property(),
-        };
-        let native = target
-            .as_native_function()
-            .expect("rooted native function value must decode");
-        native.define_own_property_with_current(heap, key, existing, completed)
-    }
-
-    fn define_own_property_with_current(
-        &self,
-        heap: &mut otter_gc::GcHeap,
-        key: &str,
-        existing: Option<PropertyDescriptor>,
-        descriptor: PropertyDescriptor,
-    ) -> Result<bool, otter_gc::OutOfMemory> {
-        let descriptor = match existing {
-            Some(existing) => {
-                match crate::object::validate_descriptor_update(&existing, &descriptor, heap) {
-                    Some(merged) => merged,
-                    None => return Ok(false),
-                }
+        let descriptor = match self.own_property_descriptor(heap, key) {
+            Some(current) => {
+                let Some(merged) =
+                    crate::object::validate_descriptor_partial(&current, &descriptor, heap)
+                else {
+                    return Ok(false);
+                };
+                merged
             }
             None if !self.is_extensible(heap) => return Ok(false),
-            None if key == "name" || key == "length" => descriptor,
-            None => {
-                let obj = heap.read_payload(self.inner, |body| body.own_properties);
-                return crate::object::define_own_property(obj, heap, key, descriptor);
-            }
+            None => descriptor.complete_for_new_property(),
         };
-        // Built-in `name` / `length` slots live on the metadata
-        // record so future spec reads see the override without
-        // walking the side-table. Every other key — including
-        // existing builder-installed methods like
-        // `Promise.resolve` — routes through `body.own_properties`
-        // so accessor / data redefinitions on a NativeFunction
-        // ctor work uniformly.
-        if key != "name" && key != "length" {
-            let obj = heap.read_payload(self.inner, |body| body.own_properties);
-            return crate::object::define_own_property(obj, heap, key, descriptor);
-        }
         let barrier_descriptor = descriptor.clone();
         let success = heap.with_payload(self.inner, |body| {
             let slot = match key {
@@ -1337,7 +1234,7 @@ impl NativeFunction {
                 "length" => &mut body.length_property,
                 _ => unreachable!(),
             };
-            *slot = NativeOwnProperty::Overridden(descriptor);
+            *slot = MetadataProperty::Overridden(descriptor);
             true
         });
         if success {
@@ -1381,20 +1278,11 @@ impl NativeFunction {
                 "length" => &mut body.length_property,
                 _ => return true,
             };
-            let configurable = match slot {
-                NativeOwnProperty::Builtin => match key {
-                    "name" => body.call_header.name_configurable(),
-                    "length" => body.call_header.length_configurable(),
-                    _ => true,
-                },
-                NativeOwnProperty::Deleted => return true,
-                NativeOwnProperty::Overridden(desc) => desc.configurable(),
-            };
-            if !configurable {
-                return false;
-            }
-            *slot = NativeOwnProperty::Deleted;
-            true
+            slot.delete(if key == "name" {
+                body.call_header.name_configurable()
+            } else {
+                body.call_header.length_configurable()
+            })
         }))
     }
 
@@ -1730,55 +1618,19 @@ where
     )?))
 }
 
-struct NativeFunctionBodySnapshot {
-    name: JsString,
-    length: u8,
-    name_configurable: bool,
-    length_configurable: bool,
-}
-
-fn native_builtin_descriptor(
-    body: &NativeFunctionBodySnapshot,
-    _heap: &mut otter_gc::GcHeap,
-    key: &str,
-    _external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<PropertyDescriptor, otter_gc::OutOfMemory> {
-    let value = match key {
-        // The body already owns its name as a heap string; hand the
-        // handle out directly instead of allocating a copy.
-        "name" => Value::string(body.name),
-        "length" => Value::number(crate::number::NumberValue::from_i32(body.length as i32)),
-        _ => Value::undefined(),
-    };
-    let configurable = match key {
-        "name" => body.name_configurable,
-        "length" => body.length_configurable,
-        _ => true,
-    };
-    Ok(PropertyDescriptor::data(value, false, false, configurable))
-}
-
-fn native_own_property_is_enumerable(property: &NativeOwnProperty, builtin_default: bool) -> bool {
+fn native_own_property_is_sealed(property: &MetadataProperty, builtin_configurable: bool) -> bool {
     match property {
-        NativeOwnProperty::Builtin => builtin_default,
-        NativeOwnProperty::Deleted => false,
-        NativeOwnProperty::Overridden(desc) => desc.flags.enumerable(),
+        MetadataProperty::Builtin => !builtin_configurable,
+        MetadataProperty::Deleted => true,
+        MetadataProperty::Overridden(desc) => !desc.flags.configurable(),
     }
 }
 
-fn native_own_property_is_sealed(property: &NativeOwnProperty, builtin_configurable: bool) -> bool {
+fn native_own_property_is_frozen(property: &MetadataProperty, builtin_configurable: bool) -> bool {
     match property {
-        NativeOwnProperty::Builtin => !builtin_configurable,
-        NativeOwnProperty::Deleted => true,
-        NativeOwnProperty::Overridden(desc) => !desc.flags.configurable(),
-    }
-}
-
-fn native_own_property_is_frozen(property: &NativeOwnProperty, builtin_configurable: bool) -> bool {
-    match property {
-        NativeOwnProperty::Builtin => !builtin_configurable,
-        NativeOwnProperty::Deleted => true,
-        NativeOwnProperty::Overridden(desc) => {
+        MetadataProperty::Builtin => !builtin_configurable,
+        MetadataProperty::Deleted => true,
+        MetadataProperty::Overridden(desc) => {
             !desc.flags.configurable() && (!desc.is_data() || !desc.flags.writable())
         }
     }
@@ -2304,8 +2156,7 @@ mod tests {
         assert!(!native.is_extensible(interp.gc_heap()));
         for property in ["name", "length"] {
             let descriptor = native
-                .own_property_descriptor(interp.gc_heap_mut(), property)
-                .unwrap()
+                .own_property_descriptor(interp.gc_heap(), property)
                 .unwrap();
             assert!(!descriptor.configurable());
             assert!(

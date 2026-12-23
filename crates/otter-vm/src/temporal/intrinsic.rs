@@ -101,7 +101,7 @@ fn install_temporal_well_knowns(
         .and_then(|constructor| constructor.as_native_function())
     {
         Some(constructor) => constructor
-            .own_property_descriptor(heap, "prototype")?
+            .own_property_descriptor(heap, "prototype")
             .and_then(|descriptor| match descriptor.kind {
                 object::DescriptorKind::Data { value } => Some(value),
                 object::DescriptorKind::Accessor { .. } => None,

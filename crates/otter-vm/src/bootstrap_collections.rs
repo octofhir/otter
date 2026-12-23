@@ -278,10 +278,7 @@ fn ctor_prototype(
     ctor_name: &str,
 ) -> Option<JsObject> {
     let f = object::get(global, heap, ctor_name)?.as_native_function()?;
-    let descriptor = f
-        .own_property_descriptor(&mut *heap, "prototype")
-        .ok()
-        .flatten()?;
+    let descriptor = f.own_property_descriptor(&*heap, "prototype")?;
     match descriptor.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,

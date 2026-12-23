@@ -1172,9 +1172,7 @@ impl Interpreter {
                             let key = key
                                 .string_name()
                                 .expect("non-symbol property key has string spelling");
-                            native
-                                .own_property_descriptor(self.gc_heap_mut(), key)
-                                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                            native.own_property_descriptor(self.gc_heap(), key)
                         }
                     }
                 } else if let Some(t) = target.as_typed_array(&self.gc_heap) {

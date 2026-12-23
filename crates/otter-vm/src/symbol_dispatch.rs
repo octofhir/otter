@@ -99,7 +99,7 @@ pub fn load_static(interp: &mut Interpreter, name: &str) -> Result<Value, Symbol
         return Ok(value);
     }
     if let Some(native) = symbol_ctor.as_ref().and_then(|v| v.as_native_function())
-        && let Ok(Some(desc)) = native.own_property_descriptor(&mut interp.gc_heap, name)
+        && let Some(desc) = native.own_property_descriptor(&interp.gc_heap, name)
         && let crate::object::DescriptorKind::Data { value } = desc.kind
     {
         return Ok(value);

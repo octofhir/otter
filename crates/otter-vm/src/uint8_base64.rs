@@ -545,8 +545,6 @@ pub fn install_uint8_base64(
     let mut ctor_value = Value::native_function(ctor);
     let proto = match ctor
         .own_property_descriptor(heap, "prototype")
-        .ok()
-        .flatten()
         .and_then(|d| match d.kind {
             crate::object::DescriptorKind::Data { value } => value.as_object(),
             _ => None,

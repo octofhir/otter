@@ -429,10 +429,7 @@ impl Interpreter {
                     let key_name = key
                         .string_name()
                         .expect("non-symbol key has string spelling");
-                    match native
-                        .own_property_descriptor(&mut self.gc_heap, key_name)
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                    {
+                    match native.own_property_descriptor(&self.gc_heap, key_name) {
                         Some(object::PropertyDescriptor {
                             kind: object::DescriptorKind::Data { value },
                             ..
@@ -514,11 +511,9 @@ impl Interpreter {
                         .expect("non-symbol key has string spelling");
                     match function_metadata::bound_own_property_descriptor(
                         &bound,
-                        &mut self.gc_heap,
+                        &self.gc_heap,
                         key,
-                    )
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                    {
+                    ) {
                         Some(desc) => match &desc.kind {
                             object::DescriptorKind::Data { value } => *value,
                             object::DescriptorKind::Accessor { getter, .. } => {
@@ -1302,8 +1297,8 @@ impl Interpreter {
             return Value::null();
         };
         if let Some(native) = ctor.as_native_function() {
-            return match native.own_property_descriptor(&mut self.gc_heap, "prototype") {
-                Ok(Some(descriptor)) => descriptor_value(&descriptor),
+            return match native.own_property_descriptor(&self.gc_heap, "prototype") {
+                Some(descriptor) => descriptor_value(&descriptor),
                 _ => Value::null(),
             };
         }
@@ -1544,9 +1539,7 @@ impl Interpreter {
                         .string_name()
                         .expect("non-symbol key has string spelling");
                     native
-                        .own_property_descriptor(&mut self.gc_heap, name)
-                        .ok()
-                        .flatten()
+                        .own_property_descriptor(&self.gc_heap, name)
                         .is_some()
                 }
             };
@@ -1572,8 +1565,7 @@ impl Interpreter {
         }
         if let Some(bound) = base.as_bound_function() {
             if let Some(name) = key.string_name()
-                && function_metadata::bound_own_property_descriptor(&bound, &mut self.gc_heap, name)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                && function_metadata::bound_own_property_descriptor(&bound, &self.gc_heap, name)
                     .is_some()
             {
                 return Ok(true);

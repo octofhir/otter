@@ -249,9 +249,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     }
 
     // Symbol.prototype[@@toPrimitive] — ECMA-262 §20.4.3.5.
-    let proto_desc = symbol_ctor
-        .own_property_descriptor(heap, "prototype")
-        .map_err(JsSurfaceError::from)?;
+    let proto_desc = symbol_ctor.own_property_descriptor(heap, "prototype");
     let prototype = match proto_desc.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,
@@ -284,7 +282,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         Some(constructor) if constructor.as_native_function().is_some() => constructor
             .as_native_function()
             .unwrap()
-            .own_property_descriptor(heap, "prototype")?
+            .own_property_descriptor(heap, "prototype")
             .and_then(|descriptor| match descriptor.kind {
                 object::DescriptorKind::Data { value } => Some(value),
                 object::DescriptorKind::Accessor { .. } => None,

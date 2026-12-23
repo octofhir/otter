@@ -36,9 +36,7 @@ fn pin_boolean_data(
     _global: JsObject,
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
-    let descriptor = ctor
-        .own_property_descriptor(heap, "prototype")
-        .map_err(JsSurfaceError::from)?;
+    let descriptor = ctor.own_property_descriptor(heap, "prototype");
     let mut prototype = match descriptor.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,

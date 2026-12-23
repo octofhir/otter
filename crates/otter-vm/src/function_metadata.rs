@@ -9,6 +9,7 @@
 //! # Contents
 //! - [`FunctionMetadataContext`] — read-only metadata lookup inputs.
 //! - [`callable_intrinsic_property`] — `f.name` / `f.length` value reads.
+//! - Shared native and bound metadata slots keep built-in values in their owner.
 //! - Bound-function own-property helpers for descriptor and enumeration APIs.
 //!
 //! # Invariants
@@ -17,7 +18,7 @@
 //! - Bound-function metadata composes by reading the target callable's own
 //!   `name` / `length` value first, then applying the `bound ` prefix and
 //!   argument-count subtraction.
-//! - Descriptor updates use `object::validate_descriptor_update`; this module
+//! - Descriptor updates use `object::validate_descriptor_partial`; this module
 //!   does not bypass ordinary descriptor compatibility rules.
 //!
 //! # See also
@@ -25,12 +26,65 @@
 //! - <https://tc39.es/ecma262/#sec-setfunctionname>
 //! - <https://tc39.es/ecma262/#sec-setfunctionlength>
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashSet;
 
 use crate::number::NumberValue;
 use crate::object::{self, DescriptorKind, JsObject, PropertyDescriptor};
 use crate::string::JsString;
-use crate::{BoundFunction, BoundFunctionMetadataProperty, ExecutionContext, Value, VmError};
+use crate::{BoundFunction, ExecutionContext, Value, VmError};
+
+/// Own metadata-property state for native and bound functions.
+#[derive(Debug, Clone)]
+pub(crate) enum MetadataProperty {
+    /// The spec-created `name` / `length` property is still present.
+    Builtin,
+    /// The configurable own property was deleted.
+    Deleted,
+    /// The property was redefined through `Object.defineProperty`.
+    Overridden(PropertyDescriptor),
+}
+
+impl crate::pelt::PeltField for MetadataProperty {
+    fn pelt_trace(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        if let Self::Overridden(desc) = self {
+            desc.pelt_trace(visitor);
+        }
+    }
+}
+
+impl MetadataProperty {
+    pub(crate) fn descriptor(
+        &self,
+        builtin: impl FnOnce() -> (Value, bool),
+    ) -> Option<PropertyDescriptor> {
+        match self {
+            Self::Deleted => None,
+            Self::Overridden(desc) => Some(desc.clone()),
+            Self::Builtin => {
+                let (value, configurable) = builtin();
+                Some(PropertyDescriptor::data(value, false, false, configurable))
+            }
+        }
+    }
+
+    pub(crate) fn enumerable(&self) -> bool {
+        matches!(self, Self::Overridden(desc) if desc.enumerable())
+    }
+
+    pub(crate) fn delete(&mut self, builtin_configurable: bool) -> bool {
+        let configurable = match self {
+            Self::Deleted => return true,
+            Self::Builtin => builtin_configurable,
+            Self::Overridden(desc) => desc.configurable(),
+        };
+        if configurable {
+            *self = Self::Deleted;
+        }
+        configurable
+    }
+}
 
 /// Read-only inputs needed to resolve callable metadata.
 pub(crate) struct FunctionMetadataContext<'a> {
@@ -110,47 +164,27 @@ pub(crate) fn ordinary_function_intrinsic_property(
 }
 
 /// Return the own descriptor for a bound function metadata property.
+#[must_use]
 pub(crate) fn bound_own_property_descriptor(
     bound: &BoundFunction,
-    gc_heap: &mut otter_gc::GcHeap,
+    heap: &otter_gc::GcHeap,
     key: &str,
-) -> Result<Option<PropertyDescriptor>, otter_gc::OutOfMemory> {
-    enum Slot {
-        Builtin { name: JsString, length: NumberValue },
-        Deleted,
-        Overridden(PropertyDescriptor),
-        Ordinary(JsObject),
-    }
-    let slot = gc_heap.read_payload(bound.inner, |body| {
-        let property = match key {
+) -> Option<PropertyDescriptor> {
+    heap.read_payload(bound.inner, |body| {
+        let slot = match key {
             "name" => &body.name_property,
             "length" => &body.length_property,
-            _ => return Slot::Ordinary(body.own_properties),
+            _ => return object::get_own_descriptor(body.own_properties, heap, key),
         };
-        match property {
-            BoundFunctionMetadataProperty::Builtin => Slot::Builtin {
-                name: body.builtin_name,
-                length: body.builtin_length,
-            },
-            BoundFunctionMetadataProperty::Deleted => Slot::Deleted,
-            BoundFunctionMetadataProperty::Overridden(desc) => Slot::Overridden(desc.clone()),
-        }
-    });
-    match slot {
-        Slot::Ordinary(own_properties) => {
-            Ok(object::get_own_descriptor(own_properties, gc_heap, key))
-        }
-        Slot::Deleted => Ok(None),
-        Slot::Overridden(desc) => Ok(Some(desc)),
-        Slot::Builtin { name, length } => {
-            let value = match key {
-                "name" => Value::string(name),
-                "length" => Value::number(length),
-                _ => Value::undefined(),
+        slot.descriptor(|| {
+            let value = if key == "name" {
+                Value::string(body.builtin_name)
+            } else {
+                Value::number(body.builtin_length)
             };
-            Ok(Some(PropertyDescriptor::data(value, false, false, true)))
-        }
-    }
+            (value, true)
+        })
+    })
 }
 
 /// Return own string property keys in built-in creation order.
@@ -161,10 +195,10 @@ pub(crate) fn bound_own_property_keys(
 ) -> Vec<String> {
     gc_heap.read_payload(bound.inner, |body| {
         let mut keys = Vec::new();
-        if !matches!(body.length_property, BoundFunctionMetadataProperty::Deleted) {
+        if !matches!(body.length_property, MetadataProperty::Deleted) {
             keys.push("length".to_string());
         }
-        if !matches!(body.name_property, BoundFunctionMetadataProperty::Deleted) {
+        if !matches!(body.name_property, MetadataProperty::Deleted) {
             keys.push("name".to_string());
         }
         keys.extend(object::with_properties(body.own_properties, gc_heap, |p| {
@@ -185,10 +219,10 @@ pub(crate) fn bound_enumerable_own_property_keys(
 ) -> Vec<String> {
     gc_heap.read_payload(bound.inner, |body| {
         let mut keys = Vec::new();
-        if bound_metadata_property_is_enumerable(&body.length_property, false) {
+        if body.length_property.enumerable() {
             keys.push("length".to_string());
         }
-        if bound_metadata_property_is_enumerable(&body.name_property, false) {
+        if body.name_property.enumerable() {
             keys.push("name".to_string());
         }
         keys.extend(object::with_properties(body.own_properties, gc_heap, |p| {
@@ -209,8 +243,8 @@ pub(crate) fn bound_own_property_is_enumerable(
     key: &str,
 ) -> bool {
     gc_heap.read_payload(bound.inner, |body| match key {
-        "name" => bound_metadata_property_is_enumerable(&body.name_property, false),
-        "length" => bound_metadata_property_is_enumerable(&body.length_property, false),
+        "name" => body.name_property.enumerable(),
+        "length" => body.length_property.enumerable(),
         _ => match object::lookup_own(body.own_properties, gc_heap, key) {
             object::PropertyLookup::Data { flags, .. }
             | object::PropertyLookup::Accessor { flags, .. } => flags.enumerable(),
@@ -234,8 +268,8 @@ pub(crate) fn bound_has_own_property(
     key: &str,
 ) -> bool {
     gc_heap.read_payload(bound.inner, |body| match key {
-        "name" => !matches!(body.name_property, BoundFunctionMetadataProperty::Deleted),
-        "length" => !matches!(body.length_property, BoundFunctionMetadataProperty::Deleted),
+        "name" => !matches!(body.name_property, MetadataProperty::Deleted),
+        "length" => !matches!(body.length_property, MetadataProperty::Deleted),
         _ => !matches!(
             object::lookup_own(body.own_properties, gc_heap, key),
             object::PropertyLookup::Absent
@@ -248,31 +282,24 @@ pub(crate) fn bound_define_own_property(
     bound: &BoundFunction,
     heap: &mut otter_gc::GcHeap,
     key: &str,
-    mut descriptor: PropertyDescriptor,
+    descriptor: object::PartialPropertyDescriptor,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut owner = Value::bound_function(*bound);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the actual target and descriptor slots remain stationary through
-    // name materialization and ordinary property-bag allocation.
-    unsafe {
-        roots.add_value(&mut owner);
-        roots.add_pelt(&mut descriptor);
-    }
-    let existing = bound_own_property_descriptor(bound, heap, key)?;
-    let bound = owner.as_bound_function().expect("rooted bound function");
-    descriptor = match existing {
-        Some(existing) => match object::validate_descriptor_update(&existing, &descriptor, heap) {
-            Some(merged) => merged,
-            None => return Ok(false),
-        },
-        None if key == "name" || key == "length" => descriptor,
-        None => descriptor,
-    };
     if key != "name" && key != "length" {
-        let own_properties = heap.read_payload(bound.inner, |body| body.own_properties);
-        return object::define_own_property(own_properties, heap, key, descriptor.clone());
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let owner = scope.local(bound.inner);
+        let mut bag = heap.read_payload(owner.get(), |body| body.own_properties);
+        return object::define_own_property_partial(&mut bag, heap, key, descriptor);
     }
+    let descriptor = match bound_own_property_descriptor(bound, heap, key) {
+        Some(current) => {
+            let Some(merged) = object::validate_descriptor_partial(&current, &descriptor, heap)
+            else {
+                return Ok(false);
+            };
+            merged
+        }
+        None => descriptor.complete_for_new_property(),
+    };
     let barrier_descriptor = descriptor.clone();
     let success = heap.with_payload(bound.inner, |body| {
         let slot = match key {
@@ -280,7 +307,7 @@ pub(crate) fn bound_define_own_property(
             "length" => &mut body.length_property,
             _ => unreachable!("ordinary bound properties return before metadata update"),
         };
-        *slot = BoundFunctionMetadataProperty::Overridden(descriptor.clone());
+        *slot = MetadataProperty::Overridden(descriptor);
         true
     });
     if success {
@@ -307,16 +334,7 @@ pub(crate) fn bound_delete_own_property(
             "length" => &mut body.length_property,
             _ => unreachable!("ordinary bound properties return before metadata delete"),
         };
-        let configurable = match slot {
-            BoundFunctionMetadataProperty::Builtin => true,
-            BoundFunctionMetadataProperty::Deleted => return true,
-            BoundFunctionMetadataProperty::Overridden(desc) => desc.configurable(),
-        };
-        if !configurable {
-            return false;
-        }
-        *slot = BoundFunctionMetadataProperty::Deleted;
-        true
+        slot.delete(true)
     }))
 }
 
@@ -504,7 +522,7 @@ fn callable_name(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Resul
         });
     }
     if let Some(native) = callee.as_native_function() {
-        return match native.own_property_descriptor(ctx.gc_heap, "name")? {
+        return match native.own_property_descriptor(ctx.gc_heap, "name") {
             Some(desc) => Ok(descriptor_value(&desc)
                 .as_string(ctx.heap())
                 .map(|s| s.to_lossy_string(ctx.heap()))
@@ -513,7 +531,7 @@ fn callable_name(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Resul
         };
     }
     if let Some(bound) = callee.as_bound_function() {
-        return match bound_own_property_descriptor(&bound, ctx.gc_heap, "name")? {
+        return match bound_own_property_descriptor(&bound, ctx.gc_heap, "name") {
             Some(desc) => Ok(descriptor_value(&desc)
                 .as_string(ctx.heap())
                 .map(|s| s.to_lossy_string(ctx.heap()))
@@ -557,7 +575,7 @@ fn callable_length(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Res
         return Ok(f64::from(function.length));
     }
     if let Some(native) = callee.as_native_function() {
-        return match native.own_property_descriptor(ctx.gc_heap, "length")? {
+        return match native.own_property_descriptor(ctx.gc_heap, "length") {
             Some(desc) => Ok(descriptor_value(&desc)
                 .as_number()
                 .map(|n| to_integer_or_infinity(n.as_f64()))
@@ -566,7 +584,7 @@ fn callable_length(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Res
         };
     }
     if let Some(bound) = callee.as_bound_function() {
-        return match bound_own_property_descriptor(&bound, ctx.gc_heap, "length")? {
+        return match bound_own_property_descriptor(&bound, ctx.gc_heap, "length") {
             Some(desc) => Ok(descriptor_value(&desc)
                 .as_number()
                 .map(|n| to_integer_or_infinity(n.as_f64()))
@@ -629,17 +647,6 @@ fn descriptor_value(desc: &PropertyDescriptor) -> Value {
     match &desc.kind {
         DescriptorKind::Data { value } => *value,
         DescriptorKind::Accessor { .. } => Value::undefined(),
-    }
-}
-
-fn bound_metadata_property_is_enumerable(
-    property: &BoundFunctionMetadataProperty,
-    builtin_default: bool,
-) -> bool {
-    match property {
-        BoundFunctionMetadataProperty::Builtin => builtin_default,
-        BoundFunctionMetadataProperty::Deleted => false,
-        BoundFunctionMetadataProperty::Overridden(desc) => desc.flags.enumerable(),
     }
 }
 

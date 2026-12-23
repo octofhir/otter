@@ -11,7 +11,7 @@
 //! # Contents
 //! - [`BoundFunctionBody`] — GC payload.
 //! - [`BoundFunction`] — `Copy` wrapper handle.
-//! - [`BoundFunctionMetadataProperty`] — per-property state (Builtin
+//! - [`MetadataProperty`] — per-property state (Builtin
 //!   / Deleted / Overridden) for the spec `name` and `length` slots.
 //! - [`BOUND_FUNCTION_BODY_TYPE_TAG`] — GC body type tag.
 //!
@@ -31,31 +31,13 @@ use otter_gc::raw::{RawGc, SlotVisitor};
 use smallvec::SmallVec;
 
 use crate::function_metadata;
+use crate::function_metadata::MetadataProperty;
 use crate::number::NumberValue;
 use crate::object::{self, JsObject};
 use crate::{Interpreter, Value, VmError};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`BoundFunctionBody`].
 pub const BOUND_FUNCTION_BODY_TYPE_TAG: u8 = 0x1c;
-
-/// Own metadata-property state for bound function objects.
-#[derive(Debug, Clone)]
-pub(crate) enum BoundFunctionMetadataProperty {
-    /// The spec-created `name` / `length` property is still present.
-    Builtin,
-    /// The configurable own property was deleted.
-    Deleted,
-    /// The property was redefined through `Object.defineProperty`.
-    Overridden(object::PropertyDescriptor),
-}
-
-impl crate::pelt::PeltField for BoundFunctionMetadataProperty {
-    fn pelt_trace(&mut self, visitor: &mut SlotVisitor<'_>) {
-        if let Self::Overridden(desc) = self {
-            desc.pelt_trace(visitor);
-        }
-    }
-}
 
 /// GC-allocated storage for `Value::BoundFunction`. Constructed by
 /// the `Op::BindFunction` opcode and consumed by every call dispatch
@@ -80,9 +62,9 @@ pub struct BoundFunctionBody {
     #[pelt(skip)]
     pub(crate) builtin_length: NumberValue,
     /// Own `name` metadata property state.
-    pub(crate) name_property: BoundFunctionMetadataProperty,
+    pub(crate) name_property: MetadataProperty,
     /// Own `length` metadata property state.
-    pub(crate) length_property: BoundFunctionMetadataProperty,
+    pub(crate) length_property: MetadataProperty,
     /// Ordinary own properties added after bind creation.
     pub(crate) own_properties: JsObject,
     /// §10.4.1 bound [[Prototype]]: `bind` copies the target's
@@ -113,7 +95,7 @@ impl BoundFunctionBody {
             crate::code_liveness::visit_value(value, visitor);
         }
         for property in [&self.name_property, &self.length_property] {
-            let BoundFunctionMetadataProperty::Overridden(descriptor) = property else {
+            let MetadataProperty::Overridden(descriptor) = property else {
                 continue;
             };
             crate::code_liveness::visit_descriptor(descriptor, visitor);
@@ -272,8 +254,8 @@ impl Interpreter {
                     .as_string(&interp.gc_heap)
                     .expect("bound callable name"),
                 builtin_length: metadata.length,
-                name_property: BoundFunctionMetadataProperty::Builtin,
-                length_property: BoundFunctionMetadataProperty::Builtin,
+                name_property: MetadataProperty::Builtin,
+                length_property: MetadataProperty::Builtin,
                 own_properties: interp
                     .escape_scoped(own_properties)
                     .as_object()

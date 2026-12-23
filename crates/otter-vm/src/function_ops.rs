@@ -1574,7 +1574,7 @@ impl Interpreter {
             };
         }
         if let Some(native) = target.as_native_function() {
-            return match native.own_property_descriptor(&mut self.gc_heap, key)? {
+            return match native.own_property_descriptor(&self.gc_heap, key) {
                 Some(desc) => Ok(bind_metadata_get_from_descriptor(desc)),
                 None => Ok(BindMetadataGet::Value(Value::undefined())),
             };
@@ -1582,9 +1582,9 @@ impl Interpreter {
         if let Some(bound) = target.as_bound_function() {
             return match function_metadata::bound_own_property_descriptor(
                 &bound,
-                &mut self.gc_heap,
+                &self.gc_heap,
                 key,
-            )? {
+            ) {
                 Some(desc) => Ok(bind_metadata_get_from_descriptor(desc)),
                 None => Ok(BindMetadataGet::Value(Value::undefined())),
             };
@@ -2505,7 +2505,6 @@ impl Interpreter {
                         .map_err(CommittedValueError::JavaScript)?;
                     let descriptor = object_statics::coerce_to_descriptor(&desc_obj, &this.gc_heap)
                         .map_err(CommittedValueError::JavaScript)?;
-                    let completed = descriptor.complete_for_new_property();
                     // The coercions above may have moved the receiver; the
                     // closure handle is re-derived from the anchor.
                     let owner = this.iteration_anchor(target_slot).as_closure(&this.gc_heap);
@@ -2611,7 +2610,7 @@ impl Interpreter {
                                 &mut this.gc_heap,
                                 key.string_name()
                                     .expect("non-symbol key has string spelling"),
-                                completed,
+                                descriptor,
                             )
                             .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                         }
@@ -2669,11 +2668,10 @@ impl Interpreter {
                         };
                         function_metadata::bound_own_property_descriptor(
                             &bound,
-                            &mut self.gc_heap,
+                            &self.gc_heap,
                             key.string_name()
                                 .expect("non-symbol key has string spelling"),
                         )
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                     }
                 };
                 match desc {

@@ -1861,9 +1861,7 @@ fn function_prototype_object(interp: &mut Interpreter) -> Option<otter_vm::objec
     let function_ctor = otter_vm::object::get(global, interp.gc_heap(), "Function")?;
     if let Some(native) = function_ctor.as_native_function() {
         return native
-            .own_property_descriptor(interp.gc_heap_mut(), "prototype")
-            .ok()
-            .flatten()
+            .own_property_descriptor(interp.gc_heap(), "prototype")
             .and_then(|desc| match desc.kind {
                 otter_vm::object::DescriptorKind::Data { value } => value.as_object(),
                 _ => None,

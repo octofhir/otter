@@ -205,7 +205,7 @@ pub(super) fn constructor_prototype(
     };
     if let Some(native) = ctor.as_native_function() {
         return Ok(native
-            .own_property_descriptor(heap, "prototype")?
+            .own_property_descriptor(heap, "prototype")
             .and_then(|d| match d.kind {
                 object::DescriptorKind::Data { value } => value.as_object(),
                 _ => None,

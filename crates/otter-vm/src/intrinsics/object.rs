@@ -39,7 +39,7 @@ fn install_proto_proto_accessor(
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
     let Some(crate::object::DescriptorKind::Data { value }) = ctor
-        .own_property_descriptor(heap, "prototype")?
+        .own_property_descriptor(heap, "prototype")
         .map(|d| d.kind)
     else {
         return Ok(());

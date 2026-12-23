@@ -1144,9 +1144,7 @@ impl Interpreter {
                     let name = key
                         .string_name()
                         .expect("non-symbol key has string spelling");
-                    native
-                        .own_property_descriptor(&mut self.gc_heap, name)
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                    native.own_property_descriptor(&self.gc_heap, name)
                 }
             };
             return match own {

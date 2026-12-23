@@ -565,9 +565,7 @@ impl Interpreter {
                     object::get(obj, &self.gc_heap, "prototype")
                 } else if let Some(native) = ctor.as_native_function() {
                     native
-                        .own_property_descriptor(&mut self.gc_heap, "prototype")
-                        .ok()
-                        .flatten()
+                        .own_property_descriptor(&self.gc_heap, "prototype")
                         .map(|desc| match desc.kind {
                             object::DescriptorKind::Data { value } => value,
                             object::DescriptorKind::Accessor { .. } => Value::undefined(),
@@ -699,9 +697,7 @@ impl Interpreter {
 
     fn native_data_property(&mut self, native: crate::NativeFunction, name: &str) -> Option<Value> {
         native
-            .own_property_descriptor(&mut self.gc_heap, name)
-            .ok()
-            .flatten()
+            .own_property_descriptor(&self.gc_heap, name)
             .and_then(|desc| match desc.kind {
                 object::DescriptorKind::Data { value } => Some(value),
                 object::DescriptorKind::Accessor { .. } => None,

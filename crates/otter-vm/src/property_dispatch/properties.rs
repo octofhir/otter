@@ -297,10 +297,7 @@ impl Interpreter {
                     name,
                 )?
             } else if let Some(native) = receiver.as_native_function() {
-                match native
-                    .own_property_descriptor(&mut interp.gc_heap, name)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                {
+                match native.own_property_descriptor(&interp.gc_heap, name) {
                     Some(desc) => match &desc.kind {
                         object::DescriptorKind::Data { value } => *value,
                         object::DescriptorKind::Accessor { getter, .. } => match getter {
@@ -354,12 +351,7 @@ impl Interpreter {
                 }
             } else if let Some(bound) = receiver.as_bound_function() {
                 let bound = &bound;
-                match function_metadata::bound_own_property_descriptor(
-                    bound,
-                    &mut interp.gc_heap,
-                    name,
-                )
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                match function_metadata::bound_own_property_descriptor(bound, &interp.gc_heap, name)
                 {
                     Some(desc) => match &desc.kind {
                         object::DescriptorKind::Data { value } => *value,
@@ -1108,10 +1100,7 @@ impl Interpreter {
                 Some(bag)
             }
         } else if let Some(native) = receiver.as_native_function() {
-            match native
-                .own_property_descriptor(&mut self.gc_heap, name)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-            {
+            match native.own_property_descriptor(&self.gc_heap, name) {
                 // §10.1.9.2 OrdinarySetWithOwnDescriptor step 3 — an own
                 // accessor runs its setter with this receiver. Falling
                 // into the `!writable()` arm below would report every
@@ -1223,9 +1212,7 @@ impl Interpreter {
             }
         } else if let Some(bound) = receiver.as_bound_function() {
             let bound = &bound;
-            match function_metadata::bound_own_property_descriptor(bound, &mut self.gc_heap, name)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-            {
+            match function_metadata::bound_own_property_descriptor(bound, &self.gc_heap, name) {
                 Some(desc) if !desc.writable() => {
                     self.failed_set_result(
                         strict,
@@ -1264,7 +1251,7 @@ impl Interpreter {
                                 bound,
                                 &mut self.gc_heap,
                                 name,
-                                desc,
+                                object::PartialPropertyDescriptor::from_full(&desc),
                             )
                             .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                             {
@@ -1284,7 +1271,7 @@ impl Interpreter {
                         bound,
                         &mut self.gc_heap,
                         name,
-                        desc,
+                        object::PartialPropertyDescriptor::from_full(&desc),
                     )
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                     {

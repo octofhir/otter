@@ -585,11 +585,7 @@ pub(crate) fn install_array_well_knowns_post_bootstrap(
     else {
         return Ok(());
     };
-    let Some(descriptor) = array_ctor
-        .own_property_descriptor(&mut *heap, "prototype")
-        .ok()
-        .flatten()
-    else {
+    let Some(descriptor) = array_ctor.own_property_descriptor(&*heap, "prototype") else {
         return Ok(());
     };
     let object::DescriptorKind::Data { value } = descriptor.kind else {

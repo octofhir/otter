@@ -511,7 +511,6 @@ impl otter_gc::ExtraRootSource for RealmState {
     }
 }
 
-pub(crate) use bound_function::BoundFunctionMetadataProperty;
 pub use bound_function::{BOUND_FUNCTION_BODY_TYPE_TAG, BoundFunction, BoundFunctionBody};
 pub use class_constructor::{
     CLASS_CONSTRUCTOR_BODY_TYPE_TAG, ClassConstructor, ClassConstructorBody,
@@ -1918,8 +1917,6 @@ fn resolve_ctor_prototype(
     if let Some(ctor) = ctor_value.as_native_function() {
         return ctor
             .own_property_descriptor(heap, "prototype")
-            .ok()
-            .flatten()
             .and_then(|d| match d.kind {
                 object::DescriptorKind::Data { value } => value.as_object(),
                 _ => None,

@@ -748,9 +748,7 @@ impl Interpreter {
                 if let Some(ctor) = v.and_then(|v| v.as_object()) {
                     crate::object::get(ctor, &self.gc_heap, "prototype")
                 } else if let Some(ctor) = v.and_then(|v| v.as_native_function()) {
-                    ctor.own_property_descriptor(&mut self.gc_heap, "prototype")
-                        .ok()
-                        .flatten()
+                    ctor.own_property_descriptor(&self.gc_heap, "prototype")
                         .and_then(|d| match d.kind {
                             crate::object::DescriptorKind::Data { value } => Some(value),
                             _ => None,
@@ -2017,9 +2015,7 @@ impl Interpreter {
         }
         if let Some(native) = recv_value.as_native_function() {
             return Ok(native
-                .own_property_descriptor(&mut self.gc_heap, name)
-                .ok()
-                .flatten()
+                .own_property_descriptor(&self.gc_heap, name)
                 .is_some());
         }
         if let Some(bound) = recv_value.as_bound_function() {

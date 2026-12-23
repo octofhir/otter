@@ -457,8 +457,6 @@ fn build_global_this_impl(
         } else if let Some(object_ctor) = object_ctor.as_native_function() {
             object_ctor
                 .own_property_descriptor(heap, "prototype")
-                .ok()
-                .flatten()
                 .and_then(|desc| match desc.kind {
                     crate::object::DescriptorKind::Data { value } => value.as_object(),
                     crate::object::DescriptorKind::Accessor { .. } => None,

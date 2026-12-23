@@ -241,9 +241,7 @@ impl Interpreter {
         let name = atomized_key.name();
         if let Some(bound) = receiver.as_bound_function() {
             let bound = &bound;
-            match function_metadata::bound_own_property_descriptor(bound, &mut self.gc_heap, name)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-            {
+            match function_metadata::bound_own_property_descriptor(bound, &self.gc_heap, name) {
                 Some(object::PropertyDescriptor {
                     kind: object::DescriptorKind::Accessor { getter, .. },
                     ..
@@ -363,8 +361,7 @@ impl Interpreter {
                     )
             } else if let Some(native) = receiver.as_native_function() {
                 native
-                    .own_property_descriptor(&mut self.gc_heap, name)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                    .own_property_descriptor(&self.gc_heap, name)
                     .is_some()
             } else {
                 false
@@ -565,9 +562,7 @@ impl Interpreter {
 
         if let (Some(bound), Some(key)) = (receiver.as_bound_function(), key.string_name()) {
             let bound = &bound;
-            match function_metadata::bound_own_property_descriptor(bound, &mut self.gc_heap, key)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-            {
+            match function_metadata::bound_own_property_descriptor(bound, &self.gc_heap, key) {
                 Some(object::PropertyDescriptor {
                     kind: object::DescriptorKind::Accessor { getter, .. },
                     ..
@@ -1295,9 +1290,7 @@ impl Interpreter {
         }
         if let Some(bound) = receiver.as_bound_function() {
             let bound = &bound;
-            match function_metadata::bound_own_property_descriptor(bound, &mut self.gc_heap, name)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-            {
+            match function_metadata::bound_own_property_descriptor(bound, &self.gc_heap, name) {
                 Some(object::PropertyDescriptor {
                     kind: object::DescriptorKind::Accessor { setter, .. },
                     ..
@@ -1399,8 +1392,7 @@ impl Interpreter {
                     )
             } else if let Some(native) = receiver.as_native_function() {
                 native
-                    .own_property_descriptor(&mut self.gc_heap, name)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                    .own_property_descriptor(&self.gc_heap, name)
                     .is_some()
             } else {
                 false

@@ -330,10 +330,7 @@ fn constructor_prototype_read(cx: &mut MarshalCx<'_, '_, '_>, ctor: Local<'_>) -
         return object::get(object, cx.heap(), "prototype");
     }
     if let Some(native) = raw.as_native_function() {
-        let descriptor = native
-            .own_property_descriptor(cx.heap_mut(), "prototype")
-            .ok()
-            .flatten()?;
+        let descriptor = native.own_property_descriptor(cx.heap(), "prototype")?;
         if let object::DescriptorKind::Data { value } = descriptor.kind {
             return Some(value);
         }

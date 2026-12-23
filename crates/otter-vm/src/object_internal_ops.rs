@@ -580,10 +580,7 @@ impl Interpreter {
             return object::get(ctor_obj, &self.gc_heap, "prototype").and_then(|v| v.as_object());
         }
         if let Some(ctor) = class_value.as_native_function() {
-            let descriptor = ctor
-                .own_property_descriptor(&mut self.gc_heap, "prototype")
-                .ok()
-                .flatten()?;
+            let descriptor = ctor.own_property_descriptor(&self.gc_heap, "prototype")?;
             return descriptor_value(&descriptor).as_object();
         }
         None
@@ -612,8 +609,8 @@ impl Interpreter {
             );
         }
         if let Some(ctor) = v.as_native_function() {
-            return match ctor.own_property_descriptor(&mut self.gc_heap, "prototype") {
-                Ok(Some(descriptor)) => Ok(descriptor_value(&descriptor)),
+            return match ctor.own_property_descriptor(&self.gc_heap, "prototype") {
+                Some(descriptor) => Ok(descriptor_value(&descriptor)),
                 _ => Ok(Value::null()),
             };
         }
@@ -869,10 +866,7 @@ impl Interpreter {
             return Ok(Some(Value::object(class.prototype(&self.gc_heap))));
         }
         if let Some(native) = rhs.as_native_function() {
-            let desc = native
-                .own_property_descriptor(&mut self.gc_heap, "prototype")
-                .map_err(VmError::from)
-                .map_err(CommittedValueError::JavaScript)?;
+            let desc = native.own_property_descriptor(&self.gc_heap, "prototype");
             let value = match desc {
                 Some(object::PropertyDescriptor {
                     kind: object::DescriptorKind::Data { value },

@@ -52,7 +52,7 @@ pub fn install(heap: &mut otter_gc::GcHeap, global: JsObject) -> Result<(), JsSu
         .and_then(|constructor| constructor.as_native_function())
     {
         Some(constructor) => constructor
-            .own_property_descriptor(heap, "prototype")?
+            .own_property_descriptor(heap, "prototype")
             .and_then(|descriptor| match descriptor.kind {
                 object::DescriptorKind::Data { value } => value.as_object(),
                 object::DescriptorKind::Accessor { .. } => None,
@@ -254,7 +254,7 @@ fn intl_value_inherits_class_prototype(
     let Some(ctor) = ctor else {
         return false;
     };
-    let Ok(Some(descriptor)) = ctor.own_property_descriptor(ctx.heap_mut(), "prototype") else {
+    let Some(descriptor) = ctor.own_property_descriptor(ctx.heap(), "prototype") else {
         return false;
     };
     let class_prototype = match &descriptor.kind {
@@ -295,7 +295,7 @@ fn receiver_inherits_class_prototype(
     let Some(ctor) = ctor else {
         return false;
     };
-    let Ok(Some(descriptor)) = ctor.own_property_descriptor(ctx.heap_mut(), "prototype") else {
+    let Some(descriptor) = ctor.own_property_descriptor(ctx.heap(), "prototype") else {
         return false;
     };
     let class_prototype = match &descriptor.kind {

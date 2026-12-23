@@ -371,7 +371,6 @@ fn type_error_value(ctx: &mut NativeCtx<'_>, message: &str) -> Result<Value, Nat
                 stack,
                 crate::error_classes::ErrorKind::TypeError,
                 Some(message),
-                &Value::undefined(),
             )
             .map(Value::object)
             .map_err(|error| {

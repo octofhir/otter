@@ -15,7 +15,7 @@
 //! - `scavenger` admits all promotion pages before its first forwarding write.
 
 use otter_gc::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, PAGE_PAYLOAD_SIZE};
-use otter_gc::{GcHeap, HandleScope, OutOfMemory, RootScope, SafeTraceable, init_cage_with_size};
+use otter_gc::{GcHeap, HandleScope, OutOfMemory, SafeTraceable, init_cage_with_size};
 
 struct Cell {
     word: u64,
@@ -30,14 +30,10 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
     init_cage_with_size(16 * 1024 * 1024).expect("this isolated binary owns the small cage");
     let mut heap = GcHeap::new().expect("real semispaces");
     heap.set_gc_stress(0, false);
-    let mut survivor = heap.alloc(Cell { word: 0x51a7 }).unwrap();
-    let mut roots = RootScope::new(&mut heap);
-    // SAFETY: this registered local stays stationary until roots drops.
-    unsafe {
-        roots.add_raw_slot((&mut survivor as *mut otter_gc::Gc<Cell>).cast());
-    }
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
+    let survivor = roots.local(heap.alloc(Cell { word: 0x51a7 }).unwrap());
     heap.collect_minor_with_roots(&mut |_| {}).unwrap();
-    let aged = survivor;
+    let aged = survivor.get();
     // Semispace pages are acquired on demand. Back the whole active
     // nursery before filling the rest of the cage with large allocations,
     // so the refusal happens at promotion preflight, not during setup.
@@ -103,12 +99,13 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
     assert_eq!(capture.dropped_records, 0);
     assert!(!capture.incomplete);
     assert_eq!(
-        survivor, aged,
+        survivor.get(),
+        aged,
         "actual promotion refusal precedes root rewriting"
     );
-    assert_eq!(heap.read_payload(survivor, |body| body.word), 0x51a7);
+    assert_eq!(heap.read_payload(survivor.get(), |body| body.word), 0x51a7);
     // SAFETY: this root still names a live typed cell after preflight refusal.
-    assert!(!unsafe { (*survivor.as_header_ptr()).is_forwarded() });
+    assert!(!unsafe { (*survivor.get().as_header_ptr()).is_forwarded() });
     assert_eq!(heap.tracked_bytes(), tracked);
     assert_eq!(heap.gc_stats().alloc_bytes_total, before.alloc_bytes_total);
     assert_eq!(heap.gc_stats().minor_gc_cycles, before.minor_gc_cycles);
@@ -126,7 +123,7 @@ fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix(
         before.alloc_bytes_total + cell_bytes as u64
     );
     assert_eq!(heap.gc_stats().minor_gc_cycles, before.minor_gc_cycles);
-    assert_eq!(heap.read_payload(survivor, |body| body.word), 0x51a7);
+    assert_eq!(heap.read_payload(survivor.get(), |body| body.word), 0x51a7);
     assert_eq!(heap.read_payload(large[0].get(), |body| body.word), 0xdead);
     assert!(cell_bytes.is_multiple_of(CELL_SIZE));
 }

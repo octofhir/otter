@@ -29,10 +29,7 @@
 
 use crate::activation_stack::ActivationStack;
 use crate::native_abi::CommittedValueError;
-use crate::rooting::RootScopeExt;
 use smallvec::SmallVec;
-
-use otter_gc::raw::RawGc;
 
 use crate::{
     ExecutionContext, Frame, Interpreter, JsObject, JsString, SuperReadKey, Value, VmError,
@@ -76,35 +73,31 @@ impl Interpreter {
         };
         let parent = append.parent;
         self.with_allocation_roots(stack, |vm| {
-            let mut operand_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: these actual caller-owned slots remain stationary throughout
-            // shape preparation and capture, including refused allocating attempts.
-            unsafe {
-                operand_roots.add_object(obj);
-                operand_roots.add_value(value);
-            }
-            let next_shape = match key.symbol_handle() {
-                Some(symbol) => {
-                    let symbol = crate::symbol::JsSymbol::from_handle(&vm.gc_heap, symbol);
-                    vm.shape_runtime.symbol_child_with_roots(
-                        &mut vm.gc_heap,
-                        parent,
-                        symbol,
-                        object::PropertyFlags::data_default(),
-                        false,
-                        &mut |_| {},
-                    )
-                }
-                None => vm.shape_runtime.child_with_roots(
-                    &mut vm.gc_heap,
-                    parent,
-                    key,
-                    object::PropertyFlags::data_default(),
-                    false,
-                    &mut |_| {},
-                ),
-            }
-            .map_err(VmError::from)?;
+            let next_shape =
+                object::with_rooted_receiver(obj, &mut vm.gc_heap, |heap, _| {
+                    match key.symbol_handle() {
+                        Some(symbol) => {
+                            let symbol = crate::symbol::JsSymbol::from_handle(heap, symbol);
+                            vm.shape_runtime.symbol_child_with_roots(
+                                heap,
+                                parent,
+                                symbol,
+                                object::PropertyFlags::data_default(),
+                                false,
+                                &mut |visitor| value.trace_value_slot_mut(visitor),
+                            )
+                        }
+                        None => vm.shape_runtime.child_with_roots(
+                            heap,
+                            parent,
+                            key,
+                            object::PropertyFlags::data_default(),
+                            false,
+                            &mut |visitor| value.trace_value_slot_mut(visitor),
+                        ),
+                    }
+                })
+                .map_err(VmError::from)?;
             append
                 .install(obj, &mut vm.gc_heap, value, next_shape)
                 .map_err(VmError::from)
@@ -1465,6 +1458,16 @@ impl Interpreter {
     }
 }
 
+fn allocate_expando(
+    heap: &mut otter_gc::GcHeap,
+    receiver: &mut Value,
+) -> Result<JsObject, VmError> {
+    Ok(crate::object::alloc_dictionary_object_with_roots(
+        heap,
+        &mut |visitor| receiver.trace_value_slot_mut(visitor),
+    )?)
+}
+
 /// Lazily materialize a typed view's expando bag, the storage of its own
 /// named properties, from heap-only callers (e.g. `Object.defineProperty`).
 /// Only a definition on the view itself materializes it: an empty bag would
@@ -1477,13 +1480,7 @@ pub(crate) fn typed_array_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::typed_array(*t);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let t = recv
         .as_typed_array(heap)
         .expect("receiver stays a typed array across the bag allocation");
@@ -1509,21 +1506,10 @@ pub(crate) fn regexp_ensure_expando_pub(
     if let Some(existing) = r.expando(heap) {
         return Ok(existing);
     }
-    let mut recv = Value::regexp(*r);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the actual receiver value remains stationary until the pending
-    // bag is published or its typed state preparation error is returned.
-    unsafe { roots.add_value(&mut recv) };
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let mut bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
-    let r = recv
-        .as_regexp()
-        .expect("receiver stays a regexp across the bag allocation");
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let receiver = scope.local(r.handle());
+    let mut bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut |_| {})?;
+    let r = crate::regexp::JsRegExp::from_gc(receiver.get());
     // A RegExp keeps its own `[[Extensible]]` slot, so a bag created after
     // `Object.preventExtensions` must be born non-extensible — otherwise the
     // first own-property store materialises a fresh extensible bag and slips
@@ -1531,9 +1517,7 @@ pub(crate) fn regexp_ensure_expando_pub(
     if !r.is_extensible(heap) {
         crate::object::prevent_extensions(&mut bag, heap)?;
     }
-    recv.as_regexp()
-        .expect("rooted receiver remains a regexp")
-        .set_expando(heap, bag);
+    crate::regexp::JsRegExp::from_gc(receiver.get()).set_expando(heap, bag);
     Ok(bag)
 }
 
@@ -1548,13 +1532,7 @@ pub(crate) fn map_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::map(m);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let m = recv
         .as_map()
         .expect("receiver stays a map across the bag allocation");
@@ -1571,13 +1549,7 @@ pub(crate) fn weak_map_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::weak_map(m);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let m = recv
         .as_weak_map()
         .expect("receiver stays a weak map across the bag allocation");
@@ -1594,13 +1566,7 @@ pub(crate) fn weak_set_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::weak_set(s);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let s = recv
         .as_weak_set()
         .expect("receiver stays a weak set across the bag allocation");
@@ -1619,13 +1585,7 @@ pub(crate) fn generator_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::generator(*g);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let g = recv
         .as_generator()
         .expect("receiver stays a generator across the bag allocation");
@@ -1636,16 +1596,15 @@ pub(crate) fn generator_ensure_expando_pub(
 /// As [`map_ensure_expando_pub`] for a Set.
 pub(crate) fn set_ensure_expando_pub(
     heap: &mut otter_gc::GcHeap,
-    mut s: crate::collections::JsSet,
+    s: crate::collections::JsSet,
 ) -> Result<JsObject, VmError> {
     if let Some(existing) = crate::collections::set_expando(s, heap) {
         return Ok(existing);
     }
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        visitor(std::ptr::addr_of_mut!(s) as *mut RawGc);
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
-    crate::collections::set_set_expando(s, heap, bag);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let receiver = scope.local(s);
+    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut |_| {})?;
+    crate::collections::set_set_expando(receiver.get(), heap, bag);
     Ok(bag)
 }
 
@@ -1661,13 +1620,7 @@ pub(crate) fn temporal_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::temporal(*t);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let t = recv
         .as_temporal(heap)
         .expect("receiver stays a temporal instance across the bag allocation");
@@ -1684,13 +1637,7 @@ pub(crate) fn promise_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::promise(*p);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let p = recv
         .as_promise()
         .expect("receiver stays a promise across the bag allocation");
@@ -1712,13 +1659,7 @@ pub(crate) fn array_buffer_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::array_buffer(*b);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let b = recv
         .as_array_buffer()
         .expect("receiver stays an array buffer across the bag allocation");
@@ -1734,13 +1675,7 @@ pub(crate) fn data_view_ensure_expando_pub(
         return Ok(existing);
     }
     let mut recv = Value::data_view(*dv);
-    let recv_ptr: *mut Value = &mut recv;
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        // SAFETY: `recv` outlives the allocation; the collector rewrites
-        // the embedded moving offset in place.
-        unsafe { (*recv_ptr).trace_value_slot_mut(visitor) };
-    };
-    let bag = crate::object::alloc_dictionary_object_with_roots(heap, &mut external_visit)?;
+    let bag = allocate_expando(heap, &mut recv)?;
     let dv = recv
         .as_data_view()
         .expect("receiver stays a data view across the bag allocation");

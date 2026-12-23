@@ -659,6 +659,10 @@ impl JsRegExp {
         Ok(())
     }
 
+    pub(crate) fn handle(self) -> otter_gc::Gc<JsRegExpBody> {
+        self.inner
+    }
+
     /// Raw handle used by root tracing and write barriers.
     #[must_use]
     pub(crate) fn raw(&self) -> RawGc {

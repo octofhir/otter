@@ -30,7 +30,6 @@
 //! - <https://tc39.es/ecma262/#sec-setintegritylevel>
 
 use crate::ValueWindow;
-use crate::rooting::RootScopeExt;
 
 use crate::js_surface::{Attr, MethodSpec, NamespaceSpec};
 use crate::native_function::NativeCall;
@@ -1398,15 +1397,7 @@ fn call_rooted(
         // §20.1.2.2 Object.create(O, Properties)
         // <https://tc39.es/ecma262/#sec-object.create>
         M::Create => {
-            let mut owned_arguments = args.to_vec();
-            let mut roots = otter_gc::RootScope::new(gc_heap);
-            // SAFETY: the owned argument vector remains stationary throughout
-            // root preparation and later descriptor installation.
-            unsafe { roots.add_value_vec(&mut owned_arguments) };
-            let proto = owned_arguments
-                .first()
-                .copied()
-                .unwrap_or(Value::undefined());
+            let proto = args.first().copied().unwrap_or(Value::undefined());
             let proto_value = if proto.is_object_type() {
                 Some(proto)
             } else if proto.is_null() {
@@ -1414,35 +1405,37 @@ fn call_rooted(
             } else {
                 return Err(VmError::TypeMismatch);
             };
+            let scope = otter_gc::HandleScope::new(gc_heap.handle_stack());
+            let props = args
+                .get(1)
+                .filter(|v| !v.is_undefined())
+                .map(|v| {
+                    v.as_object()
+                        .map(|object| scope.local(object))
+                        .ok_or(VmError::TypeMismatch)
+                })
+                .transpose()?;
             let root = crate::object::root_for_prototype_value(
                 gc_heap,
                 proto_value,
                 crate::object::ShapeState::ORDINARY,
                 &mut |_| {},
             )?;
-            let mut obj = rooted_object(gc_heap, root, &mut [], &mut [])?;
-            let mut object_roots = otter_gc::RootScope::new(gc_heap);
-            // SAFETY: the actual result slot stays stationary until returned.
-            unsafe { object_roots.add_object(&mut obj) };
-            if let Some(props_arg) = owned_arguments.get(1)
-                && !props_arg.is_undefined()
-            {
-                let props = props_arg.as_object().ok_or(VmError::TypeMismatch)?;
-                let entries: Vec<(String, Value)> =
-                    crate::object::with_properties(props, gc_heap, |p| {
-                        p.enumerable_data_iter()
-                            .map(|(k, v)| (k.to_string(), v))
-                            .collect()
-                    });
-                let (keys, mut descriptors): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
-                let mut descriptor_roots = otter_gc::RootScope::new(gc_heap);
-                // SAFETY: the vector is fixed after registration; each input
-                // is reloaded after the previous descriptor owner can collect.
-                unsafe { descriptor_roots.add_value_vec(&mut descriptors) };
-                for (index, key) in keys.into_iter().enumerate() {
-                    let desc_obj = descriptors[index]
-                        .as_object()
-                        .ok_or(VmError::TypeMismatch)?;
+            let mut obj = crate::object::alloc_object_with_roots(gc_heap, root, &mut |_| {})?;
+            if let Some(props) = props {
+                let props = props.get();
+                let entries: Vec<_> = crate::object::with_properties(props, gc_heap, |p| {
+                    p.enumerable_data_iter()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string(),
+                                v.as_object().map(|object| scope.local(object)),
+                            )
+                        })
+                        .collect()
+                });
+                for (key, descriptor) in entries {
+                    let desc_obj = descriptor.ok_or(VmError::TypeMismatch)?.get();
                     let descriptor = coerce_to_descriptor(&desc_obj, gc_heap)?;
                     if !crate::object::define_own_property_partial(
                         &mut obj, gc_heap, &key, descriptor,
@@ -2311,26 +2304,6 @@ pub fn coerce_to_descriptor(
         descriptor.set = Some(lookup_to_optional_value(&setter)?.unwrap_or(Value::undefined()));
     }
     Ok(descriptor)
-}
-
-fn rooted_object(
-    gc_heap: &mut otter_gc::GcHeap,
-    root: crate::object::ShapeHandle,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<JsObject, VmError> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-        for slice in slice_roots.iter_mut() {
-            for value in slice.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-        }
-    };
-    crate::object::alloc_object_with_roots(gc_heap, root, &mut external_visit)
-        .map_err(VmError::from)
 }
 
 fn rooted_array_from_elements<I>(

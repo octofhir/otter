@@ -248,29 +248,20 @@ pub fn slab_from_values(
         return Ok(ValueSlabHandle::null());
     }
     let count = values.len();
-    let base = values.as_mut_ptr();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
+    let slab = alloc_value_slab(heap, count, &mut |visitor| {
         external_visit(visitor);
-        for index in 0..count {
-            // SAFETY: `index < count` and the caller's slice outlives
-            // this call, so the entry is a live slot to rewrite.
-            let value = unsafe { &mut *base.add(index) };
+        for value in values.iter_mut() {
             value.trace_value_slot_mut(visitor);
         }
-    };
-    let slab = alloc_value_slab(heap, count, &mut visit)?;
-    let slab_base = values_base(slab);
-    for index in 0..count {
-        // SAFETY: `index < count = capacity`; source and destination do
-        // not overlap.
-        unsafe { *slab_base.add(index) = *base.add(index) };
+    })?;
+    // SAFETY: the freshly allocated slab owns count disjoint trailing words.
+    // Publish the initialized prefix only after the copy completes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), values_base(slab), count);
+        (*body_of(slab).expect("fresh slab")).set_len(count);
     }
-    // SAFETY: the handle names the slab just allocated.
-    unsafe { (*body_of(slab).expect("fresh slab")).set_len(count) };
-    for index in 0..count {
-        // SAFETY: `index < count`.
-        let value = unsafe { *base.add(index) };
-        heap.record_write(slab, &value);
+    for value in values.iter() {
+        heap.record_write(slab, value);
     }
     Ok(slab)
 }

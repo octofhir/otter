@@ -28,8 +28,8 @@ use otter_bytecode::{
     encoding::measure_wordcode_function,
 };
 use otter_gc::{
-    GcPauseKind, GcPauseOutcome, GcPauseTrigger, HandleScope, OutOfMemory, RootScope,
-    SafeTraceable, init_cage_with_size,
+    GcPauseKind, GcPauseOutcome, GcPauseTrigger, HandleScope, OutOfMemory, SafeTraceable,
+    init_cage_with_size,
     page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, PageHeader, page_base_from_offset},
 };
 use otter_jit::OtterJitCompiler;
@@ -498,14 +498,9 @@ fn assert_later_stress_recovers_first_source_with_current_homes(
         })
     })
     .expect("fresh scoped input before policy change");
-    let mut child = fresh.as_object().unwrap();
-    let original = child.offset();
-    let mut roots = RootScope::new(vm.gc_heap_mut());
-    // SAFETY: this typed local and its scope stay live through the native
-    // entry, restored source execution and all actual stress collections.
-    unsafe {
-        roots.add_raw_slot(std::ptr::addr_of_mut!(child).cast());
-    }
+    let roots = HandleScope::new(vm.gc_heap().handle_stack());
+    let child = roots.local(fresh.as_object().unwrap());
+    let original = child.get().offset();
     vm.gc_heap_mut().set_gc_stress(1, true);
     assert!(!vm.gc_heap().machine_allocation_allowed());
     let before = vm.jit_runtime_stats();
@@ -516,7 +511,7 @@ fn assert_later_stress_recovers_first_source_with_current_homes(
         ticks: ticks.clone(),
     })));
     vm.begin_jit_debug_capture();
-    let returned = invoke(vm, context, fid, Value::object(child));
+    let returned = invoke(vm, context, fid, Value::object(child.get()));
     vm.set_tracer(None);
     let report = vm.take_jit_debug_report().unwrap();
     let after = vm.jit_runtime_stats();
@@ -558,11 +553,11 @@ fn assert_later_stress_recovers_first_source_with_current_homes(
     assert!(ticks.iter().all(|t| t.aliases));
     assert_eq!(
         ticks.last().unwrap().child,
-        Value::object(child).to_bits(),
+        Value::object(child.get()).to_bits(),
         "source and external root retain the same moving child"
     );
     assert_ne!(
-        child.offset(),
+        child.get().offset(),
         original,
         "canonical first-source stress really moves the live input"
     );
@@ -740,18 +735,12 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
             })
         })
         .expect("handle-scoped live input");
-    let mut child = fresh.as_object().unwrap();
-    let young = child.offset();
-    let mut roots = RootScope::new(vm.gc_heap_mut());
-    // SAFETY: this engine fixture's compressed typed slot stays stationary
-    // until the registered scope drops; contributors do not use this API.
-    unsafe {
-        roots.add_raw_slot(std::ptr::addr_of_mut!(child).cast());
-    }
+    let child = pressure_scope.local(fresh.as_object().unwrap());
+    let young = child.get().offset();
     vm.force_gc()
         .expect("actual first survival moves the young input");
-    assert_ne!(child.offset(), young);
-    let aged = child.offset();
+    assert_ne!(child.get().offset(), young);
+    let aged = child.get().offset();
     assert!(page_state(aged).2 > otter_gc::page::PAGE_HEADER_SIZE);
     let no_gc = vm.gc_heap_mut().always_allocate_scope();
     // The survival collection can return an empty nursery page to the cage.
@@ -759,7 +748,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     fill_residual_pages(&mut vm);
     assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
     assert_eq!(
-        child.offset(),
+        child.get().offset(),
         aged,
         "pressure setup must preserve the survivor"
     );
@@ -819,7 +808,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     })));
     vm.begin_jit_debug_capture();
     vm.gc_heap_mut().start_gc_pause_capture(64).unwrap();
-    let returned = invoke(&mut vm, &context, fid, Value::object(child));
+    let returned = invoke(&mut vm, &context, fid, Value::object(child.get()));
     vm.set_tracer(None);
     let capture = vm.gc_heap_mut().take_gc_pause_capture().unwrap();
     let report = vm.take_jit_debug_report().unwrap();
@@ -860,12 +849,12 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
         before_gc.minor_gc_cycles
     );
     assert_eq!(
-        child.offset(),
+        child.get().offset(),
         aged,
         "actual preflight failure cannot forward the live input"
     );
     // SAFETY: failed promotion leaves the typed live root/header untouched.
-    assert!(!unsafe { (*child.as_header_ptr()).is_forwarded() });
+    assert!(!unsafe { (*child.get().as_header_ptr()).is_forwarded() });
     let ticks = ticks.lock().unwrap();
     assert!(!ticks.is_empty(), "complete resumed dispatch was observed");
     assert_eq!(

@@ -361,7 +361,7 @@ fn string_units<'a>(ctx: &NativeCtx<'a>, arg: Option<&Value>) -> Result<Vec<u16>
 
 fn fresh_uint8array(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Result<Value, NativeError> {
     let buf = ctx
-        .alloc_array_buffer_zeroed(bytes.len(), &mut [], &mut [])
+        .alloc_array_buffer_zeroed(bytes.len())
         .map_err(|_| type_err("out of memory"))?
         .ok_or_else(|| type_err("allocation failed"))?;
     let view = JsTypedArray::new(ctx.heap_mut(), buf, TypedArrayKind::Uint8, 0, bytes.len())

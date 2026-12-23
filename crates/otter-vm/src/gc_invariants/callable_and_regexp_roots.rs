@@ -1,12 +1,13 @@
 //! Bound/native function and RegExp GC invariants.
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use smallvec::smallvec;
 
 use crate::native_function::NATIVE_FUNCTION_BODY_TYPE_TAG;
 use crate::object::OBJECT_BODY_TYPE_TAG;
 use crate::regexp::REGEXP_BODY_TYPE_TAG;
-use crate::rooting::RootScopeExt;
 use crate::test_support::native_function_captures;
 use crate::{BOUND_FUNCTION_BODY_TYPE_TAG, Interpreter, Value, native_value_with_captures};
 
@@ -18,40 +19,27 @@ fn live_bytes(interp: &mut Interpreter, tag: u8) -> usize {
 fn bound_function_roots_target_this_and_args_when_rooted() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     interp.with_runtime_roots(|interp| {
-        let mut global = *interp.global_this();
-        let mut target = Value::undefined();
-        let mut bound_this = Value::undefined();
-        let mut arg = Value::undefined();
-        let mut bound = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: all slots precede the scope and remain stationary through the
-        // complete allocation and forced-collection sequence.
-        unsafe {
-            roots.add_object(&mut global);
-            roots.add_value(&mut target);
-            roots.add_value(&mut bound_this);
-            roots.add_value(&mut arg);
-            roots.add_value(&mut bound);
-        }
-        target = Value::object(
-            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("target"),
-        );
-        bound_this = Value::object(
-            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("this"),
-        );
-        arg = Value::object(
-            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("arg"),
-        );
-        bound = Value::bound_function(
-            crate::test_support::alloc_bound_function(
-                interp,
-                target,
-                bound_this,
-                ValueWindow::from(&[arg]),
+        let bound = {
+            let scope = otter_gc::HandleScope::new(interp.gc_heap().handle_stack());
+            let mut allocate = || {
+                scope.local(
+                    crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object"),
+                )
+            };
+            let target = allocate();
+            let bound_this = allocate();
+            let arg = allocate();
+            Value::bound_function(
+                crate::test_support::alloc_bound_function(
+                    interp,
+                    Value::object(target.get()),
+                    Value::object(bound_this.get()),
+                    ValueWindow::from(&[Value::object(arg.get())]),
+                )
+                .expect("bound function"),
             )
-            .expect("bound function"),
-        );
-
+        };
+        let mut global = *interp.global_this();
         assert!(
             crate::object::define_own_property_in_place(
                 &mut global,
@@ -64,8 +52,12 @@ fn bound_function_roots_target_this_and_args_when_rooted() {
 
         interp.force_gc().expect("force GC");
 
-        let rooted = crate::object::get(global, interp.gc_heap(), "__gc_bound_function")
-            .expect("bound function survives");
+        let rooted = crate::object::get(
+            *interp.global_this(),
+            interp.gc_heap(),
+            "__gc_bound_function",
+        )
+        .expect("bound function survives");
         let Some(bound) = rooted.as_bound_function() else {
             panic!("expected bound function root");
         };
@@ -80,27 +72,16 @@ fn bound_function_roots_target_this_and_args_when_rooted() {
 fn native_function_captures_root_gc_values_when_rooted() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     interp.with_runtime_roots(|interp| {
-        let mut global = *interp.global_this();
-        let mut captured = Value::undefined();
-        let mut native = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: all slots precede the scope and remain stationary through the
-        // complete allocation and forced-collection sequence.
-        unsafe {
-            roots.add_object(&mut global);
-            roots.add_value(&mut captured);
-            roots.add_value(&mut native);
-        }
-        captured = Value::object(
-            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("capture"),
-        );
-        native = native_value_with_captures(
+        let captured =
+            crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("capture");
+        let native = native_value_with_captures(
             interp.gc_heap_mut(),
             "capture-root",
-            smallvec![captured],
+            smallvec![Value::object(captured)],
             |_, _, _| Ok(Value::undefined()),
         )
         .expect("native");
+        let mut global = *interp.global_this();
         assert!(
             crate::object::define_own_property_in_place(
                 &mut global,
@@ -113,8 +94,12 @@ fn native_function_captures_root_gc_values_when_rooted() {
 
         interp.force_gc().expect("force GC");
 
-        let rooted = crate::object::get(global, interp.gc_heap(), "__gc_native_function")
-            .expect("native function survives");
+        let rooted = crate::object::get(
+            *interp.global_this(),
+            interp.gc_heap(),
+            "__gc_native_function",
+        )
+        .expect("native function survives");
         let Some(native) = rooted.as_native_function() else {
             panic!("expected native value after force_gc");
         };
@@ -146,8 +131,8 @@ fn regexp_body_survives_force_gc_when_rooted() {
     let _ = re;
     interp.force_gc().expect("force GC");
 
-    let rooted =
-        crate::object::get(global, interp.gc_heap(), "__gc_regexp").expect("regexp survives");
+    let rooted = crate::object::get(*interp.global_this(), interp.gc_heap(), "__gc_regexp")
+        .expect("regexp survives");
     let Some(re) = rooted.as_regexp() else {
         panic!("expected regexp root");
     };

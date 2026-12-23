@@ -15,13 +15,14 @@
 //! - `super::descriptor_mutation` owns descriptor-change retirement and writes.
 //! - `super::state_transition` owns immutable same-geometry state preparation.
 
+#![forbid(unsafe_code)]
+
 use super::{
     JsObject,
     descriptor_mutation::{self, IntegrityLevel},
     shape_body,
 };
-use crate::rooting::RootScopeExt;
-use otter_gc::{GcHeap, HandleScope, RootScope};
+use otter_gc::{GcHeap, HandleScope};
 
 pub(super) fn apply(
     object: &mut JsObject,
@@ -35,12 +36,6 @@ pub(super) fn apply(
     if unchanged {
         return Ok(());
     }
-    let mut roots = RootScope::new(heap);
-    // SAFETY: the actual caller receiver slot is stationary and outlives both
-    // preparation and publication, including any cap-triggered full GC.
-    unsafe {
-        roots.add_object(object);
-    }
     // Symbol-keyed slots leave the hidden class for the side table first.
     if heap.read_payload(*object, |body| {
         super::symbol_slots::shaped_symbol_count(heap, body)
@@ -52,8 +47,9 @@ pub(super) fn apply(
     let source = scope.local(super::shape(*object, heap));
     let dictionary = shape_body::dictionary_of(source.get());
     let target = shape_body::state_of(dictionary).with_extensible(false);
-    let shape =
-        super::state_transition::prepare_state_shape(heap, dictionary, target, &mut |_| {})?;
+    let shape = super::with_rooted_receiver(object, heap, |heap, _| {
+        super::state_transition::prepare_state_shape(heap, dictionary, target, &mut |_| {})
+    })?;
     let shape = scope.local(shape);
     let tables = super::prepare_dictionary_tables(object, heap, &mut [])?;
     heap.with_payload(*object, |body| {

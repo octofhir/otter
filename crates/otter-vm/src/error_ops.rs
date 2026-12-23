@@ -40,7 +40,6 @@ mod throwable;
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::native_abi::CommittedValueError;
-use crate::rooting::RootScopeExt;
 
 use crate::{
     ErrorKind, ExecutionContext, Interpreter, JsString, NativeError, Value, VmError, error_classes,
@@ -78,7 +77,7 @@ impl Interpreter {
     }
 
     /// Construct an intrinsic Error in the source function's realm. The message
-    /// stays rooted through observable ToString and the canonical allocation.
+    /// is consumed by ToString before allocating the instance.
     pub(crate) fn new_error_value(
         &mut self,
         context: &ExecutionContext,
@@ -88,15 +87,9 @@ impl Interpreter {
         message: Value,
     ) -> Result<Value, CommittedValueError> {
         let mut build = |vm: &mut Self| {
-            let mut message = message;
-            let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: message predates the scope and stays stationary until return.
-            unsafe {
-                roots.add_value(&mut message);
-            }
             let owned_message = vm.coerce_error_message(stack, context, &message)?;
             let mut obj = vm
-                .make_error_instance_with_stack_roots(stack, kind, owned_message, &message)
+                .make_error_instance_with_stack_roots(stack, kind, owned_message)
                 .map_err(CommittedValueError::JavaScript)?;
             vm.capture_error_stack_frames(context, &mut obj)
                 .map_err(CommittedValueError::JavaScript)?;
@@ -152,18 +145,16 @@ impl Interpreter {
         stack: &ActivationStack,
         kind: ErrorKind,
         message: Option<String>,
-        message_value: &Value,
     ) -> Result<object::JsObject, VmError> {
-        let message_gc_value = message
-            .as_ref()
-            .map(|text| JsString::from_str(text, self.gc_heap_mut()).map(Value::string))
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+        let message = message
+            .as_deref()
+            .map(|text| {
+                JsString::from_str(text, self.gc_heap_mut())
+                    .map(|string| scope.local(string.handle()))
+            })
             .transpose()?;
-        let has_message = message_gc_value.is_some();
-        let mut pending = [
-            *message_value,
-            message_gc_value.unwrap_or_else(Value::undefined),
-        ];
-        let mut obj = self.alloc_stack_rooted_object_with_pending_values(stack, &mut pending)?;
+        let mut obj = self.alloc_stack_rooted_object_with_pending_values(stack, &mut [])?;
         // Fetch the prototype only after every allocation in this function:
         // the message-string and object allocs above can each trigger a major
         // GC that relocates the (old-gen) error prototype. The class registry
@@ -171,33 +162,26 @@ impl Interpreter {
         // always yields the live pointer — a handle captured earlier would be
         // stale and silently corrupt the new instance's `[[Prototype]]`.
         let proto = self.error_classes.prototype(kind);
-        let mut message_gc_value = pending[1];
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: both locals are declared before `roots` and remain stable
-        // until the scope is dropped below.
-        unsafe {
-            roots.add_object(&mut obj);
-            roots.add_value(&mut message_gc_value);
-        }
         if !object::set_prototype(&mut obj, &mut self.gc_heap, Some(proto))? {
             return Err(VmError::TypeError);
         }
         // §20.5.* — mark the `[[ErrorData]]` internal slot.
         object::set_error_data(&mut obj, &mut self.gc_heap)?;
-        if has_message {
+        if let Some(message) = message {
+            let message_gc_value =
+                Value::string(JsString::from_handle(message.get(), &self.gc_heap));
             // §20.5.1.1 step 4.c — `msgDesc` is `{ [[Value]]: msg,
             // [[Writable]]: true, [[Enumerable]]: false,
             // [[Configurable]]: true }`. Ordinary `set` would install
             // an enumerable slot; route through `define_own_property`
             // so reflective probes match the spec.
-            object::define_own_property(
-                obj,
+            object::define_own_property_in_place(
+                &mut obj,
                 &mut self.gc_heap,
                 "message",
                 object::PropertyDescriptor::data(message_gc_value, true, false, true),
             )?;
         }
-        drop(roots);
         Ok(obj)
     }
 
@@ -210,12 +194,10 @@ impl Interpreter {
         stack: &ActivationStack,
         message: &str,
     ) -> Result<Value, VmError> {
-        let message_root = Value::undefined();
         let obj = self.make_error_instance_with_stack_roots(
             stack,
             ErrorKind::TypeError,
             Some(message.to_string()),
-            &message_root,
         )?;
         Ok(Value::object(obj))
     }
@@ -409,7 +391,7 @@ pub(crate) fn native_to_vm_error_in(
                              message: String|
      -> VmError {
         let made = interp
-            .make_error_instance_with_stack_roots(stack, kind, Some(message), &Value::undefined())
+            .make_error_instance_with_stack_roots(stack, kind, Some(message))
             .and_then(|mut obj| {
                 if let Some(context) = context {
                     interp.capture_error_stack_frames(context, &mut obj)?;

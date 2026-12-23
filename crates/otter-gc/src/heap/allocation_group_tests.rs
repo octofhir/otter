@@ -82,12 +82,8 @@ fn ensure_charges_one_window_and_repeated_fit_never_advances_or_accounts() {
 fn cap_group_refusal_rewrites_real_roots_without_latching_or_suppressing_the_prefix() {
     let mut heap = GcHeap::with_max_heap_bytes(256).unwrap();
     heap.set_gc_stress(0, false);
-    let mut survivor = heap.alloc(OpaqueLeaf { payload: 731 }).unwrap();
-    let mut scope = crate::RootScope::new(&mut heap);
-    // SAFETY: the typed root is stationary until this registered scope drops.
-    unsafe {
-        scope.add_raw_slot((&mut survivor as *mut Gc<OpaqueLeaf>).cast());
-    }
+    let roots = crate::HandleScope::new(heap.handle_stack());
+    let survivor = roots.local(heap.alloc(OpaqueLeaf { payload: 731 }).unwrap());
     heap.retire_lab();
     let cell_bytes = align_up(
         std::mem::size_of::<GcHeader>() + std::mem::size_of::<OpaqueLeaf>(),
@@ -98,7 +94,7 @@ fn cap_group_refusal_rewrites_real_roots_without_latching_or_suppressing_the_pre
     heap.reserve_bytes_with_roots(pressure, &mut |_| {})
         .unwrap();
     assert_eq!(heap.tracked_bytes, 256 - cell_bytes as u64);
-    let old = survivor;
+    let old = survivor.get();
     let before = heap.gc_stats().clone();
     heap.start_gc_pause_capture(4).unwrap();
     assert!(
@@ -117,10 +113,11 @@ fn cap_group_refusal_rewrites_real_roots_without_latching_or_suppressing_the_pre
     assert!(!capture.incomplete);
     assert_eq!(capture.dropped_records, 0);
     assert_ne!(
-        survivor, old,
+        survivor.get(),
+        old,
         "successful emergency collection rewrites the canonical root"
     );
-    assert_eq!(heap.read_payload(survivor, |body| body.payload), 731);
+    assert_eq!(heap.read_payload(survivor.get(), |body| body.payload), 731);
     assert!(heap.gc_stats().minor_gc_cycles > before.minor_gc_cycles);
     assert_eq!(heap.gc_stats().alloc_bytes_total, before.alloc_bytes_total);
     assert_eq!(heap.reserved_bytes, pressure);
@@ -136,7 +133,7 @@ fn cap_group_refusal_rewrites_real_roots_without_latching_or_suppressing_the_pre
         before.alloc_bytes_total + cell_bytes as u64
     );
     assert_eq!(heap.tracked_bytes, 256);
-    assert_eq!(heap.read_payload(survivor, |body| body.payload), 731);
+    assert_eq!(heap.read_payload(survivor.get(), |body| body.payload), 731);
     heap.release_bytes(pressure);
 }
 

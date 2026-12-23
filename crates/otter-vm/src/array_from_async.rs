@@ -148,12 +148,7 @@ impl Interpreter {
         kind: crate::error_classes::ErrorKind,
         message: &str,
     ) -> CommittedValueError {
-        match self.make_error_instance_with_stack_roots(
-            stack,
-            kind,
-            Some(message.to_string()),
-            &Value::undefined(),
-        ) {
+        match self.make_error_instance_with_stack_roots(stack, kind, Some(message.to_string())) {
             Ok(object) => {
                 self.set_pending_uncaught_throw(Value::object(object));
                 CommittedValueError::JavaScript(self.err_uncaught(message.to_string().into()))

@@ -1473,13 +1473,8 @@ impl<'rt> NativeCtx<'rt> {
     pub(crate) fn alloc_array_buffer_zeroed(
         &mut self,
         len: usize,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<Option<JsArrayBuffer>, otter_gc::OutOfMemory> {
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            visit_native_value_roots(visitor, value_roots, slice_roots);
-        };
-        JsArrayBuffer::try_new_with_roots(len, self.heap_mut(), &mut external_visit)
+        JsArrayBuffer::try_new_with_roots(len, self.heap_mut(), &mut |_| {})
     }
 
     /// Install a per-instance `[[Prototype]]` override on an array unless the

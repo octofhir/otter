@@ -3439,7 +3439,6 @@ pub(crate) fn resolve_promise(
                     stack,
                     crate::error_classes::ErrorKind::TypeError,
                     Some("Chaining cycle detected for promise".to_string()),
-                    &Value::undefined(),
                 )
                 .map(Value::object)?;
             reject_promise(interp, current(interp), reason, context);

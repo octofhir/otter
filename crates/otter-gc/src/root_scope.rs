@@ -1,26 +1,5 @@
-//! Scoped GC rooting: an RAII guard that keeps a set of stack-local
-//! handles forwarded across every collection inside a lexical scope.
-//!
-//! This is the intended replacement for the ad-hoc rooting patterns that
-//! have accumulated around allocation call sites (`*_with_roots` closure
-//! twins, hand-rolled [`crate::FrameRoots`] providers, re-fetch-from-slot
-//! dances): declare the live locals once at scope entry, then allocate
-//! freely — a moving collection rewrites the locals in place.
-//!
-//! ```ignore
-//! let mut scope = RootScope::new(&mut heap);
-//! // SAFETY: `obj` and `val` outlive `scope` (declared before it).
-//! unsafe {
-//!     scope.add_raw_slot(&mut obj as *mut Gc<Body> as *mut RawGc);
-//!     scope.add_erased(&mut val as *mut _ as *mut (), trace_value_erased);
-//! }
-//! // ... allocations; `obj` / `val` stay current ...
-//! drop(scope); // provider popped
-//! ```
-//!
-//! Higher-level crates wrap the two `unsafe` entry points in typed
-//! helpers/macros (otter-vm's `Value` tracer cannot live here — the value
-//! representation is a VM concern).
+//! Scoped registry for composite VM roots. Use typed locals in
+//! [`crate::HandleScope`] for individual GC handles.
 //!
 //! # Contents
 //! - [`RootScope`] — RAII guard registered as a frame-root scope marker.
@@ -49,15 +28,6 @@ use crate::heap::GcHeap;
 /// Implementations cast the erased pointer back to the concrete slot
 /// type; callers must register the matching pointer/tracer pair.
 pub type ErasedSlotTracer = unsafe fn(*mut (), &mut dyn FnMut(*mut RawGc));
-
-/// Tracer for a slot that is itself a bare GC handle (`Gc<T>` /
-/// `RawGc`): the slot pointer *is* the root slot.
-///
-/// # Safety
-/// `slot` must point at a live `RawGc`-representable handle.
-pub unsafe fn trace_raw_handle_slot(slot: *mut (), visitor: &mut dyn FnMut(*mut RawGc)) {
-    visitor(slot.cast::<RawGc>());
-}
 
 struct Slot {
     address: *mut (),
@@ -154,16 +124,6 @@ impl RootScope {
         heap.open_root_scope()
     }
 
-    /// Root a slot that is a bare GC handle (`Gc<T>`, `RawGc`, or any
-    /// `#[repr(transparent)]` wrapper around one).
-    ///
-    /// # Safety
-    /// `slot` must point at such a handle and outlive this scope.
-    pub unsafe fn add_raw_slot(&mut self, slot: *mut RawGc) {
-        // SAFETY: forwarded from this function's contract.
-        unsafe { self.add_erased(slot.cast::<()>(), trace_raw_handle_slot) };
-    }
-
     /// Root an arbitrary slot with a matching type-erased tracer.
     ///
     /// # Safety
@@ -196,24 +156,31 @@ mod tests {
     #[test]
     fn scopes_survive_heap_moves_and_keep_independent_registration_ranges() {
         let mut heap = GcHeap::new().unwrap();
-        let mut a = RawGc::NULL;
-        let mut b = RawGc::NULL;
+        unsafe fn trace_pair(slot: *mut (), visitor: &mut dyn FnMut(*mut RawGc)) {
+            // SAFETY: both registrations below supply live two-word arrays.
+            for word in unsafe { &mut *slot.cast::<[RawGc; 2]>() } {
+                visitor(word);
+            }
+        }
+        let mut a = [RawGc::NULL; 2];
+        let mut b = [RawGc::NULL; 2];
+        let expected = b.as_mut_ptr();
         let mut outer = RootScope::new(&mut heap);
         let mut inner;
-        // SAFETY: both words remain live and stationary until removal.
+        // SAFETY: both arrays remain live and stationary until removal.
         unsafe {
-            outer.add_raw_slot(&mut a);
+            outer.add_erased(a.as_mut_ptr().cast(), trace_pair);
             inner = RootScope::new(&mut heap);
-            inner.add_raw_slot(&mut b);
+            inner.add_erased(expected.cast(), trace_pair);
         }
         let moved = Box::new(heap);
         drop(outer);
         let mut count = 0;
         moved.trace_frame_root_providers(&mut |slot| {
-            assert_eq!(slot, std::ptr::addr_of_mut!(b));
+            assert_eq!(slot, expected.wrapping_add(count));
             count += 1;
         });
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         drop(moved);
         drop(inner);
     }

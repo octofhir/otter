@@ -3029,6 +3029,18 @@ pub(crate) fn alloc_dictionary_object_with_roots(
     alloc_object_with_roots(heap, shape, external_visit)
 }
 
+/// Allocate a non-extensible property bag directly in its final shape.
+/// Shape preparation and object allocation share the same pending roots.
+pub(crate) fn alloc_non_extensible_dictionary(
+    heap: &mut GcHeap,
+    external_visit: &mut RootSlotVisitor<'_>,
+) -> Result<JsObject, otter_gc::OutOfMemory> {
+    let source = shape_body::dictionary_of(shape_body::null_root(heap));
+    let target = shape_body::state_of(source).with_extensible(false);
+    let shape = state_transition::prepare_state_shape(heap, source, target, external_visit)?;
+    alloc_object_with_roots(heap, shape, external_visit)
+}
+
 /// Allocate a fresh object using exactly its hidden class's inline capacity.
 /// Counted fields are initialized before publication; overflow is suffix-only.
 pub(crate) fn alloc_object_with_shape_roots(
@@ -4686,21 +4698,12 @@ pub fn set_string_data(
     heap: &mut GcHeap,
     value: JsString,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut pending = Value::string(value);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: both stationary slots precede the scope. Shape preparation and
-    // sidecar allocation may collect, rewriting the actual caller receiver.
-    unsafe {
-        roots.add_object(obj);
-        roots.add_value(&mut pending);
-    }
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let pending = scope.local(value.handle());
     ensure_exotic(obj, heap)?;
     let target = state(*obj, heap).with_lookup(LookupFact::StringWrapper, true);
     state_transition::transition_state(obj, heap, target)?;
-    let value = pending
-        .as_string(heap)
-        .expect("rooted pending String value");
+    let value = JsString::from_handle(pending.get(), heap);
     heap.with_payload(*obj, |body| body.exotic_mut().string_data = Some(value));
     record_exotic_write(heap, *obj, &value);
     Ok(())
@@ -5681,31 +5684,23 @@ pub fn set_prototype_value(
     heap: &mut GcHeap,
     proto: Option<Value>,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut new_proto = proto.unwrap_or(Value::null());
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the caller receiver and prototype value remain stationary for the
-    // whole operation, including shape/table allocations and final publication.
-    unsafe {
-        roots.add_object(obj);
-        roots.add_value(&mut new_proto);
-    }
-    let new_proto = match prototype_change(*obj, heap, Some(new_proto)) {
+    let new_proto = match prototype_change(*obj, heap, proto) {
         PrototypeChange::Unchanged => return Ok(true),
         PrototypeChange::Rejected => return Ok(false),
         PrototypeChange::To(prototype) => prototype,
     };
     let source = shape(*obj, heap);
     let target = shape_body::state_of(source).with_dictionary(false);
-    let root = heap_instance_root(
-        new_proto,
-        heap,
-        shape_body::inline_capacity_of(source),
-        target,
-        &mut |_| {},
-    )?;
-    // The prepared root stays alive through dictionary table allocations.
-    // SAFETY: the heap arena outlives this scope and no Local escapes.
+    let root = with_rooted_receiver(obj, heap, |heap, _| {
+        heap_instance_root(
+            new_proto,
+            heap,
+            shape_body::inline_capacity_of(source),
+            target,
+            &mut |_| {},
+        )
+    })?;
+    // Keep the prepared root alive through dictionary table allocations.
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let root = scope.local(root);
     if !shape_body::is_dictionary_of(source) && shape_body::property_count_of(source) == 0 {
@@ -5789,21 +5784,13 @@ pub(crate) fn heap_instance_root(
     state: ShapeState,
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut prototype_value = match prototype {
+    let prototype_value = match prototype {
         ObjectPrototype::Null => Value::null(),
         ObjectPrototype::Object(object) => Value::object(object),
         ObjectPrototype::Proxy(proxy) => Value::proxy(proxy),
         ObjectPrototype::Value(value) => value,
     };
-    let mut ordinary_proto = prototype_value.as_object().unwrap_or_else(JsObject::null);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: both local slots precede the scope and stay stationary; pending
-    // shape allocation can collect and rewrites these exact values in place.
-    unsafe {
-        roots.add_value(&mut prototype_value);
-        roots.add_object(&mut ordinary_proto);
-    }
+    let ordinary_proto = prototype_value.as_object().unwrap_or_else(JsObject::null);
     let state = state.with_dictionary(false).with_lookup(
         LookupFact::NonOrdinaryPrototype,
         !prototype_value.is_null() && ordinary_proto.is_null(),
@@ -5846,14 +5833,17 @@ pub(crate) fn heap_instance_root(
         if let Some(root) = shape_body::root_for_layout(previous, capacity, state) {
             return Ok(root);
         }
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let ordinary_proto = scope.local(ordinary_proto);
         let root = shape_interner::ShapeInterner::new_root(
             heap,
-            shape_body::ShapePrototype::Object(ordinary_proto),
+            shape_body::ShapePrototype::Object(ordinary_proto.get()),
             capacity,
             previous,
             state,
             external_visit,
         )?;
+        let mut ordinary_proto = ordinary_proto.get();
         cache_instance_root(&mut ordinary_proto, heap, root)?;
         return Ok(root);
     }
@@ -6022,16 +6012,8 @@ pub(crate) fn delete_if_same_data(
     obj: &mut JsObject,
     heap: &mut otter_gc::GcHeap,
     key: &str,
-    mut expected: Value,
+    expected: Value,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: both receiver and pending comparison value remain stationary
-    // through metadata allocation and the guarded transaction rollback.
-    unsafe {
-        roots.add_object(obj);
-        roots.add_value(&mut expected);
-    }
     let existing_offset = heap.read_payload(*obj, |body| body_offset_of(heap, body, key));
     let Some(offset) = existing_offset else {
         return Ok(false);

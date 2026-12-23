@@ -238,18 +238,20 @@ fn build_new_typed_array(
     // A BigInt element is a heap cell: the buffer and view allocations may
     // move it, so the elements ride a mutable root buffer read after both.
     let mut values = values.to_vec();
-    let buf = ctx
-        .alloc_array_buffer_zeroed(byte_len, &mut [], &mut [values.as_mut_slice()])
-        .map_err(native_oom)?
-        .ok_or_else(|| type_error("allocation failed"))?;
-    let view = {
-        use crate::rooting::RootScopeExt;
-        let mut scope = otter_gc::RootScope::new(ctx.heap_mut());
-        // SAFETY: `values` is declared before the scope and stays put until
-        // the scope drops.
-        unsafe { scope.add_value_vec(&mut values) };
-        JsTypedArray::new(ctx.heap_mut(), buf, kind, 0, values.len()).map_err(native_oom)?
-    };
+    let roots = crate::runtime_cx::NativeCallRoots::new(Value::undefined(), &mut values);
+    let view = otter_gc::GcHeap::with_extra_roots(
+        ctx,
+        |ctx| ctx.heap_mut(),
+        &roots,
+        |ctx| {
+            let buf = ctx
+                .alloc_array_buffer_zeroed(byte_len)
+                .map_err(native_oom)?
+                .ok_or_else(|| type_error("allocation failed"))?;
+            JsTypedArray::new(ctx.heap_mut(), buf, kind, 0, roots.window().len())
+                .map_err(native_oom)
+        },
+    )?;
     for (i, v) in values.iter().enumerate() {
         view.set(ctx.heap_mut(), i, v);
     }

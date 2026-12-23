@@ -559,78 +559,32 @@ impl NativeFunction {
         metadata: NativeFunctionMetadata,
         external_visit: &mut RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        // The display name is allocated before the capture slab exists. Trace
-        // the exact mutable vector that will later move into that slab during
-        // this first allocation; tracing a clone would rewrite only the clone
-        // and leave the published vector holding stale young-generation
-        // handles after a moving collection.
+        // Until the slab takes ownership, both allocations must forward the
+        // actual pending captures, including non-extensible shape preparation.
         let mut captures = captures;
-        let name_string = {
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let (name_root, own_properties) = {
             let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
                 external_visit(visitor);
-                for value in &captures {
-                    value.trace_value_slots(visitor);
+                for value in &mut captures {
+                    value.trace_value_slot_mut(visitor);
                 }
             };
-            JsString::from_str_with_roots(name, heap, &mut visit)?
+            let name_string = JsString::from_str_with_roots(name, heap, &mut visit)?;
+            let name_root = scope.local(name_string.handle());
+            let properties = if metadata.extensible {
+                crate::object::alloc_dictionary_object_with_roots(heap, &mut visit)?
+            } else {
+                crate::object::alloc_non_extensible_dictionary(heap, &mut visit)?
+            };
+            (name_root, scope.local(properties))
         };
-        let mut name_root = Value::string(name_string);
-        // Call payload ownership and external identity are published together.
-        // Dynamic entries move their Arc to the host table; the body owns its
-        // index and releases it when collected.
+        let captures_slab =
+            crate::value_slab::slab_from_values(heap, &mut captures, external_visit)?;
+        let name_string = JsString::from_handle(name_root.get(), heap);
+        let own_properties = own_properties.get();
         let call_header = NativeCallHeader::allocate(heap, call, metadata, length);
-        let mut own_properties = {
-            let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                external_visit(visitor);
-                name_root.trace_value_slots(visitor);
-                for value in &captures {
-                    value.trace_value_slots(visitor);
-                }
-            };
-            crate::object::alloc_dictionary_object_with_roots(heap, &mut visit)?
-        };
-        if !metadata.extensible {
-            use crate::rooting::RootScopeExt;
-            let mut pending = otter_gc::RootScope::new(heap);
-            // SAFETY: captures/name are actual stationary payload slots; this
-            // scope closes before captures moves into its slab below.
-            unsafe {
-                pending.add_value(&mut name_root);
-                pending.add_value_smallvec(&mut captures);
-            }
-            crate::object::prevent_extensions(&mut own_properties, heap)?;
-        }
-        let own_properties_root = Value::object(own_properties);
-        // The captures move into a slab body of their own; the shell
-        // below names it by handle. `slab_from_values` roots the pending
-        // values itself and remembers the copied-in edges.
-        let mut captures_slab = {
-            let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                external_visit(visitor);
-                name_root.trace_value_slots(visitor);
-                own_properties_root.trace_value_slots(visitor);
-            };
-            crate::value_slab::slab_from_values(heap, &mut captures, &mut visit)?
-        };
-        let captures_slot = std::ptr::addr_of_mut!(captures_slab);
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            name_root.trace_value_slots(visitor);
-            own_properties_root.trace_value_slots(visitor);
-            visitor(captures_slot.cast::<RawGc>());
-        };
-        // The object and capture-slab allocations above may have moved both
-        // roots. Rebuild the typed wrappers from the rewritten root slots
-        // before constructing the pending body. Reusing the original locals
-        // here would publish stale from-space handles whenever one of those
-        // intermediate allocations collected without the final body
-        // allocation collecting again.
-        let name_string = name_root
-            .as_string(heap)
-            .expect("native display-name root remains a string");
-        let own_properties = own_properties_root
-            .as_object()
-            .expect("native own-properties root remains an object");
+        // From here the pending body owns all three edges.
         Ok(Self {
             inner: heap.alloc_with_roots(
                 NativeFunctionBody {
@@ -646,7 +600,7 @@ impl NativeFunction {
                     realm_global: None,
                     constructor_layouts: crate::constructor_layout::ConstructorLayout::null(),
                 },
-                &mut visit,
+                external_visit,
             )?,
         })
     }

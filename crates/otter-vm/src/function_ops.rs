@@ -2984,40 +2984,28 @@ impl Interpreter {
         let Some(mut args) = args else {
             return Ok(Value::null());
         };
-        let mut callee_root = callee;
-        let mut extra: Vec<&mut Value> = Vec::with_capacity(args.len() + 1);
-        extra.push(&mut callee_root);
-        extra.extend(args.iter_mut());
-        let obj = self.alloc_stack_rooted_object_with_extra_roots(stack, &mut extra)?;
-        drop(extra);
-        // The object handle and argument values stay valid: the
-        // property defines below only allocate property storage, and
-        // each define re-reads its value from the rooted vec slot.
-        let mut obj = obj;
-        {
-            let mut scope = otter_gc::RootScope::new(&mut self.gc_heap);
-            // SAFETY: locals declared above the scope, stable until drop.
-            unsafe {
-                scope.add_object(&mut obj);
-                scope.add_value(&mut callee_root);
-                scope.add_value_vec(&mut args);
-            }
-            for (index, value) in args.iter().enumerate() {
-                let desc = crate::object::PropertyDescriptor::data(*value, true, true, true);
-                crate::object::define_own_property(
-                    obj,
-                    &mut self.gc_heap,
-                    index.to_string().as_str(),
+        args.push(callee);
+        let mut obj = self.alloc_stack_rooted_object_with_pending_values(stack, &mut args)?;
+        let callee = args.pop().expect("callee appended above");
+        let roots = crate::runtime_cx::NativeCallRoots::new(callee, &mut args);
+        self.with_call_roots(&roots, |vm| {
+            let window = roots.window();
+            for index in 0..window.len() {
+                let desc = object::PropertyDescriptor::data(window[index], true, true, true);
+                object::define_own_property_in_place(
+                    &mut obj,
+                    &mut vm.gc_heap,
+                    &index.to_string(),
                     desc,
                 )?;
             }
-            let length = Value::number(crate::NumberValue::from_i32(args.len() as i32));
-            let desc = crate::object::PropertyDescriptor::data(length, true, false, true);
-            crate::object::define_own_property(obj, &mut self.gc_heap, "length", desc)?;
-            let desc = crate::object::PropertyDescriptor::data(callee_root, true, false, true);
-            crate::object::define_own_property(obj, &mut self.gc_heap, "callee", desc)?;
-        }
-        Ok(Value::object(obj))
+            let length = Value::number(crate::NumberValue::from_i32(window.len() as i32));
+            let desc = object::PropertyDescriptor::data(length, true, false, true);
+            object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "length", desc)?;
+            let desc = object::PropertyDescriptor::data(roots.receiver(), true, false, true);
+            object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "callee", desc)?;
+            Ok(Value::object(obj))
+        })
     }
 
     fn function_property_get_non_prototype(

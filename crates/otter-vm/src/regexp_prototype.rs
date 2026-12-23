@@ -33,6 +33,8 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-regexp.prototype.exec>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::object_layout_cache::RegExpRecordLayout;
 use crate::regexp::JsRegExp;
@@ -2397,7 +2399,6 @@ pub fn escape_regexp_pattern_utf16(units: &[u16]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rooting::RootScopeExt;
     use crate::{Interpreter, NativeCallInfo};
 
     fn make(pattern: &str, flags: &str, interp: &mut Interpreter) -> Value {
@@ -2470,90 +2471,49 @@ mod tests {
         .expect("valid bytecode fixture")
     }
 
-    fn call(method: &str, recv: &Value, args: ValueWindow<'_>, interp: &mut Interpreter) -> Value {
-        let mut recv_root = *recv;
-        let mut args_root = args.to_vec();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary through
-        // the complete native call.
-        unsafe {
-            roots.add_value(&mut recv_root);
-            roots.add_value_vec(&mut args_root);
-        }
-        recv_root.as_regexp().expect("RegExp receiver");
+    fn call(method: &str, recv: Local<'_>, text: Local<'_>, interp: &mut Interpreter) -> Value {
         let context = empty_context();
+        let receiver = interp.escape_scoped(recv);
+        let text = interp
+            .escape_scoped(text)
+            .as_string(interp.gc_heap())
+            .unwrap();
         NativeCtx::with_host_context(
             interp,
-            NativeCallInfo::call(recv_root),
+            NativeCallInfo::call(receiver),
             Some(&context),
             |ctx| {
-                let text =
-                    string_arg_to_jsstring_for_test(ValueWindow::from(&args_root), 0, ctx).unwrap();
+                let result = exec_once_native(&receiver, text, ctx).unwrap();
                 match method {
-                    "exec" => exec_once_native(&recv_root, text, ctx).unwrap(),
-                    "test" => {
-                        Value::boolean(!exec_once_native(&recv_root, text, ctx).unwrap().is_null())
-                    }
+                    "exec" => result,
+                    "test" => Value::boolean(!result.is_null()),
                     _ => panic!("unknown regexp test method {method}"),
                 }
             },
         )
     }
 
-    fn string_arg_to_jsstring_for_test(
-        args: ValueWindow<'_>,
-        index: usize,
-        ctx: &mut NativeCtx<'_>,
-    ) -> Result<JsString, NativeError> {
-        let raw = args.get(index).cloned().unwrap_or(Value::undefined());
-        if let Some(s) = raw.as_string(ctx.heap()) {
-            return Ok(s);
-        }
-        Ok(JsString::from_str(
-            &raw.display_string(ctx.heap()),
-            ctx.heap_mut(),
-        )?)
-    }
-
     #[test]
     fn test_returns_boolean() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.with_runtime_roots(|interp| {
-            let mut re = make("ab+c", "", interp);
-            let mut text = Value::undefined();
-            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-            // SAFETY: both slots precede the scope and remain stationary.
-            unsafe {
-                roots.add_value(&mut re);
-                roots.add_value(&mut text);
-            }
-            text = Value::string(JsString::from_str("abbbc", interp.gc_heap_mut()).unwrap());
-            assert_eq!(
-                call("test", &re, ValueWindow::from(&[text]), interp),
-                Value::boolean(true)
-            );
-            let no = Value::string(JsString::from_str("xy", interp.gc_heap_mut()).unwrap());
-            assert_eq!(
-                call("test", &re, ValueWindow::from(&[no]), interp),
-                Value::boolean(false)
-            );
+        interp.with_handle_scope(|interp, scope| {
+            let re = make("ab+c", "", interp);
+            let re = interp.scoped_value(scope, re);
+            let text = interp.scoped_string(scope, "abbbc").unwrap();
+            assert_eq!(call("test", re, text, interp), Value::boolean(true));
+            let no = interp.scoped_string(scope, "xy").unwrap();
+            assert_eq!(call("test", re, no, interp), Value::boolean(false));
         })
     }
 
     #[test]
     fn exec_returns_array_or_null() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.with_runtime_roots(|interp| {
-            let mut re = make("(a)(b)", "", interp);
-            let mut text = Value::undefined();
-            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-            // SAFETY: both slots precede the scope and remain stationary.
-            unsafe {
-                roots.add_value(&mut re);
-                roots.add_value(&mut text);
-            }
-            text = Value::string(JsString::from_str("ab", interp.gc_heap_mut()).unwrap());
-            let r = call("exec", &re, ValueWindow::from(&[text]), interp);
+        interp.with_handle_scope(|interp, scope| {
+            let re = make("(a)(b)", "", interp);
+            let re = interp.scoped_value(scope, re);
+            let text = interp.scoped_string(scope, "ab").unwrap();
+            let r = call("exec", re, text, interp);
             let Some(arr) = r.as_array() else {
                 panic!("expected array");
             };
@@ -2570,14 +2530,8 @@ mod tests {
                 crate::array::get(arr, interp.gc_heap(), 2).display_string(interp.gc_heap()),
                 "b"
             );
-            let miss = call(
-                "exec",
-                &re,
-                ValueWindow::from(&[Value::string(
-                    JsString::from_str("zz", interp.gc_heap_mut()).unwrap(),
-                )]),
-                interp,
-            );
+            let miss_text = interp.scoped_string(scope, "zz").unwrap();
+            let miss = call("exec", re, miss_text, interp);
             assert!(miss.is_null());
         })
     }
@@ -2585,23 +2539,12 @@ mod tests {
     #[test]
     fn exec_result_arrays_use_native_rooted_allocation() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.with_runtime_roots(|interp| {
-        let mut re = make("(?<first>a)(b)", "d", interp);
-        let mut text = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_value(&mut re);
-            roots.add_value(&mut text);
-        }
-        text = Value::string(JsString::from_str("ab", interp.gc_heap_mut()).unwrap());
+        interp.with_handle_scope(|interp, scope| {
+            let re = make("(?<first>a)(b)", "d", interp);
+            let re = interp.scoped_value(scope, re);
+            let text = interp.scoped_string(scope, "ab").unwrap();
         let before = interp.gc_heap_mut().gc_stats().alloc_bytes_total;
-        let result = call(
-            "exec",
-            &re,
-            ValueWindow::from(std::slice::from_ref(&text)),
-            interp,
-        );
+        let result = call("exec", re, text, interp);
         let after = interp.gc_heap_mut().gc_stats().alloc_bytes_total;
 
         assert!(
@@ -2633,25 +2576,14 @@ mod tests {
     #[test]
     fn exec_global_walks_through_text() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.with_runtime_roots(|interp| {
-            let mut re = make("a", "g", interp);
-            let mut text = Value::undefined();
-            let mut roots = otter_gc::RootScope::new(interp.gc_heap_mut());
-            // SAFETY: both slots precede the scope and remain stationary across
-            // the complete global-exec sequence.
-            unsafe {
-                roots.add_value(&mut re);
-                roots.add_value(&mut text);
-            }
-            text = Value::string(JsString::from_str("abab", interp.gc_heap_mut()).unwrap());
+        interp.with_handle_scope(|interp, scope| {
+            let re = make("a", "g", interp);
+            let re = interp.scoped_value(scope, re);
+            let text = interp.scoped_string(scope, "abab").unwrap();
             // First call → match at 0, lastIndex moves to 1.
-            let r1 = call(
-                "exec",
-                &re,
-                ValueWindow::from(std::slice::from_ref(&text)),
-                interp,
-            );
-            let (Some(arr), Some(rx)) = (r1.as_array(), re.as_regexp()) else {
+            let r1 = call("exec", re, text, interp);
+            let (Some(arr), Some(rx)) = (r1.as_array(), interp.escape_scoped(re).as_regexp())
+            else {
                 panic!();
             };
             assert_eq!(
@@ -2660,19 +2592,14 @@ mod tests {
             );
             assert_eq!(rx.last_index(interp.gc_heap()), 1);
             // Second call → match at 2, lastIndex → 3.
-            call(
-                "exec",
-                &re,
-                ValueWindow::from(std::slice::from_ref(&text)),
-                interp,
-            );
-            if let Some(rx) = re.as_regexp() {
+            call("exec", re, text, interp);
+            if let Some(rx) = interp.escape_scoped(re).as_regexp() {
                 assert_eq!(rx.last_index(interp.gc_heap()), 3);
             }
             // Third call → no match, lastIndex → 0.
-            let r3 = call("exec", &re, ValueWindow::from(&[text]), interp);
+            let r3 = call("exec", re, text, interp);
             assert!(r3.is_null());
-            if let Some(rx) = re.as_regexp() {
+            if let Some(rx) = interp.escape_scoped(re).as_regexp() {
                 assert_eq!(rx.last_index(interp.gc_heap()), 0);
             }
         })
@@ -2681,32 +2608,29 @@ mod tests {
     #[test]
     fn property_lookups() {
         let mut gc_heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut re = JsRegExp::compile(
+        let re = JsRegExp::compile(
             &mut gc_heap,
             &"ab+c".encode_utf16().collect::<Vec<_>>(),
             "gi",
         )
         .unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: `re` precedes the scope and remains stationary through every
-        // property-result allocation.
-        unsafe {
-            roots.add_raw_slot((&mut re as *mut JsRegExp).cast::<otter_gc::raw::RawGc>());
-        }
-        let src = load_property(&re, &mut gc_heap, "source");
+        let scope = otter_gc::HandleScope::new(gc_heap.handle_stack());
+        let receiver = scope.local(re.handle());
+        let re = || JsRegExp::from_gc(receiver.get());
+        let src = load_property(&re(), &mut gc_heap, "source");
         assert_eq!(src.display_string(&gc_heap), "ab+c");
-        let flags = load_property(&re, &mut gc_heap, "flags");
+        let flags = load_property(&re(), &mut gc_heap, "flags");
         assert_eq!(flags.display_string(&gc_heap), "gi");
         assert_eq!(
-            load_property(&re, &mut gc_heap, "global"),
+            load_property(&re(), &mut gc_heap, "global"),
             Value::boolean(true)
         );
         assert_eq!(
-            load_property(&re, &mut gc_heap, "ignoreCase"),
+            load_property(&re(), &mut gc_heap, "ignoreCase"),
             Value::boolean(true)
         );
         assert_eq!(
-            load_property(&re, &mut gc_heap, "multiline"),
+            load_property(&re(), &mut gc_heap, "multiline"),
             Value::boolean(false)
         );
     }
@@ -2714,36 +2638,29 @@ mod tests {
     #[test]
     fn last_index_writable() {
         let mut gc_heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut re =
+        let re =
             JsRegExp::compile(&mut gc_heap, &"a".encode_utf16().collect::<Vec<_>>(), "g").unwrap();
-        let mut written = Value::undefined();
-        let mut nope = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: all slots precede the scope and remain stationary through
-        // property writes, result allocation, and execution coercion.
-        unsafe {
-            roots.add_raw_slot((&mut re as *mut JsRegExp).cast::<otter_gc::raw::RawGc>());
-            roots.add_value(&mut written);
-            roots.add_value(&mut nope);
-        }
-        store_property(&re, &mut gc_heap, "lastIndex", Value::number_i32(7));
-        assert_eq!(re.last_index(&gc_heap), 7);
+        let scope = otter_gc::HandleScope::new(gc_heap.handle_stack());
+        let receiver = scope.local(re.handle());
+        let re = || JsRegExp::from_gc(receiver.get());
+        store_property(&re(), &mut gc_heap, "lastIndex", Value::number_i32(7));
+        assert_eq!(re().last_index(&gc_heap), 7);
         // Numeric execution coercion clamps negative values to 0,
         // while the JS-visible property preserves the written value.
-        store_property(&re, &mut gc_heap, "lastIndex", Value::number_i32(-3));
-        assert_eq!(re.last_index(&gc_heap), 0);
+        store_property(&re(), &mut gc_heap, "lastIndex", Value::number_i32(-3));
+        assert_eq!(re().last_index(&gc_heap), 0);
         assert_eq!(
-            load_property(&re, &mut gc_heap, "lastIndex"),
+            load_property(&re(), &mut gc_heap, "lastIndex"),
             Value::number_i32(-3)
         );
         // String writes are observable, and execution coerces them
         // numerically when needed.
-        written = Value::string(JsString::from_str("9", &mut gc_heap).unwrap());
-        store_property(&re, &mut gc_heap, "lastIndex", written);
-        assert_eq!(load_property(&re, &mut gc_heap, "lastIndex"), written);
-        assert_eq!(re.last_index(&gc_heap), 9);
+        let written = Value::string(JsString::from_str("9", &mut gc_heap).unwrap());
+        store_property(&re(), &mut gc_heap, "lastIndex", written);
+        assert_eq!(load_property(&re(), &mut gc_heap, "lastIndex"), written);
+        assert_eq!(re().last_index(&gc_heap), 9);
         // Non-lastIndex names are silently ignored.
-        nope = Value::string(JsString::from_str("nope", &mut gc_heap).unwrap());
-        store_property(&re, &mut gc_heap, "source", nope);
+        let nope = Value::string(JsString::from_str("nope", &mut gc_heap).unwrap());
+        store_property(&re(), &mut gc_heap, "source", nope);
     }
 }

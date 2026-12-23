@@ -298,12 +298,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)?;
             crate::object::alloc_diagnostic_object(&mut self.gc_heap, root)?
         } else {
-            self.make_error_instance_with_stack_roots(
-                stack,
-                kind,
-                Some(message.to_string()),
-                &Value::undefined(),
-            )?
+            self.make_error_instance_with_stack_roots(stack, kind, Some(message.to_string()))?
         };
         // Descriptor publication shares one handle scope. Every fallible
         // string, callable, child object and descriptor operation propagates

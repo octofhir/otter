@@ -434,7 +434,7 @@ fn build_native<'scope>(
             let id = handle_arg(args, 0);
             let token = handle_arg(args, 2);
             let try_sync = args.get(3).and_then(|value| value.as_boolean()) == Some(true);
-            let payload = args.get(1).copied().unwrap_or_else(RuntimeValue::undefined);
+            let payload = args.get(1).unwrap_or_else(RuntimeValue::undefined);
             let submit = |bytes: &[u8]| {
                 let written = if try_sync {
                     try_write_bytes(&write_table, id, bytes)

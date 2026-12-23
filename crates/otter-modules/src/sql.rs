@@ -289,7 +289,7 @@ fn method_query_one(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
 fn js_params(ctx: &NativeCtx<'_>, values: ValueWindow<'_>) -> Result<Vec<JsonValue>, NativeError> {
     values
         .iter()
-        .map(|v| crate::value_to_json(ctx, v))
+        .map(|v| crate::value_to_json(ctx, &v))
         .collect()
 }
 

@@ -905,7 +905,7 @@ impl<'rt> NativeCtx<'rt> {
         target: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        self.construct_owned(target, args.iter().copied().collect())
+        self.construct_owned(target, args.iter().collect())
     }
 
     pub(crate) fn construct_owned(
@@ -936,7 +936,7 @@ impl<'rt> NativeCtx<'rt> {
         this_value: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        self.call_owned(target, this_value, args.iter().copied().collect())
+        self.call_owned(target, this_value, args.iter().collect())
     }
 
     /// Build a native-call failure that throws `value` verbatim into
@@ -1785,7 +1785,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     #[must_use]
     #[inline]
     pub fn argument(&mut self, args: ValueWindow<'_>, index: usize) -> Local<'scope> {
-        self.value(args.get(index).copied().unwrap_or_else(Value::undefined))
+        self.value(args.argument(index))
     }
 
     /// Root the receiver of the active native call.
@@ -3983,7 +3983,7 @@ mod tests {
                             "captureIdentityAfterNameAllocation",
                             0,
                             &[captured],
-                            |_ctx, _args, captures| Ok(captures[0]),
+                            |_ctx, _args, captures| Ok(captures.at(0)),
                         )
                         .expect("captured native function");
                     let function_name = scope.get(function, "name").expect("native name");

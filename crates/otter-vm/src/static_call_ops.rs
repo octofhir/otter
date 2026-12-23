@@ -553,7 +553,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let proto = args.first().copied().unwrap_or(Value::undefined());
+        let proto = args.argument(0);
         if !proto.is_object_type() && !proto.is_null() {
             return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
         }
@@ -574,7 +574,7 @@ impl Interpreter {
             // evaluation, the define), moving both the fresh object
             // and the props source. Park them in the handle arena and
             // re-read from the rooted slots before each use.
-            let props_owned = *props_arg;
+            let props_owned = props_arg;
             return self.with_handle_scope(|interp, scope| {
                 let obj_handle = interp.scoped_value(scope, Value::object(obj));
                 let props_handle = interp.scoped_value(scope, props_owned);
@@ -607,7 +607,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let target_value = args.first().cloned().unwrap_or(Value::undefined());
+        let target_value = args.argument(0);
         // §20.1.2.3 step 1 — `Type(O)` must be Object.
         if !target_value.is_object_type() {
             return Err(CommittedValueError::JavaScript(self.err_type(
@@ -618,7 +618,7 @@ impl Interpreter {
         // resulting object's own keys are filtered by their live enumerable
         // descriptors. String and Symbol keys share the same semantic owner;
         // Array holes and non-enumerable length never become descriptors.
-        let props_value = args.get(1).cloned().unwrap_or(Value::undefined());
+        let props_value = args.argument(1);
         // §7.1.18 ToObject — `null` / `undefined` throw a
         // TypeError. Other primitives wrap into their boxed
         // form which has no own enumerable string-keyed
@@ -681,7 +681,7 @@ impl Interpreter {
         excluded: &[Value],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
-            let target_input = args.first().cloned().unwrap_or(Value::undefined());
+            let target_input = args.argument(0);
             // §20.1.2.1 step 2 — `ToObject(target)`. The spec returns the
             // resulting object as `target`, so Array / RegExp / Map / etc.
             // exotics pass straight through; only Null / Undefined throw
@@ -730,7 +730,7 @@ impl Interpreter {
                             Value::string(unit_string),
                         )?;
                     }
-                } else if assign_source_uses_own_property_keys(src) {
+                } else if assign_source_uses_own_property_keys(&src) {
                     let target_value = interp.escape_scoped(target);
                     assign_copy_source_keys(
                         interp,
@@ -738,7 +738,7 @@ impl Interpreter {
                         context,
                         &target_value,
                         target_value.as_object(),
-                        src,
+                        &src,
                         excluded,
                     )?;
                 } else {
@@ -770,7 +770,7 @@ impl Interpreter {
         use method_id::ObjectMethod as M;
         match method {
             M::ForInKeys => {
-                let target = args.first().cloned().unwrap_or(Value::undefined());
+                let target = args.argument(0);
                 let keys = self.enumerable_for_in_string_keys_for_value(stack, context, target)?;
                 Ok(Some(
                     self.scoped_key_strings(&keys)
@@ -806,8 +806,8 @@ impl Interpreter {
                         let len = s.len() as usize;
                         (0..len).map(|i| i.to_string()).collect()
                     }
-                    Some(target) if enumerable_own_names_uses_internal_methods(target) => {
-                        self.enumerable_own_string_keys_for_value(stack, context, *target, 0)?
+                    Some(target) if enumerable_own_names_uses_internal_methods(&target) => {
+                        self.enumerable_own_string_keys_for_value(stack, context, target, 0)?
                     }
                     _ => return Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
                 };
@@ -844,8 +844,8 @@ impl Interpreter {
                                 .map_err(CommittedValueError::JavaScript)?,
                         ));
                     }
-                    Some(target) if enumerable_own_names_uses_internal_methods(target) => {
-                        enumerable_own_string_entries(self, stack, context, target)?
+                    Some(target) if enumerable_own_names_uses_internal_methods(&target) => {
+                        enumerable_own_string_entries(self, stack, context, &target)?
                             .into_iter()
                             .map(|(_, value)| value)
                             .collect()
@@ -889,8 +889,8 @@ impl Interpreter {
                         units = Some(code_units);
                         raw
                     }
-                    Some(target) if enumerable_own_names_uses_internal_methods(target) => {
-                        enumerable_own_string_entries(self, stack, context, target)?
+                    Some(target) if enumerable_own_names_uses_internal_methods(&target) => {
+                        enumerable_own_string_entries(self, stack, context, &target)?
                     }
                     _ => return Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
                 };
@@ -948,7 +948,7 @@ impl Interpreter {
                 // protocol with IteratorClose on abrupt completion per
                 // the AddEntriesFromIterable analogue used in step 4.
                 // <https://tc39.es/ecma262/#sec-object.fromentries>
-                let iter = args.first().cloned().unwrap_or(Value::undefined());
+                let iter = args.argument(0);
                 if iter.is_nullish() {
                     return Err(CommittedValueError::JavaScript(
                         self.err_type(
@@ -1083,7 +1083,7 @@ impl Interpreter {
                 })
             }
             M::GetOwnPropertyDescriptor => {
-                let key = Self::coerce_vm_property_key(args.get(1), &self.gc_heap)
+                let key = Self::coerce_vm_property_key(args.get(1).as_ref(), &self.gc_heap)
                     .map_err(CommittedValueError::JavaScript)?;
                 let Some(target) = args.first() else {
                     return Err(CommittedValueError::JavaScript(
@@ -1121,7 +1121,7 @@ impl Interpreter {
                     self.ordinary_get_own_property_descriptor_value(
                         stack,
                         Some(context),
-                        *target,
+                        target,
                         &key,
                         0,
                     )?
@@ -1242,7 +1242,7 @@ impl Interpreter {
                 // allocation anywhere in the loop (descriptor build, key string,
                 // property store) can never strand a raw offset and silently
                 // truncate the key set.
-                let Some(&target) = args.first() else {
+                let Some(target) = args.first() else {
                     return Err(CommittedValueError::JavaScript(
                         self.err_type(
                             ("Object.getOwnPropertyDescriptors called on null or undefined"
@@ -1394,8 +1394,8 @@ impl Interpreter {
                     let mut keys: Vec<String> = (0..s.len()).map(|idx| idx.to_string()).collect();
                     keys.push("length".to_string());
                     keys
-                } else if own_property_names_uses_internal_methods(target) {
-                    self.own_property_keys_value(stack, context, target)?
+                } else if own_property_names_uses_internal_methods(&target) {
+                    self.own_property_keys_value(stack, context, &target)?
                         .into_iter()
                         .filter_map(|key| {
                             key.as_string(&self.gc_heap)
@@ -1437,7 +1437,7 @@ impl Interpreter {
                 {
                     Vec::new()
                 } else if let Some(bag) =
-                    crate::object_internal_ops::byte_view_expando(target, &self.gc_heap)
+                    crate::object_internal_ops::byte_view_expando(&target, &self.gc_heap)
                 {
                     // A byte view's own keys are its element indices plus its
                     // expandos. Building the whole key list to keep the
@@ -1449,8 +1449,8 @@ impl Interpreter {
                         }),
                         None => Vec::new(),
                     }
-                } else if own_property_names_uses_internal_methods(target) {
-                    self.own_property_keys_value(stack, context, target)?
+                } else if own_property_names_uses_internal_methods(&target) {
+                    self.own_property_keys_value(stack, context, &target)?
                         .into_iter()
                         .filter(|key| key.is_symbol())
                         .collect()
@@ -1478,8 +1478,8 @@ impl Interpreter {
         stack: &mut ActivationStack,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let items = args.first().cloned().unwrap_or(Value::undefined());
-        let callback = args.get(1).cloned().unwrap_or(Value::undefined());
+        let items = args.argument(0);
+        let callback = args.argument(1);
         if items.is_nullish() {
             return Err(CommittedValueError::JavaScript(self.err_type(
                 ("Object.groupBy: items must be iterable".to_string()).into(),

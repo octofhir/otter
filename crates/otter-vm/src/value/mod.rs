@@ -2061,11 +2061,25 @@ impl Value {
 
     #[inline]
     pub(crate) fn trace_body(&mut self, visitor: &mut otter_gc::BodyTracer<'_>) {
-        if self.prepare_cell_trace() {
-            let slot = std::ptr::from_mut(&mut self.0).cast::<otter_gc::raw::RawGc>();
-            // SAFETY: the checked pointer tag identifies a compressed edge in the
-            // low word on little-endian targets. The exclusive borrow covers both words.
-            unsafe { visitor.compressed(&mut *slot) };
+        Self::trace_body_cell(std::cell::Cell::from_mut(self), visitor);
+    }
+
+    /// Slab windows may remain borrowed during a pause. Visit the actual
+    /// offset inside the cell without borrowing the whole value exclusively.
+    #[inline]
+    pub(crate) fn trace_body_cell(
+        cell: &std::cell::Cell<Self>,
+        visitor: &mut otter_gc::BodyTracer<'_>,
+    ) {
+        let original = cell.get();
+        let mut value = original;
+        if value.prepare_cell_trace() {
+            if value != original {
+                cell.set(value);
+            }
+            // SAFETY: the paused collector exclusively visits this compressed
+            // low word. Shared windows only load the cell outside the visit.
+            unsafe { visitor.compressed(&mut *cell.as_ptr().cast::<otter_gc::raw::RawGc>()) };
         }
     }
 }

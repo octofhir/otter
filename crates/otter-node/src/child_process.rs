@@ -329,10 +329,9 @@ fn spawn_start(
 
     let argv = args
         .get(1)
-        .copied()
         .map(|value| read_string_array(ctx, value))
         .unwrap_or_default();
-    let opts = args.get(2).copied();
+    let opts = args.get(2);
     // A directory named as nothing is not a directory to change to; the child
     // starts where this process is.
     let cwd = opt_string(ctx, opts, "cwd").filter(|dir| !dir.is_empty());
@@ -854,10 +853,9 @@ fn spawn_sync_raw(
 
     let argv = args
         .get(1)
-        .copied()
         .map(|v| read_string_array(ctx, v))
         .unwrap_or_default();
-    let opts = args.get(2).copied();
+    let opts = args.get(2);
     // A directory named as nothing is not a directory to change to; the child
     // starts where this process is.
     let cwd = opt_string(ctx, opts, "cwd").filter(|dir| !dir.is_empty());

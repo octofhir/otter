@@ -476,7 +476,7 @@ fn try_dense_array_callback_fast_path(
             Some(result)
         }
         ArrayCallbackFastPath::ReduceAdd if kind.is_reduce() => {
-            let acc = args.get(1).copied().and_then(Value::as_f64);
+            let acc = args.get(1).and_then(Value::as_f64);
             if kind.reverse() {
                 let mut iter = values.into_iter().rev();
                 let mut acc = match acc {
@@ -1321,19 +1321,19 @@ impl Interpreter {
         use ArrayMethodTag as T;
         match tag {
             T::IndexOf | T::LastIndexOf | T::Includes => {
-                let search = args.first().copied().unwrap_or_else(Value::undefined);
-                let from_arg = args.get(1).copied();
+                let search = args.argument(0);
+                let from_arg = args.get(1);
                 self.array_indexed_search(stack, context, receiver, tag.name(), search, from_arg)
             }
             T::Join => {
-                let separator_arg = args.first().copied();
+                let separator_arg = args.first();
                 self.array_join(stack, context, receiver, separator_arg)
             }
             T::ToString => self.array_to_string(stack, context, receiver),
             T::ToLocaleString => self.array_to_locale_string(stack, context, receiver, args),
             T::Concat => self.array_concat(stack, context, receiver, args),
             T::Sort => {
-                let comparefn = args.first().copied().unwrap_or_else(Value::undefined);
+                let comparefn = args.argument(0);
                 self.array_sort(stack, context, receiver, comparefn)
             }
             T::Push => self.array_push(stack, context, receiver, args),
@@ -1341,16 +1341,16 @@ impl Interpreter {
             T::Shift => self.array_shift(stack, context, receiver),
             T::Unshift => self.array_unshift(stack, context, receiver, args),
             T::At => {
-                let index = args.first().copied().unwrap_or_else(Value::undefined);
+                let index = args.argument(0);
                 self.array_at(stack, context, receiver, index)
             }
             T::Reverse => self.array_reverse(stack, context, receiver),
             T::Fill => {
-                let value = args.first().copied().unwrap_or_else(Value::undefined);
+                let value = args.argument(0);
                 self.array_fill(stack, context, receiver, value, args)
             }
             T::Flat => {
-                let depth = args.first().copied().unwrap_or_else(Value::undefined);
+                let depth = args.argument(0);
                 self.array_flat(stack, context, receiver, depth)
             }
             T::CopyWithin => self.array_copy_within(stack, context, receiver, args),
@@ -1359,12 +1359,12 @@ impl Interpreter {
             T::ToReversed => self.array_to_reversed(stack, context, receiver),
             T::ToSpliced => self.array_to_spliced(stack, context, receiver, args),
             T::ToSorted => {
-                let comparefn = args.first().copied().unwrap_or_else(Value::undefined);
+                let comparefn = args.argument(0);
                 self.array_to_sorted(stack, context, receiver, comparefn)
             }
             T::With => {
-                let index = args.first().copied().unwrap_or_else(Value::undefined);
-                let value = args.get(1).copied().unwrap_or_else(Value::undefined);
+                let index = args.argument(0);
+                let value = args.argument(1);
                 self.array_with(stack, context, receiver, index, value)
             }
             T::Keys => self
@@ -1770,7 +1770,7 @@ impl Interpreter {
             let receiver_root = interp.scoped_value(scope, receiver);
             let argument_roots: Vec<_> = args
                 .iter()
-                .map(|value| interp.scoped_value(scope, *value))
+                .map(|value| interp.scoped_value(scope, value))
                 .collect();
 
             // step 1 — array = ? ToObject(this value).
@@ -1890,7 +1890,7 @@ impl Interpreter {
             || !plain(&receiver)
             || !args
                 .iter()
-                .all(|argument| plain(argument) || !argument.is_object_type())
+                .all(|argument| plain(&argument) || !argument.is_object_type())
             || [
                 self.realm_intrinsics.array_prototype(),
                 self.realm_intrinsics.object_prototype(),
@@ -1906,7 +1906,7 @@ impl Interpreter {
             return None;
         }
         let mut values: SmallVec<[Value; 8]> = SmallVec::new();
-        for part in std::iter::once(receiver).chain(args.iter().copied()) {
+        for part in std::iter::once(receiver).chain(args.iter()) {
             match part.as_array() {
                 Some(array) => crate::array::with_plain_dense_values(array, heap, |items| {
                     values.extend(items);
@@ -2042,7 +2042,7 @@ impl Interpreter {
             let receiver = interp.scoped_value(scope, receiver);
             let arguments: Vec<_> = args
                 .iter()
-                .map(|value| interp.scoped_value(scope, *value))
+                .map(|value| interp.scoped_value(scope, value))
                 .collect();
             let current_receiver = interp.escape_scoped(receiver);
             let o = if current_receiver.is_object_type() {
@@ -2742,7 +2742,7 @@ impl Interpreter {
             {
                 // Copy the window before a reservation can reenter the GC.
                 // The dense kernel owns relocation for this entire prefix.
-                let mut values = SmallVec::<[Value; 8]>::from_slice(&args);
+                let mut values = args.iter().collect::<SmallVec<[Value; 8]>>();
                 let new_len = crate::array::dense_unshift(arr, self.gc_heap_mut(), &mut values)
                     .map_err(VmError::from)
                     .map_err(CommittedValueError::JavaScript)?;
@@ -2776,7 +2776,7 @@ impl Interpreter {
         }
 
         for (j, value) in args.iter().enumerate() {
-            self.array_set_property_throwing(stack, context, o, &j.to_string(), *value)?;
+            self.array_set_property_throwing(stack, context, o, &j.to_string(), value)?;
         }
         self.array_set_length_throwing(stack, context, o, new_len)?;
         Ok(Value::number(NumberValue::from_f64(new_len)))
@@ -2858,10 +2858,10 @@ impl Interpreter {
                 .map_err(CommittedValueError::JavaScript)?
         };
         let len = length_of_array_like(self, stack, context, &o)?;
-        let to = self.array_relative_index(stack, context, args.first(), 0.0, len)?;
-        let from = self.array_relative_index(stack, context, args.get(1), 0.0, len)?;
+        let to = self.array_relative_index(stack, context, args.first().as_ref(), 0.0, len)?;
+        let from = self.array_relative_index(stack, context, args.get(1).as_ref(), 0.0, len)?;
         let final_index =
-            self.array_relative_index(stack, context, args.get(2), len as f64, len)?;
+            self.array_relative_index(stack, context, args.get(2).as_ref(), len as f64, len)?;
         let count = final_index.saturating_sub(from).min(len.saturating_sub(to));
         if count == 0 {
             return Ok(o);
@@ -3036,9 +3036,15 @@ impl Interpreter {
             let o_handle = interp.scoped_value(scope, o);
             let o_now = interp.escape_scoped(o_handle);
             let len = length_of_array_like(interp, stack, context, &o_now)?;
-            let start = interp.array_relative_index(stack, context, args.first(), 0.0, len)?;
-            let final_index =
-                interp.array_relative_index(stack, context, args.get(1), len as f64, len)?;
+            let start =
+                interp.array_relative_index(stack, context, args.first().as_ref(), 0.0, len)?;
+            let final_index = interp.array_relative_index(
+                stack,
+                context,
+                args.get(1).as_ref(),
+                len as f64,
+                len,
+            )?;
             let count = final_index.saturating_sub(start);
             let o_now = interp.escape_scoped(o_handle);
             let a = interp.array_species_create(stack, context, o_now, count)?;
@@ -3092,7 +3098,7 @@ impl Interpreter {
             Some(value) if value.is_undefined() => Some(None),
             Some(value) => value.as_f64().map(Some),
         };
-        let (start, end) = (bound(args.first())?, bound(args.get(1))?);
+        let (start, end) = (bound(args.first().as_ref())?, bound(args.get(1).as_ref())?);
         let range = move |length: usize| {
             let len = length as f64;
             let relative = |value: f64| {
@@ -3502,7 +3508,7 @@ impl Interpreter {
             let original_receiver = interp.scoped_value(scope, receiver);
             let arguments: SmallVec<[crate::handles::Local<'_>; 8]> = args
                 .iter()
-                .map(|value| interp.scoped_value(scope, *value))
+                .map(|value| interp.scoped_value(scope, value))
                 .collect();
             // Length and start/delete-count coercion precede species creation
             // and may re-enter JavaScript. Retain the receiver and every pending
@@ -3973,7 +3979,8 @@ impl Interpreter {
         let result = (|| {
             let o = self.iteration_anchor(o_anchor);
             let len = length_of_array_like(self, stack, context, &o)?;
-            let actual_start = self.array_relative_index(stack, context, args.first(), 0.0, len)?;
+            let actual_start =
+                self.array_relative_index(stack, context, args.first().as_ref(), 0.0, len)?;
             let insert_count = args.len().saturating_sub(2);
             let skip_count = match args.len() {
                 0 => 0,
@@ -3981,7 +3988,7 @@ impl Interpreter {
                 _ => self.array_clamped_count(
                     stack,
                     context,
-                    &args[1],
+                    &args.at(1),
                     len.saturating_sub(actual_start),
                 )?,
             };
@@ -4005,7 +4012,7 @@ impl Interpreter {
                     self.array_method_get_property(stack, context, o, &format_index_key(k as f64))?;
                 items.push(self.push_iteration_anchor(item) - 1);
             }
-            for &inserted in args.iter().skip(2) {
+            for inserted in args.iter().skip(2) {
                 items.push(self.push_iteration_anchor(inserted) - 1);
             }
             for k in (actual_start + skip_count)..len {
@@ -4340,26 +4347,9 @@ fn array_callback_native_dispatch(
                 crate::native_function::vm_to_native_error(interp, err, "Array.prototype callback")
             })?
         };
-        // Boxing a primitive receiver, the observable `length` read, and
-        // `array_species_create` below all allocate and may scavenge,
-        // relocating the receiver / callback / thisArg. An ad-hoc value-root
-        // slice is not enough here: the collector rewrites such a root
-        // through a shared reference, which a register-resident copy of the
-        // stack local can outlive (the compiler is entitled to assume the
-        // locals are unchanged). Park the handles on the traced
-        // iteration-anchor stack instead and read the relocated values back —
-        // the same discipline the construct paths use. The argument slice is
-        // itself a traced root, so the callback and thisArg are read from it
-        // only now, after the boxing allocation.
-        let argument = |index: usize| {
-            if index < args.len() {
-                // SAFETY: in bounds; the volatile read keeps an earlier load
-                // of the traced argument slice from being reused.
-                unsafe { std::ptr::read_volatile(args.as_ptr().add(index)) }
-            } else {
-                Value::undefined()
-            }
-        };
+        // Reload the callback and thisArg after boxing. The argument
+        // window observes relocation; the anchors keep them live on reentry.
+        let argument = |index: usize| args.argument(index);
         let species_anchor = interp.push_iteration_anchor(receiver) - 1;
         interp.push_iteration_anchor(argument(0));
         interp.push_iteration_anchor(argument(1));
@@ -4473,7 +4463,7 @@ fn array_callback_native_dispatch(
         let mut target_index = 0usize;
         let mut reduce_has_init = args.len() >= 2;
         if reduce_kind && reduce_has_init {
-            acc = args[1];
+            acc = args.at(1);
         }
         // Root every heap handle the loop carries across a reentrant callback
         // (or an element getter) on the interpreter's iteration-anchor stack

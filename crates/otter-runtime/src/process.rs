@@ -550,7 +550,7 @@ fn process_umask(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     if value.is_undefined() {
         #[cfg(unix)]
         {
@@ -657,7 +657,7 @@ fn get_builtin_module(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let cfg = process_host(ctx)?.cjs;
-    let id = args.first().copied().unwrap_or_else(Value::undefined);
+    let id = args.argument(0);
     if !id.is_string() {
         return Err(NativeError::Coded {
             kind: otter_vm::ErrorKind::TypeError,
@@ -749,7 +749,7 @@ fn stdin_setter(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let stream = args.first().copied().unwrap_or_else(Value::undefined);
+    let stream = args.argument(0);
     let this_value = *ctx.this_value();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
@@ -867,7 +867,7 @@ fn replace_stdio(
     args: ValueWindow<'_>,
     stream: &StdioStream,
 ) -> Result<Value, NativeError> {
-    let replacement = args.first().copied().unwrap_or_else(Value::undefined);
+    let replacement = args.argument(0);
     let this_value = *ctx.this_value();
     ctx.scope(|mut scope| {
         let process = scope.value(this_value);
@@ -895,7 +895,7 @@ fn define_method_on(
 /// on the other end may be a program reading a binary protocol rather than a
 /// terminal. Anything else is the UTF-8 of its string.
 fn write_chunk_bytes(ctx: &mut NativeCtx<'_>, args: otter_vm::ValueWindow<'_>) -> Vec<u8> {
-    if let Some(value) = args.first().copied() {
+    if let Some(value) = args.first() {
         if let Some(view) = value.as_typed_array(ctx.heap()) {
             let heap = ctx.heap();
             let offset = view.byte_offset(heap);
@@ -1041,7 +1041,7 @@ fn stdio_holds_accessor(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let arg = |index: usize| args.get(index).copied().unwrap_or_else(Value::undefined);
+    let arg = |index: usize| args.argument(index);
     let heap = ctx.heap();
     let (Some(holder), Some(key)) = (
         arg(0).as_object(),
@@ -1094,8 +1094,8 @@ fn stdio_write(
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
     match stdio_slot(args.first().and_then(|fd| fd.as_f64())) {
-        Some((_, 1)) => stdout_write(ctx, ValueWindow::from(args.get(1..).unwrap_or_default())),
-        Some((_, 2)) => stderr_write(ctx, ValueWindow::from(args.get(1..).unwrap_or_default())),
+        Some((_, 1)) => stdout_write(ctx, args.tail(1)),
+        Some((_, 2)) => stderr_write(ctx, args.tail(1)),
         _ => Ok(Value::boolean(false)),
     }
 }
@@ -1154,7 +1154,7 @@ fn process_exit(
     // `process.exitCode` holds; only an argument overrides it. Node reads
     // the call's arity for this, so `exit(undefined)` still means zero.
     let value = match args.first() {
-        Some(value) => *value,
+        Some(value) => value,
         None => this_value
             .as_object()
             .and_then(|process| otter_vm::object::get(process, ctx.heap(), EXIT_CODE_SLOT))
@@ -1235,7 +1235,7 @@ fn process_set_source_maps_enabled(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     if value.as_boolean().is_none() {
         return Err(NativeError::Coded {
             kind: otter_vm::ErrorKind::TypeError,
@@ -1273,7 +1273,7 @@ fn process_really_exit(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     let code = normalize_exit_code(&value, ctx.heap()).unwrap_or(0);
     Err(NativeError::Exit { code })
 }
@@ -1304,7 +1304,7 @@ fn exit_code_setter(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     if !(value.is_undefined() || value.is_null()) {
         if let Some(string) = value.as_string(ctx.heap()) {
             let text = string.to_lossy_string(ctx.heap());
@@ -1374,7 +1374,7 @@ fn emit_exit_once(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     let code = normalize_exit_code(&value, ctx.heap()).unwrap_or(0);
     // A failing run (an uncaught exception) stamps its code onto
     // `process.exitCode` the way Node's fatal path does; a clean completion
@@ -1382,7 +1382,6 @@ fn emit_exit_once(
     // it was never assigned.
     let from_failure = args
         .get(1)
-        .copied()
         .and_then(|value| value.as_boolean())
         .unwrap_or(false);
     let this_value = *ctx.this_value();
@@ -1430,7 +1429,7 @@ fn process_next_tick(
     ctx: &mut NativeCtx<'_>,
     args: otter_vm::ValueWindow<'_>,
 ) -> Result<otter_vm::Value, NativeError> {
-    let Some(callee) = args.first().cloned() else {
+    let Some(callee) = args.first() else {
         return Err(NativeError::Coded {
             kind: otter_vm::ErrorKind::TypeError,
             code: "ERR_INVALID_ARG_TYPE",
@@ -1445,7 +1444,7 @@ fn process_next_tick(
             message: "The \"callback\" argument must be of type function".to_string(),
         });
     }
-    ctx.queue_microtask(callee, args.iter().skip(1).cloned())
+    ctx.queue_microtask(callee, args.tail(1))
         .map_err(|err| match err {
             NativeError::TypeError { reason, .. } => NativeError::TypeError {
                 name: "process.nextTick",
@@ -1490,7 +1489,7 @@ fn process_memory_usage(
 }
 
 fn process_binding(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let name = args.first().copied().unwrap_or_else(Value::undefined);
+    let name = args.argument(0);
     if !name.is_string() {
         return Err(NativeError::Coded {
             kind: otter_vm::ErrorKind::TypeError,
@@ -1516,7 +1515,7 @@ fn process_cpu_usage(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<V
                     code: "ERR_INVALID_ARG_TYPE",
                     message: format!(
                         "The \"prevValue\" argument must be of type object.{}",
-                        crate::process_control::received_suffix(ctx, *value)
+                        crate::process_control::received_suffix(ctx, value)
                     ),
                 });
             };
@@ -1565,7 +1564,7 @@ fn process_thread_cpu_usage(
                     code: "ERR_INVALID_ARG_TYPE",
                     message: format!(
                         "The \"prevValue\" argument must be of type object.{}",
-                        crate::process_control::received_suffix(ctx, *value)
+                        crate::process_control::received_suffix(ctx, value)
                     ),
                 });
             };
@@ -1607,7 +1606,7 @@ fn process_load_env_file(
     let ProcessHost {
         cwd, capabilities, ..
     } = process_host(ctx)?;
-    let path_value = args.first().copied().unwrap_or_else(Value::undefined);
+    let path_value = args.argument(0);
     // Node reports the path exactly as the caller supplied it (the bare
     // `.env` default included), while opening resolves against cwd.
     let (path, reported_path) = if path_value.is_undefined() || path_value.is_null() {
@@ -1905,7 +1904,7 @@ fn process_hrtime(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
                 code: "ERR_INVALID_ARG_TYPE",
                 message: format!(
                     "The \"time\" argument must be an instance of Array.{}",
-                    crate::process_control::received_suffix(ctx, *argument)
+                    crate::process_control::received_suffix(ctx, argument)
                 ),
             });
         };

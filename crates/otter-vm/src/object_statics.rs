@@ -200,7 +200,7 @@ fn native_call(
                 // / `toString` / `valueOf`; route through the context-
                 // aware path only for non-trivially-coerced inputs so
                 // the spec error ordering matches the operands path.
-                let key_arg = args.get(1).cloned().unwrap_or(Value::undefined());
+                let key_arg = args.argument(1);
                 let needs_coercion = !(key_arg.is_string()
                     || key_arg.is_number()
                     || key_arg.is_boolean()
@@ -228,8 +228,7 @@ fn native_call(
                             })?,
                         ),
                     };
-                    let mut rewritten: smallvec::SmallVec<[Value; 4]> =
-                        args.iter().cloned().collect();
+                    let mut rewritten: smallvec::SmallVec<[Value; 4]> = args.iter().collect();
                     if rewritten.len() >= 2 {
                         rewritten[1] = coerced_value;
                     } else {
@@ -292,7 +291,7 @@ fn native_call(
     // through to the context-less path.
     use otter_bytecode::method_id::ObjectMethod as M;
     if matches!(method, M::Freeze | M::Seal) {
-        let arg = args.first().cloned().unwrap_or(Value::undefined());
+        let arg = args.argument(0);
         if let Some(obj) = arg.as_object() {
             let result = if matches!(method, M::Freeze) {
                 ctx.cx.interp.freeze_object(obj)
@@ -465,8 +464,8 @@ pub(crate) fn native_is(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let a = args.first().cloned().unwrap_or(Value::undefined());
-    let b = args.get(1).cloned().unwrap_or(Value::undefined());
+    let a = args.argument(0);
+    let b = args.argument(1);
     Ok(Value::boolean(crate::abstract_ops::same_value(
         &a,
         &b,
@@ -481,7 +480,7 @@ pub(crate) fn native_get_prototype_of(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let target = args.first().cloned().unwrap_or(Value::undefined());
+    let target = args.argument(0);
     if target.is_nullish() {
         return Err(NativeError::TypeError {
             name: "Object.getPrototypeOf",
@@ -535,8 +534,8 @@ fn native_set_prototype_of(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let target = args.first().cloned().unwrap_or(Value::undefined());
-    let proto = args.get(1).cloned().unwrap_or(Value::undefined());
+    let target = args.argument(0);
+    let proto = args.argument(1);
     if target.is_nullish() {
         return Err(NativeError::TypeError {
             name: "Object.setPrototypeOf",
@@ -743,7 +742,7 @@ pub(crate) fn native_prototype_has_own_property(
             };
             return Ok(Value::boolean(present));
         }
-        let present = has_own_property(obj, ctx.heap(), Some(key))
+        let present = has_own_property(obj, ctx.heap(), Some(&key))
             .map_err(|err| object_native_error(ctx.cx.interp, "hasOwnProperty", err))?;
         return Ok(Value::boolean(present));
     }
@@ -783,11 +782,7 @@ pub(crate) fn native_prototype_has_own_property(
     }
     if let Some(context) = ctx.execution_context().cloned() {
         let key_result = ctx.with_turn_parts(|interp, stack| {
-            interp.to_property_key_sync(
-                stack,
-                &context,
-                args.first().cloned().unwrap_or(Value::undefined()),
-            )
+            interp.to_property_key_sync(stack, &context, args.argument(0))
         });
         let key = key_result.map_err(|err| err.into_native(ctx.cx.interp, "hasOwnProperty"))?;
         if this_value.is_nullish() {
@@ -816,12 +811,12 @@ pub(crate) fn native_prototype_has_own_property(
     }
     let this_kind = *ctx.this_value();
     let present = if let Some(obj) = this_kind.as_object() {
-        let has_result = has_own_property(obj, ctx.heap(), args.first());
+        let has_result = has_own_property(obj, ctx.heap(), args.first().as_ref());
         has_result.map_err(|err| object_native_error(ctx.cx.interp, "hasOwnProperty", err))?
     } else if let Some(native) = this_kind.as_native_function() {
-        native_function_has_own(&native, ctx.heap_mut(), args.first())
+        native_function_has_own(&native, ctx.heap_mut(), args.first().as_ref())
     } else if let Some(bound) = this_kind.as_bound_function() {
-        bound_function_has_own(&bound, ctx.heap(), args.first())
+        bound_function_has_own(&bound, ctx.heap(), args.first().as_ref())
     } else if let Some(class) = this_kind.as_class_constructor() {
         let key = args.first();
         let is_prototype_key = key
@@ -831,7 +826,7 @@ pub(crate) fn native_prototype_has_own_property(
             true
         } else {
             let statics = class.statics(ctx.heap());
-            let class_result = has_own_property(statics, ctx.heap(), key);
+            let class_result = has_own_property(statics, ctx.heap(), key.as_ref());
             class_result.map_err(|err| object_native_error(ctx.cx.interp, "hasOwnProperty", err))?
         }
     } else {
@@ -850,11 +845,7 @@ fn native_prototype_property_is_enumerable(
         // so the argument's `toString` / `valueOf` runs (and its abrupt
         // completion wins) even for a nullish receiver.
         let key_result = ctx.with_turn_parts(|interp, stack| {
-            interp.to_property_key_sync(
-                stack,
-                &context,
-                args.first().cloned().unwrap_or(Value::undefined()),
-            )
+            interp.to_property_key_sync(stack, &context, args.argument(0))
         });
         let key =
             key_result.map_err(|error| error.into_native(ctx.cx.interp, "propertyIsEnumerable"))?;
@@ -887,7 +878,7 @@ fn native_prototype_property_is_enumerable(
         });
     }
     let enumerable = if let Some(obj) = this_clone.as_object() {
-        let key_result = expect_property_key(args.first(), ctx.heap());
+        let key_result = expect_property_key(args.first().as_ref(), ctx.heap());
         let key = key_result.map_err(|error| {
             crate::CommittedValueError::JavaScript(error)
                 .into_native(ctx.cx.interp, "propertyIsEnumerable")
@@ -909,7 +900,7 @@ fn native_prototype_property_is_enumerable(
             }
         }
     } else if let Some(native) = this_clone.as_native_function() {
-        let key_owned_result = expect_property_key(args.first(), ctx.heap());
+        let key_owned_result = expect_property_key(args.first().as_ref(), ctx.heap());
         let key_owned = key_owned_result
             .map_err(|err| object_native_error(ctx.cx.interp, "propertyIsEnumerable", err))?;
         let desc = match key_owned {
@@ -918,7 +909,7 @@ fn native_prototype_property_is_enumerable(
         };
         desc.as_ref().is_some_and(PropertyDescriptor::enumerable)
     } else if let Some(bound) = this_clone.as_bound_function() {
-        let bound_key_result = expect_property_key(args.first(), ctx.heap());
+        let bound_key_result = expect_property_key(args.first().as_ref(), ctx.heap());
         let key = bound_key_result
             .map_err(|err| object_native_error(ctx.cx.interp, "propertyIsEnumerable", err))?;
         match key {
@@ -938,7 +929,7 @@ fn native_prototype_is_prototype_of(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let this_value = *ctx.this_value();
-    let target = args.first().cloned().unwrap_or(Value::undefined());
+    let target = args.argument(0);
     if !target.is_object_type() {
         return Ok(Value::boolean(false));
     }
@@ -1053,7 +1044,7 @@ pub fn native_prototype_proto_set(
             reason: "cannot convert null or undefined to object".to_string(),
         });
     }
-    let proto_value = args.first().cloned().unwrap_or(Value::undefined());
+    let proto_value = args.argument(0);
     // §B.2.2.1.2 step 2 — only Object / Null proto values are
     // honoured; everything else returns undefined without mutating.
     // "Object" is the whole lattice: proxies and the exotics whose
@@ -1149,14 +1140,14 @@ fn define_accessor_helper(
             reason: "cannot convert null or undefined to object".to_string(),
         });
     }
-    let callable = args.get(1).cloned().unwrap_or(Value::undefined());
+    let callable = args.argument(1);
     if !crate::abstract_ops::is_callable_in_heap(&callable, ctx.heap()) {
         return Err(NativeError::TypeError {
             name: method_name,
             reason: "argument is not a function".to_string(),
         });
     }
-    let key = native_to_property_key(ctx, args.first(), method_name)?;
+    let key = native_to_property_key(ctx, args.first().as_ref(), method_name)?;
     let desc = if is_setter {
         PartialPropertyDescriptor {
             set: Some(callable),
@@ -1264,7 +1255,7 @@ fn lookup_accessor_helper(
             reason: "cannot convert null or undefined to object".to_string(),
         });
     }
-    let key = native_to_property_key(ctx, args.first(), method_name)?;
+    let key = native_to_property_key(ctx, args.first().as_ref(), method_name)?;
     if let Some(exec_ctx) = ctx.execution_context().cloned() {
         let key = property_key_to_vm_key(&key);
         let mut current = match this_value {
@@ -1390,7 +1381,7 @@ fn call_rooted(
         // §20.1.2.2 Object.create(O, Properties)
         // <https://tc39.es/ecma262/#sec-object.create>
         M::Create => {
-            let proto = args.first().copied().unwrap_or(Value::undefined());
+            let proto = args.argument(0);
             let proto_value = if proto.is_object_type() {
                 Some(proto)
             } else if proto.is_null() {
@@ -1442,8 +1433,8 @@ fn call_rooted(
         // §20.1.2.4 Object.defineProperty(O, P, Attributes)
         // <https://tc39.es/ecma262/#sec-object.defineproperty>
         M::DefineProperty => {
-            let key = expect_property_key(args.get(1), gc_heap)?;
-            let desc_obj = expect_object(args.get(2))?;
+            let key = expect_property_key(args.get(1).as_ref(), gc_heap)?;
+            let desc_obj = expect_object(args.get(2).as_ref())?;
             let descriptor = coerce_to_descriptor(&desc_obj, gc_heap)?;
             let first = args.first();
             if let Some(mut target) = first.and_then(|v| v.as_object()) {
@@ -1668,8 +1659,8 @@ fn call_rooted(
         // §20.1.2.5 Object.defineProperties(O, Properties)
         // <https://tc39.es/ecma262/#sec-object.defineproperties>
         M::DefineProperties => {
-            let mut target = expect_object(args.first())?;
-            let props = expect_object(args.get(1))?;
+            let mut target = expect_object(args.first().as_ref())?;
+            let props = expect_object(args.get(1).as_ref())?;
             // Walk enumerable own keys of `props`. Each value is a
             // descriptor object that we coerce + apply.
             let entries: Vec<(String, Value)> =
@@ -1695,7 +1686,7 @@ fn call_rooted(
         // §20.1.2.10 Object.getOwnPropertyDescriptor(O, P)
         // <https://tc39.es/ecma262/#sec-object.getownpropertydescriptor>
         M::GetOwnPropertyDescriptor => {
-            let key = expect_property_key(args.get(1), gc_heap)?;
+            let key = expect_property_key(args.get(1).as_ref(), gc_heap)?;
             let first = args.first();
             if let Some(target) = first.and_then(|v| v.as_object()) {
                 match &key {
@@ -1830,7 +1821,7 @@ fn call_rooted(
         // §20.1.2.11 Object.getOwnPropertyDescriptors(O)
         // <https://tc39.es/ecma262/#sec-object.getownpropertydescriptors>
         M::GetOwnPropertyDescriptors => {
-            let target = Value::object(expect_object(args.first())?);
+            let target = Value::object(expect_object(args.first().as_ref())?);
             interp.with_handle_scope(|interp, scope| {
                 let target = interp.scoped_value(scope, target);
                 let current = interp
@@ -1899,7 +1890,7 @@ fn call_rooted(
         // §20.1.2.6 Object.freeze(O)
         // <https://tc39.es/ecma262/#sec-object.freeze>
         M::Freeze => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             interp.with_handle_scope(|interp, scope| {
                 let arg = interp.scoped_value(scope, arg);
                 let current = interp.escape_scoped(arg);
@@ -1913,7 +1904,7 @@ fn call_rooted(
         }
         // §20.1.2.20 Object.seal(O)
         M::Seal => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             interp.with_handle_scope(|interp, scope| {
                 let arg = interp.scoped_value(scope, arg);
                 let current = interp.escape_scoped(arg);
@@ -1927,7 +1918,7 @@ fn call_rooted(
         }
         // §20.1.2.18 Object.preventExtensions(O)
         M::PreventExtensions => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             // One family dispatch, shared with the internal method. A second
             // list here silently diverged: Map, Set, Generator, and Promise
             // keep `[[Extensible]]` on a lazy expando bag that only the
@@ -1937,7 +1928,7 @@ fn call_rooted(
         }
         // §20.1.2.15 Object.isFrozen(O)
         M::IsFrozen => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             // Per spec, Object.isFrozen(non_object) is true. Array authority
             // comes from its own indexed state; its bag contributes only
             // ordinary property attributes.
@@ -1957,7 +1948,7 @@ fn call_rooted(
         }
         // §20.1.2.16 Object.isSealed(O)
         M::IsSealed => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             // Every Array index and expando descriptor contributes, while
             // Array extensibility remains independent of its storage object.
             let result = if let Some(o) = arg.as_object() {
@@ -1975,7 +1966,7 @@ fn call_rooted(
         }
         // §20.1.2.14 Object.isExtensible(O)
         M::IsExtensible => {
-            let arg = args.first().cloned().unwrap_or(Value::undefined());
+            let arg = args.argument(0);
             // §20.1.2.14 step 2 — a non-Object returns false. Every
             // heap-allocated value kind is a spec Object, so the shared family
             // dispatch decides the rest; keeping a second list here let the
@@ -2003,7 +1994,7 @@ fn call_rooted(
         // §20.1.2.22 Object.values(O) — enumerable own data values.
         // <https://tc39.es/ecma262/#sec-object.values>
         M::Values => {
-            let target = expect_object(args.first())?;
+            let target = expect_object(args.first().as_ref())?;
             let mut values: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
                 p.enumerable_data_iter().map(|(_, v)| v).collect()
             });
@@ -2015,7 +2006,7 @@ fn call_rooted(
         // insertion order.
         // <https://tc39.es/ecma262/#sec-object.entries>
         M::Entries => {
-            let target = expect_object(args.first())?;
+            let target = expect_object(args.first().as_ref())?;
             let raw: Vec<(String, Value)> = crate::object::with_properties(target, gc_heap, |p| {
                 p.enumerable_data_iter()
                     .map(|(k, v)| (k.to_string(), v))
@@ -2045,7 +2036,7 @@ fn call_rooted(
         // iterator protocol once it lands here too — filed.
         // <https://tc39.es/ecma262/#sec-object.fromentries>
         M::FromEntries => {
-            let iter_value = args.first().cloned().unwrap_or(Value::undefined());
+            let iter_value = args.argument(0);
             if !iter_value.is_object_type() {
                 return Err(VmError::TypeMismatch);
             }
@@ -2102,7 +2093,7 @@ fn call_rooted(
             } else {
                 return Err(VmError::TypeMismatch);
             };
-            let present = has_own_property(target, gc_heap, args.get(1))?;
+            let present = has_own_property(target, gc_heap, args.get(1).as_ref())?;
             Ok(Value::boolean(present))
         }
         // §20.1.2.12 Object.getOwnPropertyNames(O) — every own
@@ -2171,7 +2162,7 @@ fn call_rooted(
                 }
                 return interp.alloc_array_from_pending(&mut []).map(Value::array);
             }
-            let target = expect_object(args.first())?;
+            let target = expect_object(args.first().as_ref())?;
             let mut syms: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
                 // §6.2.12 — Private Name carriers are not properties;
                 // they never surface through the ordinary MOP.

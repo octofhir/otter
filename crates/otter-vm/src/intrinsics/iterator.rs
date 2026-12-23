@@ -191,7 +191,7 @@ fn setter_ignoring_prototype_properties(
             reason: "this is not an object".to_string(),
         });
     }
-    let value = args.first().cloned().unwrap_or(Value::undefined());
+    let value = args.argument(0);
     let home = ctx
         .cx
         .interp
@@ -597,7 +597,7 @@ fn iterator_receiver_builtin(
 /// a traced root the collector rewrites in place, so a copy taken before user
 /// code ran (a `next` getter in `GetIteratorDirect`) may be stale.
 fn rooted_arg(args: ValueWindow<'_>, index: usize) -> Value {
-    args.get(index).copied().unwrap_or_else(Value::undefined)
+    args.argument(index)
 }
 
 fn require_callable_arg(
@@ -606,7 +606,7 @@ fn require_callable_arg(
     name: &'static str,
     index: usize,
 ) -> Result<Value, crate::NativeError> {
-    let v = args.get(index).cloned().unwrap_or(Value::undefined());
+    let v = args.argument(index);
     if ctx.cx.interp.is_callable_runtime(&v) {
         Ok(v)
     } else {
@@ -763,7 +763,7 @@ fn iterator_span_size_arg(
     args: ValueWindow<'_>,
     name: &'static str,
 ) -> Result<u32, crate::NativeError> {
-    let arg = args.first().copied().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let Some(number) = arg.as_number() else {
         return Err(crate::NativeError::TypeError {
             name,
@@ -861,7 +861,7 @@ fn iterator_proto_windows(
     };
     // `undersized` is matched literally — an unrecognized value (of any
     // type) throws rather than coercing.
-    let undersized = args.get(1).copied().unwrap_or(Value::undefined());
+    let undersized = args.argument(1);
     let allow_partial = if undersized.is_undefined() {
         false
     } else {
@@ -911,7 +911,7 @@ fn iterator_arg_count_native(
     args: ValueWindow<'_>,
     name: &'static str,
 ) -> Result<u64, crate::NativeError> {
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     // §27.5.1.2 step 3 — `numLimit = ? ToNumber(limit)`. Non-
     // primitive operands route through `ToPrimitive(hint: number)`
     // so `valueOf` / `toString` / `Symbol.toPrimitive` hooks fire.
@@ -1108,7 +1108,7 @@ fn iterator_proto_reduce(
     // user code and move the heap, so raw locals held across them go
     // stale in release builds.
     let base = ctx.cx.interp.push_iteration_anchor(if has_initial {
-        args[1]
+        args.at(1)
     } else {
         Value::undefined()
     }) - 1;
@@ -1318,7 +1318,7 @@ fn iterator_skipped_elements_arg(
     args: ValueWindow<'_>,
     name: &'static str,
 ) -> Result<f64, crate::NativeError> {
-    let arg = args.get(1).copied().unwrap_or(Value::undefined());
+    let arg = args.argument(1);
     if arg.is_undefined() {
         return Ok(0.0);
     }
@@ -1421,7 +1421,7 @@ fn iterator_proto_join(
                 name: "Iterator.prototype.join",
                 reason: "missing execution context".to_string(),
             })?;
-    let separator_arg = args.first().copied().unwrap_or(Value::undefined());
+    let separator_arg = args.argument(0);
     let separator: Vec<u16> = if separator_arg.is_undefined() {
         vec![u16::from(b',')]
     } else {
@@ -2439,7 +2439,7 @@ fn iterator_zip_native(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     const NAME: &str = "Iterator.zip";
-    let iterables = args.first().copied().unwrap_or(Value::undefined());
+    let iterables = args.argument(0);
     if crate::abstract_ops::is_primitive(&iterables) {
         return Err(crate::NativeError::TypeError {
             name: NAME,
@@ -2453,7 +2453,7 @@ fn iterator_zip_native(
                 name: NAME,
                 reason: "missing execution context".to_string(),
             })?;
-    let options = args.get(1).copied().unwrap_or(Value::undefined());
+    let options = args.argument(1);
     let iterables_slot = zip_value_push(ctx, iterables);
     let (mode, padding_option) = match zip_options(ctx, &exec_ctx, options, NAME) {
         Ok(options) => options,
@@ -2564,7 +2564,7 @@ fn iterator_zip_keyed_native(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     const NAME: &str = "Iterator.zipKeyed";
-    let iterables = args.first().copied().unwrap_or(Value::undefined());
+    let iterables = args.argument(0);
     if crate::abstract_ops::is_primitive(&iterables) {
         return Err(crate::NativeError::TypeError {
             name: NAME,
@@ -2578,7 +2578,7 @@ fn iterator_zip_keyed_native(
                 name: NAME,
                 reason: "missing execution context".to_string(),
             })?;
-    let options = args.get(1).copied().unwrap_or(Value::undefined());
+    let options = args.argument(1);
     let iterables_slot = zip_value_push(ctx, iterables);
     let (mode, padding_option) = match zip_options(ctx, &exec_ctx, options, NAME) {
         Ok(options) => options,
@@ -2780,7 +2780,7 @@ fn iterator_from_native(
     ctx: &mut crate::NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
-    let input = args.first().cloned().unwrap_or(Value::undefined());
+    let input = args.argument(0);
     let receiver_ctor = *ctx.this_value();
     // §7.4.2 GetIteratorFlattenable — primitives other than String
     // throw TypeError.
@@ -2963,7 +2963,7 @@ pub(crate) fn generator_proto_next(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     require_sync_generator(ctx, "Generator.prototype.next")?;
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     generator_proto_resume(
         ctx,
         "Generator.prototype.next",
@@ -2977,7 +2977,7 @@ pub(crate) fn generator_proto_return(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     require_sync_generator(ctx, "Generator.prototype.return")?;
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     generator_proto_resume(
         ctx,
         "Generator.prototype.return",
@@ -2991,7 +2991,7 @@ pub(crate) fn generator_proto_throw(
     args: ValueWindow<'_>,
 ) -> Result<Value, crate::NativeError> {
     require_sync_generator(ctx, "Generator.prototype.throw")?;
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     generator_proto_resume(
         ctx,
         "Generator.prototype.throw",
@@ -3050,7 +3050,7 @@ fn async_generator_resumption(
         return Ok(rejected);
     }
     let receiver = *ctx.this_value();
-    let argument = args.first().copied().unwrap_or_else(Value::undefined);
+    let argument = args.argument(0);
     let exec_ctx = ctx.execution_context().cloned();
     let result = ctx.with_turn_parts(|interp, stack| {
         let generator = receiver

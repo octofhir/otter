@@ -49,8 +49,8 @@ fn extension(phase: Arc<AtomicUsize>, calls: Arc<AtomicUsize>) -> RuntimeExtensi
                         ctx.interp_mut().gc_heap_mut().set_gc_stress(1, true);
                     }
                     ctx.scope(|mut scope| {
-                        let array = scope.value(args[0]);
-                        let object = scope.value(args[1]);
+                        let array = scope.value(args.at(0));
+                        let object = scope.value(args.at(1));
                         let length = scope.number(if phase == 2 { 2147483648.0 } else { 3.0 });
                         if phase == 2 {
                             let key = scope.atom("length");

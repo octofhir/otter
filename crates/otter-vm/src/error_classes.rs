@@ -613,7 +613,7 @@ impl ErrorClassRegistry {
             args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
             let receiver = *ctx.this_value();
-            let value = args.first().copied().unwrap_or_else(Value::undefined);
+            let value = args.argument(0);
             // step 2 — E is not an Object → TypeError.
             if !receiver.is_object_type() {
                 return Err(NativeError::TypeError {
@@ -802,7 +802,7 @@ impl ErrorClassRegistry {
             let default_prototype = ctx.interp_mut().error_classes_clone().prototype(kind);
             ctx.scope(|mut scope| {
                 let message = scope.argument(args, 0);
-                let options = args.get(1).copied().map(|value| scope.value(value));
+                let options = args.get(1).map(|value| scope.value(value));
                 // Park the live intrinsic fallback before the observable
                 // message/options work. For construct calls the VM boundary has
                 // already performed the one observable new-target lookup and
@@ -975,7 +975,7 @@ impl ErrorClassRegistry {
             c.scope(|mut scope| {
                 let errors_arg = scope.argument(a, 0);
                 let message = scope.argument(a, 1);
-                let options = a.get(2).copied().map(|value| scope.value(value));
+                let options = a.get(2).map(|value| scope.value(value));
                 let default_prototype = scope.value(Value::object(default_prototype));
 
                 // The construct boundary already performed
@@ -1136,7 +1136,7 @@ impl ErrorClassRegistry {
             ctx: &mut NativeCtx<'_>,
             args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            let arg = args.first().copied().unwrap_or_else(Value::undefined);
+            let arg = args.argument(0);
             let is_error = arg
                 .as_object()
                 .is_some_and(|obj| crate::object::has_error_data(obj, ctx.heap()));
@@ -1175,7 +1175,7 @@ impl ErrorClassRegistry {
             ctx: &mut NativeCtx<'_>,
             args: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            let target = args.first().copied().unwrap_or_else(Value::undefined);
+            let target = args.argument(0);
             let Some(mut target_obj) = target.as_object() else {
                 return Err(NativeError::TypeError {
                     name: "Error.captureStackTrace",
@@ -1196,7 +1196,6 @@ impl ErrorClassRegistry {
             // lets a subclass constructor hide its own and inner frames.
             let skip = args
                 .get(1)
-                .copied()
                 .and_then(|ctor| ctor_frames_to_skip(ctx, ctor))
                 .unwrap_or(0);
             let draft = ctx.error_stack_draft(&context, skip, limit);
@@ -1223,7 +1222,7 @@ impl ErrorClassRegistry {
                 if prepared {
                     return Ok(Value::undefined());
                 }
-                let target = args.first().copied().unwrap_or(target);
+                let target = args.first().unwrap_or(target);
                 let target_obj = target.as_object().unwrap_or(target_obj);
                 // Plain object: install an own formatted `stack` data
                 // property (an eager shape, acceptable per the

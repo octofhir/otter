@@ -485,7 +485,7 @@ fn measure(last_length: usize) -> Vec<Sample> {
                         move |ctx: &mut RuntimeNativeCtx<'_>,
                               args: ValueWindow<'_>,
                               _state: ValueWindow<'_>| {
-                            let length = args[0].as_f64().expect("numeric length") as usize;
+                            let length = args.at(0).as_f64().expect("numeric length") as usize;
                             assert!(length == SMALL || length == LARGE);
                             if length == LARGE {
                                 assert!(
@@ -515,7 +515,7 @@ fn measure(last_length: usize) -> Vec<Sample> {
                         move |ctx: &mut RuntimeNativeCtx<'_>,
                               args: ValueWindow<'_>,
                               _state: ValueWindow<'_>| {
-                            let phase = match args[0].as_f64().expect("sample phase") as u32 {
+                            let phase = match args.at(0).as_f64().expect("sample phase") as u32 {
                                 1 => "live",
                                 2 => "dead",
                                 other => panic!("unexpected sample phase {other}"),

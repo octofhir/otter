@@ -143,7 +143,7 @@ fn string_raw(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
         }
 
         let mut out = String::new();
-        let substitutions = args.get(1..).unwrap_or(&[]);
+        let substitutions = args.tail(1);
         for next_index in 0..literal_segments {
             let key = next_index.to_string();
             let raw_value = scope.raw(raw);
@@ -173,7 +173,7 @@ fn string_raw(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
             }
             if let Some(substitution) = substitutions.get(next_index) {
                 let text_result = scope.with_turn_parts(|interp, stack| {
-                    interp.coerce_to_string(stack, &context, substitution)
+                    interp.coerce_to_string(stack, &context, &substitution)
                 });
                 let text = match text_result {
                     Ok(text) => text,
@@ -229,7 +229,7 @@ pub(crate) fn string_from_char_code(
         for arg in args {
             let number = ctx
                 .with_turn_parts(|interp, stack| {
-                    crate::coerce::to_number_or_throw(interp, stack, &exec, arg)
+                    crate::coerce::to_number_or_throw(interp, stack, &exec, &arg)
                 })
                 .map_err(|error| error.into_native(ctx.interp_mut(), "String.fromCharCode"))?;
             units.push(number_code_unit(number));
@@ -287,7 +287,7 @@ fn string_from_code_point(
     let mut units: Vec<u16> = Vec::with_capacity(args.len() * 2);
     for arg in args {
         let number = ctx.with_turn_parts(|interp, stack| {
-            crate::coerce::to_number_or_throw(interp, stack, &exec, arg)
+            crate::coerce::to_number_or_throw(interp, stack, &exec, &arg)
         });
         let n = number
             .map_err(|error| error.into_native(ctx.interp_mut(), "String.fromCodePoint"))?

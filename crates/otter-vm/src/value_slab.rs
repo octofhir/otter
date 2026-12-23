@@ -38,6 +38,8 @@
 //!
 //! - [`crate::object::slot_slab`] — the same shape for property storage.
 
+use std::cell::Cell;
+
 use otter_gc::BodyTracer;
 
 use crate::Value;
@@ -127,11 +129,18 @@ impl ValueSlabBody {
         }
     }
 
+    /// The caller must borrow a live heap slab, not a pending header.
+    /// No operation may resize or release it during the borrow.
+    unsafe fn initialized_cells(&self) -> &[Cell<Value>] {
+        // SAFETY: the heap allocation includes the initialized trailing prefix.
+        // Cell preserves the layout of a tagged word and allows relocation.
+        unsafe { std::slice::from_raw_parts(self.values_ptr().cast(), self.len()) }
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        let base = self.values_ptr();
-        for index in 0..self.len() {
-            // SAFETY: the live prefix is initialized before `len` is published.
-            crate::code_liveness::visit_value(unsafe { &*base.add(index) }, visitor);
+        // SAFETY: code liveness walks installed heap objects.
+        for cell in unsafe { self.initialized_cells() } {
+            crate::code_liveness::visit_value(&cell.get(), visitor);
         }
     }
 }
@@ -146,12 +155,9 @@ impl otter_gc::SafeTraceable for ValueSlabBody {
     const TYPE_TAG: u8 = VALUE_SLAB_BODY_TYPE_TAG;
 
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
-        let base = self.values_ptr();
-        for index in 0..self.len() {
-            // SAFETY: `index < len <= capacity`, and every value in that
-            // prefix was written before the slab became reachable.
-            let value = unsafe { &mut *base.add(index) };
-            value.trace_body(visitor);
+        // SAFETY: pending headers have a separate no-op trace below.
+        for cell in unsafe { self.initialized_cells() } {
+            Value::trace_body_cell(cell, visitor);
         }
     }
 
@@ -266,22 +272,22 @@ pub fn slab_from_values(
     Ok(slab)
 }
 
-/// The initialised values of `slab` as a window, empty for a null handle.
-///
-/// The window aliases the slab's live storage: a collection rewrites its
-/// slots in place and every read through the window sees the result.
+/// Lend initialized capture cells only for the duration of a call.
 ///
 /// # Safety
-/// The caller must keep the slab reachable for `'a` — in practice, the
-/// owner naming it must be rooted for the duration.
-pub unsafe fn live_window<'a>(slab: ValueSlabHandle) -> crate::ValueWindow<'a> {
+/// Keep the slab rooted for the entire callback. Its initialized prefix
+/// must remain in place and may only be rewritten by the collector.
+pub(crate) unsafe fn with_live_window<R>(
+    slab: ValueSlabHandle,
+    use_window: impl for<'call> FnOnce(crate::ValueWindow<'call>) -> R,
+) -> R {
     let Some(body) = body_of(slab) else {
-        return crate::ValueWindow::EMPTY;
+        return use_window(crate::ValueWindow::EMPTY);
     };
-    // SAFETY: caller keeps the slab live; the first `len` values were
-    // initialised before the slab became reachable, and old-space slabs
-    // do not move.
-    unsafe { crate::ValueWindow::from_raw_parts((*body).values_ptr().cast_const(), (*body).len()) }
+    // SAFETY: the owner keeps the old-space slab live. Its initialized
+    // words are Cell-compatible and the callback cannot return a borrow.
+    let cells = unsafe { (*body).initialized_cells() };
+    use_window(crate::ValueWindow::from_cells(cells))
 }
 
 #[cfg(test)]

@@ -248,10 +248,7 @@ fn installer(
                             .evaluations += 1;
                     }
                     if !armed.swap(false, Ordering::Relaxed) {
-                        return Ok(args
-                            .first()
-                            .copied()
-                            .unwrap_or_else(RuntimeValue::undefined));
+                        return Ok(args.first().unwrap_or_else(RuntimeValue::undefined));
                     }
                     let before = ctx.interp_mut().gc_stats_snapshot();
                     let change = mutation.swap(false, Ordering::Relaxed);

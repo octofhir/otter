@@ -29,7 +29,7 @@ fn proxy_target_is_object(value: &Value) -> bool {
 
 fn proxy_target_arg(args: ValueWindow<'_>) -> Result<Value, NativeError> {
     match args.first() {
-        Some(value) if proxy_target_is_object(value) => Ok(*value),
+        Some(value) if proxy_target_is_object(&value) => Ok(value),
         _ => Err(NativeError::TypeError {
             name: "Proxy",
             reason: "target must be an object".to_string(),
@@ -39,7 +39,7 @@ fn proxy_target_arg(args: ValueWindow<'_>) -> Result<Value, NativeError> {
 
 fn proxy_handler_arg(args: ValueWindow<'_>) -> Result<Value, NativeError> {
     match args.get(1) {
-        Some(value) if proxy_target_is_object(value) => Ok(*value),
+        Some(value) if proxy_target_is_object(&value) => Ok(value),
         _ => Err(NativeError::TypeError {
             name: "Proxy",
             reason: "handler must be an object".to_string(),

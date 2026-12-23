@@ -141,7 +141,7 @@ pub(crate) fn number_ctor_call(
                 reason: "missing execution context".to_string(),
             })?;
         let result = ctx.with_turn_parts(|interp, stack| {
-            interp.number_for_number_ctor(stack, &context, &args[0])
+            interp.number_for_number_ctor(stack, &context, &args.at(0))
         });
         result.map_err(|error| error.into_native(ctx.interp_mut(), "Number"))?
     };
@@ -191,7 +191,7 @@ pub(crate) fn number_is_integer_native(
     _ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let v = args.first().cloned().unwrap_or(Value::undefined());
+    let v = args.argument(0);
     Ok(Value::boolean(crate::number::parse::is_integer(&v)))
 }
 
@@ -199,7 +199,7 @@ pub(crate) fn number_is_safe_integer_native(
     _ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let v = args.first().cloned().unwrap_or(Value::undefined());
+    let v = args.argument(0);
     Ok(Value::boolean(crate::number::parse::is_safe_integer(&v)))
 }
 
@@ -210,7 +210,7 @@ pub(crate) fn number_parse_int_native(
     // §19.2.5 step 1: `inputString = ? ToString(string)` runs first
     // and is observable through a user `toString`/`valueOf`/
     // `@@toPrimitive` override.
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let numeric_radix = match args.get(1) {
         None => Some(0),
         Some(value) if value.is_undefined() => Some(0),
@@ -234,7 +234,7 @@ pub(crate) fn number_parse_int_native(
             let context = native_context(ctx, "parseInt")?;
             let num = ctx.with_turn_parts(|interp, stack| {
                 interp
-                    .coerce_to_number(stack, &context, radix)
+                    .coerce_to_number(stack, &context, &radix)
                     .map_err(|e| e.into_native(interp, "parseInt"))
             })?;
             crate::number::bitwise::to_int32(num)
@@ -249,7 +249,7 @@ fn number_parse_float_native(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     // §19.2.4 step 1: `inputString = ? ToString(string)` — observable.
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let context = native_context(ctx, "parseFloat")?;
     let s = ctx.with_turn_parts(|interp, stack| {
         interp
@@ -291,7 +291,7 @@ fn coerce_first_to_string_value(
     args: ValueWindow<'_>,
     name: &'static str,
 ) -> Result<Value, NativeError> {
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     if arg.is_string() {
         return Ok(arg);
     }
@@ -406,7 +406,7 @@ fn global_unescape(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Val
 /// `@@toPrimitive`) before the strict NaN test, unlike the strict
 /// `Number.isNaN` (§21.1.2.3) which performs no coercion.
 fn global_is_nan(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let num = argument_to_number(ctx, args.first(), "isNaN")?;
+    let num = argument_to_number(ctx, args.first().as_ref(), "isNaN")?;
     Ok(Value::boolean(num.as_f64().is_nan()))
 }
 
@@ -414,7 +414,7 @@ fn global_is_nan(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
 /// `? ToNumber(number)` before the strict finiteness test, unlike the
 /// strict `Number.isFinite` (§21.1.2.2).
 fn global_is_finite(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let num = argument_to_number(ctx, args.first(), "isFinite")?;
+    let num = argument_to_number(ctx, args.first().as_ref(), "isFinite")?;
     Ok(Value::boolean(num.as_f64().is_finite()))
 }
 
@@ -445,7 +445,7 @@ pub(crate) fn global_eval(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     // §19.2.1.1 indirect eval: sloppy, global variable environment —
     // no caller-scope restrictions apply. Errors keep their spec
     // class across the native boundary (a TDZ ReferenceError from

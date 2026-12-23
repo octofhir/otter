@@ -95,7 +95,7 @@ fn domain_to_unicode(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<V
 }
 
 fn file_url_input(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<String, NativeError> {
-    let Some(input) = args.first().copied() else {
+    let Some(input) = args.first() else {
         return Err(crate::invalid_arg_type(
             "The \"path\" argument must be of type string or URL. Received undefined",
         ));

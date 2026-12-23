@@ -123,7 +123,7 @@ pub fn codec_native_cjs_value<'scope>(
         2,
         &[],
         |ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>, _captures: ValueWindow<'_>| {
-            let encoding = encoding_arg(ctx, args.get(1).copied());
+            let encoding = encoding_arg(ctx, args.get(1));
             let length = args
                 .first()
                 .and_then(|value| value.as_string(ctx.heap()))
@@ -166,7 +166,6 @@ fn slice(
     let end = offset(2);
     let bytes = args
         .first()
-        .copied()
         .and_then(|value| view_bytes(ctx, value, start, end))
         .unwrap_or_default();
     let text = match encoding {
@@ -330,7 +329,7 @@ fn encoding_arg(ctx: &NativeCtx<'_>, value: Option<Value>) -> Encoding {
 
 /// `encode(string, encoding)`'s bytes.
 fn encoded(ctx: &NativeCtx<'_>, args: &ValueWindow<'_>) -> Vec<u8> {
-    let encoding = encoding_arg(ctx, args.get(1).copied());
+    let encoding = encoding_arg(ctx, args.get(1));
     args.first()
         .and_then(|value| value.as_string(ctx.heap()))
         .map_or_else(Vec::new, |text| {
@@ -347,7 +346,7 @@ fn write_into(ctx: &mut NativeCtx<'_>, args: &ValueWindow<'_>) -> Result<Value, 
             .unwrap_or(0.0)
             .max(0.0) as usize
     };
-    let encoding = encoding_arg(ctx, args.get(4).copied());
+    let encoding = encoding_arg(ctx, args.get(4));
     let mut bytes = args
         .get(1)
         .and_then(|value| value.as_string(ctx.heap()))

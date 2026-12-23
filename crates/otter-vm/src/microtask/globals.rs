@@ -40,7 +40,7 @@ impl BuiltinIntrinsic for Intrinsic {
 }
 
 fn queue_microtask(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let callback = args.first().copied().unwrap_or_else(Value::undefined);
+    let callback = args.argument(0);
     ctx.queue_microtask(callback, [])?;
     Ok(Value::undefined())
 }

@@ -124,7 +124,7 @@ fn set_uncaught_exception_capture_callback(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let candidate = args.first().copied().unwrap_or_else(Value::undefined);
+    let candidate = args.argument(0);
     // Rendered from the raw argument before the scope allocates: a handle
     // allocation can move the value this tail describes.
     let received = received_suffix(ctx, candidate);
@@ -182,7 +182,7 @@ fn has_uncaught_exception_capture_callback(
 fn process_chdir(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let host = crate::process::process_host(ctx)?;
     let (capabilities, cwd) = (host.capabilities, host.cwd);
-    let directory = match args.first().copied() {
+    let directory = match args.first() {
         Some(value) if value.as_string(ctx.heap()).is_some() => value
             .as_string(ctx.heap())
             .expect("string checked above")
@@ -264,12 +264,12 @@ fn access_denied_errno() -> i32 {
 /// is deliberate: it is the documented seam a caller replaces to observe the
 /// arguments without signalling anything.
 fn kill(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let pid_value = args.first().copied().unwrap_or_else(Value::undefined);
+    let pid_value = args.argument(0);
     let Some(pid) = kill_pid(ctx, pid_value) else {
         return Err(invalid_arg_type(ctx, "pid", "number", pid_value));
     };
 
-    let signal_value = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let signal_value = args.argument(1);
     let signal = resolve_signal(ctx, signal_value)?;
 
     let this_value = *ctx.this_value();
@@ -303,7 +303,6 @@ fn kill(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
 fn raw_kill(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let pid = args
         .first()
-        .copied()
         .and_then(number_arg)
         .ok_or(NativeError::TypeError {
             name: "process._kill",
@@ -311,7 +310,6 @@ fn raw_kill(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
         })? as i32;
     let signal = args
         .get(1)
-        .copied()
         .and_then(number_arg)
         .ok_or(NativeError::TypeError {
             name: "process._kill",
@@ -743,7 +741,7 @@ fn get_groups(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, 
 /// syscall, which refuses unprivileged callers with `EPERM`.
 #[cfg(unix)]
 fn set_groups(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     if !ctx.is_array(value).unwrap_or(false) {
         let suffix = received_suffix(ctx, value);
         return Err(NativeError::Coded {
@@ -824,8 +822,8 @@ fn apply_set_groups(_ids: &[libc::gid_t]) -> Result<(), NativeError> {
 /// table), then initialize the supplementary group list.
 #[cfg(unix)]
 fn init_groups(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let user = args.first().copied().unwrap_or_else(Value::undefined);
-    let extra_group = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let user = args.argument(0);
+    let extra_group = args.argument(1);
     for (name, value) in [("user", user), ("extraGroup", extra_group)] {
         if number_arg(value).is_none() && value.as_string(ctx.heap()).is_none() {
             let suffix = received_suffix(ctx, value);
@@ -905,7 +903,7 @@ fn credential_id(
     args: ValueWindow<'_>,
     credential: Credential,
 ) -> Result<u32, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     credential_id_from(ctx, value, credential)
 }
 

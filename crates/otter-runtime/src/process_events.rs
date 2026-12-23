@@ -252,8 +252,8 @@ fn add_listener(
     prepend: bool,
     once: bool,
 ) -> Result<Value, NativeError> {
-    let event = validate_event(args.first().copied().unwrap_or_else(Value::undefined))?;
-    let listener = validate_listener(args.get(1).copied().unwrap_or_else(Value::undefined))?;
+    let event = validate_event(args.argument(0))?;
+    let listener = validate_listener(args.argument(1))?;
     let process = *ctx.this_value();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
@@ -323,8 +323,8 @@ fn process_remove_listener(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let event = validate_event(args.first().copied().unwrap_or_else(Value::undefined))?;
-    let listener = validate_listener(args.get(1).copied().unwrap_or_else(Value::undefined))?;
+    let event = validate_event(args.argument(0))?;
+    let listener = validate_listener(args.argument(1))?;
     let process = *ctx.this_value();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
@@ -358,7 +358,7 @@ fn process_remove_all_listeners(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let selected = args.first().copied().map(validate_event).transpose()?;
+    let selected = args.first().map(validate_event).transpose()?;
     let process = *ctx.this_value();
     ctx.scope(|mut scope| {
         let process = scope.value(process);
@@ -391,11 +391,7 @@ fn emit_values(
     ctx.scope(|mut scope| {
         let process = scope.value(process);
         let event = scope.value(event);
-        let call_args: Vec<Local<'_>> = args
-            .iter()
-            .copied()
-            .map(|value| scope.value(value))
-            .collect();
+        let call_args: Vec<Local<'_>> = args.iter().map(|value| scope.value(value)).collect();
         let events = scope.get(process, EVENTS_SLOT)?;
         let length = array_length(&scope, events)?;
         let snapshot = scope.array(0)?;
@@ -435,13 +431,8 @@ fn emit_values(
 }
 
 fn process_emit(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let event = args.first().copied().unwrap_or_else(Value::undefined);
-    emit_values(
-        ctx,
-        *ctx.this_value(),
-        event,
-        ValueWindow::from(args.get(1..).unwrap_or_default()),
-    )
+    let event = args.argument(0);
+    emit_values(ctx, *ctx.this_value(), event, args.tail(1))
 }
 
 fn listener_values(
@@ -488,21 +479,11 @@ fn process_listener_count(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    listener_values(
-        ctx,
-        args.first().copied().unwrap_or_else(Value::undefined),
-        args.get(1).copied(),
-        false,
-    )
+    listener_values(ctx, args.argument(0), args.get(1), false)
 }
 
 fn process_listeners(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    listener_values(
-        ctx,
-        args.first().copied().unwrap_or_else(Value::undefined),
-        None,
-        true,
-    )
+    listener_values(ctx, args.argument(0), None, true)
 }
 
 fn process_event_names(
@@ -573,7 +554,7 @@ fn process_emit_warning(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let input = args.first().copied().unwrap_or_else(Value::undefined);
+    let input = args.argument(0);
     // Node's emitWarning works detached (`const w = process.emitWarning;
     // w(...)`) — its own lib passes it around unbound, so the receiver falls
     // back to the global `process` when the call site supplied none.
@@ -591,11 +572,7 @@ fn process_emit_warning(
         let process = scope.value(process);
         let input = scope.value(input);
         let error_constructor = scope.value(error_constructor);
-        let arguments: Vec<Local<'_>> = args
-            .iter()
-            .copied()
-            .map(|value| scope.value(value))
-            .collect();
+        let arguments: Vec<Local<'_>> = args.iter().map(|value| scope.value(value)).collect();
         let input_is_error = scope.is_instance_of(input, error_constructor)?;
         let warning = if input_is_error {
             input
@@ -702,7 +679,6 @@ fn process_emit_warning(
         |ctx, _args, captures| {
             let capture = captures
                 .first()
-                .copied()
                 .and_then(Value::as_array)
                 .ok_or_else(|| invalid_arg("missing process warning captures"))?;
             let process = otter_vm::array::get(capture, ctx.heap(), 0);

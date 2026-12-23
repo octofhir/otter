@@ -63,9 +63,9 @@ impl Interpreter {
         this_value: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let items = args.first().copied().unwrap_or_else(Value::undefined);
-        let mapfn = args.get(1).copied().unwrap_or_else(Value::undefined);
-        let this_arg = args.get(2).copied().unwrap_or_else(Value::undefined);
+        let items = args.argument(0);
+        let mapfn = args.argument(1);
+        let this_arg = args.argument(2);
 
         // Everything below allocates repeatedly (the capability, property
         // stores that grow shapes, fresh handlers), so every value that must
@@ -428,8 +428,8 @@ impl Interpreter {
             SmallVec::from_slice(&[state]),
             &mut |_visitor| {},
             move |ctx, args, captures| {
-                let state = captures.first().copied().unwrap_or_else(Value::undefined);
-                let value = args.first().copied().unwrap_or_else(Value::undefined);
+                let state = captures.first().unwrap_or_else(Value::undefined);
+                let value = args.argument(0);
                 let context = ctx.execution_context().cloned();
                 ctx.with_turn_parts(|interp, stack| {
                     let Some(context) = context else {
@@ -862,7 +862,7 @@ pub(crate) fn native_from_async(
             ));
         }
     };
-    let args: SmallVec<[Value; 4]> = SmallVec::from_slice(&args);
+    let args: SmallVec<[Value; 4]> = args.iter().collect();
     ctx.with_turn_parts(|interp, stack| {
         interp
             .array_from_async(stack, &context, this_value, ValueWindow::from(&args))

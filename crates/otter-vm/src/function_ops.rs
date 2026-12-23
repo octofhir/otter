@@ -670,7 +670,7 @@ impl Interpreter {
         let bound = self.alloc_bound_function(
             target,
             bound_this,
-            bound_args,
+            bound_args.into(),
             metadata,
             Some(target_proto),
         )?;
@@ -1039,7 +1039,7 @@ impl Interpreter {
                     .alloc_bound_function(
                         target,
                         receiver,
-                        &bound_args,
+                        (&bound_args).into(),
                         metadata,
                         Some(target_proto),
                     )
@@ -2166,7 +2166,7 @@ impl Interpreter {
         args: ValueWindow<'_>,
     ) -> Result<Option<Value>, CommittedValueError> {
         use otter_bytecode::method_id::ObjectMethod as M;
-        let Some(mut target) = args.first().cloned() else {
+        let Some(mut target) = args.first() else {
             return Ok(None);
         };
         // Every callable keeps its own properties outside an ordinary
@@ -2310,8 +2310,12 @@ impl Interpreter {
                         .map_err(CommittedValueError::JavaScript)?,
                 ));
             }
-            let desc =
-                self.get_own_property_descriptor_for_value(stack, context, target, args.get(1))?;
+            let desc = self.get_own_property_descriptor_for_value(
+                stack,
+                context,
+                target,
+                args.get(1).as_ref(),
+            )?;
             if matches!(method, M::HasOwn) {
                 return Ok(Some(Value::boolean(desc.is_some())));
             }
@@ -2339,11 +2343,9 @@ impl Interpreter {
                 // allocate; the args slice can be an untraced copy on the
                 // operands-dispatch path, so the receiver rides an anchor slot.
                 let target_slot = self.push_iteration_anchor(target) - 1;
-                let desc_slot = self
-                    .push_iteration_anchor(args.get(2).copied().unwrap_or_else(Value::undefined))
-                    - 1;
+                let desc_slot = self.push_iteration_anchor(args.argument(2)) - 1;
                 let outcome = (|this: &mut Self| -> Result<Option<Value>, CommittedValueError> {
-                    let key = Self::coerce_vm_property_key(args.get(1), &this.gc_heap)
+                    let key = Self::coerce_vm_property_key(args.get(1).as_ref(), &this.gc_heap)
                         .map_err(CommittedValueError::JavaScript)?;
                     let desc_obj = this
                         .iteration_anchor(desc_slot)
@@ -2471,7 +2473,7 @@ impl Interpreter {
                 outcome
             }
             M::GetOwnPropertyDescriptor => {
-                let key = Self::coerce_vm_property_key(args.get(1), &self.gc_heap)
+                let key = Self::coerce_vm_property_key(args.get(1).as_ref(), &self.gc_heap)
                     .map_err(CommittedValueError::JavaScript)?;
                 let desc = match (function_id, &key) {
                     (Some(function_id), VmPropertyKey::Symbol(sym)) => {
@@ -2530,7 +2532,7 @@ impl Interpreter {
                 }
             }
             M::HasOwn => {
-                let key = Self::coerce_vm_property_key(args.get(1), &self.gc_heap)
+                let key = Self::coerce_vm_property_key(args.get(1).as_ref(), &self.gc_heap)
                     .map_err(CommittedValueError::JavaScript)?;
                 let present = match (function_id, &key) {
                     (Some(function_id), VmPropertyKey::Symbol(sym)) => self
@@ -2803,7 +2805,7 @@ impl Interpreter {
                 let mut obj = vm.alloc_bare_object()?;
                 let window = roots.window();
                 for index in 0..window.len() {
-                    let desc = object::PropertyDescriptor::data(window[index], true, true, true);
+                    let desc = object::PropertyDescriptor::data(window.at(index), true, true, true);
                     object::define_own_property_in_place(
                         &mut obj,
                         &mut vm.gc_heap,

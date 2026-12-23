@@ -56,13 +56,11 @@ async fn collecting_before_exit_listener_retains_current_children_and_revives_a_
                           args: ValueWindow<'_>,
                           _captures: ValueWindow<'_>|
                           -> Result<Value, NativeError> {
-                        let child = args
-                            .first()
-                            .copied()
-                            .and_then(Value::as_object)
-                            .ok_or_else(|| NativeError::Error {
+                        let child = args.first().and_then(Value::as_object).ok_or_else(|| {
+                            NativeError::Error {
                                 message: "lifecycle observer expected a live child".into(),
-                            })?;
+                            }
+                        })?;
                         let offset = child.offset();
                         observed
                             .lock()

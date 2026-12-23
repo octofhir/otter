@@ -235,14 +235,12 @@ fn catchable_iterator_return_throw_preserves_the_exact_original_rejection_once()
         let reject = crate::native_function::NativeFunction::new(vm.gc_heap_mut(), "reject", {
             let observed = Arc::clone(&observed);
             move |ctx, args, _| {
-                let reason = args
-                    .first()
-                    .copied()
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| NativeError::TypeError {
+                let reason = args.first().and_then(Value::as_object).ok_or_else(|| {
+                    NativeError::TypeError {
                         name: "reject",
                         reason: "missing reason".into(),
-                    })?;
+                    }
+                })?;
                 let marker = crate::object::get_own(reason, ctx.heap(), "marker")
                     .and_then(Value::as_i32)
                     .ok_or_else(|| NativeError::TypeError {

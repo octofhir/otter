@@ -340,19 +340,9 @@ fn element_value(
 }
 
 fn native_load(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        false,
-        false,
-        "Atomics.load",
-    )?;
-    let idx = validate_atomic_access(
-        ctx,
-        &ta,
-        args.get(1).unwrap_or(&Value::UNDEFINED),
-        "Atomics.load",
-    )?;
+    let ta =
+        validate_integer_typed_array(&args.argument(0), ctx.heap(), false, false, "Atomics.load")?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), "Atomics.load")?;
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, "Atomics.load")?;
     let heap = ctx.interp_mut().gc_heap_mut();
@@ -360,26 +350,11 @@ fn native_load(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, 
 }
 
 fn native_store(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        false,
-        false,
-        "Atomics.store",
-    )?;
+    let ta =
+        validate_integer_typed_array(&args.argument(0), ctx.heap(), false, false, "Atomics.store")?;
     let kind = ta.kind();
-    let idx = validate_atomic_access(
-        ctx,
-        &ta,
-        args.get(1).unwrap_or(&Value::UNDEFINED),
-        "Atomics.store",
-    )?;
-    let value = coerce_element_value(
-        ctx,
-        kind,
-        args.get(2).unwrap_or(&Value::UNDEFINED),
-        "Atomics.store",
-    )?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), "Atomics.store")?;
+    let value = coerce_element_value(ctx, kind, &args.argument(2), "Atomics.store")?;
     // Nothing allocates between the coercion and the return, so `value`
     // stays current.
     let bits = kind.encode_bits(ctx.heap(), &value);
@@ -396,26 +371,11 @@ fn rmw_operands(
     args: ValueWindow<'_>,
     method_name: &'static str,
 ) -> Result<(JsTypedArray, usize, u64), NativeError> {
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        false,
-        false,
-        method_name,
-    )?;
+    let ta =
+        validate_integer_typed_array(&args.argument(0), ctx.heap(), false, false, method_name)?;
     let kind = ta.kind();
-    let idx = validate_atomic_access(
-        ctx,
-        &ta,
-        args.get(1).unwrap_or(&Value::UNDEFINED),
-        method_name,
-    )?;
-    let operand = coerce_element_value(
-        ctx,
-        kind,
-        args.get(2).unwrap_or(&Value::UNDEFINED),
-        method_name,
-    )?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), method_name)?;
+    let operand = coerce_element_value(ctx, kind, &args.argument(2), method_name)?;
     let operand = kind.encode_bits(ctx.heap(), &operand);
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, method_name)?;
@@ -470,22 +430,15 @@ fn native_compare_exchange(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     const NAME: &str = "Atomics.compareExchange";
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        false,
-        false,
-        NAME,
-    )?;
+    let ta = validate_integer_typed_array(&args.argument(0), ctx.heap(), false, false, NAME)?;
     let kind = ta.kind();
-    let idx = validate_atomic_access(ctx, &ta, args.get(1).unwrap_or(&Value::UNDEFINED), NAME)?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), NAME)?;
     // §25.4.3.5 step 8 — `expected` compares as the element bytes it would
     // store (an Int16 view stores `123456789` as `-13035`), so both
     // operands are encoded as soon as they are coerced.
-    let expected = coerce_element_value(ctx, kind, args.get(2).unwrap_or(&Value::UNDEFINED), NAME)?;
+    let expected = coerce_element_value(ctx, kind, &args.argument(2), NAME)?;
     let expected = kind.encode_bits(ctx.heap(), &expected);
-    let replacement =
-        coerce_element_value(ctx, kind, args.get(3).unwrap_or(&Value::UNDEFINED), NAME)?;
+    let replacement = coerce_element_value(ctx, kind, &args.argument(3), NAME)?;
     let replacement = kind.encode_bits(ctx.heap(), &replacement);
     let ta = view_arg(args, ctx.heap())?;
     revalidate_atomic_access(&ta, ctx.heap(), idx, NAME)?;
@@ -510,7 +463,7 @@ fn native_is_lock_free(
     // Spec §25.4.13 — argument is coerced via ToIntegerOrInfinity
     // (no ToIndex), so negative / non-integer / NaN map to `false`
     // by failing the `matches!(.., 1|2|4|8)` filter.
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let primitive = to_primitive_number(ctx, &arg, "Atomics.isLockFree")?;
     if primitive.is_symbol() {
         return Err(type_err(
@@ -570,32 +523,16 @@ fn do_wait(
     } else {
         "Atomics.wait"
     };
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        true,
-        true,
-        method_name,
-    )?;
+    let ta = validate_integer_typed_array(&args.argument(0), ctx.heap(), true, true, method_name)?;
     let buf_id = ta
         .buffer(ctx.heap())
         .shared_id(ctx.heap())
         .expect("is_shared() guards shared_id");
-    let idx = validate_atomic_access(
-        ctx,
-        &ta,
-        args.get(1).unwrap_or(&Value::UNDEFINED),
-        method_name,
-    )?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), method_name)?;
     // Coerce expected `value` before timeout for spec-faithful order; it
     // compares as the element bytes it would store.
     let kind = ta.kind();
-    let expected = coerce_element_value(
-        ctx,
-        kind,
-        args.get(2).unwrap_or(&Value::UNDEFINED),
-        method_name,
-    )?;
+    let expected = coerce_element_value(ctx, kind, &args.argument(2), method_name)?;
     let expected = kind.encode_bits(ctx.heap(), &expected);
     // §25.4.3.13 step 11 — timeout is `ToNumber(q)`; NaN → +∞;
     // observable side-effects fire even on a single-threaded VM.
@@ -603,7 +540,7 @@ fn do_wait(
         None => f64::INFINITY,
         Some(v) if v.is_undefined() => f64::INFINITY,
         Some(v) => {
-            let primitive = to_primitive_number(ctx, v, method_name)?;
+            let primitive = to_primitive_number(ctx, &v, method_name)?;
             if primitive.is_symbol() {
                 return Err(type_err(
                     method_name,
@@ -1045,26 +982,16 @@ fn native_notify(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     // Allows Int32Array / BigInt64Array; no SharedArrayBuffer
     // requirement — the spec returns 0 for a non-shared buffer
     // because no thread can be waiting on a non-shared backing.
-    let ta = validate_integer_typed_array(
-        args.first().unwrap_or(&Value::UNDEFINED),
-        ctx.heap(),
-        true,
-        false,
-        "Atomics.notify",
-    )?;
-    let idx = validate_atomic_access(
-        ctx,
-        &ta,
-        args.get(1).unwrap_or(&Value::UNDEFINED),
-        "Atomics.notify",
-    )?;
+    let ta =
+        validate_integer_typed_array(&args.argument(0), ctx.heap(), true, false, "Atomics.notify")?;
+    let idx = validate_atomic_access(ctx, &ta, &args.argument(1), "Atomics.notify")?;
     // count: ToIntegerOrInfinity with negative clamped to 0 per
     // §25.4.3.12 step 5; +Infinity means "wake every waiter".
     let count = match args.get(2) {
         None => usize::MAX,
         Some(v) if v.is_undefined() => usize::MAX,
         Some(v) => {
-            let primitive = to_primitive_number(ctx, v, "Atomics.notify")?;
+            let primitive = to_primitive_number(ctx, &v, "Atomics.notify")?;
             if primitive.is_symbol() {
                 return Err(type_err(
                     "Atomics.notify",

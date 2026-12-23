@@ -1231,7 +1231,7 @@ fn get_iterator_user_resume_uses_old_iterator_state_allocation_with_frame_roots(
 #[test]
 fn array_callback_map_uses_stack_rooted_result_allocation() {
     fn identity_mapper(_: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-        Ok(args.first().cloned().unwrap_or(Value::undefined()))
+        Ok(args.argument(0))
     }
 
     let module = BytecodeModule {
@@ -5989,7 +5989,7 @@ fn proxy_call_argv_array_uses_young_allocation_with_frame_roots() {
         _: &mut NativeCtx<'_>,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        Ok(args.get(2).cloned().unwrap_or(Value::undefined()))
+        Ok(args.argument(2))
     }
 
     fn target_noop(_: &mut NativeCtx<'_>, _: ValueWindow<'_>) -> Result<Value, NativeError> {
@@ -6076,7 +6076,7 @@ fn proxy_construct_argv_array_uses_young_allocation_with_frame_roots() {
         _: &mut NativeCtx<'_>,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        Ok(args.get(2).cloned().unwrap_or(Value::undefined()))
+        Ok(args.argument(2))
     }
 
     let ctor = test_function(
@@ -6172,7 +6172,7 @@ fn run_callable_sync_proxy_argv_array_uses_runtime_rooted_young_allocation() {
         _: &mut NativeCtx<'_>,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        Ok(args.get(2).cloned().unwrap_or(Value::undefined()))
+        Ok(args.argument(2))
     }
 
     fn target_noop(_: &mut NativeCtx<'_>, _: ValueWindow<'_>) -> Result<Value, NativeError> {
@@ -6285,7 +6285,7 @@ fn rooted_construct_proxy_argv_array_uses_shared_turn_young_allocation() {
         _: &mut NativeCtx<'_>,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        Ok(args.get(1).cloned().unwrap_or(Value::undefined()))
+        Ok(args.argument(1))
     }
 
     let ctor = test_function(

@@ -59,7 +59,7 @@ pub(crate) fn native_is_array(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     // §7.2.2 IsArray includes Proxy recursion and revoked-Proxy TypeError.
     let result = ctx.cx.interp.is_array(&value).map_err(|err| {
         crate::native_function::vm_to_native_error(ctx.cx.interp, err, "Array.isArray")
@@ -81,7 +81,7 @@ fn native_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
             reason: "missing execution context".to_string(),
         })?;
     ctx.with_turn_parts(|interp, stack| {
-        let result = interp.array_of_sync(stack, &exec, this_value, &args);
+        let result = interp.array_of_sync(stack, &exec, this_value, args);
         result.map_err(|e| e.into_native(interp, "Array.of"))
     })
 }

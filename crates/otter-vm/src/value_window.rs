@@ -1,108 +1,142 @@
-//! Argument and capture windows the collector rewrites in place.
-//!
-//! A native call reads its arguments from the caller's frame window and
-//! its captures from the callee's capture slab. Both are root slots: a
-//! moving collection triggered inside the native rewrites them where they
-//! live, and the native's next read must see the forwarded handle.
-//!
-//! A `&[Value]` parameter cannot carry that contract. The optimizer treats a
-//! shared-slice parameter as unchanging for the whole call, so a native that
-//! reads `args[0]`, allocates, and reads `args[0]` again may observe the
-//! pre-move handle. [`ValueWindow`] holds the window as a raw start pointer
-//! and a length: every element access is a fresh load the optimizer cannot
-//! hoist across an allocating call.
+//! Borrowed arguments and captures that can be read across collections.
 //!
 //! # Contents
-//! - [`ValueWindow`] — copyable view over live value slots, dereferencing to
-//!   `[Value]` for element access.
+//! - [`ValueWindow`] reads immutable inputs or collector-writable slots.
+//! - [`Values`] loads each element when the iterator reaches it.
 //!
 //! # Invariants
-//! - The window's slots outlive `'a` and stay at a stable address for it.
-//! - Slots a collector may rewrite reach a window only through
-//!   [`ValueWindow::from_raw_parts`] (frame windows, capture slabs) or a
-//!   borrowed cell range. A plain shared slice is read-only.
-//! - A slice borrowed from a window is short-lived: hold the window, not the
-//!   slice, across an allocation.
+//! - A window never lends references to individual values. Moving roots
+//!   live in cells; plain slices must remain immutable for the whole call.
+//! - A copied value is not a root. Reload after allocation or keep a local.
 //!
 //! # See also
-//! - [`crate::native_function::NativeFastFn`] — the native ABI that takes it.
-//! - [`crate::runtime_cx::NativeCallRoots`] — owns the writable inputs of one call.
+//! - [`crate::runtime_cx::NativeCallRoots`] owns writable call inputs.
 
-use std::marker::PhantomData;
-use std::ops::Deref;
-use std::ptr::NonNull;
+#![forbid(unsafe_code)]
 
 use crate::Value;
+use std::cell::Cell;
 
-/// Copyable view over `len` live [`Value`] slots starting at `start`.
+/// Copyable view of a live argument or capture range.
 #[derive(Clone, Copy)]
-pub struct ValueWindow<'a> {
-    start: NonNull<Value>,
-    len: usize,
-    _slots: PhantomData<&'a [std::cell::Cell<Value>]>,
+pub struct ValueWindow<'a>(Slots<'a>);
+
+#[derive(Clone, Copy)]
+enum Slots<'a> {
+    Fixed(&'a [Value]),
+    Live(&'a [Cell<Value>]),
 }
 
 impl<'a> ValueWindow<'a> {
-    /// The empty window.
-    pub const EMPTY: ValueWindow<'static> = ValueWindow {
-        start: NonNull::dangling(),
-        len: 0,
-        _slots: PhantomData,
-    };
+    /// An empty argument list.
+    pub const EMPTY: ValueWindow<'static> = ValueWindow(Slots::Fixed(&[]));
 
-    /// A window over `len` slots at `start`.
-    ///
-    /// # Safety
-    /// `start..start + len` are initialized `Value` slots that stay valid and
-    /// in place for `'a`; only the collector writes them meanwhile.
-    #[must_use]
-    pub unsafe fn from_raw_parts(start: *const Value, len: usize) -> Self {
-        Self {
-            start: NonNull::new(start.cast_mut()).unwrap_or(NonNull::dangling()),
-            len,
-            _slots: PhantomData,
+    /// Borrow immutable values. This does not register them as roots.
+    pub const fn from_slice(values: &'a [Value]) -> Self {
+        Self(Slots::Fixed(values))
+    }
+
+    pub(crate) fn from_cells(cells: &'a [Cell<Value>]) -> Self {
+        Self(Slots::Live(cells))
+    }
+
+    /// Number of initialized slots.
+    pub fn len(self) -> usize {
+        match self.0 {
+            Slots::Fixed(v) => v.len(),
+            Slots::Live(v) => v.len(),
         }
     }
 
-    /// A window over values the caller owns.
-    #[must_use]
-    pub fn from_slice(values: &'a [Value]) -> Self {
-        // SAFETY: the borrow keeps the slots alive and in place for `'a`.
-        unsafe { Self::from_raw_parts(values.as_ptr(), values.len()) }
+    /// Whether there are no inputs.
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
     }
 
-    /// The slots from `start` to the end, or the empty window past the end.
+    /// Read the current value without lending the slot.
+    #[inline]
+    pub fn get(self, index: usize) -> Option<Value> {
+        match self.0 {
+            Slots::Fixed(v) => v.get(index).copied(),
+            Slots::Live(v) => v.get(index).map(Cell::get),
+        }
+    }
+
+    /// Read a required slot. Panics if the caller did not establish its arity.
+    #[inline]
+    pub fn at(self, index: usize) -> Value {
+        self.get(index).expect("missing required input slot")
+    }
+
+    /// Missing JavaScript arguments evaluate to undefined.
+    #[inline]
+    pub fn argument(self, index: usize) -> Value {
+        self.get(index).unwrap_or(Value::UNDEFINED)
+    }
+
+    /// Read the first value, if present.
+    pub fn first(self) -> Option<Value> {
+        self.get(0)
+    }
+
+    /// The slots from start to the end, clamped to this window.
     #[must_use]
     pub fn tail(self, start: usize) -> Self {
-        let start = start.min(self.len);
-        // SAFETY: `start <= len` stays inside the same live window.
-        unsafe { Self::from_raw_parts(self.start.as_ptr().add(start), self.len - start) }
+        match self.0 {
+            Slots::Fixed(v) => Self::from_slice(&v[start.min(v.len())..]),
+            Slots::Live(v) => Self::from_cells(&v[start.min(v.len())..]),
+        }
     }
 
-    /// The first `len` slots, or the whole window when it is shorter.
+    /// The first len slots, clamped to this window.
     #[must_use]
     pub fn prefix(self, len: usize) -> Self {
-        // SAFETY: a shorter length stays inside the same live window.
-        unsafe { Self::from_raw_parts(self.start.as_ptr(), len.min(self.len)) }
+        match self.0 {
+            Slots::Fixed(v) => Self::from_slice(&v[..len.min(v.len())]),
+            Slots::Live(v) => Self::from_cells(&v[..len.min(v.len())]),
+        }
     }
 
-    /// Read a call's borrowed, collector-writable cells. A window never
-    /// grants write access to a caller's shared Rust slice.
-    pub(crate) fn from_cells(cells: &'a [std::cell::Cell<Value>]) -> Self {
-        // SAFETY: Cell is transparent. NativeCallRoots borrows these cells
-        // for the entire call and only collection rewrites their contents.
-        unsafe { Self::from_raw_parts(cells.as_ptr().cast(), cells.len()) }
+    /// Load each value on demand, not when the iterator is created.
+    pub fn iter(self) -> Values<'a> {
+        Values {
+            slots: self,
+            indices: 0..self.len(),
+        }
     }
 }
 
-impl Deref for ValueWindow<'_> {
-    type Target = [Value];
+/// By-value iterator over a borrowed input range.
+#[derive(Clone)]
+pub struct Values<'a> {
+    slots: ValueWindow<'a>,
+    indices: std::ops::Range<usize>,
+}
 
-    #[inline]
-    fn deref(&self) -> &[Value] {
-        // SAFETY: the window's slots are live and initialized for its
-        // lifetime; the slice is re-derived on every access.
-        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+impl Iterator for Values<'_> {
+    type Item = Value;
+    fn next(&mut self) -> Option<Value> {
+        self.slots.get(self.indices.next()?)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.indices.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for Values<'_> {
+    fn next_back(&mut self) -> Option<Value> {
+        self.slots.get(self.indices.next_back()?)
+    }
+}
+
+impl ExactSizeIterator for Values<'_> {}
+impl std::iter::FusedIterator for Values<'_> {}
+
+impl<'a> IntoIterator for ValueWindow<'a> {
+    type Item = Value;
+    type IntoIter = Values<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 
@@ -127,16 +161,6 @@ impl<'a> From<&'a Vec<Value>> for ValueWindow<'a> {
 impl<'a, A: smallvec::Array<Item = Value>> From<&'a smallvec::SmallVec<A>> for ValueWindow<'a> {
     fn from(values: &'a smallvec::SmallVec<A>) -> Self {
         Self::from_slice(values)
-    }
-}
-
-impl<'a> IntoIterator for ValueWindow<'a> {
-    type Item = &'a Value;
-    type IntoIter = std::slice::Iter<'a, Value>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        // SAFETY: the window's slots are live for `'a`.
-        unsafe { std::slice::from_raw_parts::<'a, Value>(self.start.as_ptr(), self.len) }.iter()
     }
 }
 

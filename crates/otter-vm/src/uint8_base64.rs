@@ -379,13 +379,17 @@ fn fresh_uint8array(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Result<Value, Nati
 // ---------------------------------------------------------------
 
 fn u8_from_base64(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let units = string_units(ctx, args.first())?;
-    options_must_be_object(ctx, args.get(1))?;
-    let url =
-        read_string_option(ctx, args.get(1), "alphabet", &["base64", "base64url"])? == "base64url";
+    let units = string_units(ctx, args.first().as_ref())?;
+    options_must_be_object(ctx, args.get(1).as_ref())?;
+    let url = read_string_option(
+        ctx,
+        args.get(1).as_ref(),
+        "alphabet",
+        &["base64", "base64url"],
+    )? == "base64url";
     let lch = last_chunk_from_str(read_string_option(
         ctx,
-        args.get(1),
+        args.get(1).as_ref(),
         "lastChunkHandling",
         &["loose", "strict", "stop-before-partial"],
     )?);
@@ -397,7 +401,7 @@ fn u8_from_base64(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
 }
 
 fn u8_from_hex(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let units = string_units(ctx, args.first())?;
+    let units = string_units(ctx, args.first().as_ref())?;
     let (bytes, _read, err) = decode_hex(&units, usize::MAX);
     if let Some(e) = err {
         return Err(e);
@@ -439,10 +443,14 @@ fn receiver_bytes(ctx: &mut NativeCtx<'_>, t: &JsTypedArray) -> Result<Vec<u8>, 
 
 fn u8_to_base64(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = receiver_uint8(ctx, "Uint8Array.prototype.toBase64")?;
-    options_must_be_object(ctx, args.first())?;
-    let url =
-        read_string_option(ctx, args.first(), "alphabet", &["base64", "base64url"])? == "base64url";
-    let omit_padding = read_bool_option(ctx, args.first(), "omitPadding")?;
+    options_must_be_object(ctx, args.first().as_ref())?;
+    let url = read_string_option(
+        ctx,
+        args.first().as_ref(),
+        "alphabet",
+        &["base64", "base64url"],
+    )? == "base64url";
+    let omit_padding = read_bool_option(ctx, args.first().as_ref(), "omitPadding")?;
     let bytes = receiver_bytes(ctx, &t)?;
     let s = encode_base64(&bytes, url, omit_padding);
     let js = JsString::from_str(&s, ctx.heap_mut()).map_err(|_| type_err("out of memory"))?;
@@ -489,13 +497,17 @@ fn u8_set_from_base64(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let t = receiver_uint8(ctx, "Uint8Array.prototype.setFromBase64")?;
-    let units = string_units(ctx, args.first())?;
-    options_must_be_object(ctx, args.get(1))?;
-    let url =
-        read_string_option(ctx, args.get(1), "alphabet", &["base64", "base64url"])? == "base64url";
+    let units = string_units(ctx, args.first().as_ref())?;
+    options_must_be_object(ctx, args.get(1).as_ref())?;
+    let url = read_string_option(
+        ctx,
+        args.get(1).as_ref(),
+        "alphabet",
+        &["base64", "base64url"],
+    )? == "base64url";
     let lch = last_chunk_from_str(read_string_option(
         ctx,
-        args.get(1),
+        args.get(1).as_ref(),
         "lastChunkHandling",
         &["loose", "strict", "stop-before-partial"],
     )?);
@@ -514,7 +526,7 @@ fn u8_set_from_base64(
 
 fn u8_set_from_hex(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = receiver_uint8(ctx, "Uint8Array.prototype.setFromHex")?;
-    let units = string_units(ctx, args.first())?;
+    let units = string_units(ctx, args.first().as_ref())?;
     if t.is_out_of_bounds(ctx.heap()) {
         return Err(type_err("Uint8Array is detached or out of bounds"));
     }

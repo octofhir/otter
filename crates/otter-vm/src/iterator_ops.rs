@@ -3122,13 +3122,10 @@ impl Interpreter {
                             )
                         })?;
                         ctx.scope(|mut scope| {
-                            let owner = captures
-                                .first()
-                                .copied()
-                                .ok_or(crate::NativeError::InvalidOperand)?;
+                            let owner =
+                                captures.first().ok_or(crate::NativeError::InvalidOperand)?;
                             let owner = scope.value(owner);
-                            let value =
-                                scope.value(args.first().copied().unwrap_or_else(Value::undefined));
+                            let value = scope.value(args.argument(0));
                             let current_owner = scope
                                 .raw(owner)
                                 .as_generator()
@@ -3188,13 +3185,10 @@ impl Interpreter {
                             )
                         })?;
                         ctx.scope(|mut scope| {
-                            let owner = captures
-                                .first()
-                                .copied()
-                                .ok_or(crate::NativeError::InvalidOperand)?;
+                            let owner =
+                                captures.first().ok_or(crate::NativeError::InvalidOperand)?;
                             let owner = scope.value(owner);
-                            let value =
-                                scope.value(args.first().copied().unwrap_or_else(Value::undefined));
+                            let value = scope.value(args.argument(0));
                             let current_owner = scope
                                 .raw(owner)
                                 .as_generator()
@@ -3430,13 +3424,10 @@ impl Interpreter {
                     move |ctx, args, captures| {
                         let context = ctx.execution_context().cloned();
                         ctx.scope(|mut scope| {
-                            let owner = captures
-                                .first()
-                                .copied()
-                                .ok_or(crate::NativeError::InvalidOperand)?;
+                            let owner =
+                                captures.first().ok_or(crate::NativeError::InvalidOperand)?;
                             let owner = scope.value(owner);
-                            let value =
-                                scope.value(args.first().copied().unwrap_or_else(Value::undefined));
+                            let value = scope.value(args.argument(0));
                             let resume_body =
                                 captures.get(1).and_then(|value| value.as_boolean()) == Some(true);
                             let current_owner = scope
@@ -3477,13 +3468,10 @@ impl Interpreter {
                     move |ctx, args, captures| {
                         let context = ctx.execution_context().cloned();
                         ctx.scope(|mut scope| {
-                            let owner = captures
-                                .first()
-                                .copied()
-                                .ok_or(crate::NativeError::InvalidOperand)?;
+                            let owner =
+                                captures.first().ok_or(crate::NativeError::InvalidOperand)?;
                             let owner = scope.value(owner);
-                            let value =
-                                scope.value(args.first().copied().unwrap_or_else(Value::undefined));
+                            let value = scope.value(args.argument(0));
                             let resume_body =
                                 captures.get(1).and_then(|value| value.as_boolean()) == Some(true);
                             let current_owner = scope

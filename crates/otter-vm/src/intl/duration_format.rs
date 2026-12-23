@@ -191,8 +191,8 @@ pub(crate) fn duration_format_ctor(
     if !ctx.is_construct_call() {
         return Err(type_err("constructor Intl.DurationFormat requires 'new'"));
     }
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
-    let options_arg = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
+    let options_arg = args.argument(1);
     let payload = resolve_payload(ctx, locales, options_arg)?;
     let intl = JsIntl::new(ctx.heap_mut(), IntlPayload::DurationFormat(payload))
         .map_err(|_| type_err("out of memory"))?;
@@ -678,7 +678,7 @@ fn partition(payload: &DurationFormatPayload, d: &[f64; 10]) -> Vec<String> {
 
 pub(crate) fn format(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let payload = require_payload(ctx)?;
-    let arg = args.first().copied().unwrap_or_else(Value::undefined);
+    let arg = args.argument(0);
     format_with_payload(ctx, &payload, arg)
 }
 
@@ -883,7 +883,7 @@ pub(crate) fn format_to_parts(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_payload(ctx)?;
-    let arg = args.first().copied().unwrap_or_else(Value::undefined);
+    let arg = args.argument(0);
     let record = to_duration_record(ctx, arg)?;
     let groups = partition_parts(&payload, &record);
 

@@ -173,7 +173,6 @@ fn own_generated_receiver_fits_and_collecting_array_construct_keep_exact_roots()
                             // are inspected; only their scalar offsets escape.
                             let receiver = args
                                 .first()
-                                .copied()
                                 .and_then(RuntimeValue::as_object)
                                 .ok_or_else(|| RuntimeNativeError::Error {
                                     message: "missing live receiver".into(),
@@ -181,7 +180,6 @@ fn own_generated_receiver_fits_and_collecting_array_construct_keep_exact_roots()
                                 .offset();
                             let child = args
                                 .get(1)
-                                .copied()
                                 .and_then(RuntimeValue::as_object)
                                 .ok_or_else(|| RuntimeNativeError::Error {
                                     message: "missing live child alias".into(),

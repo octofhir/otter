@@ -150,7 +150,7 @@ fn legacy_accessor_getter(
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let this_value = *ctx.this_value();
-    let ctor = captures.first().cloned().unwrap_or(Value::undefined());
+    let ctor = captures.first().unwrap_or(Value::undefined());
     if !values_strict_equal(&this_value, &ctor) {
         return Err(NativeError::TypeError {
             name: "RegExp legacy accessor",
@@ -221,7 +221,7 @@ fn legacy_accessor_setter(
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let this_value = *ctx.this_value();
-    let ctor = captures.first().cloned().unwrap_or(Value::undefined());
+    let ctor = captures.first().unwrap_or(Value::undefined());
     if !values_strict_equal(&this_value, &ctor) {
         return Err(NativeError::TypeError {
             name: "RegExp legacy accessor",
@@ -230,7 +230,7 @@ fn legacy_accessor_setter(
     }
     // §B.2.4 SetLegacyRegExpStaticProperty — only `[[RegExpInput]]` has
     // a setter, and it stores `ToString(val)`.
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     let coerced =
         crate::regexp_prototype::coerce_to_jsstring_runtime(ctx, &value, "RegExp legacy accessor")?;
     ctx.cx
@@ -476,7 +476,7 @@ fn encode_for_regexp_escape(c: u32, out: &mut String) {
 /// §22.2.5.2 `RegExp.escape(S)` — escape `S` so it matches itself
 /// literally when used as a RegExp pattern.
 fn regexp_escape(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let arg = args.first().copied().unwrap_or_else(Value::undefined);
+    let arg = args.argument(0);
     // step 1 — S must be a String (no coercion).
     let Some(s) = (if arg.is_string() {
         arg.as_string(ctx.heap())

@@ -322,11 +322,7 @@ fn coerce_set_args(
             reason: "missing execution context".to_string(),
         })?;
     ctx.scope(|mut scope| {
-        let rooted_args: Vec<_> = args
-            .iter()
-            .copied()
-            .map(|value| scope.value(value))
-            .collect();
+        let rooted_args: Vec<_> = args.iter().map(|value| scope.value(value)).collect();
         let mut coerced = SmallVec::with_capacity(rooted_args.len());
         for value in rooted_args {
             let value = scope.raw(value);
@@ -350,7 +346,7 @@ fn read_arg_number(args: ValueWindow<'_>, idx: usize, fallback: f64) -> f64 {
     let Some(v) = args.get(idx) else {
         return fallback;
     };
-    primitive_to_number(v)
+    primitive_to_number(&v)
 }
 
 /// First-arg helper. Spec treats the leading parameter as always
@@ -360,7 +356,7 @@ fn read_primary_arg_number(args: ValueWindow<'_>) -> f64 {
     let Some(v) = args.first() else {
         return f64::NAN;
     };
-    primitive_to_number(v)
+    primitive_to_number(&v)
 }
 
 fn primitive_to_number(v: &Value) -> f64 {

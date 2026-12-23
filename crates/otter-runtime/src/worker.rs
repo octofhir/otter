@@ -396,9 +396,9 @@ fn worker_constructor(
             "Worker requires a managed RuntimeHandle/Otter runtime".to_string(),
         ));
     };
-    let specifier = value_to_string(ctx, args.first().unwrap_or(&Value::undefined()))?;
+    let specifier = value_to_string(ctx, &args.argument(0))?;
     // Validate the narrowing request before any spawn effect.
-    let requested_capabilities = parse_worker_capability_request(ctx, args.get(1))?;
+    let requested_capabilities = parse_worker_capability_request(ctx, args.get(1).as_ref())?;
     let record = spawn_managed_worker(&host, &parent_spawner, specifier, requested_capabilities)?;
     let result = build_worker_object(ctx, &host, &record);
     if result.is_err()
@@ -630,8 +630,8 @@ fn build_worker_object(
                 "worker has been terminated".to_string(),
             ));
         }
-        let value = args.first().copied().unwrap_or_else(Value::undefined);
-        let transfers = parse_worker_transfer_list(args.get(1), ctx)?;
+        let value = args.argument(0);
+        let transfers = parse_worker_transfer_list(args.get(1).as_ref(), ctx)?;
         // Validate/measure, admit, clone, enqueue, then detach: a rejected or
         // failed message never detaches the sender's transferables.
         let measured = measure_worker_message(&value, ctx, &transfers)?;
@@ -1032,7 +1032,7 @@ fn install_worker_event_methods(
                 .this_value()
                 .as_object()
                 .ok_or_else(|| type_err("Worker.dispatchEvent", "invalid receiver".to_string()))?;
-            let event = args.first().copied().unwrap_or(Value::undefined());
+            let event = args.argument(0);
             let event_obj = event.as_object().ok_or_else(|| {
                 type_err(
                     "Worker.dispatchEvent",
@@ -1055,15 +1055,15 @@ fn install_worker_event_methods(
             ctx.this_value().as_object().ok_or_else(|| {
                 type_err("Worker.addEventListener", "invalid receiver".to_string())
             })?;
-            let ty = value_to_string(ctx, args.first().unwrap_or(&Value::undefined()))?;
+            let ty = value_to_string(ctx, &args.argument(0))?;
             // The capture slab is old-space and rewritten in place by a moving
             // collection, so this read is fresh even after `value_to_string`
             // allocated.
-            let store = captures.first().copied().unwrap_or(Value::undefined());
+            let store = captures.first().unwrap_or(Value::undefined());
             if let Some(listener) = args.get(1)
                 && listener.is_callable()
             {
-                add_worker_event_listener(ctx, store, &ty, *listener)?;
+                add_worker_event_listener(ctx, store, &ty, listener)?;
             }
             Ok(Value::undefined())
         },
@@ -1079,10 +1079,10 @@ fn install_worker_event_methods(
             ctx.this_value().as_object().ok_or_else(|| {
                 type_err("Worker.removeEventListener", "invalid receiver".to_string())
             })?;
-            let ty = value_to_string(ctx, args.first().unwrap_or(&Value::undefined()))?;
-            let store = captures.first().copied().unwrap_or(Value::undefined());
+            let ty = value_to_string(ctx, &args.argument(0))?;
+            let store = captures.first().unwrap_or(Value::undefined());
             if let Some(listener) = args.get(1) {
-                remove_worker_event_listener(ctx, store, &ty, *listener)?;
+                remove_worker_event_listener(ctx, store, &ty, listener)?;
             }
             Ok(Value::undefined())
         },
@@ -1254,8 +1254,8 @@ fn install_worker_scope_natives(
         if post_shared.closed.load(Ordering::SeqCst) {
             return Err(type_err("postMessage", "worker is closed".to_string()));
         }
-        let value = args.first().copied().unwrap_or_else(Value::undefined);
-        let transfers = parse_worker_transfer_list(args.get(1), ctx)?;
+        let value = args.argument(0);
+        let transfers = parse_worker_transfer_list(args.get(1).as_ref(), ctx)?;
         let measured = measure_worker_message(&value, ctx, &transfers)?;
         let leases = admit_worker_message(
             &post_shared.family,

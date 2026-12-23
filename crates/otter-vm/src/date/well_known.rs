@@ -124,7 +124,7 @@ fn date_proto_to_primitive(
             reason: "this value must be an Object".to_string(),
         });
     }
-    let hint_value = args.first().cloned().unwrap_or(Value::undefined());
+    let hint_value = args.argument(0);
     let Some(js) = hint_value.as_string(ctx.heap()) else {
         return Err(NativeError::TypeError {
             name: NAME,

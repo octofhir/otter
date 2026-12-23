@@ -972,11 +972,11 @@ fn cjs_load(
     ctx.scope(|mut scope| {
         // Reporting can run JavaScript and move either captured object.
         // Read the live capture slots only after it returns.
-        let [cache, parent, ..] = &*captures else {
+        let (Some(cache), Some(parent)) = (captures.first(), captures.get(1)) else {
             return Err(runtime_type_error("require", "missing module captures"));
         };
-        let cache = scope.value(*cache);
-        let parent = scope.value(*parent);
+        let cache = scope.value(cache);
+        let parent = scope.value(parent);
         let exports = load_resolved_scoped(&mut scope, cfg, cache, &resolution, parent, None)?;
         Ok(scope.finish(exports))
     })

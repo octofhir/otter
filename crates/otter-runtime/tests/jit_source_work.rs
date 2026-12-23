@@ -386,7 +386,7 @@ impl Harness {
                             move |ctx: &mut RuntimeNativeCtx<'_>,
                                   args: ValueWindow<'_>,
                                   _state: ValueWindow<'_>| {
-                                let phase = args[0].as_f64().unwrap() as u32;
+                                let phase = args.at(0).as_f64().unwrap() as u32;
                                 let mut observation = observations.lock().unwrap();
                                 if observation.recording {
                                     let work = observation.totals();

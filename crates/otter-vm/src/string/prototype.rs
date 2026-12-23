@@ -525,7 +525,7 @@ pub(crate) fn fast_primitive_char_code_at(
     heap: &mut otter_gc::GcHeap,
 ) -> Option<Value> {
     let recv = receiver.as_string(heap)?;
-    let pos = match args.first().copied() {
+    let pos = match args.first() {
         None => 0,
         Some(arg) if arg.is_undefined() => 0,
         Some(arg) => arg.as_number().map(number_to_int)?,
@@ -642,7 +642,7 @@ fn flat_search_operands(
         return Ok((recv, needle));
     }
     ctx.scope(|mut scope| {
-        let search = scope.value(args.first().copied().unwrap_or_else(Value::undefined));
+        let search = scope.value(args.argument(0));
         let receiver_value = *receiver;
         let recv = receiver_string(scope.context(), &receiver_value)?;
         let recv = scope.value(Value::string(recv));
@@ -693,7 +693,7 @@ fn impl_starts_with(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let recv = receiver_string(ctx, receiver)?;
-    let search = args.first().copied().unwrap_or(Value::undefined());
+    let search = args.argument(0);
     // §22.1.3.21 step 4-6 — a RegExp searchString throws before its ToString.
     if is_reg_exp(ctx, search, "String.prototype.startsWith")? {
         return Err(type_error(
@@ -716,7 +716,7 @@ fn impl_ends_with(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let recv = receiver_string(ctx, receiver)?;
-    let search = args.first().copied().unwrap_or(Value::undefined());
+    let search = args.argument(0);
     // §22.1.3.7 step 4-6 — a RegExp searchString throws before its ToString.
     if is_reg_exp(ctx, search, "String.prototype.endsWith")? {
         return Err(type_error(
@@ -753,8 +753,8 @@ fn impl_includes(
     }
     ctx.scope(|mut scope| {
         let receiver = scope.value(*receiver);
-        let search = scope.value(args.first().copied().unwrap_or_else(Value::undefined));
-        let position = scope.value(args.get(1).copied().unwrap_or_else(Value::undefined));
+        let search = scope.value(args.argument(0));
+        let position = scope.value(args.argument(1));
         let receiver_value = scope.raw(receiver);
         let recv = receiver_string(scope.context(), &receiver_value)?;
         let recv = scope.value(Value::string(recv));
@@ -1549,7 +1549,7 @@ fn locale_language_tag(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Option<String>, NativeError> {
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
     let requested = crate::intl::supported::canonicalize_locale_list(ctx, locales)?;
     Ok(requested
         .first()
@@ -1912,8 +1912,8 @@ fn string_replace_spec(
     // A string subject, a pristine RegExp and a string template: the
     // built-in `@@replace` core, before any handle scope exists.
     let this_value = *ctx.this_value();
-    let search_value = args.first().copied().unwrap_or(Value::undefined());
-    let template_value = args.get(1).copied().unwrap_or(Value::undefined());
+    let search_value = args.argument(0);
+    let template_value = args.argument(1);
     if this_value.is_string()
         && template_value.is_string()
         && search_value
@@ -2736,8 +2736,8 @@ fn impl_locale_compare(
     // shares, so it matches `new Intl.Collator(locales, options).compare`.
     let recv_s = recv.to_lossy_string(ctx.heap());
     let other_s = other.to_lossy_string(ctx.heap());
-    let locales = args.get(1).copied().unwrap_or_else(Value::undefined);
-    let options = args.get(2).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(1);
+    let options = args.argument(2);
     let cmp = crate::intl::collator::locale_compare(ctx, &recv_s, &other_s, locales, options)?;
     Ok(Value::number(crate::number::NumberValue::from_i32(cmp)))
 }
@@ -2862,9 +2862,7 @@ fn native_string_method(
             let (this_value, separator_value) = (scope.raw(this), scope.raw(separator));
             if this_value.is_string()
                 && separator_value.as_regexp().is_some()
-                && let Some(limit) = crate::regexp_fast::plain_split_limit(
-                    args.get(1).copied().unwrap_or(Value::undefined()),
-                )
+                && let Some(limit) = crate::regexp_fast::plain_split_limit(args.argument(1))
                 && scope
                     .context()
                     .interp_mut()
@@ -3069,7 +3067,7 @@ fn native_string_method(
         // run the SAME shared routine as the `Op::CallMethodValue` String
         // arm (`Interpreter::coerce_string_method_args`) so `.call(...)` /
         // `.apply(...)` and `"s".m(...)` coerce identically.
-        let mut coerced_args: smallvec::SmallVec<[Value; 4]> = args.iter().copied().collect();
+        let mut coerced_args: smallvec::SmallVec<[Value; 4]> = args.iter().collect();
         if let Some(exec) = scope.context().execution_context().cloned() {
             let result = scope.with_turn_parts(|interp, stack| {
                 interp.coerce_string_method_args(stack, &exec, name, &mut coerced_args)

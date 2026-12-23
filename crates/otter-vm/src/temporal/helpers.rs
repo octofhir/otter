@@ -15,7 +15,7 @@ use crate::{NativeCtx, NativeError, Value};
 
 #[must_use]
 pub fn arg_or_undef(args: ValueWindow<'_>, index: usize) -> Value {
-    args.get(index).copied().unwrap_or(Value::undefined())
+    args.argument(index)
 }
 
 pub fn make_temporal(

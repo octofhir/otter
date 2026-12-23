@@ -184,7 +184,7 @@ impl Interpreter {
                         .first()
                         .and_then(|value| value.as_boolean())
                         .unwrap_or(false);
-                    let value = args.first().copied().unwrap_or_else(Value::undefined);
+                    let value = args.argument(0);
                     iter_result_object(ctx, value, done)
                 },
             )
@@ -205,11 +205,9 @@ impl Interpreter {
                         move |ctx, args, captures| {
                             let context = ctx.execution_context().cloned();
                             ctx.scope(|mut scope| {
-                                let iterator = scope.value(
-                                    captures.first().copied().unwrap_or_else(Value::undefined),
-                                );
-                                let reason = scope
-                                    .value(args.first().copied().unwrap_or_else(Value::undefined));
+                                let iterator =
+                                    scope.value(captures.first().unwrap_or_else(Value::undefined));
+                                let reason = scope.value(args.argument(0));
                                 let value = scope.raw(reason);
                                 scope
                                     .context()
@@ -353,13 +351,13 @@ fn step_next(
     args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let sync_iterator = captures.first().copied().expect("sync iterator capture");
-    let argument = args.first().copied();
+    let sync_iterator = captures.first().expect("sync iterator capture");
+    let argument = args.first();
     step(
         ctx,
         sync_iterator,
         "next",
-        captures.get(1).copied(),
+        captures.get(1),
         argument,
         true,
         |_, _, _| {
@@ -375,8 +373,8 @@ fn step_return(
     args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let sync_iterator = captures.first().copied().expect("sync iterator capture");
-    let argument = args.first().copied();
+    let sync_iterator = captures.first().expect("sync iterator capture");
+    let argument = args.first();
     step(
         ctx,
         sync_iterator,
@@ -411,8 +409,8 @@ fn step_throw(
     args: ValueWindow<'_>,
     captures: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let sync_iterator = captures.first().copied().expect("sync iterator capture");
-    let argument = args.first().copied();
+    let sync_iterator = captures.first().expect("sync iterator capture");
+    let argument = args.first();
     step(
         ctx,
         sync_iterator,

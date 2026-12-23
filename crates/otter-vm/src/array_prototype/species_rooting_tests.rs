@@ -128,12 +128,9 @@ fn actual_native_map_preserves_species_output_and_aliases_across_collecting_call
                     .native_value("SpeciesMapCollect", SmallVec::new(), move |ctx, args, _| {
                         callback_calls.fetch_add(1, Ordering::SeqCst);
                         ctx.scope(|mut scope| {
-                            let value =
-                                scope.value(args.first().copied().unwrap_or(Value::undefined()));
-                            let index =
-                                scope.value(args.get(1).copied().unwrap_or(Value::undefined()));
-                            let source =
-                                scope.value(args.get(2).copied().unwrap_or(Value::undefined()));
+                            let value = scope.value(args.argument(0));
+                            let index = scope.value(args.argument(1));
+                            let source = scope.value(args.argument(2));
                             let this_value = *scope.context().this_value();
                             let receiver = scope.value(this_value);
                             scope
@@ -360,7 +357,7 @@ fn flat_splice_and_concat_keep_collecting_inputs_and_release_abrupt_species_anch
                                     .map_err(|_| NativeError::InvalidOperand)?
                                     .push(3);
                                 ctx.scope(|mut scope| {
-                                    let original = scope.value(captures[0]);
+                                    let original = scope.value(captures.at(0));
                                     scope
                                         .context()
                                         .interp_mut()

@@ -229,7 +229,7 @@ impl Interpreter {
                     SmallVec::new(),
                     &mut |_visitor| {},
                     move |ncx, args, _captures| {
-                        let reason = args.first().copied().unwrap_or_else(Value::undefined);
+                        let reason = args.argument(0);
                         let _ = ncx.interp_mut().settle_dynamic_import(token, Err(reason));
                         Ok(Value::undefined())
                     },

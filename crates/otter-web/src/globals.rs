@@ -255,8 +255,8 @@ fn atob(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeE
 }
 
 fn structured_clone(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
+    let options = args.argument(1);
     otter_runtime::web_structured_clone::structured_clone_with_options(ctx, value, options)
 }
 
@@ -268,7 +268,7 @@ fn stream_codec(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
 
     let format = runtime_arg_to_string(args, 0, ctx.heap());
     let decompress = args.get(2).and_then(|v| v.as_boolean()).unwrap_or(false);
-    let data = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let data = args.argument(1);
     let input: Vec<u8> = if let Some(ta) = data.as_typed_array(ctx.heap()) {
         let off = ta.byte_offset(ctx.heap());
         let len = ta.byte_length(ctx.heap());

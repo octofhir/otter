@@ -104,7 +104,6 @@ fn retained_first_seven_cells_keep_geometry_while_current_native_calls_use_final
                         if recording.load(Ordering::Relaxed) {
                             let sample = args
                                 .first()
-                                .copied()
                                 .and_then(RuntimeValue::as_object)
                                 .ok_or_else(|| "missing live constructor receiver".to_owned())
                                 .and_then(|object| {

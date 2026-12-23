@@ -766,7 +766,7 @@ impl Interpreter {
                 "AsyncModuleExecutionRejected",
                 SmallVec::new(),
                 move |ncx, args, _captures| {
-                    let reason = args.first().copied().unwrap_or_else(Value::undefined);
+                    let reason = args.argument(0);
                     ncx.interp_mut()
                         .async_module_execution_rejected(&rejected_url, reason);
                     Ok(Value::undefined())
@@ -961,10 +961,7 @@ impl Interpreter {
                     .execution_context()
                     .cloned()
                     .ok_or(crate::NativeError::InvalidOperand)?;
-                let pending_value = captures
-                    .first()
-                    .copied()
-                    .ok_or(crate::NativeError::InvalidOperand)?;
+                let pending_value = captures.first().ok_or(crate::NativeError::InvalidOperand)?;
                 ncx.scope(|mut scope| {
                     let pending = scope.value(pending_value);
                     let evaluation = scope.with_turn_parts(|interp, stack| {
@@ -1142,7 +1139,7 @@ impl Interpreter {
                     let context = ncx.execution_context().cloned();
                     let interp = ncx.interp_mut();
                     if let Some(downstream) = captures.first().and_then(|v| v.as_promise()) {
-                        let reason = args.first().copied().unwrap_or_else(Value::undefined);
+                        let reason = args.argument(0);
                         let jobs =
                             crate::JsPromise::reject(&downstream, &mut interp.gc_heap, reason);
                         // The import's own promise: nobody may be

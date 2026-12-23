@@ -578,7 +578,7 @@ fn deliver_reply(
     // `args[1]` is the raw `Response` the handler returned. Read its status,
     // headers, and body straight out of the private symbol slots in Rust — no
     // `responseParts` JS call, intermediate arrays, or header string.
-    let response = args.get(1).copied().unwrap_or_else(Value::null);
+    let response = args.get(1).unwrap_or_else(Value::null);
     let result = extract_response(ctx, slots, response, body_budget);
     if let Some(reply) = registry.take(token) {
         let _ = reply.send(result.map_err(|_| ServeHandlerError));

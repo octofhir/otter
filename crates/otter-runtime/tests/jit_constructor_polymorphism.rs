@@ -121,7 +121,6 @@ fn installer(
                             .as_f64() as i32;
                         let receiver = args
                             .first()
-                            .copied()
                             .and_then(RuntimeValue::as_object)
                             .ok_or_else(|| RuntimeNativeError::Error {
                                 message: "missing current family receiver".into(),
@@ -129,7 +128,6 @@ fn installer(
                             .offset();
                         let child = args
                             .get(1)
-                            .copied()
                             .and_then(RuntimeValue::as_object)
                             .map(|v| v.offset());
                         let vm = ctx.interp_mut();

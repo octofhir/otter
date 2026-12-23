@@ -350,7 +350,6 @@ pub fn zlib_stream_binding_cjs_value<'scope>(
             // hashed as its UTF-8 bytes, the way Node hashes it.
             let bytes = match args
                 .first()
-                .copied()
                 .and_then(|value| buffer_source_bytes(ctx, value))
             {
                 Some(bytes) => bytes,
@@ -483,7 +482,7 @@ fn init_stream(
         handle.finished = false;
         return Ok(RuntimeValue::undefined());
     }
-    let dictionary_result = args.get(5).copied().and_then(|value| {
+    let dictionary_result = args.get(5).and_then(|value| {
         with_buffer_source_bytes(ctx, value, |bytes| {
             handle.dictionary.replace_from_slice(bytes)
         })
@@ -546,7 +545,6 @@ fn process_chunk(
 
     let input = args
         .get(2)
-        .copied()
         .and_then(|value| {
             with_buffer_source_bytes(ctx, value, |bytes| {
                 let start = in_off.min(bytes.len());

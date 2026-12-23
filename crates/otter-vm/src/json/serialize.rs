@@ -119,9 +119,9 @@ impl Interpreter {
         context: &ExecutionContext,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let value = args.first().copied().unwrap_or_else(Value::undefined);
-        let replacer = args.get(1).copied().unwrap_or_else(Value::undefined);
-        let space = args.get(2).copied().unwrap_or_else(Value::undefined);
+        let value = args.argument(0);
+        let replacer = args.argument(1);
+        let space = args.argument(2);
 
         let mut state = JsonState::default();
 

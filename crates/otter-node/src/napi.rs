@@ -568,7 +568,7 @@ fn invoke_addon_callback(
     let this_value = *ctx.this_value();
     with_stable_env(ctx, &state, |env| {
         let this_arg = env.root(this_value);
-        let argv = args.iter().copied().map(|value| env.root(value)).collect();
+        let argv = args.iter().map(|value| env.root(value)).collect();
         let mut info = NapiCallbackInfo {
             this_arg,
             args: argv,

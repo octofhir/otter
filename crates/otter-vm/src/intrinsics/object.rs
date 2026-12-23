@@ -101,7 +101,7 @@ fn object_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
     // through and return unchanged.
     let interp = ctx.interp_mut();
     interp
-        .box_primitive(*value)
+        .box_primitive(value)
         .map_err(|error| crate::native_function::vm_to_native_error(interp, error, "Object"))
 }
 

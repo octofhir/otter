@@ -107,14 +107,9 @@ impl Interpreter {
         args: crate::ValueWindow<'_>,
     ) -> Result<Option<Value>, CommittedValueError> {
         self.with_handle_scope(|vm, scope| {
-            let target = vm.scoped_value(scope, *args.first().expect("checked object target"));
-            let attributes =
-                vm.scoped_value(scope, args.get(2).copied().unwrap_or(Value::undefined()));
-            let mut key = vm.evaluate_to_property_key(
-                stack,
-                context,
-                args.get(1).unwrap_or(&Value::undefined()),
-            )?;
+            let target = vm.scoped_value(scope, args.first().expect("checked object target"));
+            let attributes = vm.scoped_value(scope, args.argument(2));
+            let mut key = vm.evaluate_to_property_key(stack, context, &args.argument(1))?;
             let symbol = match &key {
                 VmPropertyKey::Symbol(symbol) => {
                     Some(vm.scoped_value(scope, Value::symbol(*symbol)))

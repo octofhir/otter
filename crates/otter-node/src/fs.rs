@@ -332,7 +332,7 @@ fn fs_fstat_fd(
 
 // ---- raw byte/latin1 bridging ----
 
-fn truthy(v: &Value) -> bool {
+fn truthy(v: Value) -> bool {
     v.as_boolean().unwrap_or(false)
 }
 
@@ -746,7 +746,7 @@ fn path_arg(
     index: usize,
     name: &'static str,
 ) -> Result<PathBuf, NativeError> {
-    let path = crate::arg_string(ctx, &args, index, name)?;
+    let path = otter_runtime::runtime_arg_to_string(args, index, ctx.heap());
     if path.is_empty() {
         return Err(crate::type_error(name, "path is required"));
     }

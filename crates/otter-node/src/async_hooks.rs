@@ -78,10 +78,7 @@ fn set_context(
     ctx: &mut RuntimeNativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<RuntimeValue, RuntimeNativeError> {
-    let value = args
-        .first()
-        .copied()
-        .unwrap_or_else(RuntimeValue::undefined);
+    let value = args.first().unwrap_or_else(RuntimeValue::undefined);
     ctx.set_async_context(value);
     Ok(RuntimeValue::undefined())
 }

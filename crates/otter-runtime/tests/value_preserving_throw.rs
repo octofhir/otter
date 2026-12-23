@@ -10,10 +10,7 @@ fn throw_argument(
     ctx: &mut RuntimeNativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<RuntimeValue, RuntimeNativeError> {
-    let value = args
-        .first()
-        .copied()
-        .unwrap_or_else(RuntimeValue::undefined);
+    let value = args.first().unwrap_or_else(RuntimeValue::undefined);
     Err(ctx.throw_value("hostThrow", value))
 }
 

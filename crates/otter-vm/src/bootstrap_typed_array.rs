@@ -738,7 +738,7 @@ fn ta_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Native
             });
         }
         let values: SmallVec<[Local<'_>; 4]> =
-            args.iter().map(|value| scope.value(*value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
         let target = ta_create_from_constructor(&mut scope, receiver, values.len(), name)?;
         let undefined = scope.undefined();
         for (k, value) in values.into_iter().enumerate() {
@@ -863,7 +863,7 @@ fn ta_ctor_dispatch(
     let exec = ctx.execution_context().cloned();
     ctx.scope(|mut scope| {
         let mut rooted_args: SmallVec<[Local<'_>; 4]> =
-            args.iter().map(|value| scope.value(*value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
 
         // §23.2.5.1 steps 5 and 6.b.i — with no arguments, or with an
         // Object first argument, AllocateTypedArray runs FIRST, so

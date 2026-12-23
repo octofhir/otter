@@ -732,7 +732,7 @@ fn bound_format_call(
         IntlPayload::NumberFormat(n) => n,
         _ => return Err(bad()),
     };
-    let arg = coerce_format_arg_numeric(ctx, args.first())?;
+    let arg = coerce_format_arg_numeric(ctx, args.first().as_ref())?;
     let rendered = match &arg {
         NumericArg::Exact { negative, text } => format_exact(*negative, text, &payload)
             .unwrap_or_else(|| format_number(arg.approx(), &payload)),
@@ -786,7 +786,7 @@ pub(crate) fn number_format_format_to_parts(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_number_format(ctx, "formatToParts")?;
-    let arg = coerce_format_arg_numeric(ctx, args.first())?;
+    let arg = coerce_format_arg_numeric(ctx, args.first().as_ref())?;
     let parts = match &arg {
         NumericArg::Exact { negative, text } => partition_exact(*negative, text, &payload)
             .unwrap_or_else(|| partition_number(arg.approx(), &payload)),
@@ -933,14 +933,14 @@ fn range_args(
     name: &'static str,
 ) -> Result<(NumericArg, NumericArg), NativeError> {
     let undef = |v: Option<&Value>| v.is_none() || v.is_some_and(|x| x.is_undefined());
-    if undef(args.first()) || undef(args.get(1)) {
+    if undef(args.first().as_ref()) || undef(args.get(1).as_ref()) {
         return Err(NativeError::TypeError {
             name,
             reason: "start and end must not be undefined".to_string(),
         });
     }
-    let x = coerce_range_arg(ctx, &args.first().copied().expect("checked above"))?;
-    let y = coerce_range_arg(ctx, &args.get(1).copied().expect("checked above"))?;
+    let x = coerce_range_arg(ctx, &args.first().expect("checked above"))?;
+    let y = coerce_range_arg(ctx, &args.get(1).expect("checked above"))?;
     if x.approx().is_nan() || y.approx().is_nan() {
         return Err(NativeError::RangeError {
             name,

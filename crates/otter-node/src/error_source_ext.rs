@@ -34,7 +34,7 @@ fn get_error_source_positions(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let error = args.first().copied().unwrap_or_else(Value::undefined);
+    let error = args.argument(0);
     let position = ctx.error_source_position(&error)?;
     ctx.scope(|mut scope| {
         let result = scope.object()?;

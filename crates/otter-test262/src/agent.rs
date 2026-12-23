@@ -231,7 +231,7 @@ fn map_eval_script_result(
 /// `source` as an ECMAScript Script and run it in the current realm
 /// with §16.1.7 GlobalDeclarationInstantiation semantics.
 fn eval_script(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let result = ctx.interp_mut().run_host_script(&arg);
     map_eval_script_result(ctx, result, "evalScript")
 }
@@ -261,7 +261,7 @@ fn run_realm_script_capture(
     let Some(global) = captures.first().and_then(|value| value.as_object()) else {
         return Err(type_err("realm eval lost its global"));
     };
-    let arg = args.first().cloned().unwrap_or(Value::undefined());
+    let arg = args.argument(0);
     let result = ctx
         .interp_mut()
         .run_host_script_in_realm_global(global, &arg);
@@ -384,7 +384,7 @@ fn arg_to_string(ctx: &mut NativeCtx<'_>, value: &Value) -> Result<String, Nativ
 // =====================================================================
 
 fn agent_start(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let source = arg_to_string(ctx, args.first().unwrap_or(&Value::undefined()))?;
+    let source = arg_to_string(ctx, &args.argument(0))?;
     let (tx, rx) = mpsc::channel::<BroadcastMessage>();
 
     let (interrupt, handle) = spawn_thread_agent(source, rx)?;
@@ -498,7 +498,7 @@ fn run_agent_thread(
 // =====================================================================
 
 fn agent_broadcast(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let sab_value = args.first().copied().unwrap_or(Value::undefined());
+    let sab_value = args.argument(0);
     let Some(buf) = sab_value.as_array_buffer() else {
         return Err(type_err("first argument must be a SharedArrayBuffer"));
     };
@@ -534,7 +534,7 @@ fn agent_receive_broadcast(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let handler = args.first().copied().unwrap_or(Value::undefined());
+    let handler = args.argument(0);
     if !handler.is_callable() {
         return Err(type_err("receiveBroadcast handler must be a function"));
     }
@@ -655,7 +655,7 @@ fn agent_monotonic_now(
 // =====================================================================
 
 fn agent_report(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let msg = arg_to_string(ctx, args.first().unwrap_or(&Value::undefined()))?;
+    let msg = arg_to_string(ctx, &args.argument(0))?;
     let mut reg = AGENTS.lock().expect("agent registry poisoned");
     reg.reports.push_back(msg);
     Ok(Value::undefined())

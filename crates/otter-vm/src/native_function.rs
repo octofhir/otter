@@ -347,7 +347,9 @@ impl NativeFunctionBody {
             native_ref: self.call_header.native_ref,
             // SAFETY: `self` is a live payload borrow, which keeps the
             // slab it names reachable.
-            capture_count: unsafe { crate::value_slab::live_window(self.captures).len() },
+            capture_count: unsafe {
+                crate::value_slab::with_live_window(self.captures, |window| window.len())
+            },
         }
     }
 }
@@ -1376,7 +1378,7 @@ pub(crate) enum NativeCallTarget {
 impl NativeCallTarget {
     /// Invoke the target.
     ///
-    /// The captures slice aliases the callee's live slab storage: the
+    /// The capture window borrows the callee's live slab storage: the
     /// callee is rooted for the duration of its own call, the slab is
     /// old space and does not move, and a collection mid-call rewrites
     /// the slots in place — so the closure always reads current
@@ -1390,21 +1392,22 @@ impl NativeCallTarget {
             Self::Static(call) => call(ctx, args),
             // SAFETY: see the doc above — the callee roots the slab
             // across the call.
-            Self::StaticWithCaptures { call, captures } => call(ctx, args, unsafe {
-                crate::value_slab::live_window(captures)
-            }),
+            Self::StaticWithCaptures { call, captures } => unsafe {
+                crate::value_slab::with_live_window(captures, |window| call(ctx, args, window))
+            },
             Self::VmIntrinsic(intrinsic) => Err(NativeError::TypeError {
                 name: intrinsic.name(),
                 reason: "VM intrinsic requires interpreter dispatch".to_string(),
             }),
             // SAFETY: see the doc above — the callee roots the slab
             // across the call.
-            Self::Dynamic { call, captures } => call(ctx, args, unsafe {
-                crate::value_slab::live_window(captures)
-            }),
-            Self::LocalDynamic { call, captures } => call(ctx, args, unsafe {
-                crate::value_slab::live_window(captures)
-            }),
+            Self::Dynamic { call, captures } => unsafe {
+                crate::value_slab::with_live_window(captures, |window| call(ctx, args, window))
+            },
+            // SAFETY: the published callee owns the slab throughout the call.
+            Self::LocalDynamic { call, captures } => unsafe {
+                crate::value_slab::with_live_window(captures, |window| call(ctx, args, window))
+            },
         }
     }
 }
@@ -1999,14 +2002,14 @@ mod tests {
     #[test]
     fn c_header_selects_every_native_payload_and_preserves_callable_policy() {
         fn plain(_: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-            Ok(args[0])
+            Ok(args.at(0))
         }
         fn captured(
             _: &mut NativeCtx<'_>,
             _: ValueWindow<'_>,
             captures: ValueWindow<'_>,
         ) -> Result<Value, NativeError> {
-            Ok(captures[0])
+            Ok(captures.at(0))
         }
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         let layout = jit_call_layout();
@@ -2022,11 +2025,11 @@ mod tests {
             ),
             (
                 NativeEntryKind::Dynamic,
-                NativeCallStorage::Dynamic(Arc::new(|_, _, captures| Ok(captures[0]))),
+                NativeCallStorage::Dynamic(Arc::new(|_, _, captures| Ok(captures.at(0)))),
             ),
             (
                 NativeEntryKind::LocalDynamic,
-                NativeCallStorage::LocalDynamic(Arc::new(|_, _, captures| Ok(captures[0]))),
+                NativeCallStorage::LocalDynamic(Arc::new(|_, _, captures| Ok(captures.at(0)))),
             ),
         ];
         for (kind, storage) in cases {
@@ -2214,7 +2217,7 @@ mod tests {
     fn native_value_dispatches() {
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");
         let f = native_value(interp.gc_heap_mut(), "identity", |_, args, _captures| {
-            Ok(args.first().cloned().unwrap_or(Value::undefined()))
+            Ok(args.argument(0))
         })
         .expect("native");
         let native = f.as_native_function().expect("expected NativeFunction");
@@ -2245,7 +2248,7 @@ mod tests {
                         reason: format!("expected 1 arg, got {}", args.len()),
                     });
                 }
-                Ok(args[0])
+                Ok(args.at(0))
             },
         )
         .expect("native");
@@ -2265,7 +2268,7 @@ mod tests {
     #[test]
     fn static_native_value_uses_fast_path_and_length() {
         fn id(_: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-            Ok(args.first().cloned().unwrap_or(Value::undefined()))
+            Ok(args.argument(0))
         }
 
         let mut interp = crate::Interpreter::new().expect("fixture interpreter bootstrap");

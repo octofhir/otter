@@ -277,7 +277,7 @@ fn segments_containing(
             reason: "intrinsic called on a non-Segments receiver".to_string(),
         });
     }
-    let index_arg = args.first().copied().unwrap_or_else(Value::undefined);
+    let index_arg = args.argument(0);
     let context = ctx
         .execution_context()
         .cloned()

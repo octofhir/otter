@@ -24,11 +24,8 @@ fn structured_clone_native(
     ctx: &mut RuntimeNativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<RuntimeValue, RuntimeNativeError> {
-    let value = args
-        .first()
-        .copied()
-        .unwrap_or_else(RuntimeValue::undefined);
-    let options = args.get(1).copied().unwrap_or_else(RuntimeValue::undefined);
+    let value = args.first().unwrap_or_else(RuntimeValue::undefined);
+    let options = args.get(1).unwrap_or_else(RuntimeValue::undefined);
     otter_runtime::web_structured_clone::structured_clone_with_options(ctx, value, options)
 }
 

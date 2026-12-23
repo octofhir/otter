@@ -109,11 +109,7 @@ fn tty_get_window_size(
     let Some(fd) = usable_fd(args, 0) else {
         return Ok(errno_value(libc::EBADF));
     };
-    let Some(size) = args
-        .get(1)
-        .copied()
-        .filter(|value| value.as_array().is_some())
-    else {
+    let Some(size) = args.get(1).filter(|value| value.as_array().is_some()) else {
         return Ok(errno_value(libc::EINVAL));
     };
     let (columns, rows) = match window_size(fd) {
@@ -232,7 +228,7 @@ fn fd_arg(args: ValueWindow<'_>, index: usize) -> Option<RawFd> {
 
 /// The bytes of a buffer-source argument, copied out of the heap.
 fn bytes_arg(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>, index: usize) -> Option<Vec<u8>> {
-    let value = args.get(index).copied()?;
+    let value = args.get(index)?;
     ctx.scope(|mut scope| {
         let value = scope.value(value);
         scope.buffer_source_bytes(value)

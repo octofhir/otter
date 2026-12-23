@@ -86,7 +86,7 @@ fn own_non_index_keys(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let heap = ctx.heap();
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     let expando = if let Some(view) = value.as_typed_array(heap) {
         view.expando(heap)
     } else if let Some(view) = value.as_data_view() {
@@ -224,7 +224,7 @@ pub fn otter_natives_cjs_value<'scope>(
     let own_non_index_keys = scope.native_method("ownNonIndexKeys", 1, own_non_index_keys)?;
     let create_require = scope.native_method("createRequire", 1, otter_runtime::create_require)?;
     let run_script = scope.native_method("runInThisContext", 1, |ctx, args| {
-        ctx.run_host_script(args.first().copied().unwrap_or_else(Value::undefined))
+        ctx.run_host_script(args.argument(0))
     })?;
     let flags = Attr {
         writable: false,

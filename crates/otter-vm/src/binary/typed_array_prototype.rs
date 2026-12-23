@@ -168,7 +168,7 @@ fn ta_element_or_undefined(ctx: &mut NativeCtx<'_>, i: usize) -> Result<Value, N
 /// The first argument, read from its live slot: an allocation or a JS call
 /// since the last read may have moved it.
 fn first_arg(args: ValueWindow<'_>) -> Value {
-    args.first().copied().unwrap_or(Value::undefined())
+    args.argument(0)
 }
 
 /// Run `body` with the iteration-anchor depth it starts at, popping every
@@ -237,7 +237,7 @@ fn build_new_typed_array(
         .ok_or_else(|| range_error("byte length overflow"))?;
     // A BigInt element is a heap cell: the buffer and view allocations may
     // move it, so the elements ride a mutable root buffer read after both.
-    let mut values = values.to_vec();
+    let mut values: Vec<_> = values.iter().collect();
     let roots = crate::runtime_cx::NativeCallRoots::new(Value::undefined(), &mut values);
     let view = otter_gc::GcHeap::with_extra_roots(
         ctx,
@@ -267,7 +267,7 @@ fn impl_at(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
     // observable coercion may resize the backing buffer.
     validate_typed_array(&t, ctx.heap())?;
     let len = t.length(ctx.heap_mut()) as i64;
-    let idx = integer_index_arg(ctx, args.first(), 0)?;
+    let idx = integer_index_arg(ctx, args.first().as_ref(), 0)?;
     let resolved = if idx < 0 { len + idx } else { idx };
     if resolved < 0 || resolved >= len {
         return Ok(Value::undefined());
@@ -290,7 +290,7 @@ fn impl_index_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     if len == 0 {
         return Ok(smi(-1));
     }
-    let start = integer_index_arg(ctx, args.get(1), 0)?;
+    let start = integer_index_arg(ctx, args.get(1).as_ref(), 0)?;
     let from = if start < 0 {
         (len + start).max(0)
     } else {
@@ -318,10 +318,10 @@ fn impl_last_index_of(
     // §23.2.3.20 — a PRESENT-but-undefined fromIndex still runs
     // ToIntegerOrInfinity (yielding +0); only an absent argument
     // defaults to len-1.
-    let start = if args.len() > 1 && args[1].is_undefined() {
+    let start = if args.len() > 1 && args.at(1).is_undefined() {
         0
     } else {
-        integer_index_arg(ctx, args.get(1), len - 1)?
+        integer_index_arg(ctx, args.get(1).as_ref(), len - 1)?
     };
     let from = if start < 0 {
         (len + start).max(-1)
@@ -346,7 +346,7 @@ fn impl_includes(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     if len == 0 {
         return Ok(Value::boolean(false));
     }
-    let start = integer_index_arg(ctx, args.get(1), 0)?;
+    let start = integer_index_arg(ctx, args.get(1).as_ref(), 0)?;
     let from = if start < 0 {
         (len + start).max(0)
     } else {
@@ -382,7 +382,7 @@ fn impl_join(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
                         reason: "missing execution context".to_string(),
                     })?;
             ctx.with_turn_parts(|interp, stack| {
-                crate::coerce::to_string_or_throw(interp, stack, &exec_ctx, v)
+                crate::coerce::to_string_or_throw(interp, stack, &exec_ctx, &v)
                     .map_err(|e| e.into_native(interp, "TypedArray.prototype.join"))
             })?
         }
@@ -453,7 +453,7 @@ fn impl_to_locale_string(
                 return Err(type_error("element toLocaleString is not callable"));
             }
             // ECMA-402 §18.5.1 — forward the locales and options arguments.
-            let forwarded: Vec<Value> = args.iter().take(2).copied().collect();
+            let forwarded: Vec<Value> = args.iter().take(2).collect();
             let element = ctx.cx.interp.iteration_anchor(base);
             ctx.call(method, element, ValueWindow::from(&forwarded))
         })?;
@@ -488,14 +488,14 @@ fn impl_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
     // runs before the detached / range checks, so its `valueOf` fires
     // (and may detach the buffer), its abrupt completion propagates,
     // and a negative result is a RangeError rather than a TypeError.
-    let offset_f = ta_set_offset(ctx, args.get(1))?;
+    let offset_f = ta_set_offset(ctx, args.get(1).as_ref())?;
     if offset_f < 0.0 {
         return Err(range_error("Start offset is out of bounds"));
     }
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     let target_len = t.length(ctx.heap_mut());
-    let source = args.first().cloned().unwrap_or(Value::undefined());
+    let source = args.argument(0);
     let kind = t.kind();
     fn coerce(
         kind: TypedArrayKind,
@@ -701,7 +701,7 @@ fn impl_to_sorted_default(
 ) -> Result<Value, NativeError> {
     // §23.2.3.32 step 1 — comparator must be undefined or callable,
     // checked before ValidateTypedArray.
-    let comparefn = args.first().copied().filter(|v| !v.is_undefined());
+    let comparefn = args.first().filter(|v| !v.is_undefined());
     if let Some(cmp) = comparefn
         && !crate::abstract_ops::is_callable(&cmp)
     {
@@ -726,7 +726,7 @@ fn impl_to_sorted_default(
 fn impl_sort_default(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     // §23.2.3.29 step 1 — comparator must be undefined or callable,
     // checked before ValidateTypedArray.
-    let comparefn = args.first().copied().filter(|v| !v.is_undefined());
+    let comparefn = args.first().filter(|v| !v.is_undefined());
     if let Some(cmp) = comparefn
         && !crate::abstract_ops::is_callable(&cmp)
     {
@@ -850,12 +850,13 @@ fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     let len = t.length(ctx.heap_mut()) as i64;
     // §23.2.3.36 step 4 — ToIntegerOrInfinity(index) runs after the
     // length read and before the value coercion.
-    let raw_idx = to_integer_or_infinity_arg(ctx, args.first(), 0, "TypedArray.prototype.with")?;
+    let raw_idx =
+        to_integer_or_infinity_arg(ctx, args.first().as_ref(), 0, "TypedArray.prototype.with")?;
     let resolved = if raw_idx < 0 { len + raw_idx } else { raw_idx };
     // §23.2.3.36 step 5 — the VALUE coerces (ToBigInt / ToNumber,
     // firing user valueOf) BEFORE the step-6 RangeError for an
     // out-of-range index.
-    let raw_value = args.get(1).cloned().unwrap_or(Value::undefined());
+    let raw_value = args.argument(1);
     let exec = ctx
         .execution_context()
         .cloned()

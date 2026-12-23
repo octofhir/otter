@@ -1782,7 +1782,7 @@ impl Interpreter {
         }
         match method {
             M::Freeze => {
-                let mut live = *target;
+                let mut live = target;
                 if !self.set_integrity_level_value(
                     stack,
                     context,
@@ -1796,7 +1796,7 @@ impl Interpreter {
                 Ok(Some(live))
             }
             M::Seal => {
-                let mut live = *target;
+                let mut live = target;
                 if !self.set_integrity_level_value(
                     stack,
                     context,
@@ -1813,7 +1813,7 @@ impl Interpreter {
                 let frozen = self.test_integrity_level_value(
                     stack,
                     context,
-                    target,
+                    &target,
                     ObjectIntegrityLevel::Frozen,
                 )?;
                 Ok(Some(Value::boolean(frozen)))
@@ -1822,17 +1822,17 @@ impl Interpreter {
                 let sealed = self.test_integrity_level_value(
                     stack,
                     context,
-                    target,
+                    &target,
                     ObjectIntegrityLevel::Sealed,
                 )?;
                 Ok(Some(Value::boolean(sealed)))
             }
             M::IsExtensible => {
-                let ext = self.is_extensible_value(stack, Some(context), target)?;
+                let ext = self.is_extensible_value(stack, Some(context), &target)?;
                 Ok(Some(Value::boolean(ext)))
             }
             M::PreventExtensions => {
-                let ok = self.prevent_extensions_value(stack, context, target)?;
+                let ok = self.prevent_extensions_value(stack, context, &target)?;
                 // §20.1.2.10 — Object.preventExtensions throws when the
                 // underlying `[[PreventExtensions]]` returns false.
                 if !ok {
@@ -1840,14 +1840,14 @@ impl Interpreter {
                         self.err_type(("Object.preventExtensions failed".to_string()).into()),
                     ));
                 }
-                Ok(Some(*target))
+                Ok(Some(target))
             }
             // §20.1.2.4 Object.defineProperty(O, P, Attributes) —
             // handled in the pre-Proxy block above.
             M::DefineProperty => unreachable!("object targets are handled before proxy dispatch"),
             // Object.getOwnPropertyNames returns string keys from the validated ownKeys result.
             M::GetOwnPropertyNames => {
-                let trap_keys = self.own_property_keys_value(stack, context, target)?;
+                let trap_keys = self.own_property_keys_value(stack, context, &target)?;
                 let values: Vec<Value> = trap_keys.into_iter().filter(|v| v.is_string()).collect();
                 let array = self
                     .alloc_stack_array(stack, values)
@@ -1859,21 +1859,21 @@ impl Interpreter {
                 // expandos. Building the whole key list to keep the symbols
                 // would spell out one string per element and discard every
                 // one of them, which is quadratic on a large buffer.
-                let values: Vec<Value> = if let Some(bag) = byte_view_expando(target, &self.gc_heap)
-                {
-                    match bag {
-                        Some(bag) => crate::object::with_properties(bag, &self.gc_heap, |p| {
-                            p.symbol_keys()
-                                .filter(|k| !k.is_private_name())
-                                .map(Value::symbol)
-                                .collect()
-                        }),
-                        None => Vec::new(),
-                    }
-                } else {
-                    let trap_keys = self.own_property_keys_value(stack, context, target)?;
-                    trap_keys.into_iter().filter(|v| v.is_symbol()).collect()
-                };
+                let values: Vec<Value> =
+                    if let Some(bag) = byte_view_expando(&target, &self.gc_heap) {
+                        match bag {
+                            Some(bag) => crate::object::with_properties(bag, &self.gc_heap, |p| {
+                                p.symbol_keys()
+                                    .filter(|k| !k.is_private_name())
+                                    .map(Value::symbol)
+                                    .collect()
+                            }),
+                            None => Vec::new(),
+                        }
+                    } else {
+                        let trap_keys = self.own_property_keys_value(stack, context, &target)?;
+                        trap_keys.into_iter().filter(|v| v.is_symbol()).collect()
+                    };
                 let array = self
                     .alloc_stack_array(stack, values)
                     .map_err(CommittedValueError::JavaScript)?;

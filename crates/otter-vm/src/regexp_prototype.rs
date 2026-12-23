@@ -1246,8 +1246,8 @@ pub(crate) fn regexp_symbol_replace(
         });
     }
 
-    let string_arg = args.first().cloned().unwrap_or(Value::undefined());
-    let replace_value_arg = args.get(1).cloned().unwrap_or(Value::undefined());
+    let string_arg = args.argument(0);
+    let replace_value_arg = args.argument(1);
     const RECEIVER: usize = 0;
     const INPUT: usize = 1;
     const REPLACER: usize = 2;
@@ -1718,7 +1718,7 @@ pub fn native_regexp_symbol_match_all(
             reason: "called on a non-object receiver".to_string(),
         });
     }
-    let string_arg = args.first().cloned().unwrap_or(Value::undefined());
+    let string_arg = args.argument(0);
     const RECEIVER: usize = 0;
     const INPUT: usize = 1;
     const DEFAULT_CTOR: usize = 2;
@@ -1870,8 +1870,8 @@ pub fn native_regexp_symbol_split(
             reason: "called on a non-object receiver".to_string(),
         });
     }
-    let string_arg = args.first().cloned().unwrap_or(Value::undefined());
-    let limit_arg = args.get(1).cloned().unwrap_or(Value::undefined());
+    let string_arg = args.argument(0);
+    let limit_arg = args.argument(1);
     const RECEIVER: usize = 0;
     const INPUT: usize = 1;
     const LIMIT: usize = 2;

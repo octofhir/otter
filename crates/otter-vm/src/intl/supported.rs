@@ -291,7 +291,7 @@ pub(crate) fn get_canonical_locales(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
     let list = canonicalize_locale_list(ctx, locales)?;
     string_array(ctx, list.iter().map(String::as_str))
 }
@@ -302,7 +302,7 @@ pub(crate) fn supported_locales_of(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
     let requested = canonicalize_locale_list(ctx, locales)?;
 
     // §CoerceOptionsToObject — `undefined` is an empty bag, `null`
@@ -603,7 +603,7 @@ pub(crate) fn supported_values_of(
     // (undefined / null / boolean / number / bigint stringify; only a
     // Symbol throws), so an unknown stringification falls to the
     // RangeError below rather than coerce_to_string's TypeError.
-    let key_v = args.first().copied().unwrap_or_else(Value::undefined);
+    let key_v = args.argument(0);
     let exec = ctx
         .execution_context()
         .cloned()

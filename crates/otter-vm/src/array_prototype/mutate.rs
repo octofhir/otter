@@ -133,8 +133,8 @@ impl Interpreter {
             // Capture all pending inputs before boxing or the length getter.
             let o_root = interp.scoped_value(scope, receiver);
             let value_root = interp.scoped_value(scope, value);
-            let start_root = args.get(1).map(|value| interp.scoped_value(scope, *value));
-            let end_root = args.get(2).map(|value| interp.scoped_value(scope, *value));
+            let start_root = args.get(1).map(|value| interp.scoped_value(scope, value));
+            let end_root = args.get(2).map(|value| interp.scoped_value(scope, value));
             let receiver = interp.escape_scoped(o_root);
             if !receiver.is_object_type() {
                 let boxed = interp

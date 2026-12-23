@@ -21,7 +21,7 @@ pub(crate) fn decode_utf8(
     ctx: &mut RuntimeNativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<RuntimeValue, RuntimeNativeError> {
-    let input = args.first().copied().unwrap_or_default();
+    let input = args.first().unwrap_or_default();
     let fatal = args.get(1).and_then(|flag| flag.as_boolean()) == Some(true);
     ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);

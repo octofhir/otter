@@ -164,10 +164,7 @@ fn console_assert(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
 
     let mut values = Vec::new();
     values.push("Assertion failed".to_string());
-    values.extend(format_args(
-        ctx,
-        ValueWindow::from(args.get(1..).unwrap_or(&[])),
-    ));
+    values.extend(format_args(ctx, args.tail(1)));
     ctx.interp_mut()
         .console_sink()
         .write(ConsoleLevel::Assert, &values);
@@ -190,7 +187,7 @@ fn format_args(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Vec<String> {
             if !object::has_error_data(obj, ctx.heap()) {
                 return None;
             }
-            let thrown = ctx.interp_mut().render_thrown(value);
+            let thrown = ctx.interp_mut().render_thrown(&value);
             (!thrown.is_empty()).then_some(thrown)
         })
         .collect();
@@ -211,7 +208,7 @@ fn format_args(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Vec<String> {
                 && (object::get(obj, heap, "name").is_some()
                     || object::get(obj, heap, "message").is_some())
             {
-                let rendered = error_classes::render_error_to_string(value, heap);
+                let rendered = error_classes::render_error_to_string(&value, heap);
                 if rendered.is_empty() {
                     value.display_string(heap)
                 } else {

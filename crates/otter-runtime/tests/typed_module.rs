@@ -96,7 +96,7 @@ impl MathModule {
         args: ValueWindow<'_>,
         _caps: &CapabilitySet,
     ) -> Result<Value, NativeError> {
-        Ok(args.first().copied().unwrap_or_else(Value::undefined))
+        Ok(args.argument(0))
     }
 }
 

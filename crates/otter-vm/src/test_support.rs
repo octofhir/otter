@@ -141,7 +141,9 @@ pub fn native_function_captures(native: NativeFunction, heap: &otter_gc::GcHeap)
         | NativeCallTarget::LocalDynamic { captures, .. } => {
             // SAFETY: `native` is live for the duration of this call and
             // names the slab.
-            unsafe { crate::value_slab::live_window(captures) }.to_vec()
+            unsafe {
+                crate::value_slab::with_live_window(captures, |window| window.iter().collect())
+            }
         }
         NativeCallTarget::Static(_) | NativeCallTarget::VmIntrinsic(_) => Vec::new(),
     }
@@ -157,7 +159,7 @@ pub fn alloc_bound_function(
     interp.alloc_bound_function(
         target,
         receiver,
-        &args,
+        args,
         crate::function_metadata::BoundFunctionCreateMetadata {
             target_name: "".into(),
             length: crate::number::NumberValue::from_i32(0),

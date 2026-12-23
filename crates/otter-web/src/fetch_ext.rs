@@ -120,7 +120,7 @@ pub fn native_fetch(
     args: ValueWindow<'_>,
     transport: &FetchTransport,
 ) -> Result<Value, NativeError> {
-    let arg = |index: usize| args.get(index).copied().unwrap_or_else(Value::undefined);
+    let arg = |index: usize| args.argument(index);
 
     ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);

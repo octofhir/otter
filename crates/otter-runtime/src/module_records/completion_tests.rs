@@ -86,7 +86,6 @@ fn runtime(oom: Arc<Mutex<Option<(u64, u64)>>>) -> Runtime {
             realm.install_native_global("hostedChildOffset", 1, |_ctx, args| {
                 let child = args
                     .first()
-                    .copied()
                     .and_then(Value::as_object)
                     .ok_or(NativeError::InvalidOperand)?;
                 Ok(Value::number_i32(child.offset() as i32))

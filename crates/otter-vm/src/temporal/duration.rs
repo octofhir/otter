@@ -209,8 +209,8 @@ fn impl_to_locale_string(
             reason: "toLocaleString called on a non-Temporal.Duration receiver".to_string(),
         });
     }
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
+    let options = args.argument(1);
     crate::intl::duration_format::duration_to_locale_string(ctx, receiver, locales, options)
 }
 

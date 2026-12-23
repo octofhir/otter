@@ -65,7 +65,7 @@ fn coerce_numeric_args(
     ctx.scope(|mut scope| {
         let exec = scope.context().execution_context().cloned();
         let inputs: smallvec::SmallVec<[crate::Local<'_>; 4]> =
-            args.iter().map(|value| scope.value(*value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
         let mut outputs: smallvec::SmallVec<[crate::Local<'_>; 4]> =
             smallvec::SmallVec::with_capacity(inputs.len());
         for input in inputs {
@@ -153,7 +153,6 @@ fn to_string_radix(
             // (a poisoned one throws) and rejects Symbol / BigInt. The
             // earlier inline coercion dropped an object operand to NaN
             // without ever observing its `valueOf`.
-            let v = *v;
             let exec = ctx
                 .execution_context()
                 .cloned()
@@ -226,7 +225,7 @@ pub(crate) fn fast_primitive_to_string(
     heap: &mut otter_gc::GcHeap,
 ) -> Option<Value> {
     let recv = receiver.as_number()?;
-    match args.first().copied() {
+    match args.first() {
         None => {}
         Some(arg) if arg.is_undefined() => {}
         Some(arg) if arg.as_number().is_some_and(|n| n.as_f64() == 10.0) => {}
@@ -245,8 +244,8 @@ fn number_to_locale_string(
     // constructed Intl.NumberFormat so the output matches
     // `new Intl.NumberFormat(locales, options).format(this)`.
     let recv = this_number_value(ctx, "Number.prototype.toLocaleString")?;
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
+    let options = args.argument(1);
     crate::intl::number_format::to_locale_string(ctx, recv.as_f64(), locales, options)
 }
 

@@ -631,7 +631,7 @@ fn os_user_info(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
     if let Some(options) = args.first()
         && options.as_object().is_some()
     {
-        let _ = ctx.get_value_property(*options, "encoding")?;
+        let _ = ctx.get_value_property(options, "encoding")?;
     }
     let info = user_info(ctx);
     ctx.scope(|mut scope| {
@@ -653,7 +653,7 @@ fn os_user_info(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
 // ---- priority ----
 
 fn os_get_priority(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let pid = validate_pid(args.first())?;
+    let pid = validate_pid(args.first().as_ref())?;
     let prio = get_priority(pid)?;
     number_value(ctx, prio as f64)
 }
@@ -661,9 +661,9 @@ fn os_get_priority(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Val
 fn os_set_priority(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     // setPriority(priority) | setPriority(pid, priority)
     let (pid, priority) = if args.len() >= 2 {
-        (validate_pid(args.first())?, args.get(1).copied())
+        (validate_pid(args.first().as_ref())?, args.get(1))
     } else {
-        (0, args.first().copied())
+        (0, args.first())
     };
     let priority = validate_priority(priority)?;
     set_priority(pid, priority)?;

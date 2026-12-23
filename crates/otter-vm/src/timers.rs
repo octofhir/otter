@@ -457,7 +457,7 @@ pub(crate) fn schedule_timer_entry(
                 name: native_name,
                 reason,
             })?;
-    let extra_args = extra_args.iter().copied().map(RootCell::new).collect();
+    let extra_args = extra_args.iter().map(RootCell::new).collect();
     let context = ctx.execution_context().cloned();
     let interp = ctx.interp_mut();
     let async_context = interp.async_context();
@@ -509,14 +509,14 @@ fn schedule_timer_common(
     repeat: bool,
     native_name: &'static str,
 ) -> Result<Value, NativeError> {
-    let callback = args.first().cloned().unwrap_or(Value::undefined());
-    let delay_ms = coerce_delay_ms(args.get(1), ctx.heap());
+    let callback = args.argument(0);
+    let delay_ms = coerce_delay_ms(args.get(1).as_ref(), ctx.heap());
     let token = schedule_timer_entry(
         ctx,
         callback,
         delay_ms,
         repeat.then_some(delay_ms),
-        ValueWindow::from(args.get(2..).unwrap_or(&[])),
+        args.tail(2),
         TimerKind::Timeout,
         native_name,
     )?;
@@ -579,13 +579,13 @@ fn set_immediate_native(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let callback = args.first().cloned().unwrap_or(Value::undefined());
+    let callback = args.argument(0);
     let token = schedule_timer_entry(
         ctx,
         callback,
         0,
         None,
-        ValueWindow::from(args.get(1..).unwrap_or(&[])),
+        args.tail(1),
         TimerKind::Immediate,
         "setImmediate",
     )?;

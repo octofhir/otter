@@ -146,7 +146,7 @@ pub fn construct_time_value(
     match args.len() {
         0 => zone.now_ms(),
         1 => {
-            let v = &args[0];
+            let v = &args.at(0);
             if let Some(s) = v.as_string(heap) {
                 parse_date(zone, &s.to_lossy_string(heap))
             } else if let Some(n) = v.as_number() {

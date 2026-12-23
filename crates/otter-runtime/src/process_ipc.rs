@@ -46,14 +46,14 @@ pub(crate) fn install(
         // A channel carries messages, so there is no such thing as sending
         // nothing; Node names the missing argument rather than sending
         // `undefined`.
-        let Some(message) = args.first().copied() else {
+        let Some(message) = args.first() else {
             return Err(NativeError::Coded {
                 kind: ErrorKind::TypeError,
                 code: "ERR_MISSING_ARGS",
                 message: "The \"message\" argument must be specified".to_string(),
             });
         };
-        let rest: Vec<Value> = args.iter().skip(1).copied().collect();
+        let rest: Vec<Value> = args.iter().skip(1).collect();
         ctx.scope(|mut scope| {
             let message = scope.value(message);
             // Node's argument shuffle: everything after the message is

@@ -327,7 +327,7 @@ fn promise_proto_catch(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let this_value = *ctx.this_value();
-    let on_rejected = args.first().cloned().unwrap_or(Value::undefined());
+    let on_rejected = args.argument(0);
     promise_dispatch::invoke_then(
         ctx,
         this_value,
@@ -340,7 +340,7 @@ fn promise_proto_finally(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let this_value = *ctx.this_value();
-    let on_finally = args.first().cloned().unwrap_or(Value::undefined());
+    let on_finally = args.argument(0);
     promise_dispatch::method_finally_invoke(ctx, this_value, on_finally)
 }
 

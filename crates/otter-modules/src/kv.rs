@@ -231,7 +231,7 @@ fn method_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, N
     let key = crate::arg_string(ctx, args, 0, "KvStore.set")?;
     let value = args
         .get(1)
-        .map(|v| crate::value_to_json(ctx, v))
+        .map(|v| crate::value_to_json(ctx, &v))
         .transpose()?
         .unwrap_or(JsonValue::Null);
     let result =

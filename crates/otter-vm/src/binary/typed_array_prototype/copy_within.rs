@@ -31,9 +31,9 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;
     let len = view.length(ctx.heap()) as i64;
-    let target = to_integer_or_infinity_arg(ctx, args.first(), 0, NAME)?;
-    let start = to_integer_or_infinity_arg(ctx, args.get(1), 0, NAME)?;
-    let end = to_integer_or_infinity_arg(ctx, args.get(2), len, NAME)?;
+    let target = to_integer_or_infinity_arg(ctx, args.first().as_ref(), 0, NAME)?;
+    let start = to_integer_or_infinity_arg(ctx, args.get(1).as_ref(), 0, NAME)?;
+    let end = to_integer_or_infinity_arg(ctx, args.get(2).as_ref(), len, NAME)?;
     let to = clamp_relative_index(target, len);
     let from = clamp_relative_index(start, len);
     let end = clamp_relative_index(end, len);

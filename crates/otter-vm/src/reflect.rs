@@ -66,12 +66,12 @@ pub fn call(
         // §28.1.2 Reflect.apply(target, thisArgument, argumentsList)
         // <https://tc39.es/ecma262/#sec-reflect.apply>
         M::Apply => {
-            let target = args.first().cloned().unwrap_or(Value::undefined());
+            let target = args.argument(0);
             if !is_callable(&target, interp.gc_heap()) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
-            let this_value = args.get(1).cloned().unwrap_or(Value::undefined());
-            let argv = create_list_from_array_like(interp, stack, context, args.get(2))?;
+            let this_value = args.argument(1);
+            let argv = create_list_from_array_like(interp, stack, context, args.get(2).as_ref())?;
             interp
                 .run_callable_sync_rooted(stack, Some(context), &target, this_value, argv)
                 .map_err(CommittedValueError::completed_call)
@@ -79,15 +79,15 @@ pub fn call(
         // §28.1.3 Reflect.construct(target, argumentsList[, newTarget])
         // <https://tc39.es/ecma262/#sec-reflect.construct>
         M::Construct => {
-            let target = args.first().cloned().unwrap_or(Value::undefined());
+            let target = args.argument(0);
             if !is_constructor(&target, context, interp.gc_heap()) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
-            let new_target = args.get(2).cloned().unwrap_or(target);
+            let new_target = args.get(2).unwrap_or(target);
             if !is_constructor(&new_target, context, interp.gc_heap()) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
-            let argv = create_list_from_array_like(interp, stack, context, args.get(1))?;
+            let argv = create_list_from_array_like(interp, stack, context, args.get(1).as_ref())?;
             interp
                 .run_construct_sync_rooted(stack, context, &target, new_target, argv, 0)
                 .map_err(CommittedValueError::completed_call)
@@ -95,7 +95,7 @@ pub fn call(
         // §28.1.4 Reflect.defineProperty(target, propertyKey, attributes)
         // <https://tc39.es/ecma262/#sec-reflect.defineproperty>
         M::DefineProperty => {
-            expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            expect_object_value(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
             Ok(Value::boolean(
                 interp
                     .define_property_from_arguments(stack, context, args)?
@@ -109,10 +109,10 @@ pub fn call(
             // order), but the key coercion can run user code and move
             // the heap — re-read the target from the rooted argument
             // slot afterwards so the local copy is never stale.
-            expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let key = coerce_property_key(interp, stack, context, args.get(1))?;
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            expect_object_value(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
+            let key = coerce_property_key(interp, stack, context, args.get(1).as_ref())?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             let removed = interp.ordinary_delete_value(stack, context, target, &key, 0)?;
             Ok(Value::boolean(removed))
         }
@@ -122,7 +122,7 @@ pub fn call(
             // order), but the key coercion can run user code and move
             // the heap — re-read the target from the rooted argument
             // slot afterwards so the local copy is never stale.
-            expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            expect_object_value(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
             // An interned, non-numeric string key reads by its atom: no
             // spelling is built, and no coercion runs for a string.
             let interned = args
@@ -141,16 +141,16 @@ pub fn call(
                     );
                     VmPropertyKey::Atom(atomized)
                 }
-                None => coerce_property_key(interp, stack, context, args.get(1))?,
+                None => coerce_property_key(interp, stack, context, args.get(1).as_ref())?,
             };
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             if matches!(method, M::Has) {
                 let present =
                     interp.ordinary_has_property_value(stack, Some(context), target, &key, 0)?;
                 return Ok(Value::boolean(present));
             }
-            let receiver = args.get(2).cloned().unwrap_or(target);
+            let receiver = args.get(2).unwrap_or(target);
             match interp.ordinary_get_value(stack, Some(context), target, receiver, &key, 0)? {
                 VmGetOutcome::Value(v) => Ok(v),
                 VmGetOutcome::InvokeGetter { getter } => {
@@ -159,7 +159,6 @@ pub fn call(
                     let receiver = args
                         .get(2)
                         .or_else(|| args.first())
-                        .copied()
                         .expect("an object target was validated");
                     let argv: SmallVec<[Value; 8]> = SmallVec::new();
                     interp
@@ -175,10 +174,10 @@ pub fn call(
             // order), but the key coercion can run user code and move
             // the heap — re-read the target from the rooted argument
             // slot afterwards so the local copy is never stale.
-            expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let key = coerce_property_key(interp, stack, context, args.get(1))?;
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            expect_object_value(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
+            let key = coerce_property_key(interp, stack, context, args.get(1).as_ref())?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             match interp.ordinary_get_own_property_descriptor_value(
                 stack,
                 Some(context),
@@ -198,23 +197,23 @@ pub fn call(
         // §28.1.8 Reflect.getPrototypeOf(target)
         // <https://tc39.es/ecma262/#sec-reflect.getprototypeof>
         M::GetPrototypeOf => {
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             interp.ordinary_get_prototype_value(stack, context, target, 0)
         }
         // §28.1.10 Reflect.isExtensible(target)
         // <https://tc39.es/ecma262/#sec-reflect.isextensible>
         M::IsExtensible => {
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             let ext = interp.is_extensible_value(stack, Some(context), &target)?;
             Ok(Value::boolean(ext))
         }
         // §28.1.11 Reflect.ownKeys(target)
         // <https://tc39.es/ecma262/#sec-reflect.ownkeys>
         M::OwnKeys => {
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             let keys = interp.own_property_keys_value(stack, context, &target)?;
             Ok(Value::array(
                 interp
@@ -225,8 +224,8 @@ pub fn call(
         // §28.1.12 Reflect.preventExtensions(target)
         // <https://tc39.es/ecma262/#sec-reflect.preventextensions>
         M::PreventExtensions => {
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             let ok = interp.prevent_extensions_value(stack, context, &target)?;
             Ok(Value::boolean(ok))
         }
@@ -237,12 +236,12 @@ pub fn call(
             // order), but the key coercion can run user code and move
             // the heap — re-read the target from the rooted argument
             // slot afterwards so the local copy is never stale.
-            expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let key = coerce_property_key(interp, stack, context, args.get(1))?;
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
-            let value = args.get(2).cloned().unwrap_or(Value::undefined());
-            let receiver = args.get(3).cloned().unwrap_or(target);
+            expect_object_value(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
+            let key = coerce_property_key(interp, stack, context, args.get(1).as_ref())?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
+            let value = args.argument(2);
+            let receiver = args.get(3).unwrap_or(target);
             // §10.1.9 OrdinarySet with receiver semantics for ordinary
             // object targets. Proxy / non-ordinary targets route
             // through `ordinary_set_data_value` (which dispatches the
@@ -332,12 +331,12 @@ pub fn call(
         // §28.1.14 Reflect.setPrototypeOf(target, prototype)
         // <https://tc39.es/ecma262/#sec-reflect.setprototypeof>
         M::SetPrototypeOf => {
-            let target =
-                expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
+            let target = expect_object_value(args.first().as_ref())
+                .map_err(CommittedValueError::JavaScript)?;
             // §28.1.14 step 2 — a missing `proto` is `undefined`, which is
             // neither an Object nor null, so it is a TypeError just like an
             // explicit non-object/non-null argument.
-            let proto = match args.get(1).copied().unwrap_or(Value::undefined()) {
+            let proto = match args.argument(1) {
                 v if is_type_object(&v) || v.is_null() => v,
                 _ => return Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
             };

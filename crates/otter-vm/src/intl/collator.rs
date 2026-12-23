@@ -316,10 +316,10 @@ fn bound_compare_call(
         IntlPayload::Collator(c) => c,
         _ => return Err(bad()),
     };
-    let Some(x) = coerce_compare_arg(args.first(), ctx.heap()) else {
+    let Some(x) = coerce_compare_arg(args.first().as_ref(), ctx.heap()) else {
         return Ok(Value::number_i32(0));
     };
-    let Some(y) = coerce_compare_arg(args.get(1), ctx.heap()) else {
+    let Some(y) = coerce_compare_arg(args.get(1).as_ref(), ctx.heap()) else {
         return Ok(Value::number_i32(0));
     };
     let n = compare_with_payload(&x, &y, &payload);

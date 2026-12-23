@@ -37,14 +37,14 @@ pub(crate) fn install(
 
 fn process_execve(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let capabilities = crate::process::process_host(ctx)?.capabilities;
-    let exec_path = args.first().copied().unwrap_or_else(Value::undefined);
+    let exec_path = args.argument(0);
     let Some(exec_path) = exec_path.as_string(ctx.heap()) else {
         return Err(invalid_arg_type(ctx, "execPath", "string", exec_path));
     };
     let exec_path = exec_path.to_lossy_string(ctx.heap());
 
-    let argv = collect_args(ctx, args.get(1).copied())?;
-    let env = collect_env(ctx, args.get(2).copied())?;
+    let argv = collect_args(ctx, args.get(1))?;
+    let env = collect_env(ctx, args.get(2))?;
 
     if !capabilities.run.matches(&exec_path) {
         return Err(NativeError::Coded {

@@ -30,12 +30,12 @@ pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;
     let len = view.length(ctx.heap()) as i64;
-    let raw_value = args.first().copied().unwrap_or(Value::undefined());
+    let raw_value = args.argument(0);
     let value = ta_coerce_value(ctx, view.kind(), &raw_value)?;
     with_anchors(ctx, |ctx, base| {
         ctx.cx.interp.push_iteration_anchor(value);
-        let start = to_integer_or_infinity_arg(ctx, args.get(1), 0, name)?;
-        let end = to_integer_or_infinity_arg(ctx, args.get(2), len, name)?;
+        let start = to_integer_or_infinity_arg(ctx, args.get(1).as_ref(), 0, name)?;
+        let end = to_integer_or_infinity_arg(ctx, args.get(2).as_ref(), len, name)?;
         let start = clamp_relative_index(start, len) as usize;
         let end = clamp_relative_index(end, len) as usize;
         // Re-take and validate the buffer witness after all coercions, even

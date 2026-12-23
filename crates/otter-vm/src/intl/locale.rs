@@ -191,8 +191,8 @@ pub(crate) fn locale_ctor(
         return Err(type_err("constructor Intl.Locale requires 'new'"));
     }
 
-    let tag_arg = args.first().copied().unwrap_or_else(Value::undefined);
-    let options_arg = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let tag_arg = args.argument(0);
+    let options_arg = args.argument(1);
 
     // GetOptionsObject: undefined → no options; object → itself; else TypeError.
     if !options_arg.is_undefined() && !options_arg.is_object_type() {

@@ -114,7 +114,8 @@ pub(crate) fn list_format_format(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_payload(ctx, "format")?;
-    let items = crate::intl::helpers::string_list_from_iterable(ctx, args.first(), "format")?;
+    let items =
+        crate::intl::helpers::string_list_from_iterable(ctx, args.first().as_ref(), "format")?;
     let rendered = join(&items, &payload);
     ctx.scope(|mut scope| {
         let rendered = scope.string(&rendered)?;
@@ -128,8 +129,11 @@ pub(crate) fn list_format_format_to_parts(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_payload(ctx, "formatToParts")?;
-    let items =
-        crate::intl::helpers::string_list_from_iterable(ctx, args.first(), "formatToParts")?;
+    let items = crate::intl::helpers::string_list_from_iterable(
+        ctx,
+        args.first().as_ref(),
+        "formatToParts",
+    )?;
     let parts = parts_layout(&items, &payload);
 
     ctx.scope(|mut scope| {

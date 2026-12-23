@@ -70,7 +70,7 @@ pub fn array_buffer_call(
         // §25.1.3.1 ArrayBuffer.isView(arg) — returns `true` when
         // arg is a TypedArray or DataView.
         M::IsView => {
-            let v = args.first().cloned().unwrap_or(Value::undefined());
+            let v = args.argument(0);
             Ok(Value::boolean(v.is_typed_array() || v.is_data_view()))
         }
     }
@@ -90,8 +90,8 @@ pub fn array_buffer_call_with_roots(
             let length = match args.first() {
                 None => 0u64,
                 Some(v) if v.is_undefined() => 0u64,
-                Some(v) => to_index(v, interp.gc_heap_mut())
-                    .ok_or_else(|| to_index_error(interp, v, "ArrayBuffer length"))?,
+                Some(v) => to_index(&v, interp.gc_heap_mut())
+                    .ok_or_else(|| to_index_error(interp, &v, "ArrayBuffer length"))?,
             };
             let max_byte_length = match args.get(1) {
                 None => None,
@@ -108,8 +108,8 @@ pub fn array_buffer_call_with_roots(
                         .transpose()?
                 }
                 Some(v) => Some(
-                    to_index(v, interp.gc_heap_mut())
-                        .ok_or_else(|| to_index_error(interp, v, "ArrayBuffer maxByteLength"))?,
+                    to_index(&v, interp.gc_heap_mut())
+                        .ok_or_else(|| to_index_error(interp, &v, "ArrayBuffer maxByteLength"))?,
                 ),
             };
             let len = length as usize;
@@ -156,7 +156,7 @@ pub fn array_buffer_call_with_roots(
             Ok(Value::array_buffer(buf))
         }
         M::IsView => {
-            let v = args.first().cloned().unwrap_or(Value::undefined());
+            let v = args.argument(0);
             Ok(Value::boolean(v.is_typed_array() || v.is_data_view()))
         }
     }
@@ -181,8 +181,8 @@ pub fn shared_array_buffer_call_with_roots(
             let length = match args.first() {
                 None => 0u64,
                 Some(v) if v.is_undefined() => 0u64,
-                Some(v) => to_index(v, interp.gc_heap_mut())
-                    .ok_or_else(|| to_index_error(interp, v, "SharedArrayBuffer length"))?,
+                Some(v) => to_index(&v, interp.gc_heap_mut())
+                    .ok_or_else(|| to_index_error(interp, &v, "SharedArrayBuffer length"))?,
             };
             let max_byte_length = match args.get(1) {
                 None => None,
@@ -198,11 +198,9 @@ pub fn shared_array_buffer_call_with_roots(
                         })
                         .transpose()?
                 }
-                Some(v) => {
-                    Some(to_index(v, interp.gc_heap_mut()).ok_or_else(|| {
-                        to_index_error(interp, v, "SharedArrayBuffer maxByteLength")
-                    })?)
-                }
+                Some(v) => Some(to_index(&v, interp.gc_heap_mut()).ok_or_else(|| {
+                    to_index_error(interp, &v, "SharedArrayBuffer maxByteLength")
+                })?),
             };
             let len = length as usize;
             let buf = match max_byte_length {
@@ -276,7 +274,7 @@ pub fn data_view_call(
             let byte_offset = match args.get(1) {
                 None => 0u64,
                 Some(v) if v.is_undefined() => 0u64,
-                Some(v) => to_index(v, gc_heap).ok_or(VmError::TypeMismatch)?,
+                Some(v) => to_index(&v, gc_heap).ok_or(VmError::TypeMismatch)?,
             } as usize;
             if byte_offset > buffer_byte_length {
                 return Err(VmError::TypeMismatch);
@@ -287,7 +285,7 @@ pub fn data_view_call(
                 None => buffer_byte_length - byte_offset,
                 Some(v) if v.is_undefined() => buffer_byte_length - byte_offset,
                 Some(v) => {
-                    let n = to_index(v, gc_heap).ok_or(VmError::TypeMismatch)? as usize;
+                    let n = to_index(&v, gc_heap).ok_or(VmError::TypeMismatch)? as usize;
                     if byte_offset + n > buffer_byte_length {
                         return Err(VmError::TypeMismatch);
                     }

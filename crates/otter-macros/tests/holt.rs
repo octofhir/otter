@@ -13,7 +13,7 @@ fn macro_holt_abs(_ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Va
 }
 
 fn macro_holt_id(_ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    Ok(args.first().copied().unwrap_or(Value::undefined()))
+    Ok(args.argument(0))
 }
 
 fn macro_holt_get_kind(

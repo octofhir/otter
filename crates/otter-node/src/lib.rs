@@ -61,7 +61,6 @@ pub mod util;
 pub mod zlib_stream;
 
 use otter_runtime::{HostedModule, OtterBuilder, RuntimeBuilder};
-use otter_vm::ValueWindow;
 
 /// The file watcher `fs.watch` and `otter watch` use on this platform.
 #[cfg(target_os = "macos")]
@@ -612,19 +611,6 @@ pub(crate) fn invalid_arg_type(message: impl Into<String>) -> otter_runtime::Run
         code: "ERR_INVALID_ARG_TYPE",
         message: message.into(),
     }
-}
-
-pub(crate) fn arg_string(
-    ctx: &otter_runtime::RuntimeNativeCtx<'_>,
-    args: &[otter_runtime::RuntimeValue],
-    index: usize,
-    _name: &'static str,
-) -> Result<String, otter_runtime::RuntimeNativeError> {
-    Ok(otter_runtime::runtime_arg_to_string(
-        ValueWindow::from(args),
-        index,
-        ctx.heap(),
-    ))
 }
 
 pub(crate) fn string_value(

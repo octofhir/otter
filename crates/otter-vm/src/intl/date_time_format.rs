@@ -849,10 +849,10 @@ fn bound_format_call(
         _ => return Err(bad()),
     };
     if let Some(arg) = args.first() {
-        apply_temporal_defaults(&mut payload, arg, ctx.heap());
-        apply_temporal_field_intersection(&mut payload, arg, "format", ctx.heap())?;
+        apply_temporal_defaults(&mut payload, &arg, ctx.heap());
+        apply_temporal_field_intersection(&mut payload, &arg, "format", ctx.heap())?;
     }
-    let civil = arg_to_civil(ctx, args.first(), "format", &payload)?;
+    let civil = arg_to_civil(ctx, args.first().as_ref(), "format", &payload)?;
     let formatted = format_components(civil, &payload);
     Ok(Value::string(JsString::from_str(
         &formatted,
@@ -876,8 +876,8 @@ pub(crate) fn date_to_locale_string(
             ctx.heap_mut(),
         )?));
     }
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
+    let options = args.argument(1);
     let payload = resolve_ctx_with_mode(ctx, locales, options, mode)?;
     let millis = epoch_millis as i64;
     let civil =
@@ -1201,10 +1201,10 @@ pub(crate) fn date_time_format_format_to_parts(
 ) -> Result<Value, NativeError> {
     let mut payload = require_date_time(ctx, "formatToParts")?;
     if let Some(arg) = args.first() {
-        apply_temporal_defaults(&mut payload, arg, ctx.heap());
-        apply_temporal_field_intersection(&mut payload, arg, "formatToParts", ctx.heap())?;
+        apply_temporal_defaults(&mut payload, &arg, ctx.heap());
+        apply_temporal_field_intersection(&mut payload, &arg, "formatToParts", ctx.heap())?;
     }
-    let civil = arg_to_civil(ctx, args.first(), "formatToParts", &payload)?;
+    let civil = arg_to_civil(ctx, args.first().as_ref(), "formatToParts", &payload)?;
     let parts = icu_format_segments(civil, &payload)
         .unwrap_or_else(|| manual_format_segments(civil, &payload));
 
@@ -1235,8 +1235,8 @@ fn range_civil(
     name: &'static str,
     payload: &DateTimeFormatPayload,
 ) -> Result<(Civil, Civil), NativeError> {
-    let start = arg_to_civil(ctx, args.first(), name, payload)?;
-    let end = arg_to_civil(ctx, args.get(1), name, payload)?;
+    let start = arg_to_civil(ctx, args.first().as_ref(), name, payload)?;
+    let end = arg_to_civil(ctx, args.get(1).as_ref(), name, payload)?;
     Ok((start, end))
 }
 
@@ -1250,7 +1250,7 @@ fn range_formattable(
     name: &'static str,
 ) -> Result<(Value, Value), NativeError> {
     let undef = |v: Option<&Value>| v.is_none() || v.is_some_and(|x| x.is_undefined());
-    if undef(args.first()) || undef(args.get(1)) {
+    if undef(args.first().as_ref()) || undef(args.get(1).as_ref()) {
         return Err(NativeError::TypeError {
             name,
             reason: "startDate and endDate must not be undefined".to_string(),
@@ -1273,8 +1273,8 @@ fn range_formattable(
         })?;
         Ok(Value::number(number))
     };
-    let start = formattable(ctx, &args[0])?;
-    let end = formattable(ctx, &args[1])?;
+    let start = formattable(ctx, &args.at(0))?;
+    let end = formattable(ctx, &args.at(1))?;
     Ok((start, end))
 }
 
@@ -1309,8 +1309,8 @@ fn range_payload(
     let Some(end) = args.get(1) else {
         return Ok(payload.clone());
     };
-    let start_kind = date_time_value_kind(start, heap);
-    let end_kind = date_time_value_kind(end, heap);
+    let start_kind = date_time_value_kind(&start, heap);
+    let end_kind = date_time_value_kind(&end, heap);
     if start_kind != end_kind {
         return Err(NativeError::TypeError {
             name,
@@ -1320,8 +1320,8 @@ fn range_payload(
     // §PartitionDateTimeRangePattern — two calendared Temporal endpoints
     // must carry the same calendar to share one range rendering.
     if let (Some(start_cal), Some(end_cal)) = (
-        temporal_calendar_id(start, heap),
-        temporal_calendar_id(end, heap),
+        temporal_calendar_id(&start, heap),
+        temporal_calendar_id(&end, heap),
     ) && start_cal != end_cal
     {
         return Err(NativeError::RangeError {
@@ -1333,8 +1333,8 @@ fn range_payload(
     // Same §HandleDateTimeValue pipeline as `format`: a bare-default
     // formatter substitutes the endpoint type's components before the
     // relevant-field intersection runs.
-    apply_temporal_defaults(&mut filtered, start, heap);
-    apply_temporal_field_intersection(&mut filtered, start, name, heap)?;
+    apply_temporal_defaults(&mut filtered, &start, heap);
+    apply_temporal_field_intersection(&mut filtered, &start, name, heap)?;
     Ok(filtered)
 }
 

@@ -164,10 +164,7 @@ fn clone_intrinsic_value(
     ctx: &mut RuntimeNativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<RuntimeValue, RuntimeNativeError> {
-    let value = args
-        .first()
-        .copied()
-        .unwrap_or_else(RuntimeValue::undefined);
+    let value = args.first().unwrap_or_else(RuntimeValue::undefined);
     otter_runtime::web_structured_clone::structured_clone(ctx, value)
 }
 

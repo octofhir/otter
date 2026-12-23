@@ -135,8 +135,8 @@ fn intl_construct(
     } else {
         None
     };
-    let locale = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locale = args.argument(0);
+    let options = args.argument(1);
 
     // Every formatter resolves its option bag through the spec-faithful
     // `NativeCtx` ladder (firing getters in observation order). `Locale`

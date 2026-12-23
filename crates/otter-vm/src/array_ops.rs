@@ -75,9 +75,9 @@ impl Interpreter {
         constructor: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let items = args.first().copied().unwrap_or_else(Value::undefined);
-        let map_fn = args.get(1).copied().unwrap_or_else(Value::undefined);
-        let this_arg = args.get(2).copied().unwrap_or_else(Value::undefined);
+        let items = args.argument(0);
+        let map_fn = args.argument(1);
+        let this_arg = args.argument(2);
         self.with_handle_scope(|interp, scope| {
             let constructor_handle = interp.scoped_value(scope, constructor);
             let items_handle = interp.scoped_value(scope, items);
@@ -505,36 +505,33 @@ impl Interpreter {
         stack: &mut crate::ActivationStack,
         context: &ExecutionContext,
         constructor: Value,
-        items: &[Value],
+        items: crate::ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
         let use_ctor = !constructor.is_undefined()
             && crate::abstract_ops::is_constructor(&constructor, context, &self.gc_heap);
         let len = items.len();
         let target =
             self.array_from_make_target(stack, context, use_ctor, &constructor, Some(len))?;
-        let anchor_base = self.push_iteration_anchor(target) - 1;
-        let result = (|interp: &mut Self| -> Result<(), CommittedValueError> {
+        self.with_handle_scope(|interp, scope| {
+            let target = interp.scoped_value(scope, target);
             for (k, value) in items.iter().enumerate() {
                 interp.create_data_property_or_throw(
                     stack,
                     context,
-                    target,
+                    interp.escape_scoped(target),
                     &k.to_string(),
-                    *value,
+                    value,
                 )?;
             }
-            Ok(())
-        })(self);
-        self.pop_iteration_anchors_to(anchor_base);
-        result?;
-        self.array_set_property_throwing(
-            stack,
-            context,
-            target,
-            "length",
-            Value::number_f64(len as f64),
-        )?;
-        Ok(target)
+            interp.array_set_property_throwing(
+                stack,
+                context,
+                interp.escape_scoped(target),
+                "length",
+                Value::number_f64(len as f64),
+            )?;
+            Ok(interp.escape_scoped(target))
+        })
     }
 }
 
@@ -718,7 +715,7 @@ mod tests {
                 &mut stack,
                 &empty_context(),
                 Value::undefined(),
-                &[Value::number_i32(1), Value::number_i32(2)],
+                (&[Value::number_i32(1), Value::number_i32(2)]).into(),
             )
             .expect("Array.of");
 

@@ -151,7 +151,7 @@ fn sab_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     ctx.scope(|mut scope| {
         // Root both incoming operands before the first observable coercion.
         let length_input = scope.argument(args, 0);
-        let options_input = args.get(1).copied().map(|value| scope.value(value));
+        let options_input = args.get(1).map(|value| scope.value(value));
         // §25.2.3.1 step 2 — ToIndex(length) observable coercion.
         let length =
             observable_to_index_arg(&mut scope, &context, length_input, "SharedArrayBuffer")?;
@@ -402,7 +402,7 @@ fn ab_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
         })?;
     ctx.scope(|mut scope| {
         let length_input = scope.argument(args, 0);
-        let options_input = args.get(1).copied().map(|value| scope.value(value));
+        let options_input = args.get(1).map(|value| scope.value(value));
         // §25.1.4.1 step 2 — ToIndex(length) runs the observable
         // ToNumber ladder before allocation.
         let length = observable_to_index_arg(&mut scope, &context, length_input, "ArrayBuffer")?;
@@ -460,7 +460,7 @@ fn ab_slice(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
     ctx.scope(|mut scope| {
         let source = scope.this();
         let start_arg = scope.argument(args, 0);
-        let end_arg = args.get(1).copied().map(|value| scope.value(value));
+        let end_arg = args.get(1).map(|value| scope.value(value));
         let source_raw = scope.raw(source);
         let buf = source_raw
             .as_array_buffer()
@@ -608,7 +608,7 @@ fn sab_slice(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Na
     ctx.scope(|mut scope| {
         let source = scope.this();
         let start_arg = scope.argument(args, 0);
-        let end_arg = args.get(1).copied().map(|value| scope.value(value));
+        let end_arg = args.get(1).map(|value| scope.value(value));
         let source_raw = scope.raw(source);
         let buf = source_raw
             .as_array_buffer()
@@ -802,7 +802,7 @@ fn ab_transfer_inner(
     let context = ctx.execution_context().cloned();
     ctx.scope(|mut scope| {
         let receiver = scope.this();
-        let new_length = args.first().copied().map(|value| scope.value(value));
+        let new_length = args.first().map(|value| scope.value(value));
         let buf = scope
             .raw(receiver)
             .as_array_buffer()

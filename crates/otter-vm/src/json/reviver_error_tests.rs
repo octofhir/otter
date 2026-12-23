@@ -41,13 +41,11 @@ fn snapshot(
 ) -> Result<(String, Option<String>), NativeError> {
     let key = args
         .first()
-        .copied()
         .and_then(|value| value.as_string(ctx.heap()))
         .ok_or_else(|| callback_error("missing reviver key"))?
         .to_lossy_string(ctx.heap());
     let source = args
         .get(2)
-        .copied()
         .and_then(Value::as_object)
         .and_then(|object| crate::object::get_own(object, ctx.heap(), "source"))
         .and_then(|value| value.as_string(ctx.heap()))
@@ -93,9 +91,7 @@ fn actual_native_reviver_keeps_source_and_result_through_repeated_moving_gc() {
                                 // The root invocation returns an object. Park it before
                                 // this real allocation can move the current result.
                                 ctx.scope(|mut scope| {
-                                    let value = scope.value(
-                                        args.get(1).copied().unwrap_or_else(Value::undefined),
-                                    );
+                                    let value = scope.value(args.argument(1));
                                     let _ = scope.string("a real reviver allocation")?;
                                     Ok(scope.raw(value))
                                 })
@@ -223,7 +219,7 @@ fn actual_native_reviver_source_context_refusal_keeps_allocator_cause() {
                                     .map_err(|_| callback_error("observation lock"))?
                                     .pressure_cycles = Some((before, after));
                             }
-                            Ok(args.get(1).copied().unwrap_or_else(Value::undefined))
+                            Ok(args.argument(1))
                         }
                     },
                 )

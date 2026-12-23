@@ -70,7 +70,7 @@ fn fixture(state: Arc<Mutex<Observation>>) -> Runtime {
                         |_ctx: &mut RuntimeNativeCtx<'_>,
                          args: ValueWindow<'_>,
                          _: ValueWindow<'_>| {
-                            Ok(RuntimeValue::number_i32(offset(args[0]) as i32))
+                            Ok(RuntimeValue::number_i32(offset(args.at(0)) as i32))
                         },
                     )),
                 )?;

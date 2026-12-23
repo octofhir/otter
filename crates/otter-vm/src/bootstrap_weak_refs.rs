@@ -77,7 +77,7 @@ fn weak_ref_ctor_call(
             reason: "constructor requires 'new'".to_string(),
         });
     }
-    let target = args.first().cloned().unwrap_or(Value::undefined());
+    let target = args.argument(0);
     if !target_can_be_weak(&target, ctx.heap()) {
         return Err(NativeError::TypeError {
             name: "WeakRef",
@@ -100,7 +100,7 @@ fn fr_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
             reason: "constructor requires 'new'".to_string(),
         });
     }
-    let cleanup = args.first().cloned().unwrap_or(Value::undefined());
+    let cleanup = args.argument(0);
     if !ctx.interp_mut().is_callable_runtime(&cleanup) {
         return Err(NativeError::TypeError {
             name: "FinalizationRegistry",
@@ -135,9 +135,9 @@ fn weak_ref_proto_deref(
 
 fn fr_proto_register(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let registry = receiver_finalization_registry(ctx, "FinalizationRegistry.prototype.register")?;
-    let target = args.first().cloned().unwrap_or(Value::undefined());
-    let held_value = args.get(1).cloned().unwrap_or(Value::undefined());
-    let unregister_token = args.get(2).cloned();
+    let target = args.argument(0);
+    let held_value = args.argument(1);
+    let unregister_token = args.get(2);
     if !target_can_be_weak(&target, ctx.heap()) {
         return Err(NativeError::TypeError {
             name: "FinalizationRegistry.prototype.register",
@@ -178,7 +178,7 @@ fn fr_proto_unregister(
 ) -> Result<Value, NativeError> {
     let registry =
         receiver_finalization_registry(ctx, "FinalizationRegistry.prototype.unregister")?;
-    let token = args.first().cloned().unwrap_or(Value::undefined());
+    let token = args.argument(0);
     // §26.1.3.4 step 3 — the unregisterToken must be able to be held weakly.
     if !target_can_be_weak(&token, ctx.heap()) {
         return Err(NativeError::TypeError {

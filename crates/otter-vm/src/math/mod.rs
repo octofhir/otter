@@ -623,7 +623,7 @@ fn native_sum_precise(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let items = args.first().copied().unwrap_or_else(Value::undefined);
+    let items = args.argument(0);
     let exec = ctx
         .execution_context()
         .cloned()
@@ -714,11 +714,7 @@ fn native_sum_precise(
 /// §21.3.2.16 `Math.f16round(x)` — round `x` to the nearest IEEE-754
 /// half (binary16) and return it back as a `Number`.
 fn native_f16round(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let nums = coerce_math_args(
-        ctx,
-        "Math.f16round",
-        ValueWindow::from(&args[..args.len().min(1)]),
-    )?;
+    let nums = coerce_math_args(ctx, "Math.f16round", args.prefix(1))?;
     let x = first_or_nan(&nums).as_f64();
     let bits = crate::binary::typed_array::f64_to_f16_bits(x);
     let rounded = crate::binary::typed_array::f16_bits_to_f64(bits);

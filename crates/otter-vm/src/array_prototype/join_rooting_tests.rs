@@ -42,7 +42,7 @@ fn join_abrupt_get_and_coercion_release_roots_after_actual_collection() {
                         &[marker],
                         |ctx, _, captures| {
                             ctx.scope(|mut scope| {
-                                let marker = scope.value(captures[0]);
+                                let marker = scope.value(captures.at(0));
                                 scope
                                     .context()
                                     .interp_mut()

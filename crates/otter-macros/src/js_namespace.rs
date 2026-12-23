@@ -192,9 +192,7 @@ fn arg_extraction(index: usize, ty: &Type, op: &LitStr) -> proc_macro2::TokenStr
     let handle = format_ident!("__arg_handle_{index}");
     quote! {
         let #handle = __cx.park(
-            args.get(#index)
-                .copied()
-                .unwrap_or_else(::otter_vm::__macro_support::Value::undefined),
+            args.argument(#index),
         );
         let #arg: #ty = ::otter_vm::__macro_support::marshal::FromJs::from_js(
             &mut __cx,

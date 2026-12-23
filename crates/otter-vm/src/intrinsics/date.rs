@@ -115,7 +115,7 @@ fn date_construct_time_value(
         ));
     }
 
-    let value = args[0];
+    let value = args.at(0);
     if let Some(obj) = value.as_object()
         && let Some(time) = crate::object::date_data(obj, ctx.heap())
     {
@@ -178,11 +178,7 @@ fn coerce_number_args(
             reason: "missing execution context".to_string(),
         })?;
     ctx.scope(|mut scope| {
-        let rooted_args: Vec<_> = args
-            .iter()
-            .copied()
-            .map(|value| scope.value(value))
-            .collect();
+        let rooted_args: Vec<_> = args.iter().map(|value| scope.value(value)).collect();
         let mut coerced = SmallVec::with_capacity(rooted_args.len());
         for value in rooted_args {
             let value = scope.raw(value);

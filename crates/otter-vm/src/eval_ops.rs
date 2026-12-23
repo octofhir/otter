@@ -420,7 +420,6 @@ impl Interpreter {
         self.with_handle_scope(|interp, scope| {
             let arg_handles: SmallVec<[crate::Local<'_>; 8]> = args
                 .iter()
-                .copied()
                 .map(|value| interp.scoped_value(scope, value))
                 .collect();
             // Coercion can re-enter user code. Re-read each argument from its

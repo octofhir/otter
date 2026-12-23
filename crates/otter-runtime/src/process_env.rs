@@ -146,9 +146,9 @@ fn store_env_value(
 }
 
 fn env_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let target = args.first().copied().unwrap_or_else(Value::undefined);
-    let key = args.get(1).copied().unwrap_or_else(Value::undefined);
-    let value = args.get(2).copied().unwrap_or_else(Value::undefined);
+    let target = args.argument(0);
+    let key = args.argument(1);
+    let value = args.argument(2);
     let name = property_name(ctx, key)?;
     if value.is_symbol() {
         return Err(NativeError::TypeError {
@@ -192,9 +192,9 @@ fn env_define_property(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let target = args.first().copied().unwrap_or_else(Value::undefined);
-    let key = args.get(1).copied().unwrap_or_else(Value::undefined);
-    let descriptor = args.get(2).copied().unwrap_or_else(Value::undefined);
+    let target = args.argument(0);
+    let key = args.argument(1);
+    let descriptor = args.argument(2);
     let name = property_name(ctx, key)?;
     let value = ctx.scope(|mut scope| {
         let descriptor = scope.value(descriptor);

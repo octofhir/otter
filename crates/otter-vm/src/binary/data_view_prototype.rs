@@ -141,9 +141,9 @@ where
     // §25.3.1.1 GetViewValue order: RequireInternalSlot, ToIndex(index),
     // ToBoolean(littleEndian), detached-buffer guard, range guard.
     let view = receiver(ctx)?;
-    let request = args.first().cloned().unwrap_or_default();
+    let request = args.first().unwrap_or_default();
     let offset = to_index_or_throw(ctx, &request)?;
-    let little_endian = to_little_endian_flag(args.get(le_arg), ctx.heap());
+    let little_endian = to_little_endian_flag(args.get(le_arg).as_ref(), ctx.heap());
     check_in_bounds(&view, ctx.heap())?;
     ensure_within(&view, ctx.heap(), offset, byte_count)?;
     let abs_offset = view.byte_offset(ctx.heap()) + offset;
@@ -169,11 +169,11 @@ where
     // numeric conversion of the value, ToBoolean(littleEndian),
     // detached-buffer guard, range guard, then the store.
     let view = receiver(ctx)?;
-    let request = args.first().cloned().unwrap_or_default();
+    let request = args.first().unwrap_or_default();
     let offset = to_index_or_throw(ctx, &request)?;
-    let raw_value = args.get(1).cloned().unwrap_or_default();
+    let raw_value = args.get(1).unwrap_or_default();
     let value = convert_set_value(ctx, is_bigint, &raw_value)?;
-    let little_endian = to_little_endian_flag(args.get(2), ctx.heap());
+    let little_endian = to_little_endian_flag(args.get(2).as_ref(), ctx.heap());
     check_in_bounds(&view, ctx.heap())?;
     ensure_within(&view, ctx.heap(), offset, byte_count)?;
     let mut staging = [0u8; 8];

@@ -290,7 +290,7 @@ impl WebCrypto {
         ctx: &mut NativeCtx<'_>,
         args: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        let value = args.first().copied().unwrap_or_else(Value::undefined);
+        let value = args.argument(0);
         let Some(view) = value.as_typed_array(ctx.heap()) else {
             return Err(runtime_type_error(
                 "getRandomValues",

@@ -93,7 +93,8 @@ fn native_none_job_moves_arguments_captures_and_async_aliases_without_inventing_
                         let realm = ctx.interp_mut().active_host_realm_id();
                         ctx.scope(|mut scope| {
                             let argument = scope.argument(args, 0);
-                            let capture = scope.value(captures[0]);
+                            let mut live_captures = captures.iter();
+                            let capture = scope.value(captures.at(0));
                             let async_value = scope.context().async_context();
                             let async_value = scope.value(async_value);
                             let old = scope
@@ -107,6 +108,8 @@ fn native_none_job_moves_arguments_captures_and_async_aliases_without_inventing_
                                 .interp_mut()
                                 .collect_minor_tracing_runtime_roots();
                             let current = scope.raw(argument);
+                            assert_eq!(live_captures.next(), Some(current));
+                            assert_eq!(args.first(), Some(current));
                             let marker = scope.get(argument, "marker")?;
                             let link = scope.get(argument, "self")?;
                             record(
@@ -385,7 +388,7 @@ fn reporter_scope_preserves_moved_throw_on_unhandled_or_catchable_failure() {
                         0,
                         &[original],
                         |ctx, _, captures| {
-                            ctx.interp_mut().set_pending_uncaught_throw(captures[0]);
+                            ctx.interp_mut().set_pending_uncaught_throw(captures.at(0));
                             Err(NativeError::Thrown {
                                 name: "original",
                                 message: "original identity".into(),
@@ -1194,7 +1197,7 @@ fn async_from_sync_fatal_promise_lookup_never_starts_iterator_close() {
                     let receiver = *ctx.this_value();
                     ctx.scope(|mut scope| {
                         let receiver = scope.value(receiver);
-                        let captured = scope.value(captures[0]);
+                        let captured = scope.value(captures.at(0));
                         let before = scope.raw(receiver).to_bits();
                         let cycles = scope.context().heap().gc_cycle_counts();
                         scope
@@ -1227,7 +1230,7 @@ fn async_from_sync_fatal_promise_lookup_never_starts_iterator_close() {
             let next =
                 scope.native_closure("promise sync next", 0, &[promise], |ctx, _, captures| {
                     ctx.scope(|mut scope| {
-                        let promise = scope.value(captures[0]);
+                        let promise = scope.value(captures.at(0));
                         let result = scope.iterator_result(promise, false)?;
                         Ok(scope.finish(result))
                     })

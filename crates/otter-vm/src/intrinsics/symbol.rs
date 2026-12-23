@@ -69,7 +69,7 @@ fn symbol_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
             // ToString keeps the description's code units, lone surrogates
             // included.
             let result = ctx.with_turn_parts(|interp, stack| {
-                crate::coerce::to_js_string_or_throw(interp, stack, &context, other)
+                crate::coerce::to_js_string_or_throw(interp, stack, &context, &other)
             });
             Some(result.map_err(|error| error.into_native(ctx.interp_mut(), "Symbol"))?)
         }
@@ -98,7 +98,7 @@ fn symbol_for_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Val
             // The registry keys on the string's key spelling, so distinct
             // strings never share a symbol.
             let result = ctx.with_turn_parts(|interp, stack| {
-                crate::coerce::to_js_string_or_throw(interp, stack, &context, other)
+                crate::coerce::to_js_string_or_throw(interp, stack, &context, &other)
                     .map(|key| key.to_key_spelling(interp.gc_heap()))
             });
             result.map_err(|error| error.into_native(ctx.interp_mut(), "Symbol.for"))?

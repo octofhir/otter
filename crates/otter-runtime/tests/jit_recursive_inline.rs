@@ -84,7 +84,6 @@ fn installer(observations: Arc<Mutex<Vec<Movement>>>) -> RuntimeExtensionInstall
                       _state: ValueWindow<'_>| {
                     let offset = args
                         .first()
-                        .copied()
                         .and_then(RuntimeValue::as_object)
                         .ok_or_else(|| RuntimeNativeError::Error {
                             message: "missing recursive alias".into(),

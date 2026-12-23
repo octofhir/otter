@@ -217,7 +217,6 @@ fn installer(
                         let observed = (|| -> Result<Observation, String> {
                             let input = |index: usize, name: &str| {
                                 args.get(index)
-                                    .copied()
                                     .ok_or_else(|| format!("missing observer {name}"))
                             };
                             let phase = input(3, "phase")?

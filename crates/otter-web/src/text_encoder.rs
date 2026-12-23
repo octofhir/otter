@@ -23,7 +23,7 @@ pub(crate) fn encode(
 ) -> Result<RuntimeValue, RuntimeNativeError> {
     ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);
-        let source = cx.park(args.first().copied().unwrap_or_default());
+        let source = cx.park(args.first().unwrap_or_default());
         let text = cx
             .as_string_lossy(source)
             .ok_or_else(|| runtime_type_error("TextEncoder.encode", "Expected a scalar string"))?;
@@ -41,8 +41,8 @@ pub(crate) fn encode_into(
     const NAME: &str = "TextEncoder.encodeInto";
     ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);
-        let source = cx.park(args.first().copied().unwrap_or_default());
-        let dest = cx.park(args.get(1).copied().unwrap_or_default());
+        let source = cx.park(args.first().unwrap_or_default());
+        let dest = cx.park(args.get(1).unwrap_or_default());
         let text = cx
             .as_string_lossy(source)
             .ok_or_else(|| runtime_type_error(NAME, "Expected a scalar string"))?;

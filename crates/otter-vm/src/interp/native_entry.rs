@@ -137,7 +137,10 @@ fn run_body(
         let window = if count == 0 {
             crate::ValueWindow::EMPTY
         } else {
-            crate::ValueWindow::from_raw_parts(record.actuals, count)
+            crate::ValueWindow::from_cells(std::slice::from_raw_parts(
+                record.actuals.cast::<std::cell::Cell<Value>>(),
+                count,
+            ))
         };
         (record.this_value(), window)
     };

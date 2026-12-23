@@ -108,7 +108,7 @@ fn coerce_bigint_call_args(
 ) -> Result<smallvec::SmallVec<[Value; 4]>, NativeError> {
     ctx.scope(|mut scope| {
         let inputs: smallvec::SmallVec<[crate::Local<'_>; 4]> =
-            args.iter().map(|value| scope.value(*value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
         let mut outputs: smallvec::SmallVec<[crate::Local<'_>; 4]> =
             smallvec::SmallVec::with_capacity(inputs.len());
         for input in inputs {
@@ -280,8 +280,8 @@ fn bigint_proto_to_locale_string(
         });
     };
     let text = b.to_decimal_string(ctx.heap());
-    let locales = args.first().copied().unwrap_or_else(Value::undefined);
-    let options = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let locales = args.argument(0);
+    let options = args.argument(1);
     crate::intl::number_format::to_locale_string_exact(ctx, &text, locales, options)
 }
 

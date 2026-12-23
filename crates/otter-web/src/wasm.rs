@@ -391,7 +391,7 @@ fn make_export_function<'s>(
             let mut cx = MarshalCx::new(scope);
             let mut inputs: Vec<Val> = Vec::with_capacity(params.len());
             for (index, ty) in params.iter().enumerate() {
-                let handle = cx.park(args.get(index).copied().unwrap_or_else(Value::undefined));
+                let handle = cx.park(args.argument(index));
                 inputs
                     .push(js_to_val(&mut cx, &store, handle, ty).map_err(|err| {
                         err.into_native("WebAssembly.Instance exported function")
@@ -751,7 +751,7 @@ impl WebAssembly {
     fn validate(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let ok = with_binary(
                 &mut cx,
                 handle,
@@ -775,7 +775,7 @@ impl WebAssembly {
     fn compile(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let result = compile_binary(&mut cx, handle).and_then(|module| module.into_js(&mut cx));
             settle_promise(&mut cx, result, "WebAssembly.compile")
         })
@@ -786,8 +786,8 @@ impl WebAssembly {
     fn instantiate(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let source = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let imports = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let source = cx.park(args.argument(0));
+            let imports = cx.park(args.argument(1));
             let result = instantiate_entry(&mut cx, source, imports);
             settle_promise(&mut cx, result, "WebAssembly.instantiate")
         })
@@ -801,8 +801,8 @@ impl WebAssembly {
     ) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let module_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let imports = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let module_handle = cx.park(args.argument(0));
+            let imports = cx.park(args.argument(1));
             let module = cx
                 .with_host_data::<WasmModule, WasmModule>(module_handle, Clone::clone)
                 .map_err(|_| {
@@ -889,7 +889,7 @@ impl WasmModule {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let value = compile_binary(&mut cx, handle)
                 .map_err(|err| err.into_native("WebAssembly.Module"))?
                 .into_js(&mut cx)
@@ -938,7 +938,7 @@ impl WasmMemory {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let descriptor: MemoryDescriptor =
                 <MemoryDescriptor as otter_runtime::marshal::FromJs>::from_js(
                     &mut cx,
@@ -1021,7 +1021,7 @@ impl WasmGlobal {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let desc_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let desc_handle = cx.park(args.argument(0));
             let descriptor: GlobalDescriptor =
                 <GlobalDescriptor as otter_runtime::marshal::FromJs>::from_js(
                     &mut cx,
@@ -1033,7 +1033,7 @@ impl WasmGlobal {
                 .map_err(|err| err.into_native("WebAssembly.Global"))?;
             let (_engine, store) =
                 realm(&mut cx).map_err(|err| err.into_native("WebAssembly.Global"))?;
-            let initial = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let initial = cx.park(args.argument(1));
             let value = if cx.is_undefined(initial) {
                 default_val(&content)
             } else {
@@ -1096,7 +1096,7 @@ impl WasmGlobal {
         let content = self.content.clone();
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let new_value = js_to_val(&mut cx, &store, handle, &content)
                 .map_err(|err| err.into_native("WebAssembly.Global"))?;
             let mut guard = store.lock().expect("wasm store poisoned");
@@ -1129,7 +1129,7 @@ impl WasmTable {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let handle = cx.park(args.argument(0));
             let descriptor: TableDescriptor =
                 <TableDescriptor as otter_runtime::marshal::FromJs>::from_js(
                     &mut cx,
@@ -1158,7 +1158,7 @@ impl WasmTable {
                 return Err(JsError::Range("invalid WebAssembly table limits".into())
                     .into_native("WebAssembly.Table"));
             }
-            let init = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let init = cx.park(args.argument(1));
             let ty = TableType::new(ref_ty.clone(), initial, maximum);
             let table = table_write(&mut cx, &store, ref_ty, init, |store, value| {
                 WtTable::new(store, ty, value)
@@ -1183,8 +1183,8 @@ impl WasmTable {
     fn grow(&self, ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let delta = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
-            let init = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let delta = cx.park(args.argument(0));
+            let init = cx.park(args.argument(1));
             let delta = cx
                 .to_number_spec(delta)
                 .and_then(storage_count)
@@ -1204,7 +1204,7 @@ impl WasmTable {
         let table = self.table;
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let index = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let index = cx.park(args.argument(0));
             let index =
                 cx.to_number_spec(index)
                     .map_err(|err| err.into_native("WebAssembly.Table"))? as u64;
@@ -1232,11 +1232,11 @@ impl WasmTable {
         let table = self.table;
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let index_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let index_handle = cx.park(args.argument(0));
             let index =
                 cx.to_number_spec(index_handle)
                     .map_err(|err| err.into_native("WebAssembly.Table"))? as u64;
-            let value_handle = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let value_handle = cx.park(args.argument(1));
             let ty = self.element_type()?;
             table_write(&mut cx, &store, &ty, value_handle, |store, value| {
                 table.set(store, index, value)
@@ -1362,7 +1362,7 @@ impl WasmTag {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let descriptor = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let descriptor = cx.park(args.argument(0));
             let params = read_tag_parameters(&mut cx, descriptor)
                 .map_err(|err| err.into_native("WebAssembly.Tag"))?;
             let (engine, store) =
@@ -1440,7 +1440,7 @@ impl WasmException {
     fn construct(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let tag_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let tag_handle = cx.park(args.argument(0));
             let tag = tag_argument(&mut cx, tag_handle)
                 .map_err(|err| err.into_native("WebAssembly.Exception"))?;
             let (_engine, store) =
@@ -1449,7 +1449,7 @@ impl WasmException {
                 let guard = store.lock().expect("wasm store poisoned");
                 tag.ty(&*guard).ty().params().collect()
             };
-            let payload_handle = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let payload_handle = cx.park(args.argument(1));
             let payload = cx
                 .iterate_to_handles(payload_handle)
                 .map_err(|err| err.into_native("WebAssembly.Exception"))?;
@@ -1495,7 +1495,7 @@ impl WasmException {
         let exn = self.exn;
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let tag_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let tag_handle = cx.park(args.argument(0));
             let tag = tag_argument(&mut cx, tag_handle)
                 .map_err(|err| err.into_native("WebAssembly.Exception"))?;
             let matches = {
@@ -1523,10 +1523,10 @@ impl WasmException {
         let exn = self.exn;
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let tag_handle = cx.park(args.first().copied().unwrap_or_else(Value::undefined));
+            let tag_handle = cx.park(args.argument(0));
             let tag = tag_argument(&mut cx, tag_handle)
                 .map_err(|err| err.into_native("WebAssembly.Exception"))?;
-            let index_handle = cx.park(args.get(1).copied().unwrap_or_else(Value::undefined));
+            let index_handle = cx.park(args.argument(1));
             let index = cx
                 .to_number_spec(index_handle)
                 .map_err(|err| err.into_native("WebAssembly.Exception"))?

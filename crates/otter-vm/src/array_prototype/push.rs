@@ -48,7 +48,7 @@ pub(crate) fn native_push(
     ctx.scope(|mut scope| {
         let receiver = scope.this();
         let arguments: SmallVec<[Local<'_>; 8]> =
-            args.iter().map(|value| scope.value(*value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
         scope.with_turn_parts(|interp, stack| {
             interp
                 .array_push_scoped(stack, &context, receiver, &arguments)
@@ -83,7 +83,7 @@ impl Interpreter {
             let receiver = interp.scoped_value(scope, receiver);
             let arguments: SmallVec<[Local<'_>; 8]> = args
                 .iter()
-                .map(|value| interp.scoped_value(scope, *value))
+                .map(|value| interp.scoped_value(scope, value))
                 .collect();
             interp.array_push_scoped(stack, context, receiver, &arguments)
         })

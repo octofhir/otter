@@ -355,7 +355,7 @@ fn native_spread_reserve_moves_source_and_child_without_replay() {
                               args: ValueWindow<'_>,
                               _state: ValueWindow<'_>| {
                             assert_eq!(args.len(), 1);
-                            let source = args[0];
+                            let source = args.at(0);
                             if arm_recording.load(Ordering::Relaxed) {
                                 arms.fetch_add(1, Ordering::Relaxed);
                                 let array = source.as_array().unwrap();
@@ -406,7 +406,7 @@ fn native_spread_reserve_moves_source_and_child_without_replay() {
                             if target_recording.load(Ordering::Relaxed) {
                                 targets.fetch_add(1, Ordering::Relaxed);
                                 let capture = ctx.heap_mut().take_gc_pause_capture().unwrap();
-                                let after = observe(ctx, args[0], args[1]);
+                                let after = observe(ctx, args.at(0), args.at(1));
                                 let before = target_pending
                                     .lock()
                                     .unwrap()
@@ -418,7 +418,7 @@ fn native_spread_reserve_moves_source_and_child_without_replay() {
                                     capture,
                                 });
                             }
-                            Ok(args[0])
+                            Ok(args.at(0))
                         },
                     )),
                 )

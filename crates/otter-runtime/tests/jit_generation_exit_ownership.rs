@@ -269,7 +269,7 @@ fn old_graph_guard_exit_preserves_the_reentrant_current_replacement() {
                                 .collect();
                             let trace_len = observed.ticks.len();
                             observed.checkpoints.push(Checkpoint {
-                                phase: args[0].as_f64().unwrap() as u32,
+                                phase: args.at(0).as_f64().unwrap() as u32,
                                 epoch,
                                 property,
                                 generations,

@@ -1676,8 +1676,8 @@ impl Interpreter {
                 &mut self.gc_heap,
                 stub_id,
                 recv,
-                args.first().copied().unwrap_or_else(Value::undefined),
-                args.get(1).copied().unwrap_or_else(Value::undefined),
+                args.argument(0),
+                args.argument(1),
             );
             if result.validate(crate::native_abi::NativeResultDomain::Probe)
                 == Some(crate::native_abi::NativeResultStatus::Success)
@@ -1700,7 +1700,7 @@ impl Interpreter {
         recv: Value,
         args: ValueWindow<'_>,
     ) -> crate::native_abi::NativeResultPair {
-        let key = args.first().copied().unwrap_or_else(Value::undefined);
+        let key = args.argument(0);
         crate::runtime_stubs::invoke_leaf_no_alloc_stub2(&self.gc_heap, stub_id, recv, key)
     }
 
@@ -1717,21 +1717,18 @@ impl Interpreter {
     ) -> Result<Value, VmError> {
         // Collection methods consume at most the key and value, even if
         // the caller supplied a much longer argument list.
-        let mut operands = [
-            args.first().copied().unwrap_or(Value::UNDEFINED),
-            args.get(1).copied().unwrap_or(Value::UNDEFINED),
-        ];
+        let mut operands = [args.argument(0), args.argument(1)];
         let roots = NativeCallRoots::new(recv, &mut operands);
         self.with_runtime_roots(|vm| {
             vm.with_call_roots(&roots, |vm| {
                 // Flatten the string key once so stored keys stay flat and lookups
                 // compare flat-vs-flat instead of re-materializing a rope per probe.
-                let key = roots.window()[0];
+                let key = roots.window().at(0);
                 if let Some(s) = key.as_string(&vm.gc_heap) {
                     let _ = s.flatten_in_place(&mut vm.gc_heap);
                 }
 
-                let key = roots.window()[0];
+                let key = roots.window().at(0);
                 match op {
                     CollectionFastOp::MapGet => {
                         let map = roots.receiver().as_map().ok_or(VmError::InvalidOperand)?;
@@ -1756,7 +1753,7 @@ impl Interpreter {
                     }
                     CollectionFastOp::MapSet => {
                         let map = roots.receiver().as_map().ok_or(VmError::InvalidOperand)?;
-                        let value = roots.window()[1];
+                        let value = roots.window().at(1);
                         crate::collections::map_set(map, &mut vm.gc_heap, key, value)
                             .map_err(VmError::from)?;
                         Ok(roots.receiver())
@@ -1886,7 +1883,7 @@ impl Interpreter {
             return Ok(None);
         }
         if let Some(recv) = recv_value.as_number() {
-            let radix_is_decimal = match args.first().copied() {
+            let radix_is_decimal = match args.first() {
                 None => true,
                 Some(arg) if arg.is_undefined() => true,
                 Some(arg) => arg.as_number().is_some_and(|n| n.as_f64() == 10.0),
@@ -2414,7 +2411,7 @@ impl Interpreter {
         this_arg: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let owned: SmallVec<[Value; 8]> = args.iter().copied().collect();
+        let owned: SmallVec<[Value; 8]> = args.iter().collect();
         self.run_callable_sync_rooted(stack, Some(context), &callee, this_arg, owned)
             .map_err(CommittedValueError::completed_call)
     }
@@ -2441,8 +2438,9 @@ impl Interpreter {
             )));
         }
         let len = t.length(&self.gc_heap);
-        let this_arg = args.get(1).cloned().unwrap_or(Value::undefined());
-        let callee = require_callable(args.first()).map_err(CommittedValueError::JavaScript)?;
+        let this_arg = args.argument(1);
+        let callee =
+            require_callable(args.first().as_ref()).map_err(CommittedValueError::JavaScript)?;
 
         // Every value reused after a callback lives in the collector-traced
         // iteration-anchor range. Callback execution may move the receiver,
@@ -2459,7 +2457,7 @@ impl Interpreter {
         self.push_iteration_anchor(callee);
         self.push_iteration_anchor(this_arg);
         self.push_iteration_anchor(Value::undefined());
-        self.push_iteration_anchor(args.get(1).copied().unwrap_or(Value::undefined()));
+        self.push_iteration_anchor(args.argument(1));
 
         let result = (|interp: &mut Self| -> Result<Value, CommittedValueError> {
             match name {
@@ -3073,7 +3071,6 @@ impl Interpreter {
             let arg_handles: SmallVec<[crate::Local<'_>; 2]> = args
                 .iter()
                 .take(2)
-                .copied()
                 .map(|value| interp.scoped_value(scope, value))
                 .collect();
             let source = interp
@@ -3152,7 +3149,6 @@ impl Interpreter {
             let arg_handles: SmallVec<[crate::Local<'_>; 2]> = args
                 .iter()
                 .take(2)
-                .copied()
                 .map(|value| interp.scoped_value(scope, value))
                 .collect();
             let source = interp
@@ -3490,7 +3486,7 @@ pub(crate) fn string_method_args_need_coercion(name: &str, args: ValueWindow<'_>
                         || value.is_null()
                         || value.is_undefined())
                 } else {
-                    !crate::abstract_ops::is_primitive(value)
+                    !crate::abstract_ops::is_primitive(&value)
                 }
             })
         })

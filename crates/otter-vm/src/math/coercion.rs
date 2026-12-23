@@ -43,7 +43,7 @@ pub(super) fn coerce_math_args(
     name: &'static str,
     args: ValueWindow<'_>,
 ) -> Result<MathNumbers, NativeError> {
-    if !args.iter().any(needs_to_primitive) {
+    if !args.iter().any(|value| needs_to_primitive(&value)) {
         return coerce_all(name, args, ctx.heap()).map_err(native_error);
     }
     let exec = ctx
@@ -55,7 +55,7 @@ pub(super) fn coerce_math_args(
         })?;
     ctx.scope(|mut scope| {
         let rooted: SmallVec<[Local<'_>; 4]> =
-            args.iter().map(|&value| scope.value(value)).collect();
+            args.iter().map(|value| scope.value(value)).collect();
         let mut numbers = MathNumbers::with_capacity(args.len());
         for (index, argument) in rooted.into_iter().enumerate() {
             let value = scope.raw(argument);
@@ -93,7 +93,7 @@ pub(super) fn coerce_all(
 ) -> Result<MathNumbers, MathError> {
     args.iter()
         .enumerate()
-        .map(|(index, &value)| number_argument(name, index, value, heap))
+        .map(|(index, value)| number_argument(name, index, value, heap))
         .collect()
 }
 

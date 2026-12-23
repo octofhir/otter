@@ -255,6 +255,13 @@ persistent entry keeps a typed `JsWeakRef` cell alive, not its target.
 Resolving the entry after the last strong reference disappears can return
 `None` even while the entry's key is still valid.
 
+`ValueWindow` reads arguments and captures by value. Use `scope.argument(args, index)`
+to keep a rooted argument across allocation. For a single immediate read,
+`args.argument(index)` returns `undefined` when absent; `args.get(index)`
+distinguishes absence from an explicit `undefined`. Iterators read each slot
+on demand. A value already returned by an iterator is not a root.
+A window built from an immutable Rust slice does not register its elements.
+
 The host trampoline borrows the incoming argument cells for one call.
 An empty argument list has no backing storage requirement. For `call`,
 `apply` and proxy forwarding, read the receiver again after a getter or

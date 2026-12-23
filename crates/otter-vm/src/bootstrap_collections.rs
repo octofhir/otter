@@ -36,6 +36,8 @@
 //! - <https://tc39.es/ecma262/#sec-weakset-constructor>
 //! - <https://tc39.es/ecma262/#sec-add-entries-from-iterable>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;
@@ -292,8 +294,8 @@ fn map_group_by_native(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let items = args.first().cloned().unwrap_or(Value::undefined());
-    let callback = args.get(1).cloned().unwrap_or(Value::undefined());
+    let items = args.argument(0);
+    let callback = args.argument(1);
     if items.is_undefined() || items.is_null() {
         return Err(NativeError::TypeError {
             name: "Map.groupBy",
@@ -369,7 +371,7 @@ fn construct_collection(
     }
     let target = alloc_collection(ctx, kind)?;
     let target = apply_collection_new_target_prototype(ctx, target, kind)?;
-    let iterable = args.first().cloned().unwrap_or(Value::undefined());
+    let iterable = args.argument(0);
     if iterable.is_undefined() || iterable.is_null() {
         return Ok(target);
     }
@@ -705,20 +707,8 @@ pub(crate) fn set_prototype_native(name: &str) -> Option<crate::native_function:
 #[inline]
 fn flatten_key_argument(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) {
     if let Some(key) = args.first() {
-        flatten_string_key(ctx, key);
+        flatten_string_key(ctx, &key);
     }
-}
-
-/// Argument `index` read after an allocation. The collector rewrites the
-/// rooted argument slots in place through raw pointers, so the read must not
-/// be served from a load the compiler made before the allocation.
-#[inline]
-fn argument_after_allocation(args: ValueWindow<'_>, index: usize) -> Value {
-    args.get(index).map_or(Value::undefined(), |slot| {
-        // SAFETY: `slot` is an initialized `Value` in the live argument
-        // window; a volatile read only forces a fresh load of it.
-        unsafe { std::ptr::read_volatile(slot) }
-    })
 }
 
 #[inline]
@@ -736,7 +726,7 @@ pub(crate) fn map_proto_get(
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let m = receiver_map(ctx, "Map.prototype.get")?;
-    let key = argument_after_allocation(args, 0);
+    let key = args.argument(0);
     Ok(collections::map_get(m, ctx.heap(), &key).unwrap_or(Value::undefined()))
 }
 
@@ -748,8 +738,8 @@ pub(crate) fn map_proto_set(
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let mut m = receiver_map(ctx, "Map.prototype.set")?;
-    let key = argument_after_allocation(args, 0);
-    let value = argument_after_allocation(args, 1);
+    let key = args.argument(0);
+    let value = args.argument(1);
     ctx.map_set(&mut m, key, value).map_err(NativeError::from)?;
     Ok(Value::map(m))
 }
@@ -762,7 +752,7 @@ pub(crate) fn map_proto_has(
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let m = receiver_map(ctx, "Map.prototype.has")?;
-    let key = argument_after_allocation(args, 0);
+    let key = args.argument(0);
     Ok(Value::boolean(collections::map_has(m, ctx.heap(), &key)))
 }
 
@@ -771,7 +761,7 @@ fn map_proto_delete(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let m = receiver_map(ctx, "Map.prototype.delete")?;
-    let key = argument_after_allocation(args, 0);
+    let key = args.argument(0);
     Ok(Value::boolean(collections::map_delete(
         m,
         ctx.heap_mut(),
@@ -823,8 +813,8 @@ fn map_proto_get_or_insert(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let mut m = receiver_map(ctx, "Map.prototype.getOrInsert")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
-    let value = args.get(1).cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
+    let value = args.argument(1);
     if let Some(existing) = collections::map_get(m, ctx.heap(), &key) {
         return Ok(existing);
     }
@@ -842,8 +832,8 @@ fn map_proto_get_or_insert_computed(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_map(ctx, "Map.prototype.getOrInsertComputed")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
-    let callback = args.get(1).cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
+    let callback = args.argument(1);
     if !ctx.interp_mut().is_callable_runtime(&callback) {
         return Err(NativeError::TypeError {
             name: "Map.prototype.getOrInsertComputed",
@@ -903,14 +893,14 @@ fn map_proto_for_each(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_map(ctx, "Map.prototype.forEach")?;
-    let callback = args.first().cloned().unwrap_or(Value::undefined());
+    let callback = args.argument(0);
     if !ctx.interp_mut().is_callable_runtime(&callback) {
         return Err(NativeError::TypeError {
             name: "Map.prototype.forEach",
             reason: "callback is not callable".to_string(),
         });
     }
-    let this_arg = args.get(1).cloned().unwrap_or(Value::undefined());
+    let this_arg = args.argument(1);
     let context = ctx
         .execution_context()
         .cloned()
@@ -984,7 +974,7 @@ fn set_proto_add(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let mut s = receiver_set(ctx, "Set.prototype.add")?;
-    let v = argument_after_allocation(args, 0);
+    let v = args.argument(0);
     ctx.set_add(&mut s, v).map_err(NativeError::from)?;
     Ok(Value::set(s))
 }
@@ -997,7 +987,7 @@ pub(crate) fn set_proto_has(
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let s = receiver_set(ctx, "Set.prototype.has")?;
-    let v = argument_after_allocation(args, 0);
+    let v = args.argument(0);
     Ok(Value::boolean(collections::set_has(s, ctx.heap(), &v)))
 }
 
@@ -1006,7 +996,7 @@ fn set_proto_delete(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
     // then read the receiver and the arguments.
     flatten_key_argument(ctx, args);
     let s = receiver_set(ctx, "Set.prototype.delete")?;
-    let v = argument_after_allocation(args, 0);
+    let v = args.argument(0);
     Ok(Value::boolean(collections::set_delete(
         s,
         ctx.heap_mut(),
@@ -1062,14 +1052,14 @@ fn set_proto_for_each(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let s = receiver_set(ctx, "Set.prototype.forEach")?;
-    let callback = args.first().cloned().unwrap_or(Value::undefined());
+    let callback = args.argument(0);
     if !ctx.interp_mut().is_callable_runtime(&callback) {
         return Err(NativeError::TypeError {
             name: "Set.prototype.forEach",
             reason: "callback is not callable".to_string(),
         });
     }
-    let this_arg = args.get(1).cloned().unwrap_or(Value::undefined());
+    let this_arg = args.argument(1);
     let context = ctx
         .execution_context()
         .cloned()
@@ -1155,7 +1145,7 @@ fn set_proto_union(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Val
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let context = execution_context(ctx, NAME)?;
         // §24.2.4.union steps 4-5 — GetKeysIterator (which reads the
@@ -1206,7 +1196,7 @@ fn set_proto_intersection(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let result_slot = {
             let result = ctx.alloc_set().map_err(NativeError::from)?;
@@ -1260,7 +1250,7 @@ fn set_proto_difference(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let result_slot = {
             let result = ctx.alloc_set().map_err(NativeError::from)?;
@@ -1317,7 +1307,7 @@ fn set_proto_symmetric_difference(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let context = execution_context(ctx, NAME)?;
         // §24.2.4.symmetricDifference steps 4-5 — GetKeysIterator
@@ -1377,7 +1367,7 @@ fn set_proto_is_subset_of(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let this = anchored_set(ctx, base, NAME)?;
         if (collections::set_len(this, ctx.heap()) as f64) > other_rec.size() {
@@ -1411,7 +1401,7 @@ fn set_proto_is_superset_of(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let this = anchored_set(ctx, base, NAME)?;
         if (collections::set_len(this, ctx.heap()) as f64) < other_rec.size() {
@@ -1445,7 +1435,7 @@ fn set_proto_is_disjoint_from(
     let this = receiver_set(ctx, NAME)?;
     let base = push_anchored(ctx, Value::set(this));
     let outcome = (|ctx: &mut NativeCtx<'_>| -> Result<Value, NativeError> {
-        let other = args.first().cloned().unwrap_or(Value::undefined());
+        let other = args.argument(0);
         let other_rec = get_set_record(ctx, other, NAME)?;
         let context = execution_context(ctx, NAME)?;
         let this = anchored_set(ctx, base, NAME)?;
@@ -1493,7 +1483,7 @@ fn weak_map_proto_get(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_weak_map(ctx, "WeakMap.prototype.get")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
     match collections::weak_map_get(m, ctx.heap_mut(), &key) {
         Ok(Some(v)) => Ok(v),
         _ => Ok(Value::undefined()),
@@ -1505,8 +1495,8 @@ fn weak_map_proto_set(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let mut m = receiver_weak_map(ctx, "WeakMap.prototype.set")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
-    let value = args.get(1).cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
+    let value = args.argument(1);
     ctx.weak_map_set(&mut m, key, value)
         .map_err(|e| collection_to_native(e, "WeakMap.prototype.set"))?;
     Ok(Value::weak_map(m))
@@ -1517,7 +1507,7 @@ fn weak_map_proto_has(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_weak_map(ctx, "WeakMap.prototype.has")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
     match collections::weak_map_has(m, ctx.heap_mut(), &key) {
         Ok(b) => Ok(Value::boolean(b)),
         Err(_) => Ok(Value::boolean(false)),
@@ -1529,7 +1519,7 @@ fn weak_map_proto_delete(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_weak_map(ctx, "WeakMap.prototype.delete")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
     match collections::weak_map_delete(m, ctx.heap_mut(), &key) {
         Ok(b) => Ok(Value::boolean(b)),
         Err(_) => Ok(Value::boolean(false)),
@@ -1543,8 +1533,8 @@ fn weak_map_proto_get_or_insert(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let mut m = receiver_weak_map(ctx, "WeakMap.prototype.getOrInsert")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
-    let value = args.get(1).cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
+    let value = args.argument(1);
     match collections::weak_map_get(m, ctx.heap_mut(), &key) {
         Ok(Some(existing)) => return Ok(existing),
         Ok(None) => {}
@@ -1562,8 +1552,8 @@ fn weak_map_proto_get_or_insert_computed(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let m = receiver_weak_map(ctx, "WeakMap.prototype.getOrInsertComputed")?;
-    let key = args.first().cloned().unwrap_or(Value::undefined());
-    let callback = args.get(1).cloned().unwrap_or(Value::undefined());
+    let key = args.argument(0);
+    let callback = args.argument(1);
     // step 2 — the key must be able to be held weakly.
     let present = collections::weak_map_get(m, ctx.heap_mut(), &key)
         .map_err(|e| collection_to_native(e, "WeakMap.prototype.getOrInsertComputed"))?;
@@ -1612,7 +1602,7 @@ fn weak_set_proto_add(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let mut s = receiver_weak_set(ctx, "WeakSet.prototype.add")?;
-    let v = args.first().cloned().unwrap_or(Value::undefined());
+    let v = args.argument(0);
     ctx.weak_set_add(&mut s, v)
         .map_err(|e| collection_to_native(e, "WeakSet.prototype.add"))?;
     Ok(Value::weak_set(s))
@@ -1623,7 +1613,7 @@ fn weak_set_proto_has(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let s = receiver_weak_set(ctx, "WeakSet.prototype.has")?;
-    let v = args.first().cloned().unwrap_or(Value::undefined());
+    let v = args.argument(0);
     match collections::weak_set_has(s, ctx.heap_mut(), &v) {
         Ok(b) => Ok(Value::boolean(b)),
         Err(_) => Ok(Value::boolean(false)),
@@ -1635,7 +1625,7 @@ fn weak_set_proto_delete(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let s = receiver_weak_set(ctx, "WeakSet.prototype.delete")?;
-    let v = args.first().cloned().unwrap_or(Value::undefined());
+    let v = args.argument(0);
     match collections::weak_set_delete(s, ctx.heap_mut(), &v) {
         Ok(b) => Ok(Value::boolean(b)),
         Err(_) => Ok(Value::boolean(false)),

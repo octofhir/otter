@@ -213,7 +213,7 @@ impl Interpreter {
         &mut self,
         target: Value,
         bound_this: Value,
-        bound_args: &[Value],
+        bound_args: crate::ValueWindow<'_>,
         metadata: function_metadata::BoundFunctionCreateMetadata<'_>,
         prototype: Option<Value>,
     ) -> Result<BoundFunction, VmError> {
@@ -223,7 +223,6 @@ impl Interpreter {
             let prototype = prototype.map(|value| interp.scoped_value(scope, value));
             let args: SmallVec<[_; 4]> = bound_args
                 .iter()
-                .copied()
                 .map(|value| interp.scoped_value(scope, value))
                 .collect();
             let name = bound_name(&metadata.target_name, &mut interp.gc_heap)?;

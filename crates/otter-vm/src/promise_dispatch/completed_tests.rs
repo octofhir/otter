@@ -118,7 +118,7 @@ fn promise_constructor_lookup_reloads_moved_receiver_after_proxy_getmethod() {
                         let receiver = *ctx.this_value();
                         ctx.scope(|mut scope| {
                             let receiver = scope.value(receiver);
-                            let promise = scope.value(captures[0]);
+                            let promise = scope.value(captures.at(0));
                             target_sink
                                 .lock()
                                 .map_err(|_| NativeError::InvalidOperand)?
@@ -144,7 +144,7 @@ fn promise_constructor_lookup_reloads_moved_receiver_after_proxy_getmethod() {
                     &[promise],
                     move |ctx, _, captures| {
                         ctx.scope(|mut scope| {
-                            let promise = scope.value(captures[0]);
+                            let promise = scope.value(captures.at(0));
                             let before = scope.raw(promise).to_bits();
                             let cycles = scope.context().heap().gc_cycle_counts();
                             scope

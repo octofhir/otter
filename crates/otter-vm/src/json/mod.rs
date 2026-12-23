@@ -167,8 +167,8 @@ fn native_parse(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value,
     // the parsed result through Internalize. Source text is owned Rust data. A
     // ToString hook can collect before parsing has even started.
     ctx.scope(|mut scope| {
-        let input = scope.value(args.first().copied().unwrap_or_else(Value::undefined));
-        let reviver = scope.value(args.get(1).copied().unwrap_or_else(Value::undefined));
+        let input = scope.value(args.argument(0));
+        let reviver = scope.value(args.argument(1));
         // §25.5.1 step 1 also coerces a missing argument: undefined becomes
         // "undefined", then the strict parser reports a syntax failure.
         let input_value = scope.raw(input);
@@ -237,7 +237,7 @@ fn coerce_text_to_string(
 
 /// §25.5.3 `JSON.rawJSON(text)`.
 fn native_raw_json(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let value = args.first().copied().unwrap_or_else(Value::undefined);
+    let value = args.argument(0);
     let json_string = coerce_text_to_string(ctx, value, "rawJSON")?;
     let text = json_string.to_lossy_string(ctx.heap());
 
@@ -324,8 +324,8 @@ fn json_stringify(
     args: ValueWindow<'_>,
     gc_heap: &mut otter_gc::GcHeap,
 ) -> Result<Value, JsonError> {
-    let value = args.first().cloned().unwrap_or(Value::undefined());
-    let space = args.get(2).cloned().unwrap_or(Value::undefined());
+    let value = args.argument(0);
+    let space = args.argument(2);
     let opts = StringifyOptions::from_space_with_heap(&space, Some(gc_heap))?;
     match stringify_with_options(&value, &opts, gc_heap)? {
         Some(text) => Ok(Value::string(JsString::from_str(&text, gc_heap)?)),

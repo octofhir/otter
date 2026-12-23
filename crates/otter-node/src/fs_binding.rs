@@ -433,7 +433,7 @@ fn read_file(
         file.read(&mut buffer)
     })?;
     if read > 0
-        && let Some((target, base)) = view_buffer(ctx, args.get(1))
+        && let Some((target, base)) = view_buffer(ctx, args.get(1).as_ref())
     {
         let heap = ctx.heap_mut();
         target.with_bytes_mut(heap, |bytes| {
@@ -457,7 +457,7 @@ fn write_buffer(
     let offset = args.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
     let length = args.get(3).and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as usize;
     let position = args.get(4).and_then(|v| v.as_f64());
-    let bytes = view_buffer(ctx, args.get(1))
+    let bytes = view_buffer(ctx, args.get(1).as_ref())
         .map(|(source, base)| {
             let heap = ctx.heap();
             source.with_bytes(heap, |bytes| {

@@ -45,7 +45,7 @@ pub fn call(
         // §19.2.5 / §21.1.2.13 — `parseInt` and `Number.parseInt`
         // are the same callable. Compiler emits `ParseInt` for both.
         M::ParseInt => {
-            let s = coerce_to_string(args.first(), gc_heap);
+            let s = coerce_to_string(args.first().as_ref(), gc_heap);
             let radix = match args.get(1) {
                 Some(v) if let Some(n) = v.as_number() => {
                     n.as_smi().unwrap_or_else(|| n.as_f64() as i32)
@@ -58,25 +58,25 @@ pub fn call(
         }
         // §19.2.4 / §21.1.2.12 — same callable for both names.
         M::ParseFloat => Ok(Value::number(number::parse_float(&coerce_to_string(
-            args.first(),
+            args.first().as_ref(),
             gc_heap,
         )))),
         // §19.2.3 — coerces, then defers to the strict predicate.
         M::IsNaN => {
-            let value = args.first().cloned().unwrap_or(Value::undefined());
+            let value = args.argument(0);
             Ok(Value::boolean(number::is_nan(number::to_number_value(
                 &value, gc_heap,
             ))))
         }
         M::IsFinite => {
-            let value = args.first().cloned().unwrap_or(Value::undefined());
+            let value = args.argument(0);
             Ok(Value::boolean(number::is_finite(number::to_number_value(
                 &value, gc_heap,
             ))))
         }
         // §21.1.2.3 / §21.1.2.2 — strict, no coercion.
         M::NumberIsNaN => {
-            let value = args.first().cloned().unwrap_or(Value::undefined());
+            let value = args.argument(0);
             Ok(Value::boolean(
                 value
                     .as_number()
@@ -84,35 +84,31 @@ pub fn call(
             ))
         }
         M::NumberIsFinite => {
-            let value = args.first().cloned().unwrap_or(Value::undefined());
+            let value = args.argument(0);
             Ok(Value::boolean(
                 value
                     .as_number()
                     .is_some_and(|n| number::is_finite(n.as_f64())),
             ))
         }
-        M::NumberIsInteger => Ok(Value::boolean(number::is_integer(
-            &args.first().cloned().unwrap_or(Value::undefined()),
-        ))),
-        M::NumberIsSafeInteger => Ok(Value::boolean(number::is_safe_integer(
-            &args.first().cloned().unwrap_or(Value::undefined()),
-        ))),
+        M::NumberIsInteger => Ok(Value::boolean(number::is_integer(&args.argument(0)))),
+        M::NumberIsSafeInteger => Ok(Value::boolean(number::is_safe_integer(&args.argument(0)))),
         M::EncodeURI => js_string(
-            &uri_encode(&coerce_to_utf16(args.first(), gc_heap), false)?,
+            &uri_encode(&coerce_to_utf16(args.first().as_ref(), gc_heap), false)?,
             gc_heap,
         ),
         M::EncodeURIComponent => js_string(
-            &uri_encode(&coerce_to_utf16(args.first(), gc_heap), true)?,
+            &uri_encode(&coerce_to_utf16(args.first().as_ref(), gc_heap), true)?,
             gc_heap,
         ),
         M::DecodeURI => {
-            let out = uri_decode(&coerce_to_utf16(args.first(), gc_heap), false)?;
+            let out = uri_decode(&coerce_to_utf16(args.first().as_ref(), gc_heap), false)?;
             Ok(Value::string(
                 JsString::from_utf16_units(&out, gc_heap).map_err(|_| VmError::TypeMismatch)?,
             ))
         }
         M::DecodeURIComponent => {
-            let out = uri_decode(&coerce_to_utf16(args.first(), gc_heap), true)?;
+            let out = uri_decode(&coerce_to_utf16(args.first().as_ref(), gc_heap), true)?;
             Ok(Value::string(
                 JsString::from_utf16_units(&out, gc_heap).map_err(|_| VmError::TypeMismatch)?,
             ))
@@ -122,14 +118,14 @@ pub fn call(
         // unencoded" set, emits `%XX` for code points below 256,
         // and `%uXXXX` for the rest.
         M::Escape => js_string(
-            &legacy_escape(&coerce_to_utf16(args.first(), gc_heap)),
+            &legacy_escape(&coerce_to_utf16(args.first().as_ref(), gc_heap)),
             gc_heap,
         ),
         // §B.2.1.2 `unescape(string)` — legacy AnnexB decoder.
         // Recognises `%XX` and `%uXXXX` sequences, copies other
         // code units unchanged.
         M::Unescape => {
-            let units = coerce_to_utf16(args.first(), gc_heap);
+            let units = coerce_to_utf16(args.first().as_ref(), gc_heap);
             let decoded = legacy_unescape(&units);
             Ok(Value::string(
                 JsString::from_utf16_units(&decoded, gc_heap).map_err(|_| VmError::TypeMismatch)?,

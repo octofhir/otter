@@ -374,7 +374,6 @@ pub(crate) fn plural_rules_select(
     } else if first.is_some_and(|v| v.is_null()) {
         0.0
     } else if let Some(value) = first {
-        let value = *value;
         let exec = ctx
             .execution_context()
             .cloned()
@@ -405,8 +404,8 @@ pub(crate) fn plural_rules_select_range(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_payload(ctx, "selectRange")?;
-    let start = args.first().copied().unwrap_or_else(Value::undefined);
-    let end = args.get(1).copied().unwrap_or_else(Value::undefined);
+    let start = args.argument(0);
+    let end = args.argument(1);
     if start.is_undefined() || end.is_undefined() {
         return Err(NativeError::TypeError {
             name: "selectRange",

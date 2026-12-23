@@ -43,7 +43,6 @@ pub(super) fn install(realm: &mut RuntimeExtensionContext<'_>) -> Result<(), Ott
             |_ctx: &mut RuntimeNativeCtx<'_>, args: ValueWindow<'_>, _state: ValueWindow<'_>| {
                 let child = args
                     .first()
-                    .copied()
                     .and_then(RuntimeValue::as_object)
                     .ok_or_else(|| RuntimeNativeError::Error {
                         message: "offset observation requires a live ordinary child".into(),

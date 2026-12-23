@@ -158,7 +158,6 @@ fn installer(
                  _state: ValueWindow<'_>| {
                     let value = args
                         .first()
-                        .copied()
                         .ok_or_else(|| RuntimeNativeError::InvalidOperand)?;
                     let offset = value
                         .as_string_gc()
@@ -197,10 +196,7 @@ fn installer(
                         evaluations.lock().unwrap().evaluations += 1;
                     }
                     if !arm.swap(false, Ordering::Relaxed) {
-                        return Ok(args
-                            .first()
-                            .copied()
-                            .unwrap_or_else(RuntimeValue::undefined));
+                        return Ok(args.first().unwrap_or_else(RuntimeValue::undefined));
                     }
                     let stats_before = ctx.interp_mut().gc_stats_snapshot();
                     let observed = ctx.scope(|mut scope| -> Result<_, RuntimeNativeError> {

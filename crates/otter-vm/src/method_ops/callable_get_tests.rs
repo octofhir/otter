@@ -68,9 +68,9 @@ fn native_own_getter_returns_the_called_method_with_original_receiver() {
                 &mut interp.gc_heap,
                 "replacement-method",
                 move |ctx, args, captures| {
-                    assert_eq!(*ctx.this_value(), captures[0]);
+                    assert_eq!(*ctx.this_value(), captures.at(0));
                     calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(args[0])
+                    Ok(args.at(0))
                 },
                 method_captures,
             )
@@ -86,9 +86,9 @@ fn native_own_getter_returns_the_called_method_with_original_receiver() {
                 "method-getter",
                 move |ctx, args, captures| {
                     assert!(args.is_empty());
-                    assert_eq!(*ctx.this_value(), captures[0]);
+                    assert_eq!(*ctx.this_value(), captures.at(0));
                     calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(captures[1])
+                    Ok(captures.at(1))
                 },
                 getter_captures,
             )
@@ -194,7 +194,7 @@ fn compiled_method_getter_moves_receiver_before_resolved_call() {
                 move |ctx, args, captures| {
                     assert!(args.is_empty());
                     let receiver = *ctx.this_value();
-                    let method = captures[0];
+                    let method = captures.at(0);
                     ctx.scope(|mut scope| {
                         let receiver = scope.value(receiver);
                         let method = scope.value(method);

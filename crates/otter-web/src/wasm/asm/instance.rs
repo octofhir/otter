@@ -596,10 +596,10 @@ fn export_function<'s>(
     let call = move |ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>, captures: ValueWindow<'_>| {
         ctx.scope(|scope| {
             let mut cx = MarshalCx::new(scope);
-            let captures: Vec<JsValue<'_>> = captures.iter().map(|value| cx.park(*value)).collect();
+            let captures: Vec<JsValue<'_>> = captures.iter().map(|value| cx.park(value)).collect();
             let mut inputs = Vec::with_capacity(params.len());
             for (position, ty) in params.iter().enumerate() {
-                let arg = cx.park(args.get(position).copied().unwrap_or_else(Value::undefined));
+                let arg = cx.park(args.argument(position));
                 let number = cx
                     .to_number_spec(arg)
                     .map_err(|error| error.into_native("asm.js export"))?;
@@ -689,7 +689,7 @@ pub(crate) fn link_native(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let arg = |index: usize| args.get(index).copied().unwrap_or_else(Value::undefined);
+    let arg = |index: usize| args.argument(index);
     ctx.scope(|scope| {
         let mut cx = MarshalCx::new(scope);
         let source = cx.park(arg(0));

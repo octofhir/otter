@@ -38,6 +38,8 @@
 //! - <https://tc39.es/ecma262/#sec-promise-objects>
 //! - [Event loop](../../../docs/book/src/engine/event-loop.md)
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::error_classes::{ErrorClassRegistry, ErrorKind};
@@ -121,7 +123,8 @@ mod capability_executor_state {
         args: ValueWindow<'_>,
         captures: ValueWindow<'_>,
     ) -> Result<Value, NativeError> {
-        let state = captures[0]
+        let state = captures
+            .at(0)
             .as_object()
             .expect("capability executor state is an object");
         let heap = ctx.heap_mut();
@@ -137,8 +140,8 @@ mod capability_executor_state {
                 reason: "promise capability executor already has a reject function".to_string(),
             });
         }
-        let resolve = args.first().cloned().unwrap_or(Value::undefined());
-        let reject = args.get(1).cloned().unwrap_or(Value::undefined());
+        let resolve = args.argument(0);
+        let reject = args.argument(1);
         // Each store can grow the state's storage and move young values, so
         // the state and both functions ride scope handles across them.
         ctx.scope(|mut scope| {
@@ -485,15 +488,7 @@ fn capability_from_captures(
     captures: ValueWindow<'_>,
     template: &PromiseCapability,
 ) -> PromiseCapability {
-    // SAFETY: each index is in bounds of the live slab; the volatile reads
-    // keep a pre-allocation load of the shared slice from being reused.
-    let read = |index: usize, fallback: Value| {
-        if index < captures.len() {
-            unsafe { std::ptr::read_volatile(captures.as_ptr().add(index)) }
-        } else {
-            fallback
-        }
-    };
+    let read = |index: usize, fallback: Value| captures.get(index).unwrap_or(fallback);
     PromiseCapability {
         promise: read(0, template.promise),
         resolve: read(1, template.resolve),
@@ -614,7 +609,7 @@ pub fn prototype_call(
             stack,
             context,
             Value::promise(*promise),
-            args.first().cloned().unwrap_or(Value::undefined()),
+            args.argument(0),
         ),
         other => Err(NativeError::TypeError {
             name: "Promise.prototype",
@@ -642,7 +637,7 @@ pub fn invoke_then(
     let exec = ctx.execution_context().cloned();
     ctx.scope(|mut scope| {
         let receiver = scope.value(receiver);
-        let args: SmallVec<[_; 2]> = args.iter().map(|arg| scope.value(*arg)).collect();
+        let args: SmallVec<[_; 2]> = args.iter().map(|arg| scope.value(arg)).collect();
         let receiver_raw = scope.raw(receiver);
         let args_raw: SmallVec<[Value; 2]> = args.iter().map(|arg| scope.raw(*arg)).collect();
         let result = scope.with_turn_parts(|interp, stack| {
@@ -834,8 +829,8 @@ fn make_then_finally(
             captures,
             move |ctx, args, captures| {
                 ctx.scope(|mut scope| {
-                    let c = scope.value(captures[0]);
-                    let on_finally = scope.value(captures[1]);
+                    let c = scope.value(captures.at(0));
+                    let on_finally = scope.value(captures.at(1));
                     let value = scope.argument(args, 0);
                     let undefined = scope.undefined();
                     let result = scope.call(on_finally, undefined, &[])?;
@@ -879,8 +874,8 @@ fn make_catch_finally(
             captures,
             move |ctx, args, captures| {
                 ctx.scope(|mut scope| {
-                    let c = scope.value(captures[0]);
-                    let on_finally = scope.value(captures[1]);
+                    let c = scope.value(captures.at(0));
+                    let on_finally = scope.value(captures.at(1));
                     let reason = scope.argument(args, 0);
                     let undefined = scope.undefined();
                     let result = scope.call(on_finally, undefined, &[])?;
@@ -917,7 +912,7 @@ fn make_value_thunk(ctx: &mut NativeCtx<'_>, value: Value) -> Result<Value, Nati
             0,
             captures,
             &mut |_| {},
-            move |_ctx, _args, captures| Ok(captures[0]),
+            move |_ctx, _args, captures| Ok(captures.at(0)),
         )?;
         Ok(interp.stamp_native_creation_realm(value))
     })
@@ -933,7 +928,7 @@ fn make_thrower(ctx: &mut NativeCtx<'_>, reason: Value) -> Result<Value, NativeE
             captures,
             &mut |_| {},
             move |ctx, _args, captures| {
-                let reason = captures[0];
+                let reason = captures.at(0);
                 // Stash the original Value so the microtask drain can
                 // settle the chained promise with identity preserved.
                 // NativeError::Thrown alone would render the reason as
@@ -1366,7 +1361,7 @@ fn static_resolve(
     context: Option<ExecutionContext>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let value = args.first().cloned().unwrap_or(Value::undefined());
+    let value = args.argument(0);
     interp
         .promise_resolve_value(stack, context.as_ref(), value)
         .map_err(|error| error.into_native(interp, "Promise.resolve"))
@@ -1377,7 +1372,7 @@ fn static_reject(
     context: Option<ExecutionContext>,
     args: ValueWindow<'_>,
 ) -> Result<JsPromiseHandle, NativeError> {
-    let reason = args.first().cloned().unwrap_or(Value::undefined());
+    let reason = args.argument(0);
     Ok(interp
         .with_runtime_roots(|vm| PromiseBuilder::with_context(context).rejected(vm, reason))?)
 }
@@ -1389,7 +1384,7 @@ fn static_resolve_generic(
     mut constructor: Value,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let value = args.first().cloned().unwrap_or(Value::undefined());
+    let value = args.argument(0);
     // §27.2.4.7 step 1 — a non-object receiver throws before the
     // pass-through check can compare against it.
     if !constructor.is_object_type() {
@@ -1440,7 +1435,7 @@ fn static_reject_generic(
     mut constructor: Value,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let reason = args.first().cloned().unwrap_or(Value::undefined());
+    let reason = args.argument(0);
     interp.with_handle_scope(|interp, scope| {
         let reason = interp.scoped_value(scope, reason);
         let constructor_handle = interp.scoped_value(scope, constructor);
@@ -1484,14 +1479,10 @@ fn static_try_generic(
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
     interp.with_handle_scope(|interp, scope| {
         let constructor_handle = interp.scoped_value(scope, constructor);
-        let callback = interp.scoped_value(
-            scope,
-            args.first().copied().unwrap_or_else(Value::undefined),
-        );
+        let callback = interp.scoped_value(scope, args.argument(0));
         let forwarded = args
             .iter()
             .skip(1)
-            .copied()
             .map(|value| interp.scoped_value(scope, value))
             .collect::<Vec<_>>();
         constructor = interp.escape_scoped(constructor_handle);
@@ -1563,7 +1554,7 @@ fn static_all_keyed_generic(
 ) -> Result<Value, NativeError> {
     let name = variant.name();
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
-    let promises = args.first().cloned().unwrap_or(Value::undefined());
+    let promises = args.argument(0);
     interp.with_handle_scope(|interp, scope| {
         let constructor = interp.scoped_value(scope, constructor);
         let promises = interp.scoped_value(scope, promises);
@@ -1795,15 +1786,15 @@ fn keyed_element_function(
             // The record build and the slot fill both allocate; the captures
             // slab is a traced root the collector rewrites in place, so every
             // handle is re-read from it after each allocating step.
-            let payload = args.first().cloned().unwrap_or(Value::undefined());
+            let payload = args.argument(0);
             let value = match variant {
                 KeyedVariant::All => payload,
                 KeyedVariant::AllSettled => build_settled_record(fulfilled, payload, ctx)?,
             };
-            let values = capture_array(captures[3]);
+            let values = capture_array(captures.at(3));
             if fill_slot(&slots, ctx.heap_mut(), values, index, value) {
-                let values = capture_array(captures[3]);
-                let keys = capture_array(captures[4]);
+                let values = capture_array(captures.at(3));
+                let keys = capture_array(captures.at(4));
                 let result = ctx
                     .with_turn_parts(|interp, _| create_keyed_result(interp, name, values, keys))?;
                 // The result build moved the young capability functions; the
@@ -1836,11 +1827,11 @@ fn settled_element_function(
             // rewrites in place, so every handle is re-read from it after
             // each allocating step. The capability values stay alive through
             // the slab, so the array build needs no extra roots.
-            let payload = args.first().cloned().unwrap_or(Value::undefined());
+            let payload = args.argument(0);
             let record = build_settled_record(fulfilled, payload, ctx)?;
-            let values = capture_array(captures[3]);
+            let values = capture_array(captures.at(3));
             if fill_slot(&slots, ctx.heap_mut(), values, index, record) {
-                let values = capture_array(captures[3]);
+                let values = capture_array(captures.at(3));
                 let collected = collect_values(ctx.heap(), values);
                 let arr = ctx.array_from_elements(collected)?;
                 let cap = capability_from_captures(captures, &cap);
@@ -1943,7 +1934,7 @@ fn static_all_generic(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
-    let iterable = args.first().cloned().unwrap_or(Value::undefined());
+    let iterable = args.argument(0);
     interp.with_handle_scope(|interp, scope| {
         let constructor = interp.scoped_value(scope, constructor);
         let iterable = interp.scoped_value(scope, iterable);
@@ -2038,8 +2029,8 @@ fn static_all_generic(
                         values_raw
                     ],
                     move |ctx, args, captures| {
-                        let values = capture_array(captures[3]);
-                        let v = args.first().cloned().unwrap_or(Value::undefined());
+                        let values = capture_array(captures.at(3));
+                        let v = args.argument(0);
                         if fill_slot(&slots_for_fulfill, ctx.heap_mut(), values, i, v) {
                             let collected = collect_values(ctx.heap(), values);
                             let arr = ctx.array_from_elements(collected)?;
@@ -2098,7 +2089,7 @@ fn static_race_generic(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
-    let iterable = args.first().cloned().unwrap_or(Value::undefined());
+    let iterable = args.argument(0);
     interp.with_handle_scope(|interp, scope| {
         let constructor = interp.scoped_value(scope, constructor);
         let iterable = interp.scoped_value(scope, iterable);
@@ -2211,7 +2202,7 @@ fn static_all_settled_generic(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
-    let iterable = args.first().cloned().unwrap_or(Value::undefined());
+    let iterable = args.argument(0);
     interp.with_handle_scope(|interp, scope| {
         let constructor = interp.scoped_value(scope, constructor);
         let iterable = interp.scoped_value(scope, iterable);
@@ -2502,7 +2493,7 @@ fn static_any_generic(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let exec = context.clone().ok_or(NativeError::InvalidOperand)?;
-    let iterable = args.first().cloned().unwrap_or(Value::undefined());
+    let iterable = args.argument(0);
     let registry = interp.error_classes_clone();
     interp.with_handle_scope(|interp, scope| {
         let constructor = interp.scoped_value(scope, constructor);
@@ -2599,8 +2590,8 @@ fn static_any_generic(
                         errors_raw
                     ],
                     move |ctx, args, captures| {
-                        let errors_arr = capture_array(captures[3]);
-                        let reason = args.first().cloned().unwrap_or(Value::undefined());
+                        let errors_arr = capture_array(captures.at(3));
+                        let reason = args.argument(0);
                         if fill_slot(&errors_for_call, ctx.heap_mut(), errors_arr, i, reason) {
                             let collected = collect_values(ctx.heap(), errors_arr);
                             let agg = make_aggregate_error_native_rooted(
@@ -2700,8 +2691,8 @@ fn method_then(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     const NAME: &str = "Promise.prototype.then";
-    let on_fulfilled = args.first().copied().filter(crate::is_callable_value);
-    let on_rejected = args.get(1).copied().filter(crate::is_callable_value);
+    let on_fulfilled = args.first().filter(crate::is_callable_value);
+    let on_rejected = args.get(1).filter(crate::is_callable_value);
     // §27.2.5.4 step 3 — SpeciesConstructor(promise, %Promise%) is
     // %Promise% without a read for a pristine receiver.
     if interp.pristine_promise(Value::promise(*promise)).is_some() {
@@ -2771,7 +2762,7 @@ fn method_catch(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let on_rejected = match args.first() {
-        Some(v) if crate::is_callable_value(v) => Some(*v),
+        Some(v) if crate::is_callable_value(&v) => Some(v),
         _ => None,
     };
     perform_then_with_handlers(interp, context, promise, None, on_rejected)
@@ -2872,7 +2863,6 @@ fn attach_then_value(
 fn settle_native_promise(captures: ValueWindow<'_>) -> JsPromiseHandle {
     captures
         .first()
-        .copied()
         .and_then(Value::as_promise)
         .expect("promise settle native function captures the promise handle at index 0")
 }
@@ -2956,7 +2946,7 @@ fn resolve_native_body(
         .execution_context()
         .cloned()
         .or_else(|| captured_context.clone());
-    let resolution = args.first().copied().unwrap_or(Value::UNDEFINED);
+    let resolution = args.argument(0);
     ctx.cx
         .with_parts(|interp, stack| {
             resolve_promise(interp, stack, promise, resolution, context.as_ref()).map_err(|error| {
@@ -3180,7 +3170,7 @@ fn reject_native_body(
     }
     let interp = ctx.interp_mut();
     if matches!(promise.state(interp.gc_heap()), PromiseState::Pending) {
-        let reason = args.first().cloned().unwrap_or(Value::undefined());
+        let reason = args.argument(0);
         let jobs = promise.reject(interp.gc_heap_mut(), reason);
         drain_jobs(interp, jobs, context.as_ref());
     }

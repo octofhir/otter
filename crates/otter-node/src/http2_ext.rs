@@ -214,7 +214,7 @@ impl Binding {
         if self.dispatch.get().is_some() {
             return Err(failed("dispatcher already installed"));
         }
-        let root = ctx.persistent_root_insert(*function);
+        let root = ctx.persistent_root_insert(function);
         if self.dispatch.set(root).is_err() {
             let _ = ctx.persistent_root_remove(root);
             return Err(failed("dispatcher already installed"));
@@ -300,7 +300,7 @@ impl Binding {
 
     fn request(&self, ctx: &mut Ctx<'_>, args: ValueWindow<'_>) -> Result<Value, Error> {
         let client = id(args, 0)?;
-        let headers = pairs(ctx, *args.get(1).ok_or_else(|| failed("missing headers"))?)?;
+        let headers = pairs(ctx, args.get(1).ok_or_else(|| failed("missing headers"))?)?;
         let end = args.get(2).and_then(|v| v.as_boolean()).unwrap_or(false);
         let request = transport::build_request(headers).map_err(failed)?;
         let stream = self.state.request(client, request, end).map_err(failed)?;
@@ -309,13 +309,13 @@ impl Binding {
 
     fn respond(&self, ctx: &mut Ctx<'_>, args: ValueWindow<'_>) -> Result<Value, Error> {
         let stream = id(args, 0)?;
-        let headers = pairs(ctx, *args.get(1).ok_or_else(|| failed("missing headers"))?)?;
+        let headers = pairs(ctx, args.get(1).ok_or_else(|| failed("missing headers"))?)?;
         let end = args.get(2).and_then(|v| v.as_boolean()).unwrap_or(false);
         let response = transport::build_response(headers).map_err(failed)?;
         let body = args
             .get(3)
             .filter(|value| !value.is_undefined())
-            .map(|value| self.body(ctx, *value))
+            .map(|value| self.body(ctx, value))
             .transpose()?;
         self.state
             .write(stream, Write::Head(response, end, body))
@@ -332,7 +332,7 @@ impl Binding {
         let stream = id(args, 0)?;
         let payload = self.body(
             ctx,
-            *args.get(1).ok_or_else(|| failed("expected a byte view"))?,
+            args.get(1).ok_or_else(|| failed("expected a byte view"))?,
         )?;
         self.state
             .write(stream, Write::Data(payload))

@@ -290,7 +290,7 @@ pub(crate) fn relative_time_format_format(
     let payload = require_payload(ctx, "format")?;
     // §step 3 — `value = ? ToNumber(value)` (a Symbol / BigInt throws a
     // TypeError); a non-finite result is a RangeError.
-    let first = args.first().copied().unwrap_or_else(Value::undefined);
+    let first = args.argument(0);
     let exec = ctx
         .execution_context()
         .cloned()
@@ -313,7 +313,7 @@ pub(crate) fn relative_time_format_format(
     // §step 4 — `unit = ? ToString(unit)`, then validate against the
     // sanctioned relative-time units (a RangeError otherwise).
     let unit = {
-        let unit_v = args.get(1).copied().unwrap_or_else(Value::undefined);
+        let unit_v = args.argument(1);
         let string = ctx.with_turn_parts(|interp, stack| {
             crate::coerce::to_string_or_throw(interp, stack, &exec, &unit_v)
         });
@@ -341,7 +341,7 @@ pub(crate) fn relative_time_format_format_to_parts(
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
     let payload = require_payload(ctx, "formatToParts")?;
-    let first = args.first().copied().unwrap_or_else(Value::undefined);
+    let first = args.argument(0);
     let exec = ctx
         .execution_context()
         .cloned()
@@ -362,7 +362,7 @@ pub(crate) fn relative_time_format_format_to_parts(
         });
     }
     let unit = {
-        let unit_v = args.get(1).copied().unwrap_or_else(Value::undefined);
+        let unit_v = args.argument(1);
         let string = ctx.with_turn_parts(|interp, stack| {
             crate::coerce::to_string_or_throw(interp, stack, &exec, &unit_v)
         });

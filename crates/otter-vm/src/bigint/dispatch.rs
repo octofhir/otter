@@ -32,11 +32,11 @@ pub fn call(
     use otter_bytecode::method_id::BigIntMethod as M;
     let value = match method {
         // §21.2.1 BigInt(value) — coerce `value` to a BigInt.
-        M::Construct => to_bigint(interp, args.first().copied().unwrap_or(Value::undefined()))?,
+        M::Construct => to_bigint(interp, args.argument(0))?,
         // §21.2.2.1 BigInt.asIntN(bits, value).
         M::AsIntN | M::AsUintN => {
-            let bits = expect_bits(args.first(), interp)?;
-            let value = args.get(1).copied().unwrap_or(Value::undefined());
+            let bits = expect_bits(args.first().as_ref(), interp)?;
+            let value = args.argument(1);
             let n = to_bigint_strict(interp, value)?;
             let clip = if matches!(method, M::AsIntN) {
                 ops::as_int_n

@@ -84,7 +84,7 @@ fn pin_string_data_and_aliases(
 /// `String(...)` / `new String(...)` native — ECMA-262 §22.1.1.
 fn string_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let raw = match args.first() {
-        Some(value) => *value,
+        Some(value) => value,
         None => {
             let empty = crate::string::JsString::from_str("", ctx.heap_mut()).map_err(|_| {
                 NativeError::TypeError {

@@ -102,14 +102,21 @@ fn borrowed_arguments_forward_in_place_across_a_minor() {
         let roots = crate::runtime_cx::NativeCallRoots::new(Value::undefined(), &mut args);
         vm.with_call_roots(&roots, |vm| {
             let window = roots.window().tail(1).prefix(1);
-            let before = window[0].as_raw_gc().unwrap();
+            let mut forward = roots.window().iter();
+            let mut reverse = window.into_iter().rev();
+            assert_eq!(forward.next(), Some(Value::number_i32(8)));
+            let before = window.at(0).as_raw_gc().unwrap();
             vm.collect_minor_tracing_runtime_roots();
-            assert_ne!(window[0].as_raw_gc(), Some(before));
+            assert_ne!(window.at(0).as_raw_gc(), Some(before));
+            assert_eq!(forward.next(), window.first());
+            assert_eq!(reverse.next(), window.first());
+            assert_eq!(forward.next(), Some(Value::boolean(false)));
+            assert_eq!(reverse.next(), None);
             assert_eq!(
-                array::get(window[0].as_array().unwrap(), vm.gc_heap(), 0),
+                array::get(window.at(0).as_array().unwrap(), vm.gc_heap(), 0),
                 Value::number_i32(91)
             );
-            window[0]
+            window.at(0)
         })
     });
     assert_eq!(args, [Value::number_i32(8), moved, Value::boolean(false)]);

@@ -195,7 +195,7 @@ fn impl_to_string(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Valu
             // §sec-temporal.instant.prototype.tostring step 7 reads
             // `timeZone` through an observable [[Get]] (firing accessor
             // getters / Proxy traps), after the rounding options above.
-            let tz_value = get_option_value(ctx, *opts, "timeZone", CLASS)?;
+            let tz_value = get_option_value(ctx, opts, "timeZone", CLASS)?;
             if tz_value.is_undefined() {
                 None
             } else {

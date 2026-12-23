@@ -19,6 +19,11 @@
 use crate::mutator_owned::{MutatorOwned, MutatorWrite};
 use crate::{Interpreter, constructor_fast_path, handles, interp, jit, native_abi, object, regexp};
 
+/// Active and parked realms use the same declarative record. Only the
+/// mutator can access the root cells; compiler threads receive copies.
+pub(crate) type GlobalLexicals =
+    rustc_hash::FxHashMap<Box<str>, (crate::gc_trace::RootCell<crate::UpvalueCell>, bool)>;
+
 /// The isolate tables a compilation reads.
 #[derive(Default)]
 pub(crate) struct CompileShared {
@@ -88,8 +93,7 @@ pub(crate) struct CompileShared {
     /// top-level `let` / `const` / `class` bindings, shared across
     /// every script and eval chunk in the realm and *not* reflected
     /// as global object properties. Cells start as the TDZ hole.
-    pub(crate) global_lexicals:
-        MutatorOwned<rustc_hash::FxHashMap<Box<str>, (crate::UpvalueCell, /* is_const */ bool)>>,
+    global_lexicals: MutatorOwned<GlobalLexicals>,
     /// Monotonic identity of the active realm's global declarative record's
     /// name set. Generated reads of object-record globals guard this live
     /// cell because a later script/eval lexical declaration may shadow an
@@ -108,6 +112,18 @@ pub(crate) struct CompileShared {
 }
 
 impl CompileShared {
+    /// Distinguish a busy table from a missing binding. The compiler holds
+    /// the heap read right while copying the handle, excluding relocation.
+    pub(crate) fn try_global_lexical(
+        &self,
+        name: &str,
+    ) -> Result<Option<(crate::UpvalueCell, bool)>, ()> {
+        let bindings = self.global_lexicals.read_briefly().ok_or(())?;
+        Ok(bindings
+            .get(name)
+            .map(|(slot, is_const)| (slot.get(), *is_const)))
+    }
+
     /// The shared tables of an isolate whose registry publishes its function
     /// entry cells into `function_entries`.
     pub(crate) fn new(
@@ -162,7 +178,7 @@ shared_tables! {
     simple_constructor_shape_cache, simple_constructor_shape_cache_mut: rustc_hash::FxHashMap<(u32, object::ShapeId), object::ShapeHandle>;
     jit_intrinsic_programs, jit_intrinsic_programs_mut: rustc_hash::FxHashMap<u32, (interp::jit_intrinsic_properties::IntrinsicLayoutStamp, Vec<jit::JitCacheIrProgram>)>;
     method_feedback, method_feedback_mut: interp::MethodFeedbackDirectory;
-    global_lexicals, global_lexicals_mut: rustc_hash::FxHashMap<Box<str>, (crate::UpvalueCell, bool)>;
+    global_lexicals, global_lexicals_mut: GlobalLexicals;
     function_realm_ids, function_realm_ids_mut: rustc_hash::FxHashMap<u32, u32>;
     closure_context_cells, closure_context_cells_mut: rustc_hash::FxHashMap<u32, usize>;
 }

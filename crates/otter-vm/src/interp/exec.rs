@@ -1270,7 +1270,7 @@ mod tests {
             .unwrap();
         vm.load_global_or_throw_value(&mut stack, &before, before_fid, 1)
             .unwrap();
-        let lexical = vm.global_lexical_load_ic[&(before_fid, 0)];
+        let lexical = vm.global_lexical_load_ic[&(before_fid, 0)].get();
         let object_load = vm.global_object_load_ic[&(before_fid, 1)];
         let layout = vm.object_layout(&["field"]).unwrap();
         let shape_id = layout.shape_id();
@@ -1292,13 +1292,17 @@ mod tests {
             shape,
         );
 
+        let template = crate::array::alloc_array_old_for_fixture(&mut vm.gc_heap).unwrap();
         let mut method_sites = Vec::new();
         for context in [&before, &dynamic, &after] {
-            vm.template_objects
-                .insert((context.function_base(), 0), Value::boolean(true));
-            vm.extra_realms[0]
-                .template_objects
-                .insert((context.function_base(), 0), Value::boolean(false));
+            vm.template_objects.insert(
+                (context.function_base(), 0),
+                crate::gc_trace::RootCell::new(template),
+            );
+            vm.extra_realms[0].template_objects.insert(
+                (context.function_base(), 0),
+                crate::gc_trace::RootCell::new(template),
+            );
             vm.literal_cells_mut()
                 .insert(context.constant_cache_key(0), Value::undefined());
             vm.literal_cells_mut()
@@ -1343,11 +1347,12 @@ mod tests {
             vm.simple_constructor_shape_cache_mut()
                 .insert((fid, shape_id), shape);
             vm.object_literal_layouts_mut().insert((fid, 0), layout);
-            vm.global_lexical_load_ic.insert((fid, 0), lexical);
+            vm.global_lexical_load_ic
+                .insert((fid, 0), crate::gc_trace::RootCell::new(lexical));
             vm.global_object_load_ic.insert((fid, 1), object_load);
             vm.extra_realms[0]
                 .global_lexical_load_ic
-                .insert((fid, 0), lexical);
+                .insert((fid, 0), crate::gc_trace::RootCell::new(lexical));
             vm.extra_realms[0]
                 .global_object_load_ic
                 .insert((fid, 1), object_load);
@@ -1518,7 +1523,7 @@ mod tests {
             ));
             assert_eq!(vm.object_literal_layouts()[&(fid, 0)], layout);
             assert_eq!(
-                crate::read_upvalue(vm.gc_heap(), vm.global_lexical_load_ic[&(fid, 0)]),
+                crate::read_upvalue(vm.gc_heap(), vm.global_lexical_load_ic[&(fid, 0)].get()),
                 Value::boolean(true)
             );
             assert_eq!(vm.function_user_props[&fid].get(), vm.global_this.get());

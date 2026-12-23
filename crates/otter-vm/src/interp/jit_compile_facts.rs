@@ -182,7 +182,7 @@ impl Interpreter {
             let constant = function.const_index(instruction, 1)?;
             let key = owner.constant_cache_key(constant);
             if let Some(cell) = self.literal_cells().get(&key) {
-                if !literal_matches(op, cell) {
+                if !literal_matches(op, &cell) {
                     return None;
                 }
                 continue;

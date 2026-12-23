@@ -19,6 +19,8 @@
 //! - [`crate::Interpreter::run_eval_operands`]
 //! - [`crate::coerce::to_number_or_throw`]
 
+#![forbid(unsafe_code)]
+
 use crate::native_abi::CommittedValueError;
 use otter_bytecode::{Op, Operand};
 
@@ -38,18 +40,7 @@ impl Interpreter {
         site_idx: u32,
     ) -> Result<(), VmError> {
         let function_id = stack[frame_index].function_id;
-        let chunk_base = context
-            .function_base_for_function(function_id)
-            .ok_or(VmError::InvalidOperand)?;
-        let key = (chunk_base, site_idx);
-        let value = match self.template_objects.get(&key) {
-            Some(value) => *value,
-            None => {
-                let built = self.build_template_object(context, function_id, site_idx)?;
-                self.template_objects.insert(key, built);
-                built
-            }
-        };
+        let value = Value::array(self.get_template_object(context, function_id, site_idx)?);
         let frame = &mut stack[frame_index];
         write_register(frame, dst, value)?;
         frame.advance_pc()?;

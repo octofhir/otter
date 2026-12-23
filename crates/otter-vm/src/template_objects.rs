@@ -12,73 +12,136 @@
 //! both arrays are frozen before the cooked array becomes observable.
 //!
 //! # See also
-//! - `jit_class_value_ops` owns template-site caching and register publication.
+//! - `jit_class_value_ops` publishes the result to the destination register.
 //! - `object_internal_ops::array_define` owns Array descriptors and integrity.
 
-use crate::{ExecutionContext, Interpreter, Value, VmError, VmPropertyKey, object};
+#![forbid(unsafe_code)]
+
+use crate::{
+    ExecutionContext, Interpreter, JsArray, Value, VmError, VmPropertyKey, gc_trace::RootCell,
+    object,
+};
 
 impl Interpreter {
-    /// §13.2.8.4 GetTemplateObject steps 7–15.
-    pub(crate) fn build_template_object(
+    /// §13.2.8.4 GetTemplateObject. Enter the source realm before even
+    /// checking the cache: a caller cannot own or revive another realm's site.
+    pub(crate) fn get_template_object(
         &mut self,
         context: &ExecutionContext,
         function_id: u32,
         site_idx: u32,
-    ) -> Result<Value, VmError> {
-        let site = context
-            .template_site_for_function(function_id, site_idx)
-            .ok_or(VmError::InvalidOperand)?
-            .clone();
-        let build = |vm: &mut Self| {
-            vm.with_handle_scope(|vm, scope| {
-                let cooked = site
-                    .cooked
-                    .iter()
-                    .map(|entry| match entry {
-                        Some(units) => vm.scoped_utf16_string(scope, units),
-                        None => Ok(vm.scoped_value(scope, Value::undefined())),
-                    })
-                    .collect::<Result<Vec<_>, VmError>>()?;
-                let raw = site
-                    .raw
-                    .iter()
-                    .map(|text| vm.scoped_string(scope, text))
-                    .collect::<Result<Vec<_>, VmError>>()?;
-                let raw = vm.scoped_array_from(scope, &raw)?;
-                let strings = vm.scoped_array_from(scope, &cooked)?;
-                let array = vm
-                    .escape_scoped(strings)
-                    .as_array()
-                    .ok_or(VmError::InvalidOperand)?;
-                if !vm.define_array_expando_property(
-                    array,
-                    &VmPropertyKey::String("raw"),
-                    object::PartialPropertyDescriptor {
-                        value: Some(vm.escape_scoped(raw)),
-                        writable: Some(false),
-                        enumerable: Some(false),
-                        configurable: Some(false),
-                        ..Default::default()
-                    },
-                )? {
-                    return Err(VmError::InvalidOperand);
-                }
-                let array = vm
-                    .escape_scoped(raw)
-                    .as_array()
-                    .ok_or(VmError::InvalidOperand)?;
-                vm.set_array_integrity_level(array, true)?;
-                let array = vm
-                    .escape_scoped(strings)
-                    .as_array()
-                    .ok_or(VmError::InvalidOperand)?;
-                vm.set_array_integrity_level(array, true)?;
-                Ok(vm.escape_scoped(strings))
-            })
+    ) -> Result<JsArray, VmError> {
+        let chunk = context
+            .function_base_for_function(function_id)
+            .ok_or(VmError::InvalidOperand)?;
+        let key = (chunk, site_idx);
+        let lookup = |vm: &mut Self| {
+            if let Some(slot) = vm.template_objects.get(&key) {
+                return Ok(slot.get());
+            }
+            let array = vm.build_template_object(context, function_id, site_idx)?;
+            vm.template_objects.insert(key, RootCell::new(array));
+            Ok(array)
         };
         match self.foreign_function_realm(function_id) {
-            Some(realm) => self.with_host_realm_id(realm, build),
-            None => build(self),
+            Some(realm) => self.with_host_realm_id(realm, lookup),
+            None => lookup(self),
         }
+    }
+
+    fn build_template_object(
+        &mut self,
+        context: &ExecutionContext,
+        function_id: u32,
+        site_idx: u32,
+    ) -> Result<JsArray, VmError> {
+        let site = context
+            .template_site_for_function(function_id, site_idx)
+            .ok_or(VmError::InvalidOperand)?;
+        self.with_handle_scope(|vm, scope| {
+            let cooked = site
+                .cooked
+                .iter()
+                .map(|entry| match entry {
+                    Some(units) => vm.scoped_utf16_string(scope, units),
+                    None => Ok(vm.scoped_value(scope, Value::undefined())),
+                })
+                .collect::<Result<Vec<_>, VmError>>()?;
+            let raw = site
+                .raw
+                .iter()
+                .map(|text| vm.scoped_string(scope, text))
+                .collect::<Result<Vec<_>, VmError>>()?;
+            let raw = vm.scoped_array_from(scope, &raw)?;
+            let strings = vm.scoped_array_from(scope, &cooked)?;
+            let array = vm
+                .escape_scoped(strings)
+                .as_array()
+                .ok_or(VmError::InvalidOperand)?;
+            if !vm.define_array_expando_property(
+                array,
+                &VmPropertyKey::String("raw"),
+                object::PartialPropertyDescriptor {
+                    value: Some(vm.escape_scoped(raw)),
+                    writable: Some(false),
+                    enumerable: Some(false),
+                    configurable: Some(false),
+                    ..Default::default()
+                },
+            )? {
+                return Err(VmError::InvalidOperand);
+            }
+            let array = vm
+                .escape_scoped(raw)
+                .as_array()
+                .ok_or(VmError::InvalidOperand)?;
+            vm.set_array_integrity_level(array, true)?;
+            let array = vm
+                .escape_scoped(strings)
+                .as_array()
+                .ok_or(VmError::InvalidOperand)?;
+            vm.set_array_integrity_level(array, true)?;
+            vm.escape_scoped(strings)
+                .as_array()
+                .ok_or(VmError::InvalidOperand)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_template_cache_belongs_to_the_source_realm() {
+        let mut vm = Interpreter::new().unwrap();
+        let realm = vm.create_host_realm().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("template.js");
+        module.template_sites.push(otter_bytecode::TemplateSite {
+            cooked: vec![Some(vec![97])],
+            raw: vec!["a".into()],
+        });
+        let context = vm
+            .with_host_realm(realm, |vm| {
+                vm.link_module(module, crate::source_registry::SourceRegistry::default())
+                    .map_err(|_| VmError::InvalidOperand)
+            })
+            .unwrap();
+        let fid = context.function_base();
+        vm.with_runtime_roots(|vm| {
+            vm.with_handle_scope(|vm, scope| {
+                let array = vm.get_template_object(&context, fid, 0).unwrap();
+                let saved = vm.scoped_value(scope, Value::array(array));
+                assert!(vm.template_objects.is_empty());
+                vm.collect_minor_tracing_runtime_roots();
+                let hit = vm
+                    .with_host_realm(realm, |vm| vm.get_template_object(&context, fid, 0))
+                    .unwrap();
+                assert_eq!(Value::array(hit), vm.escape_scoped(saved));
+                assert_eq!(vm.get_template_object(&context, fid, 0).unwrap(), hit);
+            })
+        });
+        assert!(vm.dispose_host_realm(realm));
+        assert!(vm.get_template_object(&context, fid, 0).is_err());
     }
 }

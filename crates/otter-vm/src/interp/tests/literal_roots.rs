@@ -52,7 +52,7 @@ fn module(name: &str, constants: Vec<Constant>, loads: usize) -> BytecodeModule 
 }
 
 fn value(vm: &Interpreter, key: Key) -> Value {
-    *vm.literal_cells().get(&key).expect("materialized literal")
+    vm.literal_cells().get(&key).expect("materialized literal")
 }
 
 fn young(vm: &Interpreter, key: Key) -> bool {
@@ -65,14 +65,14 @@ fn young(vm: &Interpreter, key: Key) -> bool {
 fn addresses(vm: &Interpreter) -> BTreeMap<Key, usize> {
     vm.literal_cells()
         .iter()
-        .map(|(key, cell)| (*key, std::ptr::from_ref::<Value>(cell) as usize))
+        .map(|(key, cell)| (*key, cell.as_mut_ptr() as usize))
         .collect()
 }
 
 fn literal_root_count(vm: &Interpreter, roots: RootSet) -> usize {
     let mut literal_slots = BTreeSet::new();
-    for cell in vm.literal_cells().values() {
-        cell.trace_value_slots(&mut |slot| {
+    for (_, cell) in vm.literal_cells().iter() {
+        cell.trace(&mut |slot| {
             assert!(literal_slots.insert(slot as usize));
         });
     }

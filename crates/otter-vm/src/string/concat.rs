@@ -17,6 +17,9 @@
 //! # See also
 //! - `crate::runtime_stubs::string` owns compiled collecting root publication.
 
+#![forbid(unsafe_code)]
+
+use crate::gc_trace::RootCell;
 use otter_gc::SitePlacement;
 
 use crate::{Interpreter, JsString, Value, VmError, conversion, number};
@@ -28,7 +31,7 @@ impl Interpreter {
 
     /// GC-traced cached decimal strings: the small integers' and the other
     /// recently converted numbers'.
-    pub(crate) fn small_int_strings_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn number_strings_for_trace(&self) -> impl Iterator<Item = &RootCell<Value>> {
         self.number_strings.strings()
     }
 
@@ -54,9 +57,9 @@ impl Interpreter {
     ) -> Result<JsString, VmError> {
         let bits = f.to_bits();
         let index = crate::string::number_strings::number_string_index(bits);
-        let entry = self.number_strings.entries[index];
+        let entry = &self.number_strings.entries[index];
         if entry.bits == bits
-            && let Some(string) = entry.string.as_string(&self.gc_heap)
+            && let Some(string) = entry.string.get().as_string(&self.gc_heap)
         {
             return Ok(string);
         }
@@ -70,7 +73,7 @@ impl Interpreter {
                 .map_err(crate::oom_to_vm)?;
         self.number_strings.entries[index] = crate::string::number_strings::NumberStringEntry {
             bits,
-            string: Value::string(string),
+            string: RootCell::new(Value::string(string)),
         };
         Ok(string)
     }
@@ -95,12 +98,15 @@ impl Interpreter {
         if !(0..Self::SMALL_INT_STRING_CACHE).contains(&i) {
             return Ok(None);
         }
-        if let Some(cached) = self.number_strings.small[i as usize].as_string(&self.gc_heap) {
+        if let Some(cached) = self.number_strings.small[i as usize]
+            .get()
+            .as_string(&self.gc_heap)
+        {
             return Ok(Some(cached));
         }
         let s = number::ecma::number_to_string(f64::from(i), &mut self.gc_heap)
             .map_err(VmError::from)?;
-        self.number_strings.small[i as usize] = Value::string(s);
+        self.number_strings.small[i as usize].set(Value::string(s));
         Ok(Some(s))
     }
 

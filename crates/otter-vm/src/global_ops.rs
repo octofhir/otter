@@ -29,6 +29,9 @@
 //! - [`crate::executable`]
 //! - [`crate::object`]
 
+#![forbid(unsafe_code)]
+
+use crate::gc_trace::RootCell;
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;
 
@@ -129,8 +132,8 @@ impl Interpreter {
         // A previously-resolved lexical cell for this load site reads directly,
         // skipping the name-string hash and const-table lookup. The cell is
         // permanent once bound, so the only per-read check is the TDZ hole.
-        if let Some(&cell) = self.global_lexical_load_ic.get(&(function_id, name_idx)) {
-            let value = crate::read_upvalue(&self.gc_heap, cell);
+        if let Some(cell) = self.global_lexical_load_ic.get(&(function_id, name_idx)) {
+            let value = crate::read_upvalue(&self.gc_heap, cell.get());
             if !value.is_hole() {
                 return Ok(value);
             }
@@ -232,9 +235,10 @@ impl Interpreter {
             .map_err(CommittedValueError::JavaScript)?
         {
             if let Some(site) = cache_site
-                && let Some((cell, _)) = self.global_lexicals().get(name).copied()
+                && let Some((cell, _)) = self.global_lexicals().get(name)
             {
-                self.global_lexical_load_ic.insert(site, cell);
+                let cached = RootCell::new(cell.get());
+                self.global_lexical_load_ic.insert(site, cached);
             }
             return Ok(value);
         }
@@ -302,7 +306,7 @@ impl Interpreter {
         let Some((cell, _)) = self.global_lexicals().get(name) else {
             return Ok(None);
         };
-        let value = crate::read_upvalue(&self.gc_heap, *cell);
+        let value = crate::read_upvalue(&self.gc_heap, cell.get());
         if value.is_hole() {
             // `ThisUninitialized` is the engine's named-TDZ
             // `ReferenceError` vehicle (same as module bindings).
@@ -568,7 +572,7 @@ impl Interpreter {
         }
         let cell = crate::alloc_upvalue(&mut self.gc_heap, Value::hole())?;
         self.global_lexicals_mut()
-            .insert(name.into(), (cell, is_const));
+            .insert(name.into(), (RootCell::new(cell), is_const));
         // Generated code reads a global-object property only while it is an
         // own property: a lexical that shadows none invalidates no such read.
         if shadowed.is_some() {
@@ -688,7 +692,7 @@ impl Interpreter {
         let cell = self
             .global_lexicals()
             .get(name)
-            .map(|(cell, _)| *cell)
+            .map(|(cell, _)| cell.get())
             .ok_or(VmError::InvalidOperand)?;
         crate::store_upvalue(&mut self.gc_heap, cell, value);
         Ok(())
@@ -859,8 +863,9 @@ impl Interpreter {
             .string_constant_str_for_function(function_id, name_idx)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        if let Some(&(cell, is_const)) = self.global_lexicals().get(name) {
-            if is_const {
+        if let Some((cell, is_const)) = self.global_lexicals().get(name) {
+            let cell = cell.get();
+            if *is_const {
                 return Err(CommittedValueError::JavaScript(self.err_type(
                     (format!("Assignment to constant variable `{name}`")).into(),
                 )));

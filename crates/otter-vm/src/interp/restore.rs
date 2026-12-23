@@ -293,7 +293,9 @@ impl Interpreter {
             persistent_roots: crate::persistent_roots::PersistentRoots::new(),
             pending_atomic_waits: Vec::new(),
             intl_fallback_symbol: None,
-            typeof_strings: Box::new([crate::Value::undefined(); 8]),
+            typeof_strings: Box::new(
+                [const { crate::gc_trace::RootCell::new(crate::Value::undefined()) }; 8],
+            ),
             console_sink: crate::console::default_console_sink(),
             timer_scheduler: None,
             host_completion_sink: None,
@@ -376,9 +378,10 @@ impl Interpreter {
         // closures.
         for (name, cell, is_const) in &snapshot.global_lexicals {
             let cell = relocate_root(&interp.gc_heap, &relocation, *cell)?;
-            interp
-                .global_lexicals_mut()
-                .insert(name.clone(), (cell, *is_const));
+            interp.global_lexicals_mut().insert(
+                name.clone(),
+                (crate::gc_trace::RootCell::new(cell), *is_const),
+            );
         }
         for (key, symbol) in &snapshot.registered_symbols {
             let handle = relocate_root(&interp.gc_heap, &relocation, *symbol)?;

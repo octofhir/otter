@@ -1823,7 +1823,10 @@ impl Baker<'_> {
                 .const_index(&view.code_block, 1)
                 .ok_or(JitDebugPreHookExit::InvalidLiteralOperands)?;
             let key = owner.constant_cache_key(constant);
-            let Some(cell) = cells.get(&key).filter(|cell| literal_matches(op, cell)) else {
+            let Some((_, cell_addr)) = cells
+                .get_with_address(&key)
+                .filter(|(value, _)| literal_matches(op, value))
+            else {
                 if complete {
                     return Err(JitDebugPreHookExit::LiteralCellUnavailable);
                 }
@@ -1832,7 +1835,7 @@ impl Baker<'_> {
             view.literal_cells.insert(
                 instruction.byte_pc,
                 jit::JitLiteralCell {
-                    cell_addr: std::ptr::from_ref::<Value>(cell) as usize,
+                    cell_addr,
                     short_string: if op == Op::LoadString {
                         owner
                             .string_constant_units(constant)

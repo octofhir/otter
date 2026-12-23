@@ -1704,7 +1704,7 @@ fn call_method_number_to_string_builtin_fast_path() {
         .expect("string result")
         .to_lossy_string(interp.gc_heap());
     assert_eq!(result, "42");
-    assert!(!interp.number_strings.small[42].is_undefined());
+    assert!(!interp.number_strings.small[42].get().is_undefined());
 }
 
 #[test]

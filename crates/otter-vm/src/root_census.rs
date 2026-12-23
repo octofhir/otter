@@ -164,23 +164,27 @@ impl Interpreter {
             "template_objects",
             count(|v| {
                 for value in self.template_objects_for_trace() {
-                    value.trace_value_slots(v);
+                    value.trace_handle(v);
                 }
             }),
         );
         push(
             "literal_cells",
-            count(|v| {
-                for value in self.literal_cells_for_trace() {
-                    value.trace_value_slots(v);
-                }
-            }),
+            count(|v| self.trace_literal_cells(otter_gc::RootSet::All, v)),
         );
         push(
             "number_strings",
             count(|v| {
-                for value in self.small_int_strings_for_trace() {
-                    value.trace_value_slots(v);
+                for value in self.number_strings_for_trace() {
+                    value.trace(v);
+                }
+            }),
+        );
+        push(
+            "typeof_strings",
+            count(|v| {
+                for value in self.typeof_strings_for_trace() {
+                    value.trace(v);
                 }
             }),
         );
@@ -193,7 +197,7 @@ impl Interpreter {
             "global_lexicals",
             count(|v| {
                 for slot in self.global_lexicals_for_trace() {
-                    v(slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc);
+                    slot.trace_handle(v);
                 }
             }),
         );
@@ -201,7 +205,7 @@ impl Interpreter {
             "global_lexical_load_ic",
             count(|v| {
                 for slot in self.global_lexical_load_ic_for_trace() {
-                    v(slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc);
+                    slot.trace_handle(v);
                 }
             }),
         );

@@ -695,7 +695,7 @@ impl Interpreter {
     pub fn snapshot_global_lexicals(&self) -> Vec<(Box<str>, crate::UpvalueCell, bool)> {
         self.global_lexicals()
             .iter()
-            .map(|(name, (cell, is_const))| (name.clone(), *cell, *is_const))
+            .map(|(name, (cell, is_const))| (name.clone(), cell.get(), *is_const))
             .collect()
     }
 

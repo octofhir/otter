@@ -233,7 +233,7 @@ fn literal_sites(bundle: &JitArtifactBundle, function_id: u32) -> BTreeSet<u32> 
             region["kind"] == "instruction"
                 && region["operation"]
                     .as_str()
-                    .is_some_and(|operation| operation.contains(" LoadLiteral("))
+                    .is_some_and(|operation| operation.contains(" LoadLiteral {"))
         })
         .map(|region| {
             assert_eq!(region["functionId"].as_u64(), Some(u64::from(function_id)));

@@ -32,6 +32,7 @@ use otter_gc::raw::RawGc;
 pub type GcRootVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
 
 /// A single mutable root word owned by an interpreter, arena or call.
+#[repr(transparent)]
 #[derive(Debug, Clone)]
 pub(crate) struct RootCell<T: Copy>(std::cell::Cell<T>);
 

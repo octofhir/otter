@@ -15,15 +15,17 @@
 //!   computes the same index.
 //! - The tables live in one boxed cell whose address never changes while the
 //!   isolate does. Every string is traced as a root, so a collection rewrites
-//!   it in place.
+//!   its transparent root cell in place without changing the table stride.
 //! - Decimal bytes are the same canonical Number text as the boxed cache.
 //!   They contain no heap references and can be borrowed without allocating.
 //!
 //! # See also
 //! - `super::concat` fills the tables on conversion.
 
-use crate::Value;
+#![forbid(unsafe_code)]
+
 use crate::number::ecma::{ECMA_BUF_LEN, f64_to_ecma_string_buf};
+use crate::{Value, gc_trace::RootCell};
 
 /// Upper bound (exclusive) of the small integers cached by value.
 pub const NUMBER_STRINGS_SMALL: usize = 1024;
@@ -55,12 +57,12 @@ impl DecimalText {
 
 /// One direct-mapped entry.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NumberStringEntry {
+#[derive(Debug)]
+pub(crate) struct NumberStringEntry {
     /// The Number's IEEE bits.
     pub bits: u64,
     /// Its decimal string, or `undefined` while the entry is empty.
-    pub string: Value,
+    pub string: RootCell<Value>,
 }
 
 /// Boxed Number strings and recent text before boxing.
@@ -68,9 +70,9 @@ pub struct NumberStringEntry {
 #[derive(Debug)]
 pub struct NumberStrings {
     /// The decimal string of each small integer, or `undefined`.
-    pub small: [Value; NUMBER_STRINGS_SMALL],
+    pub(crate) small: [RootCell<Value>; NUMBER_STRINGS_SMALL],
     /// Other Numbers' strings, by [`number_string_index`] of their bits.
-    pub entries: [NumberStringEntry; NUMBER_STRINGS_ENTRIES],
+    pub(crate) entries: [NumberStringEntry; NUMBER_STRINGS_ENTRIES],
     /// Decimal text cached without materializing a traced JS string.
     decimal: [DecimalText; 1 << DECIMAL_TEXT_BITS],
 }
@@ -83,10 +85,12 @@ impl NumberStrings {
     #[must_use]
     pub(crate) fn empty() -> Box<Self> {
         Box::new(Self {
-            small: [Value::undefined(); NUMBER_STRINGS_SMALL],
-            entries: [NumberStringEntry {
-                bits: 0,
-                string: Value::undefined(),
+            small: [const { RootCell::new(Value::undefined()) }; NUMBER_STRINGS_SMALL],
+            entries: [const {
+                NumberStringEntry {
+                    bits: 0,
+                    string: RootCell::new(Value::undefined()),
+                }
             }; NUMBER_STRINGS_ENTRIES],
             decimal: [DecimalText::EMPTY; 1 << DECIMAL_TEXT_BITS],
         })
@@ -117,11 +121,11 @@ impl NumberStrings {
     }
 
     /// Every cached string.
-    pub(crate) fn strings(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn strings(&self) -> impl Iterator<Item = &RootCell<Value>> {
         self.small
             .iter()
             .chain(self.entries.iter().map(|entry| &entry.string))
-            .filter(|value| !value.is_undefined())
+            .filter(|value| !value.get().is_undefined())
     }
 }
 

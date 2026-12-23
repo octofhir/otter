@@ -330,12 +330,10 @@ impl BakeEnv {
     /// The global declarative binding `name`: its cell and whether it is
     /// constant.
     pub(crate) fn global_lexical(&self, name: &str) -> Option<(crate::UpvalueCell, bool)> {
-        self.shared
-            .global_lexicals
-            .read_briefly()
-            .or_else(|| self.contend())?
-            .get(name)
-            .copied()
+        match self.shared.try_global_lexical(name) {
+            Ok(binding) => binding,
+            Err(()) => self.contend(),
+        }
     }
 
     /// The global declarative record's name-set identity.

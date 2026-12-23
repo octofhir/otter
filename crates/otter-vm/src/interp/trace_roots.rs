@@ -19,15 +19,6 @@ impl Interpreter {
         for realm in &self.extra_realms {
             realm.rejection_tracker.visit_function_ids(visitor);
         }
-        for value in self.template_objects.values() {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-        for value in self.literal_cells().values() {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-        for value in self.small_int_strings_for_trace() {
-            crate::code_liveness::visit_value(value, visitor);
-        }
         self.handle_arena.visit_function_ids(visitor);
         self.microtasks.visit_function_ids(visitor);
         self.timer_callbacks.visit_function_ids(visitor);
@@ -59,9 +50,6 @@ impl Interpreter {
                 .filter_map(|record| record.error())
             {
                 crate::code_liveness::visit_value(&error, visitor);
-            }
-            for value in realm.template_objects.values() {
-                crate::code_liveness::visit_value(value, visitor);
             }
         }
     }
@@ -101,7 +89,9 @@ impl Interpreter {
     }
 
     /// Global declarative-record cells for the GC root walk.
-    pub(crate) fn global_lexicals_for_trace(&self) -> impl Iterator<Item = &crate::UpvalueCell> {
+    pub(crate) fn global_lexicals_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<crate::UpvalueCell>> {
         self.global_lexicals().values().map(|(cell, _)| cell)
     }
 
@@ -110,7 +100,7 @@ impl Interpreter {
     /// root slot in place, so the cache copies must be visited too.
     pub(crate) fn global_lexical_load_ic_for_trace(
         &self,
-    ) -> impl Iterator<Item = &crate::UpvalueCell> {
+    ) -> impl Iterator<Item = &gc_trace::RootCell<crate::UpvalueCell>> {
         self.global_lexical_load_ic.values()
     }
 

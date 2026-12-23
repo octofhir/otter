@@ -100,7 +100,7 @@ impl<'a> RuntimeState<'a> {
         }
         // 2b-ter) Template-object realm cache (§13.2.8.4).
         for value in interp.template_objects_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace_handle(visitor);
         }
         // String and BigInt literals materialized from bytecode constant pools.
         // Immutable primitives can be reused across executions, but the cached
@@ -108,8 +108,8 @@ impl<'a> RuntimeState<'a> {
         interp.trace_literal_cells(roots, visitor);
         // Cached small-integer decimal strings (`SmallStrings`-style). Immutable
         // shared handles that must move with the heap.
-        for value in interp.small_int_strings_for_trace() {
-            value.trace_value_slots(visitor);
+        for value in interp.number_strings_for_trace() {
+            value.trace(visitor);
         }
         // 2b-quater) Shared scope-handle arena — native value-building and
         // serializer scratch roots.
@@ -121,13 +121,11 @@ impl<'a> RuntimeState<'a> {
         interp.persistent_roots_for_trace().trace_gc_roots(visitor);
         // 2c) Global declarative-record cells (§9.1.1.4 script
         // top-level lexical bindings).
-        for slot in interp.global_lexicals_for_trace() {
-            let p = slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc;
-            visitor(p);
-        }
-        for slot in interp.global_lexical_load_ic_for_trace() {
-            let p = slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc;
-            visitor(p);
+        for slot in interp
+            .global_lexicals_for_trace()
+            .chain(interp.global_lexical_load_ic_for_trace())
+        {
+            slot.trace_handle(visitor);
         }
         for ns in interp.module_namespaces_for_trace() {
             ns.trace_handle(visitor);
@@ -153,7 +151,7 @@ impl<'a> RuntimeState<'a> {
             symbol.trace_value_slots(visitor);
         }
         for value in interp.typeof_strings_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
         interp
             .well_known_symbols_for_trace()

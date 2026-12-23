@@ -399,7 +399,7 @@ pub(crate) struct RealmState {
     pub(crate) realm_intrinsics: realm_intrinsics::RealmIntrinsics,
     pub(crate) regexp_legacy: regexp_legacy::RegExpLegacyState,
     pub(crate) iterator_prototypes: iterator_state::IteratorPrototypes,
-    pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), Value>,
+    pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), gc_trace::RootCell<JsArray>>,
     pub(crate) realm_context: Option<ExecutionContext>,
     pub(crate) module_environments:
         std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
@@ -407,9 +407,10 @@ pub(crate) struct RealmState {
         std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     pub(crate) module_init_closures:
         std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<Value>>,
-    pub(crate) global_lexicals: rustc_hash::FxHashMap<Box<str>, (crate::UpvalueCell, bool)>,
+    pub(crate) global_lexicals: compile_shared::GlobalLexicals,
     pub(crate) global_lexical_epoch: u64,
-    pub(crate) global_lexical_load_ic: rustc_hash::FxHashMap<(u32, u32), crate::UpvalueCell>,
+    pub(crate) global_lexical_load_ic:
+        rustc_hash::FxHashMap<(u32, u32), gc_trace::RootCell<crate::UpvalueCell>>,
     pub(crate) global_object_load_ic:
         rustc_hash::FxHashMap<(u32, u32), crate::global_ops::GlobalObjectLoadCache>,
     pub(crate) module_evaluation_depth: u32,
@@ -440,8 +441,8 @@ impl RealmState {
         self.realm_intrinsics.trace_roots(visitor);
         self.regexp_legacy.trace_roots(visitor);
         self.iterator_prototypes.trace(visitor);
-        for value in self.template_objects.values() {
-            value.trace_value_slots(visitor);
+        for array in self.template_objects.values() {
+            array.trace_handle(visitor);
         }
         if let Some(symbol) = &self.intl_fallback_symbol {
             symbol.trace_value_slots(visitor);
@@ -458,13 +459,13 @@ impl RealmState {
         for closure in self.module_init_closures.values() {
             closure.trace(visitor);
         }
-        for (slot, _) in self.global_lexicals.values() {
-            let pointer = slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc;
-            visitor(pointer);
-        }
-        for slot in self.global_lexical_load_ic.values() {
-            let pointer = slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc;
-            visitor(pointer);
+        for slot in self
+            .global_lexicals
+            .values()
+            .map(|(slot, _)| slot)
+            .chain(self.global_lexical_load_ic.values())
+        {
+            slot.trace_handle(visitor);
         }
         for record in self.module_records.values() {
             if let Some(meta) = &record.import_meta {
@@ -858,7 +859,7 @@ pub struct Interpreter {
     /// §13.2.8.4 GetTemplateObject realm cache — one frozen
     /// template-strings object per tagged-template site, keyed by
     /// `(chunk function_base, site index)`.
-    template_objects: rustc_hash::FxHashMap<(u32, u32), Value>,
+    template_objects: rustc_hash::FxHashMap<(u32, u32), gc_trace::RootCell<JsArray>>,
     /// The mutator's ownership of [`Self::compile_shared`].
     mutator: mutator_owned::MutatorToken,
     /// The tables compilations read, shared with compiler threads.
@@ -1061,7 +1062,8 @@ pub struct Interpreter {
     /// table lookup, and the object-record `[[Get]]` ladder. The cells are GC
     /// roots traced alongside [`Self::global_lexicals`]; only lexical hits are
     /// cached, so object-record globals never produce a stale entry.
-    pub(crate) global_lexical_load_ic: rustc_hash::FxHashMap<(u32, u32), crate::UpvalueCell>,
+    pub(crate) global_lexical_load_ic:
+        rustc_hash::FxHashMap<(u32, u32), gc_trace::RootCell<crate::UpvalueCell>>,
     /// Per-load-site cache of own data slots on the global object. A matching
     /// hidden-class identity proves the slot still names the same data
     /// property; structural mutation changes the shape and global lexical
@@ -1384,7 +1386,7 @@ pub struct Interpreter {
     /// The eight `typeof` result strings, created on first use and shared
     /// by every `typeof` so the operator never allocates. Traced as GC roots
     /// once created.
-    typeof_strings: Box<[Value; 8]>,
+    typeof_strings: Box<[gc_trace::RootCell<Value>; 8]>,
     /// Embedder-overridable sink behind the `console` namespace.
     /// Defaults to the process's standard output and standard error
     /// via [`console::StdConsoleSink`].
@@ -1517,13 +1519,10 @@ impl Interpreter {
     }
 
     /// Root-tracing view of the template-object cache.
-    pub(crate) fn template_objects_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn template_objects_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<JsArray>> {
         self.template_objects.values()
-    }
-
-    /// Root-tracing view of the literal cells.
-    pub(crate) fn literal_cells_for_trace(&self) -> impl Iterator<Item = &Value> {
-        self.literal_cells().values()
     }
 
     pub(crate) fn array_boilerplates_for_trace(
@@ -1550,8 +1549,8 @@ impl Interpreter {
     #[cfg(test)]
     fn literal_cell_addr_for_test(&self, context: &ExecutionContext, idx: u32) -> Option<usize> {
         self.literal_cells()
-            .get(&context.constant_cache_key(idx))
-            .map(|cell| std::ptr::from_ref::<Value>(cell) as usize)
+            .get_with_address(&context.constant_cache_key(idx))
+            .map(|(_, address)| address)
     }
 
     /// Trace every live scope-handle slot as a GC root. Called from the runtime
@@ -1570,7 +1569,7 @@ impl Interpreter {
             if !value.is_string() {
                 return Err(VmError::InvalidOperand);
             }
-            return Ok(*value);
+            return Ok(value);
         }
         let units = context
             .string_constant_units(idx)
@@ -1609,16 +1608,17 @@ impl Interpreter {
         kind: otter_bytecode::TypeOfKind,
     ) -> Result<Value, otter_gc::OutOfMemory> {
         let slot = kind as usize;
-        if !self.typeof_strings[slot].is_undefined() {
-            return Ok(self.typeof_strings[slot]);
+        let cached = self.typeof_strings[slot].get();
+        if !cached.is_undefined() {
+            return Ok(cached);
         }
         let string = crate::JsString::from_str(kind.name(), &mut self.gc_heap)?;
-        self.typeof_strings[slot] = Value::string(string);
+        self.typeof_strings[slot].set(Value::string(string));
         Ok(Value::string(string))
     }
 
     /// Trace accessor for the shared `typeof` result strings.
-    pub(crate) fn typeof_strings_for_trace(&self) -> &[Value; 8] {
+    pub(crate) fn typeof_strings_for_trace(&self) -> &[gc_trace::RootCell<Value>; 8] {
         &self.typeof_strings
     }
 

@@ -18,7 +18,7 @@
 //! - `crate::compile_shared` owns the compiler/mutator sharing boundary.
 //! - `crate::interp::jit_bake` embeds cell addresses into native relocations.
 
-use crate::gc_trace::GcRootVisitor;
+use crate::gc_trace::{GcRootVisitor, RootCell};
 use crate::mutator_owned::MutatorToken;
 use crate::{Interpreter, Value};
 use otter_gc::RootSet;
@@ -30,18 +30,21 @@ type LiteralKey = (usize, u32);
 
 #[derive(Default)]
 pub(crate) struct LiteralCells {
-    cells: FxHashMap<LiteralKey, Box<Value>>,
+    cells: FxHashMap<LiteralKey, Box<RootCell<Value>>>,
     young: RefCell<Vec<LiteralKey>>,
 }
 
 impl LiteralCells {
     #[inline]
-    pub(crate) fn get(&self, key: &LiteralKey) -> Option<&Value> {
-        self.cells.get(key).map(Box::as_ref)
+    pub(crate) fn get(&self, key: &LiteralKey) -> Option<Value> {
+        self.cells.get(key).map(|cell| cell.get())
     }
 
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
-        self.cells.values().map(Box::as_ref)
+    /// The compiler gets a copy for validation and an opaque address for
+    /// code generation, never a borrow of the collector-writable value.
+    pub(crate) fn get_with_address(&self, key: &LiteralKey) -> Option<(Value, usize)> {
+        let cell = self.cells.get(key)?;
+        Some((cell.get(), cell.as_mut_ptr() as usize))
     }
 
     /// Canonicalize a successful cold materialization without replacing a
@@ -51,7 +54,7 @@ impl LiteralCells {
             panic!("literal cells canonicalize once");
         };
         self.young.get_mut().push(key);
-        entry.insert(Box::new(value));
+        entry.insert(Box::new(RootCell::new(value)));
     }
 
     pub(crate) fn remove_sources(&mut self, identities: &FxHashSet<usize>) {
@@ -68,7 +71,7 @@ impl LiteralCells {
                 .cells
                 .get(key)
                 .expect("frontier owns a live literal cell");
-            let Some(raw) = value.as_raw_gc() else {
+            let Some(raw) = value.get().as_raw_gc() else {
                 return false;
             };
             // SAFETY: this handle was read from a strongly rooted cell. The
@@ -88,8 +91,8 @@ impl LiteralCells {
     ) {
         match roots {
             RootSet::All => {
-                for value in self.values() {
-                    value.trace_value_slots(visitor);
+                for value in self.cells.values() {
+                    value.trace(visitor);
                 }
             }
             RootSet::Young => {
@@ -97,7 +100,7 @@ impl LiteralCells {
                     self.cells
                         .get(key)
                         .expect("frontier owns a live literal cell")
-                        .trace_value_slots(visitor);
+                        .trace(visitor);
                 }
             }
         }
@@ -124,13 +127,16 @@ impl LiteralCells {
     }
 
     #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&LiteralKey, &Value)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&LiteralKey, &RootCell<Value>)> {
         self.cells.iter().map(|(key, value)| (key, value.as_ref()))
     }
 
     #[cfg(test)]
     pub(crate) fn clear_value_for_test(&mut self, key: &LiteralKey) {
-        **self.cells.get_mut(key).expect("prepared literal cell") = Value::hole();
+        self.cells
+            .get(key)
+            .expect("prepared literal cell")
+            .set(Value::hole());
     }
 
     #[cfg(test)]

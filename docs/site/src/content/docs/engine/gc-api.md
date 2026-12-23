@@ -177,6 +177,21 @@ and bare function prototype slots also live in `RootCell` storage.
 allocation or put it in a handle scope. Generated calls read the active
 cell directly; switching realms swaps the contents at that address.
 
+Global lexical bindings and load caches own separate cells for the same
+upvalue. Collection updates both copies, including those in parked realms.
+The compiler reads a copy of the binding under the heap read guard and
+never borrows a writable root from the shared table.
+
+Tagged templates cache a rooted array in the source realm, keyed by
+chunk and site. Lookup enters that realm even on a hit. The frozen array
+keeps its raw strings alive through its own `.raw` property.
+
+String and BigInt literals keep stable boxed cells. The compiler receives
+a copy for validation and the cell address for generated loads. Minor GC
+visits the young subset; full GC and the root census visit every cell.
+The decimal and `typeof` string tables use transparent cells with the same
+word spacing as generated loads.
+
 Iterator prototypes use the same ordered set of root cells for the active
 realm, parked realms and snapshots. Each iterator traces its own prototype
 override and property bag, even after exhaustion. Changing either edge

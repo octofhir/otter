@@ -41,7 +41,7 @@ impl Interpreter {
             if !value.is_big_int() {
                 return Err(VmError::InvalidOperand);
             }
-            return Ok(*value);
+            return Ok(value);
         }
         let decimal = context
             .bigint_decimal_constant(idx)

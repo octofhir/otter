@@ -822,3 +822,80 @@ fn global_and_function_cells_follow_the_same_young_object() {
             .set(vm.escape_scoped(saved).as_object().unwrap());
     });
 }
+
+#[test]
+fn lexical_record_and_load_cache_follow_active_and_parked_relocation() {
+    use crate::{Value, gc_trace::RootCell, upvalue::UpvalueCellBody};
+
+    let mut vm = Interpreter::new().unwrap();
+    let realm = vm.create_host_realm().unwrap();
+    for parked in [false, true] {
+        // Production bindings start tenured. Allocate in the nursery here
+        // so neither the name table nor the load cache can skip relocation.
+        let cell = vm
+            .gc_heap
+            .alloc(UpvalueCellBody {
+                value: Value::boolean(parked),
+            })
+            .unwrap();
+        let before = cell.offset();
+        vm.global_lexicals_mut()
+            .insert("test".into(), (RootCell::new(cell), true));
+        vm.global_lexical_load_ic
+            .insert((1, 0), RootCell::new(cell));
+        if parked {
+            vm.with_host_realm(realm, |vm| {
+                assert!(!vm.global_lexicals().contains_key("test"));
+                vm.collect_minor_tracing_runtime_roots();
+                Ok(())
+            })
+            .unwrap();
+        } else {
+            vm.collect_minor_tracing_runtime_roots();
+        }
+        let (slot, is_const) = &vm.global_lexicals()["test"];
+        let moved = slot.get();
+        assert_ne!(before, moved.offset());
+        assert!(*is_const);
+        assert_eq!(vm.global_lexical_load_ic[&(1, 0)].get(), moved);
+        assert_eq!(
+            crate::read_upvalue(&vm.gc_heap, moved),
+            Value::boolean(parked)
+        );
+    }
+}
+
+#[test]
+fn generated_string_tables_retain_relocated_values_at_fixed_addresses() {
+    use crate::Value;
+    let mut vm = Interpreter::new().unwrap();
+    let numbers = vm.jit_number_strings_addr();
+    let types = vm.typeof_strings_for_trace().as_ptr();
+    vm.with_handle_scope(|vm, scope| {
+        for input in [Value::number_i32(517), Value::number_f64(1234.125)] {
+            let string = vm.generated_number_string(input).unwrap();
+            let before = string.handle().offset();
+            let saved = vm.scoped_value(scope, Value::string(string));
+            vm.collect_minor_tracing_runtime_roots();
+            let moved = vm.escape_scoped(saved);
+            assert_ne!(
+                before,
+                moved.as_string(vm.gc_heap()).unwrap().handle().offset()
+            );
+            assert_eq!(numbers, vm.jit_number_strings_addr());
+            assert_eq!(
+                Value::string(vm.generated_number_string(input).unwrap()),
+                moved
+            );
+        }
+        let kind = otter_bytecode::TypeOfKind::Number;
+        let result = vm.typeof_string_value(kind).unwrap();
+        let saved = vm.scoped_value(scope, result);
+        vm.collect_minor_tracing_runtime_roots();
+        assert_eq!(types, vm.typeof_strings_for_trace().as_ptr());
+        assert_eq!(
+            vm.typeof_string_value(kind).unwrap(),
+            vm.escape_scoped(saved)
+        );
+    });
+}

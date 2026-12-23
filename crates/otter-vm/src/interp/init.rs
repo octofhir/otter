@@ -238,8 +238,6 @@ impl Interpreter {
             function_prototype_slots: std::collections::HashMap::new(),
             function_non_extensible: std::collections::HashSet::new(),
             function_deleted_metadata: std::collections::HashSet::new(),
-            iterator_prototype_overrides: None,
-            iterator_user_props: None,
             persistent_roots: persistent_roots::PersistentRoots::new(),
             pending_atomic_waits: Vec::new(),
             intl_fallback_symbol: None,
@@ -702,28 +700,6 @@ impl Interpreter {
                 object::DescriptorKind::Data { value } => Some(value),
                 object::DescriptorKind::Accessor { .. } => None,
             })
-    }
-
-    pub(crate) fn register_iterator_prototype_override(
-        &mut self,
-        handle: IteratorHandle,
-        prototype: Option<Value>,
-    ) {
-        // Stamp the override only for iterators minted while a
-        // non-default realm is active, mirroring the array policy: a
-        // bare iterator then uniquely means "default realm", and
-        // resolution routes it through the never-swapped default-realm
-        // prototype copies. Same-realm iterators (the overwhelming
-        // majority: every for-of / spread / apply drain mints one) stay
-        // bare, because unconditionally inserting them into
-        // `non_gc_exotic_prototype_overrides` grew a GC-traced map by one
-        // entry per iterator ever created: entries never die (the key is a
-        // reusable header address), every scavenge re-traced the whole map,
-        // and the raytrace benchmark degraded ~200x.
-        if !self.active_realm_is_extra {
-            return;
-        }
-        self.set_non_gc_exotic_prototype_override(&Value::iterator(handle), prototype);
     }
 
     pub(crate) fn current_array_prototype_override(&self) -> Option<Value> {

@@ -247,7 +247,7 @@ impl Interpreter {
                 let changed = &mut ordered[slot.offset as usize];
                 changed.1 = flags;
                 changed.2 = is_accessor;
-                self.with_descriptor_anchored(descriptor, |this| {
+                self.with_scoped_descriptor(descriptor, |this| {
                     let state = object::state(*obj_ref, &this.gc_heap).with_dictionary(false);
                     this.rebuild_shape_from_slots(obj_ref, &ordered, state)
                 })?
@@ -258,7 +258,7 @@ impl Interpreter {
             let completed = descriptor.complete_for_new_property();
             let flags = completed.flags;
             let is_accessor = matches!(completed.kind, object::DescriptorKind::Accessor { .. });
-            self.with_descriptor_anchored(descriptor, |this| {
+            self.with_scoped_descriptor(descriptor, |this| {
                 this.transition_shape(shape, key, obj_ref, flags, is_accessor, None)
             })?
         } else {

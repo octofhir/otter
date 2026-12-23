@@ -19,9 +19,16 @@
 //!   `BOUND_FUNCTION_BODY_TYPE_TAG` so the eight-byte tagged
 //!   [`crate::Value`] family-dispatch can disambiguate them).
 //!
+//! # Invariants
+//! - Each iterator owns its prototype override and property bag independently
+//!   of state transitions. Both edges participate in every strong trace.
+//! - Writes to an existing iterator must notify the generational barrier.
+//!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-iterator-objects>
 //! - <https://tc39.es/proposal-iterator-helpers/>
+
+#![forbid(unsafe_code)]
 
 use crate::Value;
 use crate::array::JsArray;
@@ -51,16 +58,53 @@ pub struct IteratorBody {
     map: otter_gc::cell_map::TypeMap<ITERATOR_STATE_TYPE_TAG>,
     /// What the iterator walks and how far it got.
     pub state: IteratorState,
+    // Undefined selects the default prototype; null is an explicit override.
+    prototype: Value,
+    properties: Value,
 }
 
 impl IteratorBody {
     /// A fresh iterator body over `state`.
     #[must_use]
-    pub fn new(state: IteratorState) -> Self {
+    pub fn new(state: IteratorState, prototype: Option<Value>) -> Self {
         Self {
             map: otter_gc::cell_map::TypeMap::NEW,
             state,
+            prototype: prototype.unwrap_or_else(Value::undefined),
+            properties: Value::undefined(),
         }
+    }
+
+    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
+        crate::code_liveness::visit_value(&self.prototype, visitor);
+        self.state.visit_function_ids(visitor);
+    }
+
+    pub(crate) fn prototype(&self) -> Option<Value> {
+        (!self.prototype.is_undefined()).then_some(self.prototype)
+    }
+
+    pub(crate) fn properties(&self) -> Option<crate::JsObject> {
+        self.properties.as_object()
+    }
+
+    pub(crate) fn set_prototype(heap: &mut otter_gc::GcHeap, owner: IteratorHandle, proto: Value) {
+        heap.with_payload(owner, |body| body.prototype = proto);
+        heap.record_write(owner, &proto);
+    }
+
+    pub(crate) fn set_properties(
+        heap: &mut otter_gc::GcHeap,
+        owner: IteratorHandle,
+        bag: crate::JsObject,
+    ) {
+        heap.with_payload(owner, |body| body.properties = Value::object(bag));
+        heap.record_write(owner, &bag);
+    }
+
+    fn trace_properties(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        self.prototype.trace_value_slot_mut(visitor);
+        self.properties.trace_value_slot_mut(visitor);
     }
 }
 
@@ -86,14 +130,17 @@ impl otter_gc::SafeTraceable for IteratorBody {
         otter_gc::cell_map::MapWord::of_type(ITERATOR_STATE_TYPE_TAG);
 
     fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        self.trace_properties(visitor);
         self.state.trace_slots_safe(visitor);
     }
 
     fn trace_remembered_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        self.trace_properties(visitor);
         self.state.trace_remembered_slots_safe(visitor);
     }
 
     fn trace_pending_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        self.trace_properties(visitor);
         self.state.trace_pending_slots_safe(visitor);
     }
 

@@ -782,7 +782,7 @@ impl Interpreter {
         if let Some(temporal) = value.as_temporal(&self.gc_heap) {
             return temporal.expando(&self.gc_heap);
         }
-        // Intl service objects and iterators keep theirs in a side table.
+        // Intl service objects and iterators trace their own bags.
         self.non_gc_exotic_user_props(value)
     }
 

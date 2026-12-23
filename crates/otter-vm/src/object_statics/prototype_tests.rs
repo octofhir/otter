@@ -63,9 +63,8 @@ fn set_prototype_returns_current_array_after_collecting_sidecar_birth() {
                         .raw(prototype)
                         .as_object()
                         .map(|object| object.offset());
-                    assert!(unsafe {
-                        (*scope.raw(receiver).as_array().unwrap().as_header_ptr()).is_young()
-                    });
+                    // The offset change below proves the receiver actually
+                    // moved, without borrowing a raw header across the call.
                     let current = scope.raw(receiver).as_array().unwrap();
                     assert!(scope.context().heap().read_payload(current, |body| {
                         body.exotic.is_null() && body.expando.is_null()

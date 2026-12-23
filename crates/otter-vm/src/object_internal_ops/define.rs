@@ -8,6 +8,8 @@
 //! # Invariants
 //! - An array define keeps `length` and the dense range consistent before it
 //!   reports success, so no partially applied descriptor is observable.
+//! - A scoped descriptor stores only local handles and flags, never copies
+//!   of the moving values it must reload after an allocation.
 //! - Proxy defines keep the proxy, target, key value, and both descriptors
 //!   rooted across trap argument construction, reentry, and invariant checks.
 //!
@@ -15,13 +17,84 @@
 //! - `super::array_define` owns Array descriptors, length and expando policy.
 //! - `super::set_delete` owns assignment and receiver definition.
 
+#![forbid(unsafe_code)]
+
 use super::*;
 use crate::activation_stack::ActivationStack;
+use crate::handles::{HandleScope, Local};
 use crate::native_abi::CommittedValueError;
 use crate::{
     ExecutionContext, Interpreter, Value, VmError, VmPropertyKey, abstract_ops, array, object,
 };
 use smallvec::SmallVec;
+
+struct ScopedDescriptor<'s> {
+    value: Option<Local<'s>>,
+    get: Option<Local<'s>>,
+    set: Option<Local<'s>>,
+    writable: Option<bool>,
+    enumerable: Option<bool>,
+    configurable: Option<bool>,
+}
+
+impl<'s> ScopedDescriptor<'s> {
+    fn new(
+        vm: &mut Interpreter,
+        scope: &'s HandleScope,
+        desc: object::PartialPropertyDescriptor,
+    ) -> Self {
+        Self {
+            value: desc.value.map(|v| vm.scoped_value(scope, v)),
+            get: desc.get.map(|v| vm.scoped_value(scope, v)),
+            set: desc.set.map(|v| vm.scoped_value(scope, v)),
+            writable: desc.writable,
+            enumerable: desc.enumerable,
+            configurable: desc.configurable,
+        }
+    }
+
+    fn current(&self, vm: &Interpreter) -> object::PartialPropertyDescriptor {
+        object::PartialPropertyDescriptor {
+            value: self.value.map(|v| vm.escape_scoped(v)),
+            get: self.get.map(|v| vm.escape_scoped(v)),
+            set: self.set.map(|v| vm.escape_scoped(v)),
+            writable: self.writable,
+            enumerable: self.enumerable,
+            configurable: self.configurable,
+        }
+    }
+
+    /// FromPropertyDescriptor preserves absent fields and explicit undefined.
+    fn to_object(
+        &self,
+        vm: &mut Interpreter,
+        scope: &'s HandleScope,
+    ) -> Result<Local<'s>, VmError> {
+        let obj = vm.scoped_object(scope)?;
+        for (name, field) in [
+            ("value", self.value),
+            (
+                "writable",
+                self.writable.map(|v| vm.scoped_boolean(scope, v)),
+            ),
+            ("get", self.get),
+            ("set", self.set),
+            (
+                "enumerable",
+                self.enumerable.map(|v| vm.scoped_boolean(scope, v)),
+            ),
+            (
+                "configurable",
+                self.configurable.map(|v| vm.scoped_boolean(scope, v)),
+            ),
+        ] {
+            if let Some(field) = field {
+                vm.scoped_set(scope, obj, name, field)?;
+            }
+        }
+        Ok(obj)
+    }
+}
 
 impl Interpreter {
     /// Evaluate and define a descriptor for either Object or Reflect. The caller
@@ -71,37 +144,17 @@ impl Interpreter {
         })
     }
 
-    /// Run an allocating step (typically a lazy expando-bag ensure) with the
-    /// descriptor's payload values parked on the iteration-anchor stack, and
-    /// hand back the step's result together with the relocated descriptor.
-    /// A raw descriptor held across the allocation would carry pre-move
-    /// handles into the define that follows.
-    pub(crate) fn with_descriptor_anchored<T, E>(
+    /// Reload all present descriptor fields after an allocating step.
+    pub(crate) fn with_scoped_descriptor<T, E>(
         &mut self,
         descriptor: object::PartialPropertyDescriptor,
         step: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<(T, object::PartialPropertyDescriptor), E> {
-        let mut descriptor = descriptor;
-        let slots = [
-            descriptor.value.map(|v| self.push_iteration_anchor(v) - 1),
-            descriptor.get.map(|v| self.push_iteration_anchor(v) - 1),
-            descriptor.set.map(|v| self.push_iteration_anchor(v) - 1),
-        ];
-        let base = slots.iter().flatten().min().copied();
-        let outcome = step(self);
-        if let Some(slot) = slots[0] {
-            descriptor.value = Some(self.iteration_anchor(slot));
-        }
-        if let Some(slot) = slots[1] {
-            descriptor.get = Some(self.iteration_anchor(slot));
-        }
-        if let Some(slot) = slots[2] {
-            descriptor.set = Some(self.iteration_anchor(slot));
-        }
-        if let Some(base) = base {
-            self.pop_iteration_anchors_to(base);
-        }
-        Ok((outcome?, descriptor))
+        self.with_handle_scope(|vm, scope| {
+            let descriptor = ScopedDescriptor::new(vm, scope, descriptor);
+            let result = step(vm)?;
+            Ok((result, descriptor.current(vm)))
+        })
     }
 
     pub(crate) fn define_own_property_value(
@@ -148,15 +201,7 @@ impl Interpreter {
         let (target, descriptor) = self.with_handle_scope(
             |interp, scope| -> Result<(Value, object::PartialPropertyDescriptor), CommittedValueError> {
                 let target_handle = interp.scoped_value(scope, *target);
-                let value_handle = descriptor
-                    .value
-                    .map(|value| interp.scoped_value(scope, value));
-                let get_handle = descriptor
-                    .get
-                    .map(|value| interp.scoped_value(scope, value));
-                let set_handle = descriptor
-                    .set
-                    .map(|value| interp.scoped_value(scope, value));
+                let descriptor = ScopedDescriptor::new(interp, scope, descriptor);
                 let current = interp.escape_scoped(target_handle);
                 interp.ensure_deferred_namespace_ready(
                     stack,
@@ -164,11 +209,7 @@ impl Interpreter {
                     &current,
                     !Self::deferred_key_is_symbol_like(key),
                 )?;
-                let mut descriptor = descriptor;
-                descriptor.value = value_handle.map(|value| interp.escape_scoped(value));
-                descriptor.get = get_handle.map(|value| interp.escape_scoped(value));
-                descriptor.set = set_handle.map(|value| interp.escape_scoped(value));
-                Ok((interp.escape_scoped(target_handle), descriptor))
+                Ok((interp.escape_scoped(target_handle), descriptor.current(interp)))
             },
         )?;
         let target = &target;
@@ -210,29 +251,17 @@ impl Interpreter {
             return self.with_handle_scope(|vm, scope| {
                 let proxy_root = vm.scoped_value(scope, *target);
                 let target_root = vm.scoped_value(scope, proxy.target(&vm.gc_heap));
-                let value_root = descriptor
-                    .value
-                    .map(|value| vm.scoped_value(scope, value));
-                let get_root = descriptor.get.map(|value| vm.scoped_value(scope, value));
-                let set_root = descriptor.set.map(|value| vm.scoped_value(scope, value));
-                let current_descriptor = |interp: &Self| {
-                    let mut current = descriptor.clone();
-                    current.value = value_root.map(|value| interp.escape_scoped(value));
-                    current.get = get_root.map(|value| interp.escape_scoped(value));
-                    current.set = set_root.map(|value| interp.escape_scoped(value));
-                    current
-                };
+                let descriptor = ScopedDescriptor::new(vm, scope, descriptor);
                 let key_value = vm
                     .vm_property_key_to_value(key)
                     .map_err(CommittedValueError::JavaScript)?;
                 let key_root = vm.scoped_value(scope, key_value);
-                let descriptor_object = vm
-                    .partial_descriptor_to_object(&current_descriptor(vm), &mut [])
+                let descriptor_object = descriptor.to_object(vm, scope)
                     .map_err(CommittedValueError::JavaScript)?;
                 let trap_args: SmallVec<[Value; 8]> = smallvec::smallvec![
                     vm.escape_scoped(target_root),
                     vm.escape_scoped(key_root),
-                    Value::object(descriptor_object),
+                    vm.escape_scoped(descriptor_object),
                 ];
                 let proxy = vm
                     .escape_scoped(proxy_root)
@@ -286,7 +315,7 @@ impl Interpreter {
                                 },
                             };
                         }
-                        let descriptor = current_descriptor(vm);
+                        let descriptor = descriptor.current(vm);
                         // §10.5.6 step 16 — settingConfigFalse is true only
                         // when the descriptor EXPLICITLY carries
                         // [[Configurable]]: false; an absent field never
@@ -353,7 +382,7 @@ impl Interpreter {
                             context,
                             &fallthrough_target,
                             key,
-                            current_descriptor(vm),
+                            descriptor.current(vm),
                         )
                     }
                 }
@@ -474,7 +503,7 @@ impl Interpreter {
         if let Some(function_id) = fid {
             if let VmPropertyKey::Symbol(sym) = key {
                 let owner = target.as_closure(&self.gc_heap);
-                let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+                let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                     this.function_user_bag(stack, owner, function_id)
                         .map_err(CommittedValueError::JavaScript)
                 })?;
@@ -506,7 +535,7 @@ impl Interpreter {
                         .escape_scoped(target_handle)
                         .as_closure(&interp.gc_heap)
                 };
-                let (_, descriptor) = interp.with_descriptor_anchored(descriptor, |interp| {
+                let (_, descriptor) = interp.with_scoped_descriptor(descriptor, |interp| {
                     if k == "prototype" {
                         let _ = interp.function_property_get_with_receiver(
                             stack,
@@ -520,7 +549,7 @@ impl Interpreter {
                     Ok(())
                 })?;
                 let (current, descriptor) =
-                    interp.with_descriptor_anchored(descriptor, |interp| {
+                    interp.with_scoped_descriptor(descriptor, |interp| {
                         interp
                             .ordinary_function_own_property_descriptor(
                                 Some(context),
@@ -568,7 +597,7 @@ impl Interpreter {
                 regexp.set_last_index_writable(&mut self.gc_heap, updated.writable());
                 return Ok(true);
             }
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::regexp_ensure_expando_pub(&mut this.gc_heap, &regexp)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -594,7 +623,7 @@ impl Interpreter {
             || target.is_weak_set()
             || target.is_generator()
         {
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 this.collection_ensure_expando(target)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -618,7 +647,7 @@ impl Interpreter {
             // Promise instances are ordinary objects whose user-defined
             // properties (e.g. a shadowing `then` accessor the combinator
             // resolve path observes) live on a lazily-allocated expando.
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::promise_ensure_expando_pub(&mut this.gc_heap, &promise)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -641,7 +670,7 @@ impl Interpreter {
         if let Some(dv) = target.as_data_view() {
             // §25.3 — a `DataView` is an ordinary extensible object;
             // `Object.defineProperty(dv, …)` installs onto the expando.
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::data_view_ensure_expando_pub(&mut this.gc_heap, &dv)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -666,7 +695,7 @@ impl Interpreter {
             // own property (commonly an accessor shadowing a prototype
             // getter in the spec's conversion-fast-path tests) lands on
             // the lazy expando bag.
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::temporal_ensure_expando_pub(&mut this.gc_heap, &t)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -687,7 +716,7 @@ impl Interpreter {
             });
         }
         if target.is_intl() || target.is_iterator() {
-            let (bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 this.ensure_non_gc_exotic_user_props(target)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -729,7 +758,7 @@ impl Interpreter {
             // enumerable, configurable data property; any other key is
             // an ordinary define on the typed array's expando bag.
             if let VmPropertyKey::Symbol(sym) = key {
-                let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+                let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                     crate::property_dispatch::typed_array_ensure_expando_pub(&mut this.gc_heap, &t)
                         .map_err(CommittedValueError::JavaScript)
                 })?;
@@ -766,7 +795,7 @@ impl Interpreter {
                 }
                 return Ok(true);
             }
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::typed_array_ensure_expando_pub(&mut this.gc_heap, &t)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -778,7 +807,7 @@ impl Interpreter {
         // objects (no exotic [[DefineOwnProperty]]); own properties live
         // on a lazily-allocated expando bag, mirroring the set/get path.
         if let Some(b) = target.as_array_buffer() {
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::array_buffer_ensure_expando_pub(&mut this.gc_heap, &b)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -799,7 +828,7 @@ impl Interpreter {
             };
         }
         if let Some(dv) = target.as_data_view() {
-            let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
+            let (mut bag, descriptor) = self.with_scoped_descriptor(descriptor, |this| {
                 crate::property_dispatch::data_view_ensure_expando_pub(&mut this.gc_heap, &dv)
                     .map_err(CommittedValueError::JavaScript)
             })?;
@@ -1057,57 +1086,6 @@ impl Interpreter {
             }
             array::set_index_flags(current(interp)?, &mut interp.gc_heap, idx, descriptor.flags)?;
             current(interp)
-        })
-    }
-
-    /// §6.2.5.4 FromPropertyDescriptor for a
-    /// [`object::PartialPropertyDescriptor`] — emit only the fields
-    /// the descriptor actually carries so trap observers see the
-    /// same shape the caller passed.
-    pub(crate) fn partial_descriptor_to_object(
-        &mut self,
-        descriptor: &object::PartialPropertyDescriptor,
-        value_roots: &mut [&mut Value],
-    ) -> Result<object::JsObject, VmError> {
-        self.with_handle_scope(|interp, scope| {
-            for value in value_roots.iter_mut() {
-                let _ = interp.scoped_value(scope, **value);
-            }
-            let value = descriptor
-                .value
-                .map(|value| interp.scoped_value(scope, value));
-            let get = descriptor
-                .get
-                .map(|value| interp.scoped_value(scope, value));
-            let set = descriptor
-                .set
-                .map(|value| interp.scoped_value(scope, value));
-            let obj = interp.scoped_object(scope)?;
-            if let Some(value) = value {
-                interp.scoped_set(scope, obj, "value", value)?;
-            }
-            if let Some(writable) = descriptor.writable {
-                let writable = interp.scoped_boolean(scope, writable);
-                interp.scoped_set(scope, obj, "writable", writable)?;
-            }
-            if let Some(get) = get {
-                interp.scoped_set(scope, obj, "get", get)?;
-            }
-            if let Some(set) = set {
-                interp.scoped_set(scope, obj, "set", set)?;
-            }
-            if let Some(enumerable) = descriptor.enumerable {
-                let enumerable = interp.scoped_boolean(scope, enumerable);
-                interp.scoped_set(scope, obj, "enumerable", enumerable)?;
-            }
-            if let Some(configurable) = descriptor.configurable {
-                let configurable = interp.scoped_boolean(scope, configurable);
-                interp.scoped_set(scope, obj, "configurable", configurable)?;
-            }
-            interp
-                .escape_scoped(obj)
-                .as_object()
-                .ok_or(VmError::TypeMismatch)
         })
     }
 }

@@ -888,22 +888,12 @@ impl Interpreter {
         scope: &'s HandleScope,
         elements: &[Local<'_>],
     ) -> Result<Local<'s>, VmError> {
-        self.with_runtime_roots(|vm| {
-            let mut values: smallvec::SmallVec<[Value; 16]> = elements
-                .iter()
-                .map(|element| vm.handle_arena.get(element.index()))
-                .collect();
-            let mut external_visit = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-            let array = crate::array::from_values_with_roots(
-                &mut vm.gc_heap,
-                &mut values,
-                otter_gc::SitePlacement::Young(0),
-                &mut external_visit,
-            )
-            .map_err(VmError::from)?;
-            let array = vm.register_array_prototype_override(array)?;
-            Ok(vm.scoped_value(scope, Value::array(array)))
-        })
+        let mut values: smallvec::SmallVec<[Value; 16]> = elements
+            .iter()
+            .map(|element| self.handle_arena.get(element.index()))
+            .collect();
+        let array = self.alloc_array_from_pending(&mut values)?;
+        Ok(self.scoped_value(scope, Value::array(array)))
     }
 
     /// Allocate a Set collection and park it in the current scope.

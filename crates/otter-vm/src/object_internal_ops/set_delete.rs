@@ -1011,167 +1011,59 @@ impl Interpreter {
                 }
             }
         }
-        if target.is_iterator() {
-            // Builtin iterator objects — ordinary objects whose user
-            // properties live in the non-GC side-table bag; the
-            // prototype walk stays ordinary (§10.1.9).
-            let Some(mut bag) = self
-                .ensure_non_gc_exotic_user_props(&target)
-                .map_err(CommittedValueError::JavaScript)?
-            else {
-                return Ok(false);
-            };
-            let same_receiver = receiver
-                .as_iterator()
-                .zip(target.as_iterator())
-                .is_some_and(|(r, t)| r.as_header_ptr() == t.as_header_ptr());
-            let lookup = match key {
-                VmPropertyKey::Symbol(sym) => object::lookup_own_symbol(bag, &self.gc_heap, *sym),
-                _ => object::lookup_own(
-                    bag,
-                    &self.gc_heap,
-                    key.string_name()
-                        .expect("non-symbol key has string spelling"),
-                ),
-            };
-            match lookup {
-                object::PropertyLookup::Data { flags, .. } => {
-                    if !flags.writable() {
-                        return Ok(false);
+        if target.is_iterator() || target.is_intl() {
+            // Lookup must not materialise a bag: allocation could move the
+            // receiver, key and value before reaching an inherited setter.
+            let own = self.non_gc_exotic_user_props(&target).map_or(
+                object::PropertyLookup::Absent,
+                |bag| match key {
+                    VmPropertyKey::Symbol(sym) => {
+                        object::lookup_own_symbol(bag, &self.gc_heap, *sym)
                     }
-                    if !same_receiver {
-                        return self
-                            .ordinary_set_on_receiver(stack, context, key, value, &receiver);
-                    }
-                    return if let VmPropertyKey::Symbol(sym) = key {
-                        object::ordinary_set_symbol_data_property(
-                            &mut bag,
-                            &mut self.gc_heap,
-                            *sym,
-                            value,
-                        )
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))
-                    } else {
-                        object::ordinary_set_data_property(
-                            &mut bag,
-                            &mut self.gc_heap,
-                            key.string_name()
-                                .expect("non-symbol key has string spelling"),
-                            value,
-                        )
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))
-                    };
+                    _ => object::lookup_own(
+                        bag,
+                        &self.gc_heap,
+                        key.string_name().expect("named key"),
+                    ),
+                },
+            );
+            match own {
+                object::PropertyLookup::Data { flags, .. } if !flags.writable() => {
+                    return Ok(false);
                 }
                 object::PropertyLookup::Accessor { setter, .. } => {
                     let Some(setter) = setter else {
                         return Ok(false);
                     };
-                    let argv: SmallVec<[Value; 8]> = smallvec::smallvec![value];
-                    self.run_callable_sync_rooted(stack, Some(context), &setter, receiver, argv)
-                        .map_err(CommittedValueError::completed_call)?;
+                    self.run_callable_sync_rooted(
+                        stack,
+                        Some(context),
+                        &setter,
+                        receiver,
+                        smallvec::smallvec![value],
+                    )
+                    .map_err(CommittedValueError::completed_call)?;
                     return Ok(true);
                 }
                 object::PropertyLookup::Absent => {
                     let parent = self
                         .get_prototype_for_op(&target)
                         .map_err(CommittedValueError::JavaScript)?;
-                    if parent.is_null() || parent.is_undefined() {
-                        return self
-                            .ordinary_set_on_receiver(stack, context, key, value, &receiver);
-                    }
-                    return self.ordinary_set_data_value(
-                        stack,
-                        context,
-                        parent,
-                        key,
-                        value,
-                        receiver,
-                        hops + 1,
-                    );
-                }
-            }
-        }
-        if let Some(target_intl) = target.as_intl(&self.gc_heap) {
-            // ECMA-402 service objects have internal slots plus normal
-            // ordinary own properties. The internal slots live in a
-            // non-GC payload, so user properties are stored in a lazy
-            // side-table bag and the prototype walk remains ordinary.
-            let Some(mut bag) = self
-                .ensure_non_gc_exotic_user_props(&target)
-                .map_err(CommittedValueError::JavaScript)?
-            else {
-                return Ok(false);
-            };
-            let same_receiver = receiver
-                .as_intl(&self.gc_heap)
-                .is_some_and(|receiver_intl| {
-                    receiver_intl.identity_addr() == target_intl.identity_addr()
-                });
-            let lookup = match key {
-                VmPropertyKey::Symbol(sym) => object::lookup_own_symbol(bag, &self.gc_heap, *sym),
-                _ => object::lookup_own(
-                    bag,
-                    &self.gc_heap,
-                    key.string_name()
-                        .expect("non-symbol key has string spelling"),
-                ),
-            };
-            match lookup {
-                object::PropertyLookup::Data { flags, .. } => {
-                    if !flags.writable() {
-                        return Ok(false);
-                    }
-                    if !same_receiver {
-                        return self
-                            .ordinary_set_on_receiver(stack, context, key, value, &receiver);
-                    }
-                    return if let VmPropertyKey::Symbol(sym) = key {
-                        object::ordinary_set_symbol_data_property(
-                            &mut bag,
-                            &mut self.gc_heap,
-                            *sym,
+                    if !parent.is_nullish() {
+                        return self.ordinary_set_data_value(
+                            stack,
+                            context,
+                            parent,
+                            key,
                             value,
-                        )
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))
-                    } else {
-                        object::ordinary_set_data_property(
-                            &mut bag,
-                            &mut self.gc_heap,
-                            key.string_name()
-                                .expect("non-symbol key has string spelling"),
-                            value,
-                        )
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))
-                    };
-                }
-                object::PropertyLookup::Accessor { setter, .. } => {
-                    let Some(setter) = setter else {
-                        return Ok(false);
-                    };
-                    let argv: SmallVec<[Value; 8]> = smallvec::smallvec![value];
-                    self.run_callable_sync_rooted(stack, Some(context), &setter, receiver, argv)
-                        .map_err(CommittedValueError::completed_call)?;
-                    return Ok(true);
-                }
-                object::PropertyLookup::Absent => {
-                    let parent = self
-                        .get_prototype_for_op(&target)
-                        .map_err(CommittedValueError::JavaScript)?;
-                    if parent.is_null() || parent.is_undefined() {
-                        return self
-                            .ordinary_set_on_receiver(stack, context, key, value, &receiver);
+                            receiver,
+                            hops + 1,
+                        );
                     }
-                    return self.ordinary_set_data_value(
-                        stack,
-                        context,
-                        parent,
-                        key,
-                        value,
-                        receiver,
-                        hops + 1,
-                    );
                 }
+                object::PropertyLookup::Data { .. } => {}
             }
+            return self.ordinary_set_on_receiver(stack, context, key, value, &receiver);
         }
         if let Some(native) = target.as_native_function() {
             // §10.1.9.1 OrdinarySet over a built-in (native) function

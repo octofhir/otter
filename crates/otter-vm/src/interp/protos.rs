@@ -6,6 +6,8 @@
 //! and `install_global_class`.
 //!
 //! # Invariants
+//! - Iterator and Intl property bags belong to their receiver. Materialising
+//!   a bag keeps the receiver in the handle arena until publication.
 //! - Moving primitive payloads are re-read from a handle after every wrapper
 //!   allocation; raw string, symbol, and bigint handles never cross a GC point.
 //! - Sloppy receiver boxing preserves the caller's stack/runtime root domain.
@@ -17,6 +19,7 @@
 //! # See also
 //! - `crate::allocation_ops` — rooted object allocation helpers.
 //! - `crate::object` — primitive wrapper internal-slot installation.
+#![forbid(unsafe_code)]
 #![allow(unused_imports)]
 use crate::*;
 
@@ -43,51 +46,8 @@ impl Interpreter {
         }
     }
 
-    /// Side state for iterator exotics lives in weak tables keyed by the
-    /// iterator itself: the entry follows the body across a collection,
-    /// and it disappears with it rather than being inherited by whatever
-    /// later occupies the address.
-    fn iterator_side_key(value: &Value) -> Option<Value> {
-        value.as_iterator().map(|_| *value)
-    }
-
-    fn iterator_side_lookup(
-        &self,
-        table: Option<crate::collections::JsWeakMap>,
-        key: &Value,
-    ) -> Option<Value> {
-        crate::collections::weak_map_get_shared(table?, &self.gc_heap, key)
-    }
-
-    fn iterator_side_store(
-        &mut self,
-        table: &mut Option<crate::collections::JsWeakMap>,
-        key: Value,
-        value: Value,
-    ) -> Result<(), VmError> {
-        let map = match *table {
-            Some(map) => map,
-            None => {
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    key.trace_value_slots(visitor);
-                    value.trace_value_slots(visitor);
-                };
-                let map = crate::collections::alloc_weak_map_with_roots(
-                    &mut self.gc_heap,
-                    &mut external_visit,
-                )?;
-                *table = Some(map);
-                map
-            }
-        };
-        let _ = crate::collections::weak_map_set(map, &mut self.gc_heap, key, value);
-        Ok(())
-    }
-
-    /// Store the allocation-time `[[Prototype]]` selected by
-    /// ECMA-262 `GetPrototypeFromConstructor`. GC-backed exotics stamp
-    /// their body slot; the address-keyed side table serves only
-    /// stable-address (non-GC) payloads.
+    /// Store the prototype selected by GetPrototypeFromConstructor in
+    /// the receiver body, with its ordinary generational write barrier.
     ///
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-getprototypefromconstructor>
@@ -114,12 +74,9 @@ impl Interpreter {
             }
             return;
         }
-        if let Some(key) = Self::iterator_side_key(value) {
+        if let Some(iter) = value.as_iterator() {
             if let Some(proto) = proto {
-                let mut table = self.iterator_prototype_overrides.take();
-                let stored = self.iterator_side_store(&mut table, key, proto);
-                self.iterator_prototype_overrides = table;
-                let _ = stored;
+                crate::iterator_state::IteratorBody::set_prototype(&mut self.gc_heap, iter, proto);
             }
             return;
         }
@@ -257,9 +214,10 @@ impl Interpreter {
         if let Some(array) = value.as_typed_array(&self.gc_heap) {
             return array.custom_proto(&self.gc_heap);
         }
-        if let Some(key) = Self::iterator_side_key(value) {
-            let table = self.iterator_prototype_overrides;
-            return self.iterator_side_lookup(table, &key);
+        if let Some(iter) = value.as_iterator() {
+            return self
+                .gc_heap
+                .read_payload(iter, crate::iterator_state::IteratorBody::prototype);
         }
         value
             .as_intl(&self.gc_heap)
@@ -267,11 +225,10 @@ impl Interpreter {
     }
 
     pub(crate) fn non_gc_exotic_user_props(&self, value: &Value) -> Option<JsObject> {
-        if let Some(key) = Self::iterator_side_key(value) {
-            let table = self.iterator_user_props;
+        if let Some(iter) = value.as_iterator() {
             return self
-                .iterator_side_lookup(table, &key)
-                .and_then(|value| value.as_object());
+                .gc_heap
+                .read_payload(iter, crate::iterator_state::IteratorBody::properties);
         }
         value
             .as_intl(&self.gc_heap)
@@ -282,45 +239,26 @@ impl Interpreter {
         &mut self,
         value: &Value,
     ) -> Result<Option<JsObject>, VmError> {
-        if let Some(key) = Self::iterator_side_key(value) {
-            if let Some(existing) = self.non_gc_exotic_user_props(value) {
-                return Ok(Some(existing));
-            }
-            let receiver = key;
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                receiver.trace_value_slots(visitor);
-            };
-            let bag = crate::object::alloc_dictionary_object_with_roots(
-                &mut self.gc_heap,
-                &mut external_visit,
-            )?;
-            let mut table = self.iterator_user_props.take();
-            let stored = self.iterator_side_store(&mut table, key, Value::object(bag));
-            self.iterator_user_props = table;
-            stored?;
-            return Ok(Some(bag));
-        }
-        let Some(intl) = value.as_intl(&self.gc_heap) else {
-            return Ok(None);
-        };
-        if let Some(existing) = intl.user_props(&self.gc_heap) {
+        if let Some(existing) = self.non_gc_exotic_user_props(value) {
             return Ok(Some(existing));
         }
-        let receiver = *value;
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            receiver.trace_value_slots(visitor);
-        };
-        let bag = crate::object::alloc_dictionary_object_with_roots(
-            &mut self.gc_heap,
-            &mut external_visit,
-        )?;
-        // Re-derive the handle after the allocation: the intl body may
-        // have moved, but `receiver` was traced across it.
-        let intl = receiver
-            .as_intl(&self.gc_heap)
-            .expect("intl receiver survives the bag allocation");
-        intl.set_user_props(&mut self.gc_heap, bag);
-        Ok(Some(bag))
+        if value.as_iterator().is_none() && value.as_intl(&self.gc_heap).is_none() {
+            return Ok(None);
+        }
+        self.with_handle_scope(|vm, scope| {
+            let receiver = vm.scoped_value(scope, *value);
+            let bag = object::alloc_dictionary_object_with_roots(&mut vm.gc_heap, &mut |_| {})?;
+            let receiver = vm.escape_scoped(receiver);
+            if let Some(iter) = receiver.as_iterator() {
+                crate::iterator_state::IteratorBody::set_properties(&mut vm.gc_heap, iter, bag);
+            } else {
+                receiver
+                    .as_intl(&vm.gc_heap)
+                    .ok_or(VmError::InvalidOperand)?
+                    .set_user_props(&mut vm.gc_heap, bag);
+            }
+            Ok(Some(bag))
+        })
     }
 
     /// `[[GetPrototypeOf]]` for non-Proxy heap values. Centralises

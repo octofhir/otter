@@ -156,6 +156,7 @@ fn iterator_state_holding_array_object_survives_force_gc() {
                 index: 0,
                 origin: crate::BuiltinIteratorOrigin::Array,
             },
+            None,
         ))
         .expect("iterator");
     let mut global = *interp.global_this();
@@ -178,6 +179,48 @@ fn iterator_state_holding_array_object_survives_force_gc() {
         other => panic!("expected array iterator, got {other:?}"),
     });
     assert!(crate::array::get(array, interp.gc_heap(), 0).is_object());
+}
+
+#[test]
+fn iterator_owns_prototype_and_bag_across_minor_and_full_gc() {
+    let mut interp = Interpreter::new().expect("bootstrap");
+    interp.with_handle_scope(|vm, scope| {
+        let iter = vm
+            .allocate_iterator_body(IteratorState::Exhausted { origin: None })
+            .unwrap();
+        let root = vm.scoped_value(scope, Value::iterator(iter));
+        let proto = vm.alloc_bare_object().unwrap();
+        vm.set_non_gc_exotic_prototype_override(
+            &vm.escape_scoped(root),
+            Some(Value::object(proto)),
+        );
+        let mut bag = vm
+            .ensure_non_gc_exotic_user_props(&vm.escape_scoped(root))
+            .unwrap()
+            .unwrap();
+        let proto = vm
+            .non_gc_exotic_prototype_override(&vm.escape_scoped(root))
+            .unwrap();
+        vm.create_data_property(&mut bag, "link", proto).unwrap();
+        vm.collect_minor_tracing_runtime_roots();
+        vm.force_gc().unwrap();
+        let owner = vm.escape_scoped(root);
+        let proto = vm.non_gc_exotic_prototype_override(&owner).unwrap();
+        assert!(proto.is_object());
+        let bag = vm.non_gc_exotic_user_props(&owner).unwrap();
+        assert_eq!(
+            crate::object::get(bag, vm.gc_heap(), "link")
+                .unwrap()
+                .as_object(),
+            proto.as_object()
+        );
+        vm.set_non_gc_exotic_prototype_override(&owner, Some(Value::null()));
+        assert!(
+            vm.non_gc_exotic_prototype_override(&owner)
+                .unwrap()
+                .is_null()
+        );
+    });
 }
 
 #[test]
@@ -271,6 +314,7 @@ fn promise_iterator_generator_cycles_reclaimed_when_unrooted() {
         .gc_heap_mut()
         .alloc_old(crate::iterator_state::IteratorBody::new(
             IteratorState::Exhausted { origin: None },
+            None,
         ))
         .expect("iterator");
     interp.gc_heap_mut().with_payload(iter, |state| {

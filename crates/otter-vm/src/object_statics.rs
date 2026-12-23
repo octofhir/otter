@@ -29,6 +29,8 @@
 //! - <https://tc39.es/ecma262/#sec-topropertydescriptor>
 //! - <https://tc39.es/ecma262/#sec-setintegritylevel>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 
 use crate::js_surface::{Attr, MethodSpec, NamespaceSpec};
@@ -1528,7 +1530,7 @@ fn call_rooted(
                         return Err(interp.err_type(msg.into()));
                     }
                     let (mut bag, descriptor) =
-                        interp.with_descriptor_anchored(descriptor, |this| {
+                        interp.with_scoped_descriptor(descriptor, |this| {
                             crate::property_dispatch::regexp_ensure_expando_pub(
                                 this.gc_heap_for_cx_mut(),
                                 &r,
@@ -1559,13 +1561,12 @@ fn call_rooted(
                 }
             } else if let Some(p) = first.and_then(|v| v.as_promise()) {
                 // Promise instances also expose lazy expando.
-                let (mut bag, descriptor) =
-                    interp.with_descriptor_anchored(descriptor, |this| {
-                        crate::property_dispatch::promise_ensure_expando_pub(
-                            this.gc_heap_for_cx_mut(),
-                            &p,
-                        )
-                    })?;
+                let (mut bag, descriptor) = interp.with_scoped_descriptor(descriptor, |this| {
+                    crate::property_dispatch::promise_ensure_expando_pub(
+                        this.gc_heap_for_cx_mut(),
+                        &p,
+                    )
+                })?;
                 let gc_heap = interp.gc_heap_for_cx_mut();
                 let ok = match &key {
                     PropertyKey::String(k) => crate::object::define_own_property_partial(
@@ -1617,7 +1618,7 @@ fn call_rooted(
                             }
                         } else {
                             let (mut bag, descriptor) =
-                                interp.with_descriptor_anchored(descriptor, |this| {
+                                interp.with_scoped_descriptor(descriptor, |this| {
                                     crate::property_dispatch::typed_array_ensure_expando_pub(
                                         this.gc_heap_for_cx_mut(),
                                         &t,
@@ -1635,7 +1636,7 @@ fn call_rooted(
                     }
                     PropertyKey::Symbol(sym) => {
                         let (mut bag, descriptor) =
-                            interp.with_descriptor_anchored(descriptor, |this| {
+                            interp.with_scoped_descriptor(descriptor, |this| {
                                 crate::property_dispatch::typed_array_ensure_expando_pub(
                                     this.gc_heap_for_cx_mut(),
                                     &t,
@@ -2003,16 +2004,12 @@ fn call_rooted(
         // <https://tc39.es/ecma262/#sec-object.values>
         M::Values => {
             let target = expect_object(args.first())?;
-            let values: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
+            let mut values: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
                 p.enumerable_data_iter().map(|(_, v)| v).collect()
             });
-            let mut target_root = Value::object(target);
-            Ok(Value::array(rooted_array_from_elements(
-                gc_heap,
-                values,
-                &mut [&mut target_root],
-                &mut [],
-            )?))
+            interp
+                .alloc_array_from_pending(&mut values)
+                .map(Value::array)
         }
         // §20.1.2.5 Object.entries(O) — `[key, value]` pairs in
         // insertion order.
@@ -2024,47 +2021,19 @@ fn call_rooted(
                     .map(|(k, v)| (k.to_string(), v))
                     .collect()
             });
-            let array = interp.with_handle_scope(|interp, scope| {
-                // Park the receiver and every property value up front: `raw`'s
-                // young values (and the receiver) would otherwise be stranded
-                // by the key-string and pair allocations below. The arena keeps
-                // each current across every collection those allocations drive.
-                let target_h = interp.scoped_value(scope, Value::object(target));
-                let value_handles: Vec<Local> = raw
+            interp.with_handle_scope(|vm, scope| {
+                // All values must be parked before the first key allocation.
+                let mut slots: Vec<Local> = raw
                     .iter()
-                    .map(|(_, v)| interp.scoped_value(scope, *v))
+                    .map(|(_, v)| vm.scoped_value(scope, *v))
                     .collect();
-                let mut pair_handles: Vec<Local> = Vec::with_capacity(raw.len());
-                for ((k, _), value_h) in raw.iter().zip(value_handles) {
-                    let key_h = interp.scoped_string(scope, k)?;
-                    // Resolve through the arena immediately before the pair
-                    // allocation, which traces its pending element vector.
-                    let key = interp.escape_scoped(key_h);
-                    let value = interp.escape_scoped(value_h);
-                    let mut target_root = interp.escape_scoped(target_h);
-                    let pair = rooted_array_from_elements(
-                        interp.gc_heap_for_cx_mut(),
-                        [key, value],
-                        &mut [&mut target_root],
-                        &mut [],
-                    )?;
-                    // Park the freshly built pair so later pair allocations
-                    // never strand it.
-                    pair_handles.push(interp.scoped_value(scope, Value::array(pair)));
+                for ((name, _), slot) in raw.into_iter().zip(&mut slots) {
+                    let key = vm.scoped_string(scope, &name)?;
+                    *slot = vm.scoped_array_from(scope, &[key, *slot])?;
                 }
-                let pairs: Vec<Value> = pair_handles
-                    .iter()
-                    .map(|pair_h| interp.escape_scoped(*pair_h))
-                    .collect();
-                let mut target_root = interp.escape_scoped(target_h);
-                rooted_array_from_elements(
-                    interp.gc_heap_for_cx_mut(),
-                    pairs,
-                    &mut [&mut target_root],
-                    &mut [],
-                )
-            })?;
-            Ok(Value::array(array))
+                let array = vm.scoped_array_from(scope, &slots)?;
+                Ok(vm.escape_scoped(array))
+            })
         }
         // Object.assign requires the actual JS execution context and stack.
         // native_call routes that method directly to do_object_assign; this
@@ -2200,15 +2169,10 @@ fn call_rooted(
                 if args.first().is_none_or(|v| v.is_nullish()) {
                     return Err(VmError::TypeMismatch);
                 }
-                return Ok(Value::array(rooted_array_from_elements(
-                    gc_heap,
-                    Vec::new(),
-                    &mut [],
-                    &mut [],
-                )?));
+                return interp.alloc_array_from_pending(&mut []).map(Value::array);
             }
             let target = expect_object(args.first())?;
-            let syms: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
+            let mut syms: Vec<Value> = crate::object::with_properties(target, gc_heap, |p| {
                 // §6.2.12 — Private Name carriers are not properties;
                 // they never surface through the ordinary MOP.
                 p.symbol_keys()
@@ -2216,13 +2180,7 @@ fn call_rooted(
                     .map(Value::symbol)
                     .collect()
             });
-            let mut target_root = Value::object(target);
-            Ok(Value::array(rooted_array_from_elements(
-                gc_heap,
-                syms,
-                &mut [&mut target_root],
-                &mut [],
-            )?))
+            interp.alloc_array_from_pending(&mut syms).map(Value::array)
         }
         // §20.1.2.7 `Object.groupBy(items, callbackfn)` — the
         // context-less fallback path can't run the callback, so it
@@ -2296,29 +2254,6 @@ pub fn coerce_to_descriptor(
         descriptor.set = Some(lookup_to_optional_value(&setter)?.unwrap_or(Value::undefined()));
     }
     Ok(descriptor)
-}
-
-fn rooted_array_from_elements<I>(
-    gc_heap: &mut otter_gc::GcHeap,
-    values: I,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<crate::array::JsArray, VmError>
-where
-    I: IntoIterator<Item = Value>,
-{
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-        for slice in slice_roots.iter_mut() {
-            for value in slice.iter_mut() {
-                value.trace_value_slot_mut(visitor);
-            }
-        }
-    };
-    crate::array::from_elements_with_roots(gc_heap, values, &mut external_visit)
-        .map_err(VmError::from)
 }
 
 fn descriptor_to_object(

@@ -228,6 +228,24 @@ impl Interpreter {
         })
     }
 
+    /// The slab allocator traces the exclusively borrowed input until the
+    /// array owns the elements. Callers must not reuse the inputs afterwards.
+    pub(crate) fn alloc_array_from_pending(
+        &mut self,
+        values: &mut [Value],
+    ) -> Result<crate::array::JsArray, VmError> {
+        self.with_runtime_roots(|vm| {
+            let array = crate::array::from_values_with_roots(
+                &mut vm.gc_heap,
+                values,
+                otter_gc::SitePlacement::Young(0),
+                &mut |_| {},
+            )?;
+            vm.register_array_prototype_override(array)
+                .map_err(VmError::from)
+        })
+    }
+
     pub(crate) fn alloc_runtime_rooted_array_from_values<I>(
         &mut self,
         elements: I,
@@ -328,22 +346,23 @@ impl Interpreter {
         })
     }
 
-    /// The pending body traces all state inputs, including the lists of a
-    /// zip helper. Only copy the origin across allocation, never the realm's
-    /// moving prototype. Iterator handles remain tenured for native drains.
+    /// The pending body traces the state and its creation-realm prototype
+    /// together. An absent override selects the stable default-realm roots.
+    /// Iterator handles remain tenured for native drains.
     pub(crate) fn allocate_iterator_body(
         &mut self,
         state: IteratorState,
     ) -> Result<IteratorHandle, otter_gc::OutOfMemory> {
-        let origin = state.builtin_origin();
-        let handle = self
-            .gc_heap
-            .alloc_old(crate::iterator_state::IteratorBody::new(state))?;
-        let prototype = origin
-            .and_then(|kind| self.active_realm_iterator_prototype_for(kind))
-            .map(Value::object);
-        self.register_iterator_prototype_override(handle, prototype);
-        Ok(handle)
+        let prototype = if self.active_realm_is_extra {
+            state
+                .builtin_origin()
+                .and_then(|kind| self.active_realm_iterator_prototype_for(kind))
+                .map(Value::object)
+        } else {
+            None
+        };
+        self.gc_heap
+            .alloc_old(crate::iterator_state::IteratorBody::new(state, prototype))
     }
 
     /// Keep a suspended helper and its callback alive until the child can

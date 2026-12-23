@@ -3,7 +3,7 @@
 //! # Contents
 //! - [`DispatchOutcome`] returns completion or a pending call to assembly.
 //! - [`interpreter_entry`] executes one published activation.
-//! - Host invocation publishes one shared execution context for its extent.
+//! - Host invocation enters through the activation stack’s scoped context.
 //! - Lazy entry reads the callee and actuals from the published frame after compilation.
 //! - asm.js linking borrows the exact source from the activation's chunk.
 //!
@@ -26,10 +26,7 @@
 
 use crate::{
     ActivationFloor, ActivationStack, ExecutionContext, Interpreter, Value, VmError,
-    jit::VmRuntimeActivation,
-    native_abi::{
-        JitCtx, NativeResultDomain, NativeResultPair, NativeResultStatus, VmThread, call_trampoline,
-    },
+    native_abi::{JitCtx, NativeResultDomain, NativeResultPair, NativeResultStatus},
 };
 
 pub(crate) enum DispatchOutcome {
@@ -372,15 +369,10 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     match vm.dispatch_current_activation(context, entered, stack, floor, resume_error, resume_site)
     {
         Ok(DispatchOutcome::Call) => {
-            if stack.take_request_into(&mut ctx.pending_call) {
-                return NativeResultPair::continue_execution();
-            }
-            match stack.pending_packet() {
-                Some(packet) => {
-                    ctx.pending_call = packet;
-                    NativeResultPair::continue_execution()
-                }
-                None => NativeResultPair::fatal_internal(),
+            if stack.publish_call(&mut ctx.pending_call) {
+                NativeResultPair::continue_execution()
+            } else {
+                NativeResultPair::fatal_internal()
             }
         }
         Ok(DispatchOutcome::Tier(entry)) => tier_request(ctx, entry),
@@ -437,94 +429,6 @@ fn enter_lazy_body(
     match staged {
         Ok(()) => NativeResultPair::continue_execution(),
         Err(_) => NativeResultPair::fatal_internal(),
-    }
-}
-
-impl Interpreter {
-    pub(crate) fn execute_prepared_call(
-        &mut self,
-        context: Option<&ExecutionContext>,
-        stack: &mut ActivationStack,
-    ) -> Result<Value, VmError> {
-        if !stack.is_runtime_rooted_by(self) {
-            return Err(VmError::InvalidOperand);
-        }
-        let packet = stack
-            .take_request()
-            .or_else(|| stack.pending_packet())
-            .ok_or(VmError::InvalidOperand)?;
-        let mut activation = VmRuntimeActivation::new(self, stack, context);
-        let mut thread = VmThread::empty();
-        thread.runtime_context = std::ptr::from_mut(&mut activation) as u64;
-        thread.code_registry = self.jit_code_registry_view_addr();
-        thread.interrupt_cell = self.jit_interrupt_flag_ptr() as u64;
-        thread.gc_heap = self.jit_gc_heap_ptr() as u64;
-        thread.backedge_fuel_cell = self.jit_backedge_fuel_ptr() as u64;
-        thread.inline_calls_ready = self.optimizing_tier_policy.inline_calls_ready.as_ptr() as u64;
-        thread.global_lexical_epoch_cell = self.jit_global_lexical_epoch_addr() as u64;
-        thread.marking_flag_cell = self.jit_marking_flag_ptr() as u64;
-        thread.array_index_protector_cell = self.jit_array_index_protector_addr() as u64;
-        thread.array_species_cell = self.array_species_default.as_ptr().cast::<u8>() as u64;
-        thread.active_realm_cell = self.jit_active_realm_addr() as u64;
-        thread.array_buffer_detach_protector_cell =
-            self.jit_array_buffer_detach_protector_addr() as u64;
-        thread.number_strings = self.jit_number_strings_addr() as u64;
-        thread.concat_cache = crate::isolate_names::IsolateNames::of(&self.gc_heap)
-            .concat_cache
-            .addr();
-        thread.index_atoms = self.jit_index_atoms_addr() as u64;
-        thread.typed_array_length_protector_cell =
-            self.jit_typed_array_length_protector_addr() as u64;
-        let marker = 0_u8;
-        let mut error = None;
-        let mut ctx = JitCtx {
-            thread: &mut thread,
-            native_frame: self.jit_innermost_native_frame(),
-            error: &mut error,
-            generated_depth_limit: u64::from(self.max_stack_depth),
-            global_this_offset: self.jit_global_this_offset_addr(),
-            native_stack_limit: self.jit_native_stack_limit(std::ptr::from_ref(&marker).addr()),
-            generated_feedback_clean: 1,
-            alloc_window: self.jit_allocation_window(),
-            runtime_stats: self.jit_runtime_stats_mut_ptr(),
-            pending_call: packet,
-            completion: NativeResultPair::success(Value::UNDEFINED),
-            completion_destination: u32::MAX,
-            completion_generation: 0,
-        };
-        unsafe { (*ctx.thread).frame_cell = std::ptr::from_mut(&mut ctx.native_frame) as u64 };
-        let enclosing = self.jit_context.replace(std::ptr::NonNull::from(&mut ctx));
-        let previous = unsafe { stack.bind_context(&mut ctx) };
-        self.begin_work_budget_turn();
-        let result = unsafe { call_trampoline(&mut ctx) };
-        self.finish_work_budget_turn();
-        stack.restore_context(previous);
-        self.jit_context = enclosing;
-        // Owners the cache stopped naming while this execution ran may have
-        // been borrowed by its entries; with no execution left they go.
-        if enclosing.is_none() {
-            self.owner_cache.borrow_mut().release_retired();
-            self.caller_owner_cache.set(None);
-        }
-        if let Some(call) = stack.take_pending() {
-            self.release_prepared_inputs(call);
-        }
-        let result = self.finish_compiled_entry_transaction(
-            context,
-            result,
-            ctx.generated_feedback_clean == 0,
-        )?;
-        match result.validate(NativeResultDomain::Execution) {
-            Some(NativeResultStatus::Success) => Ok(result.payload_value()),
-            Some(NativeResultStatus::Throw) => {
-                self.set_pending_uncaught_throw(result.payload_value());
-                Err(VmError::Uncaught)
-            }
-            Some(NativeResultStatus::Fatal | NativeResultStatus::StackOverflow) => {
-                Err(error.unwrap_or(VmError::InvalidOperand))
-            }
-            _ => Err(VmError::InvalidOperand),
-        }
     }
 }
 

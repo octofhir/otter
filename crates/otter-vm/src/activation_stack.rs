@@ -24,6 +24,8 @@
 //! - [`crate::native_abi::call_trampoline`] for stack storage and dispatch.
 //! - [`crate::prepared_call`] for inputs before publication.
 
+mod entry;
+
 use crate::{
     Interpreter, PreparedCall,
     native_abi::{Frame, JitCtx},
@@ -135,7 +137,7 @@ impl<'a> DispatchFrame<'a> {
                 Ok::<_, crate::VmError>(())
             },
         )?;
-        if !self.stack.take_request_into(request) {
+        if !self.stack.publish_call(request) {
             return Err(crate::VmError::InvalidOperand);
         }
         request.return_destination = record.return_destination;
@@ -252,11 +254,12 @@ impl ActivationStack {
     pub(crate) fn is_runtime_rooted_by(&self, interp: &Interpreter) -> bool {
         self.runtime_root_owner == Some(interp as *const Interpreter as usize)
     }
-    pub(crate) unsafe fn bind_context(&mut self, context: *mut JitCtx) -> *mut JitCtx {
-        std::mem::replace(&mut self.context, context)
-    }
-    pub(crate) fn restore_context(&mut self, previous: *mut JitCtx) {
-        self.context = previous;
+    /// # Safety
+    /// The fixture owns this stationary context and its chain for the entire view.
+    #[cfg(test)]
+    pub(crate) unsafe fn bind_fixture(&mut self, context: &mut JitCtx) {
+        assert!(self.context.is_null());
+        self.context = context;
     }
     pub(crate) fn clear_completion(&mut self) {
         if self.context.is_null() {
@@ -392,23 +395,19 @@ impl ActivationStack {
         self.inputs.read(|inputs| inputs.request.as_ref().map(f))
     }
 
-    /// Hand the staged request to the trampoline. Its span stays valid until
-    /// the next staging or [`Self::clear_staged`].
-    pub(crate) fn take_request(&mut self) -> Option<crate::native_abi::CallRequest> {
-        self.inputs.update(|inputs| {
-            let mut request = inputs.request.take()?;
-            self.ready.request = false;
-            self.ready.span = !inputs.staged.is_empty();
-            request.arguments = inputs.staged.as_ptr();
-            request.argument_count = u32::try_from(inputs.staged.len()).ok()?;
-            Some(request)
-        })
-    }
-
-    /// [`Self::take_request`] written straight into the trampoline's
-    /// mailbox `slot`: one copy of the request instead of a value moved
-    /// through the caller. `false` when nothing is staged.
-    pub(crate) fn take_request_into(&mut self, slot: &mut crate::native_abi::CallRequest) -> bool {
+    /// Publish the next call directly into the trampoline mailbox. A prepared
+    /// continuation stays rooted until entry consumes it. An ordinary request
+    /// transfers its values now and retains the span until the trampoline copies it.
+    pub(crate) fn publish_call(&mut self, slot: &mut crate::native_abi::CallRequest) -> bool {
+        if !self.ready.request {
+            return self.inputs.read(|inputs| {
+                let Some(call) = &inputs.pending else {
+                    return false;
+                };
+                *slot = call.packet();
+                true
+            });
+        }
         self.inputs.update(|inputs| {
             let Some(request) = inputs.request.as_ref() else {
                 return false;
@@ -432,10 +431,6 @@ impl ActivationStack {
             self.inputs.update(|inputs| inputs.staged.clear());
             self.ready.span = false;
         }
-    }
-    pub(crate) fn pending_packet(&self) -> Option<crate::native_abi::CallRequest> {
-        self.inputs
-            .read(|inputs| inputs.pending.as_ref().map(PreparedCall::packet))
     }
     pub(crate) fn consume_pending(&mut self) -> crate::prepared_call::ResumeInput {
         self.inputs.update(|inputs| {
@@ -498,7 +493,7 @@ impl ActivationStack {
         let mut frame = self.top_pointer();
         while !frame.is_null() {
             let depth = unsafe { Frame::logical_depth(frame) } as usize;
-            if depth == index + 1 {
+            if depth == index.saturating_add(1) {
                 return frame;
             }
             if depth <= index {
@@ -525,20 +520,7 @@ impl ActivationStack {
     /// and root publication remain with the trampoline until its entry returns.
     pub(crate) fn pop(&mut self) -> Option<&mut Frame> {
         let frame = self.top_pointer();
-        if frame.is_null() {
-            return None;
-        }
-        assert_eq!(
-            frame,
-            unsafe { (*self.context).native_frame },
-            "an entry completes only its own activation"
-        );
-        unsafe {
-            (*frame).header.flags = crate::native_abi::NativeFrameFlags::from_bits(
-                (*frame).header.flags.bits() | crate::native_abi::NativeFrameFlags::COMPLETED,
-            );
-        }
-        unsafe { frame.as_mut() }
+        (!frame.is_null()).then(|| self.complete(frame))
     }
     /// [`Self::pop`] of the innermost activation the caller already holds.
     fn complete(&mut self, frame: *mut Frame) -> &mut Frame {
@@ -570,18 +552,6 @@ impl ActivationStack {
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Frame> {
         unsafe { self.frame_pointer(index).as_mut() }
     }
-    /// Innermost frame without a null check.
-    /// # Safety
-    /// The logical chain must be non-empty.
-    pub unsafe fn top_unchecked(&self) -> &Frame {
-        unsafe { &*self.top_pointer() }
-    }
-    /// Mutable innermost frame without a null check.
-    /// # Safety
-    /// The logical chain must be non-empty and exclusively mutator-owned.
-    pub unsafe fn top_unchecked_mut(&mut self) -> &mut Frame {
-        unsafe { &mut *self.top_pointer() }
-    }
     /// Current caller depth marker.
     pub fn floor(&self) -> ActivationFloor {
         ActivationFloor::at_depth(self.len())
@@ -597,12 +567,6 @@ impl ActivationStack {
     /// Iterate the native chain from outermost to innermost.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Frame> {
         (0..self.len()).map(move |index| self.get(index).expect("complete caller chain"))
-    }
-    /// Mutably iterate distinct native frames from outermost to innermost.
-    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Frame> {
-        let len = self.len();
-        let stack = std::ptr::from_mut(self);
-        (0..len).map(move |index| unsafe { &mut *(*stack).frame_pointer(index) })
     }
 }
 
@@ -737,22 +701,17 @@ mod tests {
         let mut stack = ActivationStack::new();
         let value = crate::Value::undefined();
         for count in [0, 1, 12, 0] {
-            for into in [true, false] {
-                stack.stage_call(value, value, None, std::iter::repeat_n(value, count), None);
-                assert!(stack.has_pending_call());
-                stack.clear_staged();
-                let mut packet = crate::native_abi::CallRequest::EMPTY;
-                if into {
-                    assert!(stack.take_request_into(&mut packet));
-                } else {
-                    packet = stack.take_request().unwrap();
-                }
-                assert_eq!(packet.argument_count as usize, count);
-                assert!(!stack.has_pending_call());
-                assert_eq!(stack.inputs.read(|q| q.staged.len()), count);
-                stack.clear_staged();
-                assert!(stack.inputs.read(|q| q.staged.is_empty()));
-            }
+            stack.stage_call(value, value, None, std::iter::repeat_n(value, count), None);
+            assert!(stack.has_pending_call());
+            stack.clear_staged();
+            let mut packet = crate::native_abi::CallRequest::EMPTY;
+            assert!(stack.publish_call(&mut packet));
+            assert!(!stack.publish_call(&mut packet));
+            assert_eq!(packet.argument_count as usize, count);
+            assert!(!stack.has_pending_call());
+            assert_eq!(stack.inputs.read(|q| q.staged.len()), count);
+            stack.clear_staged();
+            assert!(stack.inputs.read(|q| q.staged.is_empty()));
             stack
                 .stage_arguments(std::iter::repeat_n(value, count))
                 .unwrap();
@@ -774,7 +733,9 @@ mod tests {
         assert!(!stack.has_pending_call());
         assert!(stack.inputs.read(|inputs| inputs.staged.is_empty()));
         stack.stage_call(value, value, None, [value], None);
-        assert_eq!(stack.take_request().unwrap().argument_count, 1);
+        let mut packet = crate::native_abi::CallRequest::EMPTY;
+        assert!(stack.publish_call(&mut packet));
+        assert_eq!(packet.argument_count, 1);
     }
 
     #[test]
@@ -798,7 +759,8 @@ mod tests {
             vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap()
         });
         assert!(!vm.gc_heap.has_frame_root_providers());
-        let request = stack.take_request().unwrap();
+        let mut request = crate::native_abi::CallRequest::EMPTY;
+        assert!(stack.publish_call(&mut request));
         assert_ne!(request.callee, value);
         assert_eq!(request.receiver, request.callee);
         assert_eq!(

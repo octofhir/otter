@@ -32,23 +32,9 @@ pub(crate) fn resume_prepared_frame(
     if ctx.is_null() || unsafe { (*ctx).native_frame } != frame {
         return Err(VmError::InvalidOperand);
     }
+    let mut thread = vm.trampoline_thread();
     let mut activation = crate::jit::VmRuntimeActivation::new(vm, stack, Some(context));
-    let mut thread = crate::native_abi::VmThread::empty();
     thread.runtime_context = std::ptr::from_mut(&mut activation) as u64;
-    thread.code_registry = vm.jit_code_registry_view_addr();
-    thread.interrupt_cell = vm.jit_interrupt_flag_ptr() as u64;
-    thread.gc_heap = vm.jit_gc_heap_ptr() as u64;
-    thread.backedge_fuel_cell = vm.jit_backedge_fuel_ptr() as u64;
-    thread.inline_calls_ready = vm.optimizing_tier_policy.inline_calls_ready.as_ptr() as u64;
-    thread.global_lexical_epoch_cell = vm.jit_global_lexical_epoch_addr() as u64;
-    thread.marking_flag_cell = vm.jit_marking_flag_ptr() as u64;
-    thread.array_index_protector_cell = vm.jit_array_index_protector_addr() as u64;
-    thread.array_species_cell = vm.array_species_default.as_ptr().cast::<u8>() as u64;
-    thread.active_realm_cell = vm.jit_active_realm_addr() as u64;
-    thread.array_buffer_detach_protector_cell = vm.jit_array_buffer_detach_protector_addr() as u64;
-    thread.number_strings = vm.jit_number_strings_addr() as u64;
-    thread.index_atoms = vm.jit_index_atoms_addr() as u64;
-    thread.typed_array_length_protector_cell = vm.jit_typed_array_length_protector_addr() as u64;
     thread.frame_cell = unsafe { std::ptr::from_mut(&mut (*ctx).native_frame) as u64 };
     let mut error = None;
     // SAFETY: the fixture's rooted turn retains the published frame and context.
@@ -176,7 +162,7 @@ impl FrameChainFixture {
         });
         let mut view = ActivationStack::new();
         // SAFETY: the box keeps the context stationary for the fixture's life.
-        unsafe { view.bind_context(&mut *context) };
+        unsafe { view.bind_fixture(&mut context) };
         Self {
             view,
             context,

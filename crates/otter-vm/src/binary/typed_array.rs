@@ -460,13 +460,13 @@ impl otter_gc::SafeTraceable for TypedArrayBodyGc {
     fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
         // Forward to the buffer's GC handle so the backing ArrayBuffer
         // body survives the cycle.
-        self.buffer.trace_value_slots(visitor);
+        self.buffer.trace_handle(visitor);
         if !self.expando.is_null() {
             let p = &mut self.expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
             visitor(p);
         }
-        if let Some(proto) = &self.custom_proto {
-            proto.trace_value_slots(visitor);
+        if let Some(proto) = &mut self.custom_proto {
+            proto.trace_value_slot_mut(visitor);
         }
         if !self.lookup_start.is_null() {
             let p =
@@ -840,8 +840,7 @@ impl JsTypedArray {
     }
 
     /// Visit the embedded GC handle slot during root tracing.
-    pub fn trace_value_slots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        let p = &self.handle as *const TypedArrayHandle as *mut otter_gc::raw::RawGc;
-        visitor(p);
+    pub(crate) fn trace_handle(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        visitor(std::ptr::from_mut(&mut self.handle).cast());
     }
 }

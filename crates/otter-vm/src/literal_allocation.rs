@@ -11,6 +11,8 @@
 //! realm. A realm switch precedes allocation and is restored on completion.
 //! Owned array elements are copied before collection and rooted by the existing
 //! allocator; native frames remain published throughout the slow transition.
+//! Boilerplate strings are pinned in old space and held by typed locals until
+//! the shared slab is published in the realm cache.
 //! A tracking site tags its young cells, a tenured site allocates old, and a
 //! site the collector declined allocates plain young cells. Placement never
 //! changes a literal's realm, shape or element representation.
@@ -18,6 +20,8 @@
 //! # See also
 //! `allocation_ops` decodes bytecode operands; `runtime_activation::semantic_source`
 //! resolves inlined source ownership without materializing a frame.
+
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -167,6 +171,7 @@ impl Interpreter {
             return Ok(*slab);
         }
         self.with_runtime_roots(|vm| {
+            let scope = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
             let mut values: Vec<Value> = Vec::with_capacity(elements.len());
             for element in elements {
                 let value = match element {
@@ -174,18 +179,12 @@ impl Interpreter {
                         Value::number(crate::number::NumberValue::from_f64(f64::from_bits(*bits)))
                     }
                     BoilerplateElement::String { utf16 } => {
-                        let made = &values;
-                        let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                            for value in made {
-                                value.trace_value_slots(visitor);
-                            }
-                        };
                         let string = crate::string::gc_body::alloc_old_string_body_with_roots(
                             &mut vm.gc_heap,
                             utf16,
-                            &mut visit,
+                            &mut |_| {},
                         )?;
-                        Value::string_gc(string)
+                        Value::string_gc(scope.local(string).get())
                     }
                     BoilerplateElement::Boolean { value } => Value::boolean(*value),
                     BoilerplateElement::Null => Value::null(),
@@ -195,17 +194,11 @@ impl Interpreter {
                 values.push(value);
             }
             let kind = crate::array::boilerplate_kind(&values);
-            let made = &values;
-            let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                for value in made {
-                    value.trace_value_slots(visitor);
-                }
-            };
             let slab = crate::array::elements::alloc_shared_slab(
                 &mut vm.gc_heap,
                 &values,
                 kind,
-                &mut visit,
+                &mut |_| {},
             )?;
             vm.array_boilerplates_mut().insert(key, slab);
             Ok(slab)
@@ -223,14 +216,8 @@ impl Interpreter {
         let slab = self.array_boilerplate_slab(context, function_id, idx)?;
         let allocate = move |vm: &mut Self| {
             vm.with_runtime_roots(|vm| {
-                let prototype = vm.current_array_prototype_override();
-                let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    if let Some(prototype) = &prototype {
-                        prototype.trace_value_slots(visitor);
-                    }
-                };
                 let array =
-                    crate::array::from_shared_slab(&mut vm.gc_heap, slab, placement, &mut visit)?;
+                    crate::array::from_shared_slab(&mut vm.gc_heap, slab, placement, &mut |_| {})?;
                 Ok(Value::array(vm.register_array_prototype_override(array)?))
             })
         };
@@ -264,11 +251,7 @@ impl Interpreter {
             match crate::object::try_alloc_object_with_shape_no_collect(&mut self.gc_heap, root) {
                 Some(object) => object,
                 None => self.with_runtime_roots(|vm| {
-                    crate::object::alloc_object_with_shape_roots(
-                        &mut vm.gc_heap,
-                        root,
-                        &mut |_: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {},
-                    )
+                    crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut |_| {})
                 })?,
             };
         Ok(Value::object(object))

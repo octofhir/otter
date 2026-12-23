@@ -305,7 +305,7 @@ pub enum IteratorState {
     /// `done` when the backing buffer is detached.
     TypedArray {
         /// Backing typed array (traced live).
-        #[pelt(via = crate::binary::typed_array::JsTypedArray::trace_value_slots)]
+        #[pelt(via = crate::binary::typed_array::JsTypedArray::trace_handle)]
         typed_array: JsTypedArray,
         /// Next element index to read.
         #[pelt(skip)]

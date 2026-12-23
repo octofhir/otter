@@ -2,7 +2,7 @@
 //!
 //! Primitive string receivers reach these methods through the
 //! JS-visible `String.prototype` native functions installed by the
-//! `String` `couch!` surface.
+//! string bootstrap specifications.
 //!
 //! # Contents
 //! - [`STRING_PROTOTYPE_METHODS`] — native method specs installed on
@@ -16,6 +16,7 @@
 //! - Numeric arguments follow each method's coercion and index-range rules.
 //! - `indexOf` polls the runtime interrupt flag every
 //!   [`crate::string::INDEX_OF_INTERRUPT_BUDGET`] iterations.
+//! - Split results stay in scoped handles until the array owns them.
 //! - Collecting rope flattening keeps operands in handle scopes and reads
 //!   their updated handles before scanning; contiguous scans do not allocate.
 //! - `toLowerCase` / `toUpperCase` use Unicode default case mappings
@@ -2270,100 +2271,57 @@ fn impl_split(
     receiver: &Value,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let recv = receiver_string(ctx, receiver)?;
-
-    // Regex separator → defer to the dedicated walker.
-    if let Some(re) = args.first().and_then(|v| v.as_regexp()) {
-        let limit = parse_split_limit(ctx, args)?;
-        return regex_split(ctx, recv, &re, limit);
-    }
-
-    // §22.1.3.21 step 6 — lim = ToUint32(limit), coerced BEFORE the
-    // separator's ToString (step 7) per spec operand order.
-    let limit = parse_split_limit(ctx, args)?;
-    // step 7 — R = ToString(separator). A missing / `undefined`
-    // separator has no coercion side effect; every other operand runs
-    // the ToString ladder here.
-    let separator_owned: JsString;
-    let separator: Option<JsString> = match args.first() {
-        None => None,
-        Some(v) if v.is_undefined() => None,
-        Some(v) => Some(if let Some(s) = v.as_string(ctx.heap_mut()) {
-            s
-        } else {
-            separator_owned = arg_to_string(ctx, args, 0)?;
-            separator_owned
-        }),
-    };
-    // step 8 — `lim = 0` returns an empty array, ahead of the
-    // `undefined` separator whole-string case (step 9).
-    if limit == 0 {
-        return Ok(Value::array(ctx.array_from_elements(std::iter::empty())?));
-    }
-    // step 9 — a `undefined` / missing separator yields `[S]`.
-    let Some(separator) = separator else {
-        let singleton = [Value::string(recv)];
-        return Ok(Value::array(ctx.array_from_elements(singleton)?));
-    };
-
-    let recv_units = recv.to_utf16_vec(ctx.heap_mut());
-    let sep_units = separator.to_utf16_vec(ctx.heap_mut());
-
-    // Empty separator: split into individual code units (capped).
-    if sep_units.is_empty() {
-        let mut out: Vec<Value> = Vec::with_capacity((limit as usize).min(recv_units.len()));
-        for &u in recv_units.iter().take(limit as usize) {
-            let part = {
-                let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for v in &out {
-                        v.trace_value_slots(visitor);
-                    }
-                };
-                JsString::from_utf16_units_with_roots(&[u], ctx.heap_mut(), &mut visit)?
-            };
-            out.push(Value::string(part));
+    ctx.scope(|mut scope| {
+        let recv = receiver_string(scope.context(), receiver)?;
+        let recv = scope.value(Value::string(recv));
+        let limit = parse_split_limit(scope.context(), args)?;
+        if let Some(re) = args.first().and_then(|v| v.as_regexp()) {
+            let recv = scope.raw(recv).as_string(scope.context().heap()).unwrap();
+            return regex_split(scope.context(), recv, &re, limit);
         }
-        return Ok(Value::array(ctx.array_from_elements(out)?));
-    }
 
-    let mut out: Vec<Value> = Vec::new();
-    let mut start: usize = 0;
-    while (out.len() as u32) < limit {
-        match find_substr(&recv_units, &sep_units, start) {
-            Some(pos) => {
-                // Root the accumulated parts across each substring alloc: the
-                // parts are young strings, and this alloc can scavenge and
-                // relocate the ones already in `out`.
-                let part = {
-                    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                        for v in &out {
-                            v.trace_value_slots(visitor);
-                        }
-                    };
-                    JsString::from_utf16_units_with_roots(
-                        &recv_units[start..pos],
-                        ctx.heap_mut(),
-                        &mut visit,
-                    )?
-                };
-                out.push(Value::string(part));
-                start = pos + sep_units.len();
-            }
-            None => break,
-        }
-    }
-    if (out.len() as u32) < limit {
-        let part = {
-            let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                for v in &out {
-                    v.trace_value_slots(visitor);
-                }
-            };
-            JsString::from_utf16_units_with_roots(&recv_units[start..], ctx.heap_mut(), &mut visit)?
+        // ToUint32(limit) precedes ToString(separator), even for a zero limit.
+        let separator = match args.first() {
+            None => None,
+            Some(v) if v.is_undefined() => None,
+            Some(_) => Some(arg_to_string(scope.context(), args, 0)?),
         };
-        out.push(Value::string(part));
-    }
-    Ok(Value::array(ctx.array_from_elements(out)?))
+        if limit == 0 {
+            let result = scope.array_from(&[])?;
+            return Ok(scope.finish(result));
+        }
+        let Some(separator) = separator else {
+            let result = scope.array_from(&[recv])?;
+            return Ok(scope.finish(result));
+        };
+        let sep_units = separator.to_utf16_vec(scope.context().heap());
+        let recv = scope.raw(recv).as_string(scope.context().heap()).unwrap();
+        let recv_units = recv.to_utf16_vec(scope.context().heap());
+
+        if sep_units.is_empty() {
+            let units = &recv_units[..recv_units.len().min(limit as usize)];
+            let vm = scope.context().interp_mut();
+            return vm.scoped_code_unit_strings(units).map_err(|error| {
+                crate::native_function::vm_to_native_error(vm, error, "String.prototype.split")
+            });
+        }
+
+        let mut parts = SmallVec::<[crate::Local<'_>; 8]>::new();
+        let mut start = 0;
+        while parts.len() < limit as usize {
+            let next = find_substr(&recv_units, &sep_units, start);
+            let end = next.unwrap_or(recv_units.len());
+            let part =
+                JsString::from_utf16_units(&recv_units[start..end], scope.context().heap_mut())?;
+            parts.push(scope.value(Value::string(part)));
+            if next.is_none() {
+                break;
+            }
+            start = end + sep_units.len();
+        }
+        let result = scope.array_from(&parts)?;
+        Ok(scope.finish(result))
+    })
 }
 
 /// Common limit-arg parser shared by string-separator and
@@ -2455,52 +2413,64 @@ fn regex_split(
         return Ok(Value::array(ctx.array_from_elements(std::iter::empty())?));
     }
     let recv_units = recv.to_utf16_vec(ctx.heap_mut());
-    let mut out: Vec<Value> = Vec::new();
-    let mut cursor: usize = 0;
-    let execution = re.find_batch(
-        ctx.heap(),
-        crate::string::CodeUnits::Utf16(&recv_units),
-        0,
-        usize::MAX,
-        &ctx.regex_search(),
-    );
-    let mut matches = crate::regexp::finish_execution(ctx, execution)?;
-    let mut match_index = 0;
-    while (out.len() as u32) < limit {
-        let m = match matches.get(match_index) {
-            Some(m) => m,
-            None => break,
-        };
-        match_index += 1;
-        // Spec quirk: zero-width match at the cursor is skipped to
-        // prevent an infinite loop. We advance by one code unit and
-        // try again.
-        if m.range.start == cursor && m.range.end == cursor {
-            if cursor >= recv_units.len() {
-                break;
+    ctx.scope(|mut scope| {
+        let re = scope.value(Value::regexp(*re));
+        let mut out = SmallVec::<[crate::Local<'_>; 8]>::new();
+        let mut cursor: usize = 0;
+        let pattern = scope.raw(re).as_regexp().unwrap();
+        let ctx = scope.context();
+        let execution = pattern.find_batch(
+            ctx.heap(),
+            crate::string::CodeUnits::Utf16(&recv_units),
+            0,
+            usize::MAX,
+            &ctx.regex_search(),
+        );
+        let mut matches = crate::regexp::finish_execution(ctx, execution)?;
+        let mut match_index = 0;
+        while (out.len() as u32) < limit {
+            let m = match matches.get(match_index) {
+                Some(m) => m,
+                None => break,
+            };
+            match_index += 1;
+            // Spec quirk: zero-width match at the cursor is skipped to
+            // prevent an infinite loop. We advance by one code unit and
+            // try again.
+            if m.range.start == cursor && m.range.end == cursor {
+                if cursor >= recv_units.len() {
+                    break;
+                }
+                // Resume a fresh batch after the cursor advance.
+                cursor += 1;
+                let pattern = scope.raw(re).as_regexp().unwrap();
+                let ctx = scope.context();
+                let execution = pattern.find_batch(
+                    ctx.heap(),
+                    crate::string::CodeUnits::Utf16(&recv_units),
+                    cursor,
+                    usize::MAX,
+                    &ctx.regex_search(),
+                );
+                matches = crate::regexp::finish_execution(ctx, execution)?;
+                match_index = 0;
+                continue;
             }
-            // Resume a fresh batch after the cursor advance.
-            cursor += 1;
-            let execution = re.find_batch(
-                ctx.heap(),
-                crate::string::CodeUnits::Utf16(&recv_units),
-                cursor,
-                usize::MAX,
-                &ctx.regex_search(),
-            );
-            matches = crate::regexp::finish_execution(ctx, execution)?;
-            match_index = 0;
-            continue;
+            let part = JsString::from_utf16_units(
+                &recv_units[cursor..m.range.start],
+                scope.context().heap_mut(),
+            )?;
+            out.push(scope.value(Value::string(part)));
+            cursor = m.range.end;
         }
-        let part = JsString::from_utf16_units(&recv_units[cursor..m.range.start], ctx.heap_mut())?;
-        out.push(Value::string(part));
-        cursor = m.range.end;
-    }
-    if (out.len() as u32) < limit {
-        let part = JsString::from_utf16_units(&recv_units[cursor..], ctx.heap_mut())?;
-        out.push(Value::string(part));
-    }
-    Ok(Value::array(ctx.array_from_elements(out)?))
+        if (out.len() as u32) < limit {
+            let part =
+                JsString::from_utf16_units(&recv_units[cursor..], scope.context().heap_mut())?;
+            out.push(scope.value(Value::string(part)));
+        }
+        let result = scope.array_from(&out)?;
+        Ok(scope.finish(result))
+    })
 }
 
 /// §22.1.3.13 step 6 / §22.1.3.14 step 6 / §22.1.3.15 step 4: when

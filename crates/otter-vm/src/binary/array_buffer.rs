@@ -201,8 +201,8 @@ impl otter_gc::SafeTraceable for LocalArrayBufferBodyGc {
             let p = expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
             visitor(p);
         }
-        if let Some(proto) = &self.prototype_override {
-            proto.trace_value_slots(visitor);
+        if let Some(proto) = &mut self.prototype_override {
+            proto.trace_value_slot_mut(visitor);
         }
         // No outgoing GC slots — the byte storage and its cached base are
         // plain data.
@@ -965,17 +965,11 @@ impl JsArrayBuffer {
         self.storage
     }
 
-    /// Visit the embedded GC handle slot during root tracing.
-    pub fn trace_value_slots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        match self.storage {
-            BufferStorage::Local(h) => {
-                let p = &h as *const LocalArrayBufferHandle as *mut otter_gc::raw::RawGc;
-                visitor(p);
-            }
-            BufferStorage::Shared(h) => {
-                let p = &h as *const SharedArrayBufferHandle as *mut otter_gc::raw::RawGc;
-                visitor(p);
-            }
+    /// Forward the handle in the owning view, not a copy of the enum payload.
+    pub(super) fn trace_handle(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        match &mut self.storage {
+            BufferStorage::Local(handle) => visitor(std::ptr::from_mut(handle).cast()),
+            BufferStorage::Shared(handle) => visitor(std::ptr::from_mut(handle).cast()),
         }
     }
 }
@@ -1007,6 +1001,27 @@ mod tests {
         assert_eq!(len, vec_len, "{what}: cached length");
         if vec_len != 0 {
             assert_eq!(data, vec_ptr, "{what}: cached base");
+        }
+    }
+
+    #[test]
+    fn tracing_visits_the_buffer_storage_in_place() {
+        let mut heap = otter_gc::GcHeap::new().unwrap();
+        for shared in [false, true] {
+            let mut buffer = if shared {
+                JsArrayBuffer::try_new_shared_with_roots(8, &mut heap, &mut |_| {})
+                    .unwrap()
+                    .unwrap()
+            } else {
+                JsArrayBuffer::new(&mut heap, 8).unwrap()
+            };
+            let expected = match &mut buffer.storage {
+                BufferStorage::Local(handle) => std::ptr::from_mut(handle).cast(),
+                BufferStorage::Shared(handle) => std::ptr::from_mut(handle).cast(),
+            };
+            let mut visited = None;
+            buffer.trace_handle(&mut |slot| assert!(visited.replace(slot).is_none()));
+            assert_eq!(visited, Some(expected));
         }
     }
 

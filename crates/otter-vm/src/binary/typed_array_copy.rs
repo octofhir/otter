@@ -24,7 +24,6 @@ use crate::binary::typed_array::JsTypedArray;
 pub(super) fn copy_same_kind(
     source: JsTypedArray,
     interp: &mut Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<Value, VmError> {
     let heap = interp.gc_heap();
     if source.is_out_of_bounds(heap) {
@@ -47,7 +46,7 @@ pub(super) fn copy_same_kind(
 
     // The snapshot owns no GC values. Booking its backing storage may collect,
     // and never needs to revisit the source view or its buffer.
-    let buffer = JsArrayBuffer::from_bytes_with_roots(bytes, interp.gc_heap_mut(), external_visit)
+    let buffer = JsArrayBuffer::from_bytes_with_roots(bytes, interp.gc_heap_mut(), &mut |_| {})
         .map_err(super::oom_to_vm)?;
     let view =
         JsTypedArray::new(interp.gc_heap_mut(), buffer, kind, 0, len).map_err(super::oom_to_vm)?;

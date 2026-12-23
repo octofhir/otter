@@ -21,6 +21,8 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-dataview-objects>
 
+#![forbid(unsafe_code)]
+
 use otter_gc::raw::SlotVisitor;
 
 use super::array_buffer::JsArrayBuffer;
@@ -67,15 +69,15 @@ impl otter_gc::SafeTraceable for DataViewBodyGc {
         // The backing `JsArrayBuffer` owns its own GC handles
         // (`LocalArrayBufferHandle` / `SharedArrayBufferHandle`);
         // forward the trace so its body survives the cycle.
-        self.buffer.trace_value_slots(visitor);
+        self.buffer.trace_handle(visitor);
         if let Some(expando) = &mut self.expando
             && !expando.is_null()
         {
             let p = expando as *mut crate::object::JsObject as *mut otter_gc::raw::RawGc;
             visitor(p);
         }
-        if let Some(proto) = &self.custom_proto {
-            proto.trace_value_slots(visitor);
+        if let Some(proto) = &mut self.custom_proto {
+            proto.trace_value_slot_mut(visitor);
         }
     }
 }
@@ -262,11 +264,5 @@ impl JsDataView {
     #[must_use]
     pub fn identity_addr(self) -> *const () {
         self.handle.offset() as usize as *const ()
-    }
-
-    /// Visit the embedded GC handle slot during root tracing.
-    pub fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = &self.handle as *const DataViewHandle as *mut otter_gc::raw::RawGc;
-        visitor(p);
     }
 }

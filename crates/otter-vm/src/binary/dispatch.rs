@@ -12,7 +12,8 @@
 //! - Typed-array argument classification, coercion, and same-kind byte copies.
 //!
 //! # Invariants
-//! - Allocating dispatchers retain caller-provided roots during reservations.
+//! - Typed array inputs remain in the caller's handle scope. Each conversion
+//!   result is rooted before reading another element or reserving backing bytes.
 //! - Same-kind typed-array construction snapshots source bytes before allocation;
 //!   cross-kind construction retains element conversion.
 //!
@@ -20,6 +21,8 @@
 //! - <https://tc39.es/ecma262/#sec-arraybuffer-constructor>
 //! - <https://tc39.es/ecma262/#sec-dataview-constructor>
 //! - <https://tc39.es/ecma262/#sec-typedarray-constructors>
+
+#![forbid(unsafe_code)]
 
 use crate::ValueWindow;
 use crate::{Value, VmError};
@@ -308,21 +311,13 @@ pub fn data_view_call(
 // TypedArray
 // =========================================================================
 
-/// Root-aware variant for active VM/native TypedArray constructor/static paths
-/// that allocate fresh backing stores.
-pub fn typed_array_call_with_roots(
+/// Construct a typed view from the caller's live argument handles.
+pub(crate) fn construct_typed_array(
     kind: TypedArrayKind,
-    method: otter_bytecode::method_id::TypedArrayMethod,
-    args: ValueWindow<'_>,
+    args: &[crate::Local<'_>],
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<Value, VmError> {
-    use otter_bytecode::method_id::TypedArrayMethod as M;
-    let created = match method {
-        M::Construct => construct_typed_array_with_roots(kind, args, interp, external_visit),
-        M::From => from_static_with_roots(kind, args, interp, external_visit),
-        M::Of => of_static_with_roots(kind, args, interp, external_visit),
-    }?;
+    let created = construct_view(kind, args, interp)?;
     // A fresh view on the default realm's prototype for its kind starts its
     // named lookups there.
     if interp.active_realm_id == 0
@@ -357,35 +352,25 @@ fn typed_array_byte_len(
 
 const MAX_TYPED_ARRAY_BYTE_LENGTH: usize = 0x7fff_ffff;
 
-pub(crate) fn typed_array_from_values_with_roots(
+pub(crate) fn typed_array_from_handles(
     kind: TypedArrayKind,
-    values: &[Value],
+    values: &[crate::Local<'_>],
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<Value, VmError> {
     let bpe = kind.bytes_per_element();
     let byte_len = typed_array_byte_len(interp, values.len(), bpe)?;
-    let mut buffer_roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        external_visit(visitor);
-        for value in values {
-            value.trace_value_slots(visitor);
-        }
-    };
-    let allocated =
-        JsArrayBuffer::try_new_with_roots(byte_len, interp.gc_heap_mut(), &mut buffer_roots)
-            .map_err(oom_to_vm)?;
+    let allocated = JsArrayBuffer::try_new_with_roots(byte_len, interp.gc_heap_mut(), &mut |_| {})
+        .map_err(oom_to_vm)?;
     let new_buf = allocated.ok_or_else(|| {
         interp.err_range(
             (format!("TypedArray allocation of {byte_len} bytes exceeds the available heap"))
                 .into(),
         )
     })?;
-    // The values are rooted only through the buffer allocation, so they are
-    // encoded into the (old, unmoving) buffer before the view allocation
-    // can move a BigInt among them.
+    // Reload each element after external memory reservation, which may collect.
     let mut encoded = vec![0u8; byte_len];
     for (slot, value) in encoded.chunks_exact_mut(bpe).zip(values) {
-        let bits = kind.encode_bits(interp.gc_heap(), value);
+        let bits = kind.encode_bits(interp.gc_heap(), &interp.escape_scoped(*value));
         slot.copy_from_slice(&bits.to_le_bytes()[..bpe]);
     }
     new_buf.with_bytes_mut(interp.gc_heap_mut(), |bytes| {
@@ -398,11 +383,10 @@ pub(crate) fn typed_array_from_values_with_roots(
     Ok(Value::typed_array(view))
 }
 
-fn new_zeroed_typed_array_with_roots(
+fn new_zeroed_typed_array(
     kind: TypedArrayKind,
     len: usize,
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<Value, VmError> {
     let byte_len = typed_array_byte_len(interp, len, kind.bytes_per_element())?;
     if byte_len > MAX_TYPED_ARRAY_BYTE_LENGTH {
@@ -412,9 +396,8 @@ fn new_zeroed_typed_array_with_roots(
             format!("Invalid typed array length: {len}"),
         ));
     }
-    let allocated =
-        JsArrayBuffer::try_new_with_roots(byte_len, interp.gc_heap_mut(), external_visit)
-            .map_err(oom_to_vm)?;
+    let allocated = JsArrayBuffer::try_new_with_roots(byte_len, interp.gc_heap_mut(), &mut |_| {})
+        .map_err(oom_to_vm)?;
     let new_buf = allocated.ok_or_else(|| {
         interp.err_range(
             (format!("TypedArray allocation of {byte_len} bytes exceeds the available heap"))
@@ -427,18 +410,18 @@ fn new_zeroed_typed_array_with_roots(
     Ok(Value::typed_array(view))
 }
 
-fn construct_typed_array_with_roots(
+fn construct_view(
     kind: TypedArrayKind,
-    args: ValueWindow<'_>,
+    args: &[crate::Local<'_>],
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
 ) -> Result<Value, VmError> {
     let bpe = kind.bytes_per_element();
-    let Some(first) = args.first() else {
-        return new_zeroed_typed_array_with_roots(kind, 0, interp, external_visit);
+    let Some(&source) = args.first() else {
+        return new_zeroed_typed_array(kind, 0, interp);
     };
+    let first = interp.escape_scoped(source);
     if first.is_undefined() {
-        return new_zeroed_typed_array_with_roots(kind, 0, interp, external_visit);
+        return new_zeroed_typed_array(kind, 0, interp);
     }
     if let Some(buf) = first.as_array_buffer() {
         // §23.2.5.1.5 InitializeTypedArrayFromArrayBuffer, in order:
@@ -447,7 +430,7 @@ fn construct_typed_array_with_roots(
         // bounds failures are RangeErrors (TypeError is reserved for the
         // Symbol / BigInt ToNumber failures `to_index_error`
         // distinguishes).
-        let byte_offset = match args.get(1) {
+        let byte_offset = match args.get(1).map(|v| interp.escape_scoped(*v)).as_ref() {
             None => 0u64,
             Some(v) if v.is_undefined() => 0u64,
             Some(v) => to_index(v, interp.gc_heap_mut())
@@ -458,14 +441,16 @@ fn construct_typed_array_with_roots(
                 interp.err_range((format!("start offset must be a multiple of {bpe}")).into())
             );
         }
-        let requested_length: Option<usize> = match args.get(2) {
-            None => None,
-            Some(v) if v.is_undefined() => None,
-            Some(v) => Some(
-                to_index(v, interp.gc_heap_mut())
-                    .ok_or_else(|| to_index_error(interp, v, "length"))? as usize,
-            ),
-        };
+        let requested_length: Option<usize> =
+            match args.get(2).map(|v| interp.escape_scoped(*v)).as_ref() {
+                None => None,
+                Some(v) if v.is_undefined() => None,
+                Some(v) => Some(
+                    to_index(v, interp.gc_heap_mut())
+                        .ok_or_else(|| to_index_error(interp, v, "length"))?
+                        as usize,
+                ),
+            };
         if buf.is_detached(interp.gc_heap()) {
             return Err(VmError::TypeMismatch);
         }
@@ -491,7 +476,7 @@ fn construct_typed_array_with_roots(
                 remaining / bpe
             }
             Some(n) => {
-                if byte_offset + n * bpe > buf_len {
+                if n > (buf_len - byte_offset) / bpe {
                     return Err(interp.err_range(("invalid typed array length".to_string()).into()));
                 }
                 n
@@ -515,127 +500,66 @@ fn construct_typed_array_with_roots(
     }
     if let Some(src) = first.as_typed_array(interp.gc_heap()) {
         if src.kind() == kind {
-            return typed_array_copy::copy_same_kind(src, interp, external_visit);
+            return typed_array_copy::copy_same_kind(src, interp);
         }
         if src.is_out_of_bounds(interp.gc_heap()) {
             return Err(VmError::TypeMismatch);
         }
         let len = src.length(interp.gc_heap());
-        let mut values: Vec<Value> = Vec::with_capacity(len);
-        for i in 0..len {
-            let v = src.get(interp.gc_heap_mut(), i).map_err(oom_to_vm)?;
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
-        }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
+        return convert_elements(kind, source, len, interp, |vm, value, i| {
+            let view = value
+                .as_typed_array(vm.gc_heap())
+                .ok_or(VmError::TypeMismatch)?;
+            view.get(vm.gc_heap_mut(), i).map_err(oom_to_vm)
+        });
     }
     if let Some(arr) = first.as_array() {
         let len = crate::array::len(arr, interp.gc_heap());
-        let mut values: Vec<Value> = Vec::with_capacity(len);
-        for i in 0..len {
-            let v = crate::array::get(arr, interp.gc_heap_mut(), i);
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
-        }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
+        return convert_elements(kind, source, len, interp, |vm, value, i| {
+            let array = value.as_array().ok_or(VmError::TypeMismatch)?;
+            Ok(crate::array::get(array, vm.gc_heap_mut(), i))
+        });
     }
     if first.is_number() || first.is_boolean() || first.is_null() || first.is_string() {
-        let length = to_index(first, interp.gc_heap_mut()).ok_or(VmError::TypeMismatch)? as usize;
-        return new_zeroed_typed_array_with_roots(kind, length, interp, external_visit);
+        let length = to_index(&first, interp.gc_heap_mut()).ok_or(VmError::TypeMismatch)? as usize;
+        return new_zeroed_typed_array(kind, length, interp);
     }
     if let Some(obj) = first.as_object() {
         let length_value =
             crate::object::get(obj, interp.gc_heap_mut(), "length").unwrap_or(Value::undefined());
         let len =
             to_index(&length_value, interp.gc_heap_mut()).ok_or(VmError::TypeMismatch)? as usize;
-        if let Some(dense_values) = crate::object::with_properties(obj, interp.gc_heap(), |props| {
-            props.dense_indexed_data_values(len)
-        }) {
-            let mut values = Vec::with_capacity(len);
-            for value in dense_values {
-                values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &value)?);
-            }
-            return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
-        }
-        let mut values: Vec<Value> = Vec::with_capacity(len);
-        for i in 0..len {
-            let v = crate::object::get(obj, interp.gc_heap_mut(), &i.to_string())
-                .unwrap_or(Value::undefined());
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
-        }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
+        return convert_elements(kind, source, len, interp, |vm, value, i| {
+            let object = value.as_object().ok_or(VmError::TypeMismatch)?;
+            Ok(crate::object::get(object, vm.gc_heap_mut(), &i.to_string())
+                .unwrap_or(Value::undefined()))
+        });
     }
     Err(VmError::TypeMismatch)
 }
 
-fn from_static_with_roots(
+/// Reading another element or coercing a BigInt may move the source and
+/// every earlier result. Keep only handles between iterations.
+fn convert_elements(
     kind: TypedArrayKind,
-    args: ValueWindow<'_>,
+    source: crate::Local<'_>,
+    len: usize,
     interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
+    mut read: impl FnMut(&mut crate::Interpreter, Value, usize) -> Result<Value, VmError>,
 ) -> Result<Value, VmError> {
-    let source = args.first().cloned().unwrap_or(Value::undefined());
-    if let Some(src) = source.as_typed_array(interp.gc_heap()) {
-        if src.buffer(interp.gc_heap()).is_detached(interp.gc_heap()) {
-            return Err(VmError::TypeMismatch);
-        }
-        let len = src.length(interp.gc_heap());
-        let mut values: Vec<Value> = Vec::with_capacity(len);
+    interp.with_handle_scope(|vm, scope| {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| vm.err_range("Invalid typed array length".to_string().into()))?;
         for i in 0..len {
-            let v = src.get(interp.gc_heap_mut(), i).map_err(oom_to_vm)?;
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
+            let source = vm.escape_scoped(source);
+            let value = read(vm, source, i)?;
+            let converted = coerce_for_kind(vm.gc_heap_mut(), kind, &value)?;
+            values.push(vm.scoped_value(scope, converted));
         }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
-    }
-    if let Some(arr) = source.as_array() {
-        let len = crate::array::len(arr, interp.gc_heap());
-        let mut values: Vec<Value> = Vec::with_capacity(len);
-        for i in 0..len {
-            let v = crate::array::get(arr, interp.gc_heap_mut(), i);
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
-        }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
-    }
-    if let Some(s) = source.as_string(interp.gc_heap()) {
-        let text = s.to_lossy_string(interp.gc_heap());
-        let mut chars: Vec<Value> = Vec::with_capacity(text.chars().count());
-        for c in text.chars() {
-            if kind.is_bigint() {
-                let h = crate::bigint::BigIntValue::from_i32(interp.gc_heap_mut(), c as i32)
-                    .map_err(oom_to_vm)?;
-                chars.push(Value::big_int(h));
-            } else {
-                chars.push(Value::number(crate::number::NumberValue::from_i32(
-                    c as i32,
-                )));
-            }
-        }
-        return typed_array_from_values_with_roots(kind, &chars, interp, external_visit);
-    }
-    if let Some(obj) = source.as_object() {
-        let len_value =
-            crate::object::get(obj, interp.gc_heap_mut(), "length").unwrap_or(Value::undefined());
-        let len = to_index(&len_value, interp.gc_heap_mut()).ok_or(VmError::TypeMismatch)? as usize;
-        let mut values: Vec<Value> = Vec::with_capacity(len);
-        for i in 0..len {
-            let v = crate::object::get(obj, interp.gc_heap_mut(), &i.to_string())
-                .unwrap_or(Value::undefined());
-            values.push(coerce_for_kind(interp.gc_heap_mut(), kind, &v)?);
-        }
-        return typed_array_from_values_with_roots(kind, &values, interp, external_visit);
-    }
-    Err(VmError::TypeMismatch)
-}
-
-fn of_static_with_roots(
-    kind: TypedArrayKind,
-    args: ValueWindow<'_>,
-    interp: &mut crate::Interpreter,
-    external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
-) -> Result<Value, VmError> {
-    let mut values: Vec<Value> = Vec::with_capacity(args.len());
-    for v in args {
-        values.push(coerce_for_kind(interp.gc_heap_mut(), kind, v)?);
-    }
-    typed_array_from_values_with_roots(kind, &values, interp, external_visit)
+        typed_array_from_handles(kind, &values, vm)
+    })
 }
 
 /// §6.2.10 SetValueFromBuffer's element-type conversion gates: a
@@ -707,7 +631,7 @@ pub fn snapshot_elements(
 mod tests {
     use super::*;
     use crate::NumberValue;
-    use otter_bytecode::method_id::{ArrayBufferMethod, SharedArrayBufferMethod, TypedArrayMethod};
+    use otter_bytecode::method_id::{ArrayBufferMethod, SharedArrayBufferMethod};
 
     #[test]
     fn array_buffer_constructor_with_roots_accounts_backing_store() {
@@ -744,21 +668,16 @@ mod tests {
     }
 
     #[test]
-    fn typed_array_constructor_with_roots_accounts_backing_store() {
+    fn typed_array_constructor_accounts_backing_store() {
         let mut interp = crate::Interpreter::with_string_heap_cap(1024 * 1024)
             .expect("fixture interpreter bootstrap");
-        let args = [Value::number(NumberValue::from_i32(4))];
-        let mut external_visit = |_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {};
-
         let before = interp.gc_heap().tracked_bytes();
-        let value = typed_array_call_with_roots(
-            TypedArrayKind::Int16,
-            TypedArrayMethod::Construct,
-            ValueWindow::from(&args),
-            &mut interp,
-            &mut external_visit,
-        )
-        .expect("typed array");
+        let value = interp
+            .with_handle_scope(|vm, scope| {
+                let length = vm.scoped_value(scope, Value::number_i32(4));
+                construct_typed_array(TypedArrayKind::Int16, &[length], vm)
+            })
+            .expect("typed array");
 
         assert!(value.is_typed_array());
         let after = interp.gc_heap().tracked_bytes();

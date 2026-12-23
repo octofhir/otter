@@ -2967,24 +2967,9 @@ impl Interpreter {
             // created array is the one that constructor builds, made here
             // without entering it.
             if interp.typed_array_species_is_intrinsic(exemplar) {
-                let values: SmallVec<[Value; 8]> = argv_handles
-                    .iter()
-                    .map(|handle| interp.escape_scoped(*handle))
-                    .collect();
-                let values = values.as_slice();
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for value in values {
-                        value.trace_value_slots(visitor);
-                    }
-                };
-                let created = crate::binary::dispatch::typed_array_call_with_roots(
-                    kind,
-                    otter_bytecode::method_id::TypedArrayMethod::Construct,
-                    crate::ValueWindow::from_slice(values),
-                    interp,
-                    &mut external_visit,
-                )
-                .map_err(CommittedValueError::JavaScript)?;
+                let created =
+                    crate::binary::dispatch::construct_typed_array(kind, &argv_handles, interp)
+                        .map_err(CommittedValueError::JavaScript)?;
                 let created = created
                     .as_typed_array(&interp.gc_heap)
                     .ok_or(VmError::InvalidOperand)

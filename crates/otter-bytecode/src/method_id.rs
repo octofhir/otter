@@ -319,18 +319,6 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods dispatched by the typed-array namespace native functions.
-    /// The leading operand carries the kind discriminant; this enum
-    /// covers the trailing static surface (`Construct` / `from` /
-    /// `of`).
-    TypedArrayMethod {
-        Construct = 0 => "",
-        From = 1 => "from",
-        Of = 2 => "of",
-    }
-}
-
-method_id_enum! {
     /// Identifiers of the eleven concrete TypedArray kinds. Mirrors
     /// [`otter_vm::binary::TypedArrayKind`] so the compiler can emit
     /// the discriminant directly without depending on `otter-vm`. The

@@ -23,7 +23,7 @@
 //! # Invariants
 //! - Each `new <T>(...)` call routes through the real
 //!   `NativeFunction` ctor and delegates to
-//!   [`crate::binary::dispatch::typed_array_call_with_roots`] with the
+//!   [`crate::binary::dispatch::construct_typed_array`] with the
 //!   per-kind discriminant.
 //! - Bare call (e.g. `Uint8Array(4)` without `new`) throws
 //!   `TypeError` per §23.2.5.1 step 2.
@@ -42,7 +42,6 @@
 #![forbid(unsafe_code)]
 
 use crate::ValueWindow;
-use otter_bytecode::method_id::TypedArrayMethod;
 use smallvec::SmallVec;
 
 use crate::binary::typed_array::TypedArrayKind;
@@ -318,9 +317,9 @@ fn coerce_values_for_kind<'scope>(
     values: Vec<Local<'scope>>,
     kind: TypedArrayKind,
 ) -> Result<Vec<Local<'scope>>, NativeError> {
-    let mut out = Vec::with_capacity(values.len());
-    for value in values {
-        let value = scope.raw(value);
+    let mut values = values;
+    for slot in &mut values {
+        let value = scope.raw(*slot);
         let converted = if kind.is_bigint() {
             let big = scope.with_turn_parts(|interp, stack| {
                 crate::coerce::to_big_int_or_throw(interp, stack, exec, &value)
@@ -334,9 +333,9 @@ fn coerce_values_for_kind<'scope>(
             })?;
             Value::number(number)
         };
-        out.push(scope.value(converted));
+        *slot = scope.value(converted);
     }
-    Ok(out)
+    Ok(values)
 }
 
 /// §7.3.20 LengthOfArrayLike + raw element reads — `Get(source, k)`
@@ -918,23 +917,15 @@ fn ta_ctor_dispatch(
                 } else {
                     read_array_like_coerced(&mut scope, exec, source, kind)?
                 };
-                let values: SmallVec<[Value; 4]> =
-                    values.iter().map(|value| scope.raw(*value)).collect();
-                let values_slice = values.as_slice();
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for value in values_slice {
-                        value.trace_value_slots(visitor);
-                    }
-                };
-                let value = dispatch::typed_array_from_values_with_roots(
-                    kind,
-                    values_slice,
-                    scope.context().interp_mut(),
-                    &mut external_visit,
-                )
-                .map_err(|error| {
-                    vm_to_native(scope.context().interp_mut(), error, typed_array_name(kind))
-                })?;
+                let value =
+                    dispatch::typed_array_from_handles(kind, &values, scope.context().interp_mut())
+                        .map_err(|error| {
+                            vm_to_native(
+                                scope.context().interp_mut(),
+                                error,
+                                typed_array_name(kind),
+                            )
+                        })?;
                 let value = scope.value(value);
                 let value =
                     apply_typed_array_new_target_proto(&mut scope, kind, value, early_proto)?;
@@ -991,12 +982,9 @@ fn ta_ctor_dispatch(
             }
         }
 
-        let coerced: SmallVec<[Value; 4]> =
-            rooted_args.iter().map(|value| scope.raw(*value)).collect();
-        let coerced_slice = coerced.as_slice();
         // §23.2.5.1 step 6.b ToIndex(length) — a negative or infinite
         // numeric length throws RangeError before allocation.
-        if let Some(first) = coerced_slice.first()
+        if let Some(first) = rooted_args.first().map(|value| scope.raw(*value))
             && !first.is_object_type()
             && let Some(number) = first.as_number()
         {
@@ -1009,21 +997,11 @@ fn ta_ctor_dispatch(
                 });
             }
         }
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for value in coerced_slice {
-                value.trace_value_slots(visitor);
-            }
-        };
-        let value = dispatch::typed_array_call_with_roots(
-            kind,
-            TypedArrayMethod::Construct,
-            ValueWindow::from(coerced_slice),
-            scope.context().interp_mut(),
-            &mut external_visit,
-        )
-        .map_err(|error| {
-            vm_to_native(scope.context().interp_mut(), error, typed_array_name(kind))
-        })?;
+        let value =
+            dispatch::construct_typed_array(kind, &rooted_args, scope.context().interp_mut())
+                .map_err(|error| {
+                    vm_to_native(scope.context().interp_mut(), error, typed_array_name(kind))
+                })?;
         let value = scope.value(value);
         // §10.1.13 GetPrototypeFromConstructor — derived `super()`
         // construction forwards `new.target`.

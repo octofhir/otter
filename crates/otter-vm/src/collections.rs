@@ -1114,18 +1114,15 @@ pub fn set_is_readonly(set: JsSet, heap: &otter_gc::GcHeap) -> bool {
 /// ECMAScript `Object.freeze(new Set())` does not call this: normal Sets remain
 /// free to mutate their internal `[[SetData]]` after ordinary property freeze.
 pub fn set_make_readonly(
-    mut set: JsSet,
+    set: JsSet,
     heap: &mut otter_gc::GcHeap,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: this owner slot is stationary until the final latch write.
-    unsafe {
-        roots.add_raw_slot(std::ptr::addr_of_mut!(set).cast::<RawGc>());
-    }
-    if let Some(mut expando) = heap.read_payload(set, |body| body.expando) {
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner = roots.local(set);
+    if let Some(mut expando) = heap.read_payload(owner.get(), |body| body.expando) {
         crate::object::freeze(&mut expando, heap)?;
     }
-    heap.with_payload(set, |body| body.readonly = true);
+    heap.with_payload(owner.get(), |body| body.readonly = true);
     Ok(())
 }
 
@@ -1982,7 +1979,16 @@ where
 mod tests {
     use super::*;
     use crate::number::NumberValue;
-    use crate::rooting::RootScopeExt;
+    use otter_gc::{GcHeap, HandleScope};
+
+    fn string_key<'a>(
+        roots: &'a HandleScope,
+        heap: &mut GcHeap,
+        text: &str,
+    ) -> impl Fn(&GcHeap) -> Value + 'a {
+        let key = roots.local(JsString::from_str(text, heap).unwrap().handle());
+        move |heap| Value::string(JsString::from_handle(key.get(), heap))
+    }
 
     fn n(i: i32) -> Value {
         Value::number(NumberValue::from_i32(i))
@@ -2034,86 +2040,60 @@ mod tests {
 
     #[test]
     fn map_string_keys_compare_by_content() {
-        // Two distinct GC allocations of the same code units must
-        // collide as Map keys (SameValueZero). Regression for the
-        // Phase B handle-identity equality bug.
-        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut m = JsMap::null();
-        let mut a = Value::undefined();
-        let mut b = Value::undefined();
-        let mut c = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_raw_slot((&mut m as *mut JsMap).cast::<RawGc>());
-            roots.add_value(&mut a);
-            roots.add_value(&mut b);
-            roots.add_value(&mut c);
-        }
-        m = alloc_map(&mut heap).unwrap();
-        a = Value::string(crate::string::JsString::from_str("hello", &mut heap).unwrap());
-        b = Value::string(crate::string::JsString::from_str("hello", &mut heap).unwrap());
-        assert_ne!(
-            a.as_string(&heap).expect("string a").handle(),
-            b.as_string(&heap).expect("string b").handle(),
-            "test setup: handles must differ"
-        );
+        let mut heap = GcHeap::new().unwrap();
+        let roots = HandleScope::new(heap.handle_stack());
+        let map = roots.local(alloc_map(&mut heap).unwrap());
+        let a = string_key(&roots, &mut heap, "hello");
+        let b = string_key(&roots, &mut heap, "hello");
+        assert_ne!(a(&heap).as_raw_gc(), b(&heap).as_raw_gc());
 
-        map_set(m, &mut heap, a, n(1)).unwrap();
-        assert!(map_has(m, &heap, &b));
-        assert_eq!(map_get(m, &heap, &b), Some(n(1)));
+        let key = a(&heap);
+        map_set(map.get(), &mut heap, key, n(1)).unwrap();
+        assert!(map_has(map.get(), &heap, &b(&heap)));
+        assert_eq!(map_get(map.get(), &heap, &b(&heap)), Some(n(1)));
 
-        // Update should hit the existing slot, not append.
-        map_set(m, &mut heap, b, n(2)).unwrap();
-        assert_eq!(map_len(m, &heap), 1);
-        assert_eq!(map_get(m, &heap, &a), Some(n(2)));
+        // Equal content updates the existing slot despite distinct allocations.
+        let key = b(&heap);
+        map_set(map.get(), &mut heap, key, n(2)).unwrap();
+        assert_eq!(map_len(map.get(), &heap), 1);
+        assert_eq!(map_get(map.get(), &heap, &a(&heap)), Some(n(2)));
 
-        // Mismatched content stays distinct.
-        c = Value::string(crate::string::JsString::from_str("world", &mut heap).unwrap());
-        assert!(!map_has(m, &heap, &c));
+        let other = string_key(&roots, &mut heap, "world");
+        assert!(!map_has(map.get(), &heap, &other(&heap)));
     }
 
     #[test]
     fn set_string_keys_compare_by_content() {
-        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut s = JsSet::null();
-        let mut a = Value::undefined();
-        let mut b = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_raw_slot((&mut s as *mut JsSet).cast::<RawGc>());
-            roots.add_value(&mut a);
-            roots.add_value(&mut b);
-        }
-        s = alloc_set(&mut heap).unwrap();
-        a = Value::string(crate::string::JsString::from_str("k", &mut heap).unwrap());
-        b = Value::string(crate::string::JsString::from_str("k", &mut heap).unwrap());
-        set_add(s, &mut heap, a).unwrap();
-        set_add(s, &mut heap, b).unwrap();
-        assert_eq!(set_len(s, &heap), 1);
-        assert!(set_has(s, &heap, &b));
+        let mut heap = GcHeap::new().unwrap();
+        let roots = HandleScope::new(heap.handle_stack());
+        let set = roots.local(alloc_set(&mut heap).unwrap());
+        let a = string_key(&roots, &mut heap, "k");
+        let b = string_key(&roots, &mut heap, "k");
+        let key = a(&heap);
+        set_add(set.get(), &mut heap, key).unwrap();
+        let key = b(&heap);
+        set_add(set.get(), &mut heap, key).unwrap();
+        assert_eq!(set_len(set.get(), &heap), 1);
+        assert!(set_has(set.get(), &heap, &b(&heap)));
     }
 
     #[test]
     fn map_reinsertion_keeps_storage_bounded() {
-        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut map = alloc_map(&mut heap).unwrap();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: the map slot precedes the scope and stays in place.
-        unsafe { roots.add_raw_slot(std::ptr::addr_of_mut!(map).cast::<RawGc>()) };
+        let mut heap = GcHeap::new().unwrap();
+        let roots = HandleScope::new(heap.handle_stack());
+        let map = roots.local(alloc_map(&mut heap).unwrap());
         for key in 0..12 {
-            map_set(map, &mut heap, n(key), n(key)).unwrap();
+            map_set(map.get(), &mut heap, n(key), n(key)).unwrap();
         }
         for i in 0..512 {
             let key = n(1 + i % 11);
-            assert!(map_delete(map, &mut heap, &key));
-            map_set(map, &mut heap, key, n(i)).unwrap();
+            assert!(map_delete(map.get(), &mut heap, &key));
+            map_set(map.get(), &mut heap, key, n(i)).unwrap();
         }
-        let table = heap.read_payload(map, |body| body.table);
+        let table = heap.read_payload(map.get(), |body| body.table);
         assert_eq!(heap.read_payload(table, |body| body.capacity()), 16);
-        assert_eq!(map_len(map, &heap), 12);
-        assert_eq!(map_keys(map, &heap)[0], n(0));
+        assert_eq!(map_len(map.get(), &heap), 12);
+        assert_eq!(map_keys(map.get(), &heap)[0], n(0));
     }
 
     #[test]
@@ -2331,19 +2311,13 @@ mod tests {
 
     #[test]
     fn map_string_keys() {
-        let mut gc_heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut m = JsMap::null();
-        let mut key = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: both slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_raw_slot((&mut m as *mut JsMap).cast::<RawGc>());
-            roots.add_value(&mut key);
-        }
-        m = alloc_map(&mut gc_heap).unwrap();
-        key = Value::string(JsString::from_str("k", &mut gc_heap).unwrap());
-        map_set(m, &mut gc_heap, key, n(1)).unwrap();
-        assert_eq!(map_get(m, &gc_heap, &key), Some(n(1)),);
+        let mut heap = GcHeap::new().unwrap();
+        let roots = HandleScope::new(heap.handle_stack());
+        let map = roots.local(alloc_map(&mut heap).unwrap());
+        let key = string_key(&roots, &mut heap, "k");
+        let value = key(&heap);
+        map_set(map.get(), &mut heap, value, n(1)).unwrap();
+        assert_eq!(map_get(map.get(), &heap, &key(&heap)), Some(n(1)));
     }
 
     /// Growth carries every entry across table generations, swap-remove

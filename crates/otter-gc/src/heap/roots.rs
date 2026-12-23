@@ -236,13 +236,12 @@ impl GcHeap {
         // SAFETY: during this pause every source supplies a live target or
         // null. The marker receives a copy, never a writable root address.
         let mut mark = |target| unsafe { marking.shade_target(target) };
-        // SAFETY: stopped slot providers lend an initialized slot for this call.
-        let mut shade = |slot: *mut RawGc| mark(unsafe { *slot });
-        self.handle_stack.visit_slots(&mut shade);
-        self.global_handles.visit_slots(&mut shade);
-        for slot in &self.embedder_roots {
-            mark(slot.get());
+        crate::handle::StrongRoots {
+            locals: &self.handle_stack,
+            globals: &self.global_handles,
+            embedder: &self.embedder_roots,
         }
+        .mark(&mut mark);
         if let Some(data) = &self.isolate_data {
             data.visit_old_roots(&mut mark);
         }

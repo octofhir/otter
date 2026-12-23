@@ -1119,16 +1119,11 @@ impl NativeFunction {
         &self,
         heap: &mut otter_gc::GcHeap,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let mut owner = self.inner;
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the native shell is old-space; this stationary root keeps it
-        // live through preparation, and no body borrow crosses the allocation.
-        unsafe {
-            roots.add_raw_slot(std::ptr::addr_of_mut!(owner).cast::<RawGc>());
-        }
-        let mut own_properties = heap.read_payload(owner, |body| body.own_properties);
+        let roots = otter_gc::HandleScope::new(heap.handle_stack());
+        let owner = roots.local(self.inner);
+        let mut own_properties = heap.read_payload(owner.get(), |body| body.own_properties);
         crate::object::prevent_extensions(&mut own_properties, heap)?;
-        heap.with_payload(owner, |body| body.call_header.prevent_extensions());
+        heap.with_payload(owner.get(), |body| body.call_header.prevent_extensions());
         Ok(())
     }
 
@@ -1403,13 +1398,9 @@ impl NativeFunction {
         if key.well_known_tag() == Some(crate::symbol::WellKnown::HasInstance) {
             heap.with_payload(self.inner, |body| body.call_header.note_instance_override());
         }
-        let mut owner = self.inner;
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the actual old shell handle remains live through table growth.
-        unsafe {
-            roots.add_raw_slot(std::ptr::addr_of_mut!(owner).cast::<RawGc>());
-        }
-        let mut obj = heap.read_payload(owner, |body| body.own_properties);
+        let roots = otter_gc::HandleScope::new(heap.handle_stack());
+        let owner = roots.local(self.inner);
+        let mut obj = heap.read_payload(owner.get(), |body| body.own_properties);
         crate::object::define_own_symbol_property_partial(&mut obj, heap, key, descriptor)
     }
 
@@ -1420,13 +1411,9 @@ impl NativeFunction {
         key: &str,
     ) -> Result<bool, otter_gc::OutOfMemory> {
         if key != "name" && key != "length" {
-            let mut owner = self.inner;
-            let mut roots = otter_gc::RootScope::new(heap);
-            // SAFETY: this old shell remains live through dictionary/table allocation.
-            unsafe {
-                roots.add_raw_slot(std::ptr::addr_of_mut!(owner).cast::<RawGc>());
-            }
-            let mut own_properties = heap.read_payload(owner, |body| body.own_properties);
+            let roots = otter_gc::HandleScope::new(heap.handle_stack());
+            let owner = roots.local(self.inner);
+            let mut own_properties = heap.read_payload(owner.get(), |body| body.own_properties);
             return crate::object::delete(&mut own_properties, heap, key);
         }
         Ok(heap.with_payload(self.inner, |body| {

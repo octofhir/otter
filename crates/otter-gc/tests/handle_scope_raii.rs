@@ -1,45 +1,63 @@
-//! HandleScope RAII: nested scopes truncate on drop. Outer
-//! scope's `Local`s remain valid; inner scope entries are
-//! reclaimed when the inner scope drops.
+//! Scope lifetime, shared local slots and relocation across stack overflow.
 
-use otter_gc::trace::{SlotVisitor, Traceable};
-use otter_gc::{GcHeap, HandleScope};
+#![forbid(unsafe_code)]
 
-struct Tag(#[allow(dead_code)] u64);
-impl Traceable for Tag {
-    const TYPE_TAG: u8 = 0x80;
-    unsafe fn trace_slots(_this: *mut Self, _v: &mut SlotVisitor<'_>) {}
-}
+use otter_gc::test_support::OpaqueLeaf;
+use otter_gc::{EmptyRoots, GcHeap, HandleScope};
 
 #[test]
 fn nested_handle_scopes_truncate_on_drop() {
     let mut heap = GcHeap::new().expect("heap");
-    heap.register_traceable::<Tag>();
-
-    let g_outer = heap.alloc(Tag(0)).unwrap();
     let outer = HandleScope::new(heap.handle_stack());
-    let _outer_local = outer.local(g_outer);
+    let local = outer.local(heap.alloc(OpaqueLeaf { payload: 0 }).unwrap());
     assert_eq!(heap.handle_stack().len(), 1);
     {
         let inner = HandleScope::new(heap.handle_stack());
-        let g_inner = heap.alloc(Tag(0)).unwrap();
+        let g_inner = heap.alloc(OpaqueLeaf { payload: 1 }).unwrap();
         let _l1 = inner.local(g_inner);
         let _l2 = inner.local(g_inner);
         let _l3 = inner.local(g_inner);
         assert_eq!(heap.handle_stack().len(), 4);
     }
     assert_eq!(heap.handle_stack().len(), 1, "inner scope did not truncate");
+    assert_eq!(heap.read_payload(local.get(), |leaf| leaf.payload), 0);
     drop(outer);
     assert_eq!(heap.handle_stack().len(), 0);
 }
 
 #[test]
-fn local_clone_creates_new_entry() {
-    let mut heap = GcHeap::new().expect("heap");
-    heap.register_traceable::<Tag>();
-    let g = heap.alloc(Tag(0)).unwrap();
+fn local_clone_shares_one_relocated_slot() {
+    let mut heap = GcHeap::new().unwrap();
     let scope = HandleScope::new(heap.handle_stack());
-    let l1 = scope.local(g);
-    let _l2 = l1.clone();
-    assert_eq!(heap.handle_stack().len(), 2);
+    let local = scope.local(heap.alloc(OpaqueLeaf { payload: 17 }).unwrap());
+    let alias = local.clone();
+    let before = local.raw();
+    assert_eq!(heap.handle_stack().len(), 1);
+    heap.collect_minor(EmptyRoots).unwrap();
+    assert_ne!(before, alias.raw());
+    assert_eq!(alias.get(), local.get());
+    assert_eq!(heap.read_payload(alias.get(), |leaf| leaf.payload), 17);
+}
+
+#[test]
+fn overflow_and_embedder_roots_follow_minor_and_full_collections() {
+    let mut heap = GcHeap::new().unwrap();
+    let scope = HandleScope::new(heap.handle_stack());
+    let locals: Vec<_> = (0..100)
+        .map(|payload| scope.local(heap.alloc(OpaqueLeaf { payload }).unwrap()))
+        .collect();
+    let last = locals.last().unwrap();
+    let before = last.raw();
+    heap.set_embedder_root(0, before);
+    heap.collect_minor(EmptyRoots).unwrap();
+    assert_ne!(last.raw(), before);
+    assert_eq!(heap.embedder_root(0), last.raw());
+    heap.collect_full(&mut |_| {}).unwrap();
+    assert_eq!(heap.embedder_root(0), last.raw());
+    for (index, local) in locals.iter().enumerate() {
+        assert_eq!(
+            heap.read_payload(local.get(), |leaf| leaf.payload),
+            index as u64
+        );
+    }
 }

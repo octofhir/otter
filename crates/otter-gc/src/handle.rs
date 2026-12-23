@@ -17,6 +17,10 @@
 //! - [crate::branded] for roots held beyond a local operation.
 //! - [crate::root_arena] for independently released root keys.
 
+mod strong;
+
+pub(crate) use strong::StrongRoots;
+
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -100,18 +104,6 @@ impl HandleStack {
             overflow: RefCell::default(),
             closed: RefCell::default(),
         }))
-    }
-
-    pub(crate) fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        let count = self.len();
-        for entry in &self.0.words[..count.min(INLINE)] {
-            visitor(entry.as_ptr());
-        }
-        if count > INLINE {
-            for entry in &self.0.overflow.borrow()[..count - INLINE] {
-                visitor(entry.as_ptr());
-            }
-        }
     }
 
     /// Live slots, including reserved escape slots.
@@ -386,16 +378,6 @@ impl GlobalHandleTable {
 
     pub(crate) fn weak<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
         Self::insert(&self.weak, gc)
-    }
-
-    pub(crate) fn visit_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        if let Some(slots) = self.strong.get() {
-            for word in slots.borrow().values() {
-                if !word.get().is_null() {
-                    visitor(word.as_ptr());
-                }
-            }
-        }
     }
 
     pub(crate) fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {

@@ -1,4 +1,4 @@
-"""Count compiler-reported unsafe sites in the active host GC library."""
+"""Count compiler-reported unsafe sites in the active GC and VM libraries."""
 
 from collections import Counter
 import json
@@ -7,10 +7,10 @@ import subprocess
 import sys
 
 
-def main() -> int:
+def audit(package: str) -> int:
     root = Path(__file__).resolve().parents[2]
     command = [
-        "cargo", "rustc", "-p", "otter-gc", "--lib",
+        "cargo", "rustc", "-p", package, "--lib",
         "--message-format=json", "--", "-Wunsafe-code",
     ]
     kinds = Counter()
@@ -29,6 +29,7 @@ def main() -> int:
             files[primary["file_name"]] += 1
         if status := cargo.wait():
             return status
+    print(f"{package}:")
     for counts in (kinds, files):
         for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
             print(f"{count:4}  {name}")
@@ -37,4 +38,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(audit("otter-gc") or audit("otter-vm"))

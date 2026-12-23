@@ -277,8 +277,8 @@ impl RelocationSlot<'_> {
 
 /// Run a full scavenge.
 ///
-/// `visit_roots` lends one writable slot at a time, including handles
-/// and active frame roots. Each slot is consumed before the callback returns.
+/// `visit_cells` lends heap-owned strong cells. `visit_roots` supplies
+/// external and frame slots. Each borrow ends before the next visit.
 /// `tables` and `weak_registry` contain non-root registry
 /// entries. Ephemeron tables are scanned after ordinary strong reachability:
 /// their keys are updated only if already live, and their values become strong
@@ -293,7 +293,8 @@ impl RelocationSlot<'_> {
 /// # Safety
 ///
 /// - The mutator must be paused for the duration of the call.
-/// - Every `*mut RawGc` from `visit_roots`
+/// - Each cell from `visit_cells` must hold a live target or zero and must not
+///   be accessed concurrently. Every `*mut RawGc` from `visit_roots`
 ///   must be a writable, atomically aligned word containing a live
 ///   compressed target or zero. Slots may live outside the cage.
 /// - The trace table must register every type tag occurring in
@@ -303,6 +304,7 @@ pub unsafe fn scavenge(
     new_space: &mut NewSpace,
     old_space: &mut OldSpace,
     trace_table: &TraceTable,
+    visit_cells: impl FnOnce(&mut dyn FnMut(&std::cell::Cell<RawGc>)),
     visit_roots: &mut RootSlotVisitor<'_>,
     tables: &mut [RawGc],
     weak_registry: &mut crate::finalize::WeakFinalizationRegistry,
@@ -392,6 +394,7 @@ pub unsafe fn scavenge(
         // SAFETY: the root provider lends a live slot for this call.
         unsafe { RelocationSlot::visit(ptr, |slot| main.visit(slot, None)) };
     };
+    visit_cells(&mut |cell| root(cell.as_ptr()));
     visit_roots(&mut root);
 
     // 2) Remembered parents and every copied body, on every worker.
@@ -1403,6 +1406,7 @@ mod tests {
                 &mut new_space,
                 &mut old_space,
                 &trace_table,
+                |_| {},
                 &mut |visit| visit(&mut root),
                 &mut [],
                 &mut crate::finalize::WeakFinalizationRegistry::default(),

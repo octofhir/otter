@@ -95,6 +95,10 @@ caller.
 
 ## Escaping Locals
 
+Use `scope.local(gc)` before an allocation and reload with `local.get()`
+afterwards. Cloning a local shares its slot; it neither pushes a second
+root nor extends the scope's lifetime.
+
 Use `EscapableHandleScope` when a helper opens a nested handle scope and
 needs to return one rooted value to the caller's scope:
 
@@ -151,6 +155,17 @@ code over the safe visitor path. Do not add contributor macros
 that expose raw trace tables, raw slot visitors, or manual barrier calls.
 
 ## Internal Only
+
+`StrongRoots` walks local, persistent and embedder roots in that order.
+Marking receives compressed targets by value. During a minor collection
+the scavenger borrows one `Cell` at a time and updates it before returning.
+Weak handles are not strong roots: resolve them only after the ephemeron
+fixpoint. Frame and external roots still have a separate raw slot contract.
+
+Run `python3 scripts/dev/gc_unsafe_audit.py` to count compiler diagnostics
+by file in the GC and VM libraries for the host target. This excludes test
+builds and cannot detect a pointer cast that discards a shared borrow.
+Review the provenance of each writable slot separately.
 
 The following are collector or audited VM-adapter internals:
 

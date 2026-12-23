@@ -125,14 +125,12 @@ impl GcHeap {
         self.prepare_collection_observations();
         // Borrow only the root sources. The scavenger exclusively borrows
         // the spaces, remembered set and worker state at the same time.
+        let strong = crate::handle::StrongRoots {
+            locals: &self.handle_stack,
+            globals: &self.global_handles,
+            embedder: &self.embedder_roots,
+        };
         let mut combined = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            self.handle_stack.visit_slots(visitor);
-            self.global_handles.visit_slots(visitor);
-            for slot in &self.embedder_roots {
-                if !slot.get().is_null() {
-                    visitor(slot.as_ptr());
-                }
-            }
             external_visit(visitor);
             self.extra_roots
                 .for_each_unique(|source| source.visit(RootSet::Young, visitor));
@@ -155,6 +153,7 @@ impl GcHeap {
                 &mut self.new_space,
                 &mut self.old_space,
                 &self.trace_table,
+                |visit| strong.relocate(visit),
                 &mut combined,
                 self.ephemerons.handles_mut(),
                 &mut self.weak_finalization,

@@ -75,6 +75,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
             &mut new_space,
             &mut old_space,
             &trace_table,
+            |_| {},
             &mut |visit| visit(&mut root),
             &mut [],
             &mut otter_gc::finalize::WeakFinalizationRegistry::default(),

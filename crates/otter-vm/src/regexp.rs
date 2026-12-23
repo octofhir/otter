@@ -833,17 +833,12 @@ impl JsRegExp {
         &self,
         heap: &mut otter_gc::GcHeap,
     ) -> Result<(), otter_gc::OutOfMemory> {
-        let mut owner = self.inner;
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the old-space shell's stationary handle remains rooted until
-        // the expando preparation succeeds and shell extensibility is committed.
-        unsafe {
-            roots.add_raw_slot(std::ptr::addr_of_mut!(owner).cast::<otter_gc::raw::RawGc>());
-        }
-        if let Some(mut expando) = heap.read_payload(owner, |body| body.expando) {
+        let roots = otter_gc::HandleScope::new(heap.handle_stack());
+        let owner = roots.local(self.inner);
+        if let Some(mut expando) = heap.read_payload(owner.get(), |body| body.expando) {
             crate::object::prevent_extensions(&mut expando, heap)?;
         }
-        heap.with_payload(owner, |body| body.extensible = false);
+        heap.with_payload(owner.get(), |body| body.extensible = false);
         Ok(())
     }
 

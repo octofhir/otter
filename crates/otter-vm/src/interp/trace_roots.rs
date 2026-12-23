@@ -20,6 +20,13 @@ impl Interpreter {
             realm.rejection_tracker.visit_function_ids(visitor);
         }
         self.handle_arena.visit_function_ids(visitor);
+        let roots = crate::gc_trace::HeapRoots::of(&self.gc_heap);
+        roots.persistent.visit_function_ids(visitor);
+        for table in &roots.pending {
+            for value in table.values() {
+                crate::code_liveness::visit_value(value, visitor);
+            }
+        }
         self.microtasks.visit_function_ids(visitor);
         self.timer_callbacks.visit_function_ids(visitor);
         for value in self.module_errors_for_trace() {

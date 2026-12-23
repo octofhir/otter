@@ -1676,7 +1676,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     /// Run a host operation with a recyclable arena for not-yet-published
     /// JavaScript values.
     ///
-    /// The interpreter traces the table alongside its ordinary handles.
+    /// The heap traces the table alongside its persistent handles.
     /// Child handle scopes may come and go while a streaming builder keeps
     /// its unpublished values. Dropping the operation removes all its slots.
     pub fn with_pending_values<R>(
@@ -1689,10 +1689,22 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         }
         impl Drop for Operation<'_, '_, '_> {
             fn drop(&mut self) {
-                self.scope.ctx.cx.interp.handle_arena.end_pending(&self.key);
+                self.scope
+                    .ctx
+                    .cx
+                    .interp
+                    .gc_heap
+                    .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+                    .end_pending(&self.key);
             }
         }
-        let key = self.ctx.cx.interp.handle_arena.begin_pending();
+        let key = self
+            .ctx
+            .cx
+            .interp
+            .gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .begin_pending();
         let operation = Operation { scope: self, key };
         body(operation.scope, &operation.key)
     }
@@ -1715,7 +1727,8 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             .ctx
             .cx
             .interp
-            .handle_arena
+            .gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
             .pending_table(pending)
             .ok_or_else(|| NativeError::TypeError {
                 name: "pending_value",
@@ -1733,9 +1746,11 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
     ) -> Option<Local<'scope>> {
         let vm = &mut *self.ctx.cx.interp;
         let value = vm
-            .handle_arena
+            .gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
             .pending_table(pending)?
-            .get(value.0, &vm.gc_heap)?;
+            .get(value.0)
+            .copied()?;
         Some(self.value(value))
     }
 
@@ -1746,9 +1761,10 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         value: crate::PendingValue,
     ) -> bool {
         let vm = &mut *self.ctx.cx.interp;
-        vm.handle_arena
+        vm.gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
             .pending_table(pending)
-            .and_then(|table| table.remove(value.0, &vm.gc_heap))
+            .and_then(|table| table.remove(value.0))
             .is_some()
     }
 

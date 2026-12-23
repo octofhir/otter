@@ -238,7 +238,6 @@ impl Interpreter {
             function_prototype_slots: std::collections::HashMap::new(),
             function_non_extensible: std::collections::HashSet::new(),
             function_deleted_metadata: std::collections::HashSet::new(),
-            persistent_roots: persistent_roots::PersistentRoots::new(),
             pending_atomic_waits: Vec::new(),
             intl_fallback_symbol: None,
             typeof_strings: Box::new(
@@ -774,7 +773,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)?;
         self.build_realm_state(id)?;
         Ok(crate::HostRealmId {
-            owner: self.persistent_roots.owner(),
+            owner: self.persistent_roots().owner(),
             index: id,
         })
     }
@@ -808,7 +807,7 @@ impl Interpreter {
     /// Whether the given identity was issued by this isolate, even if disposed.
     #[must_use]
     pub fn owns_host_realm(&self, realm: crate::HostRealmId) -> bool {
-        realm.owner == self.persistent_roots.owner()
+        realm.owner == self.persistent_roots().owner()
     }
 
     /// Whether an additional host realm is still live in this interpreter.

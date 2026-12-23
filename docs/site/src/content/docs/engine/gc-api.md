@@ -240,7 +240,11 @@ each pass to its dense live records, leaving stable keys and free slots intact.
 The VM stores the null-prototype shape chain and unit-string slab as plain
 typed handles. Snapshot capture visits a copy in fixed field order, including
 null handles. Restore installs the decoded fields after validating the walk.
-Weak observations resolve after the ephemeron fixpoint.
+The heap also owns the persistent host table and the temporary arenas used
+by `NativeScope::with_pending_values`. They participate in collection even
+when no interpreter turn is active. Only the weak-reference cell is a
+strong root for a weak entry. Weak observations resolve after the ephemeron
+fixpoint. A restored heap starts with fresh dynamic root identities.
 
 An activation publishes its owned `FrameRoots` queue for the duration of a
 turn. Detached allocation publishes the same queue. The collector borrows

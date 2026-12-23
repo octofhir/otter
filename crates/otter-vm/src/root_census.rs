@@ -1,9 +1,7 @@
 //! What a finished build leaves in the interpreter's root sources.
 //!
-//! [`crate::runtime_state::RuntimeState::trace_roots`] enumerates every
-//! GC root the isolate holds, but it is a walker, not an inventory: it
-//! tells the collector where the slots are and nothing about which
-//! sources actually carry anything.
+//! The runtime walker and heap-owned arenas report live edges. The census
+//! groups these edges by owner to check snapshot coverage.
 //!
 //! A snapshot needs the inventory. Restoring a captured heap only
 //! produces a working isolate if every root source that the build filled
@@ -193,10 +191,15 @@ impl Interpreter {
             "handle_arena",
             count_edges(|trace| self.handle_arena.trace_roots(trace)),
         );
-        push(
-            "persistent_roots",
-            count_edges(|trace| self.persistent_roots_for_trace().trace_roots(trace)),
-        );
+        let roots = crate::gc_trace::HeapRoots::of(&self.gc_heap);
+        let mut persistent = 0;
+        otter_gc::RootStorage::mark(&roots.persistent, &mut |_| persistent += 1);
+        push("persistent_roots", persistent);
+        let mut pending = 0;
+        for table in &roots.pending {
+            otter_gc::RootStorage::mark(table, &mut |_| pending += 1);
+        }
+        push("pending_values", pending);
         push(
             "global_lexicals",
             count_edges(|v| {

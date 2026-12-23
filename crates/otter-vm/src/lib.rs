@@ -1361,14 +1361,6 @@ pub struct Interpreter {
     /// deleting built-in function metadata does not resurrect the
     /// intrinsic fallback on later reads.
     function_deleted_metadata: std::collections::HashSet<(u32, &'static str)>,
-    /// Per-instance `[[Prototype]]` overrides for object-shaped
-    /// exotics whose payloads are still `Rc` / `Arc` backed rather
-    /// than GC-managed. Values stored here are traced from the
-    /// interpreter root set, which keeps subclass prototypes safe
-    /// without embedding untraced `Value` slots in non-GC bodies.
-    /// Generic persistent roots owned by host resources. Host data stores root
-    /// ids from this table rather than raw JS values.
-    persistent_roots: persistent_roots::PersistentRoots,
     /// Poll-driven `Atomics.waitAsync` waiters owned by this isolate
     /// (sink-less embeddings). Promises live behind persistent roots;
     /// [`Interpreter::poll_async_atomic_waits`] settles notified or

@@ -20,7 +20,7 @@
 //!   [`Interpreter`].
 //! - [`HandleScope`] — a scope token owning an arena range `[base, len)`.
 //! - [`Local`] — a `Copy` index handle whose lifetime pins it to its scope.
-//! - [`PendingValues`] — identifies one interpreter-owned temporary root table.
+//! - [`PendingValues`] — identifies one heap-owned temporary root table.
 //! - [`ObjectLayout`] — stable token for a complete ordered property shape.
 //!
 //! # Invariants
@@ -134,7 +134,6 @@ pub struct HandleArena {
     owner: HandleOwner,
     depth: usize,
     slots: Vec<RootCell<Value>>,
-    pending: Vec<crate::persistent_roots::PersistentRoots>,
 }
 
 impl HandleArena {
@@ -216,46 +215,43 @@ impl HandleArena {
         for slot in &self.slots {
             slot.trace_extra(trace);
         }
-        for table in &self.pending {
-            table.trace_roots(trace);
-        }
     }
 
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for value in &self.slots {
             crate::code_liveness::visit_value(&value.get(), visitor);
         }
-        for table in &self.pending {
-            table.visit_function_ids(visitor);
-        }
     }
+}
 
+impl crate::gc_trace::HeapRoots {
     pub(crate) fn begin_pending(&mut self) -> PendingValues {
-        let table = crate::persistent_roots::PersistentRoots::new();
+        let table = otter_gc::root_arena::RootArena::default();
         let key = PendingValues {
             depth: self.pending.len(),
-            owner: table.owner(),
+            owner: table.id(),
         };
         self.pending.push(table);
         key
     }
 
     pub(crate) fn end_pending(&mut self, key: &PendingValues) {
-        self.pending.truncate(key.depth);
+        assert_eq!(self.pending.last().map(|table| table.id()), Some(key.owner));
+        self.pending.pop();
     }
 
     pub(crate) fn pending_table(
         &mut self,
         key: &PendingValues,
-    ) -> Option<&mut crate::persistent_roots::PersistentRoots> {
+    ) -> Option<&mut otter_gc::root_arena::RootArena<Value>> {
         self.pending
             .get_mut(key.depth)
-            .filter(|table| table.owner() == key.owner)
+            .filter(|table| table.id() == key.owner)
     }
 }
 
 /// Borrowed operation key supplied by [`crate::NativeScope::with_pending_values`].
-/// The interpreter owns the table. Nested operations have separate identities
+/// The heap owns the table. Nested operations have separate identities
 /// and can still use an enclosing operation's key.
 #[derive(Debug)]
 pub struct PendingValues {
@@ -265,7 +261,7 @@ pub struct PendingValues {
 
 /// Opaque generational slot. A later operation cannot reuse its identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingValue(pub(crate) crate::PersistentRootId);
+pub struct PendingValue(pub(crate) otter_gc::root_arena::RootKey);
 
 /// Internal scope token. Created by the handle-scope frame behind
 /// [`crate::NativeCtx::scope`]; owns the arena range `[base, len)`, which is

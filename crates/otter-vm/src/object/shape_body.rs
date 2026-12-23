@@ -605,7 +605,7 @@ pub(crate) fn finish_slack_tracking(
 #[must_use]
 pub(crate) fn null_root_head(heap: &GcHeap) -> ShapeHandle {
     heap.isolate_roots::<crate::gc_trace::HeapRoots>()
-        .map(|roots| roots.null_shape)
+        .map(|roots| roots.fixed.null_shape)
         .unwrap_or_default()
 }
 
@@ -637,6 +637,7 @@ pub(crate) fn null_root(heap: &GcHeap) -> ShapeHandle {
 /// Publish the cache head; the sole heap slot traces the complete root chain.
 pub(crate) fn set_null_root(heap: &mut GcHeap, root: ShapeHandle) {
     heap.isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+        .fixed
         .null_shape = root;
 }
 

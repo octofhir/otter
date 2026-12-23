@@ -304,7 +304,6 @@ impl Interpreter {
             function_prototype_slots: std::collections::HashMap::new(),
             function_non_extensible: std::collections::HashSet::new(),
             function_deleted_metadata: std::collections::HashSet::new(),
-            persistent_roots: crate::persistent_roots::PersistentRoots::new(),
             pending_atomic_waits: Vec::new(),
             intl_fallback_symbol: None,
             typeof_strings: Box::new(
@@ -367,15 +366,16 @@ impl Interpreter {
             roots: snapshot.fixed_roots.iter(),
             error: None,
         };
-        let mut heap_roots = crate::gc_trace::HeapRoots::default();
+        let mut heap_roots = crate::gc_trace::FixedRoots::default();
         interp.visit_snapshot_roots(&mut heap_roots, &mut restore);
         if let Some(error) = restore.error {
             return Err(error);
         }
         assert_eq!(restore.roots.len(), 0, "restore walk shorter than capture");
-        *interp
+        interp
             .gc_heap
-            .isolate_roots_mut::<crate::gc_trace::HeapRoots>() = heap_roots;
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .fixed = heap_roots;
         interp
             .well_known_symbols
             .refresh_from_bodies(&interp.gc_heap);

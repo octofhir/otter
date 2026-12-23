@@ -209,13 +209,16 @@ impl Interpreter {
 
     /// Insert a generic persistent root and return its id.
     pub fn persistent_root_insert(&mut self, value: Value) -> persistent_roots::PersistentRootId {
-        self.persistent_roots.insert(value)
+        self.gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .persistent
+            .insert(value)
     }
 
     /// Read a generic persistent root.
     #[must_use]
     pub fn persistent_root_get(&self, id: persistent_roots::PersistentRootId) -> Option<Value> {
-        self.persistent_roots.get(id, &self.gc_heap)
+        self.persistent_roots().get(id, &self.gc_heap)
     }
 
     /// Insert a collector-managed weak cell into the persistent root table.
@@ -223,7 +226,10 @@ impl Interpreter {
         &mut self,
         weak_ref: crate::JsWeakRef,
     ) -> persistent_roots::PersistentRootId {
-        self.persistent_roots.insert_weak(weak_ref)
+        self.gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .persistent
+            .insert_weak(weak_ref)
     }
 
     /// Remove a generic persistent root.
@@ -231,13 +237,17 @@ impl Interpreter {
         &mut self,
         id: persistent_roots::PersistentRootId,
     ) -> Option<Value> {
-        self.persistent_roots.remove(id, &self.gc_heap)
+        self.gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .persistent
+            .remove(id)?
+            .resolve(&self.gc_heap)
     }
 
-    /// Borrow persistent roots for GC tracing.
+    /// The heap retains host roots even outside an active interpreter turn.
     #[must_use]
-    pub(crate) fn persistent_roots_for_trace(&self) -> &persistent_roots::PersistentRoots {
-        &self.persistent_roots
+    pub(crate) fn persistent_roots(&self) -> &persistent_roots::PersistentRoots {
+        &crate::gc_trace::HeapRoots::of(&self.gc_heap).persistent
     }
 
     /// Install the host-side dynamic-import scheduler.
@@ -675,7 +685,7 @@ impl Interpreter {
     /// collect the slots into a list and a restore write them back.
     pub(crate) fn visit_snapshot_roots(
         &self,
-        heap_roots: &mut crate::gc_trace::HeapRoots,
+        heap_roots: &mut crate::gc_trace::FixedRoots,
         visitor: &mut impl crate::gc_trace::HandlePass,
     ) {
         self.global_this.trace_handle(visitor);
@@ -712,10 +722,7 @@ impl Interpreter {
     #[must_use]
     pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::ImageOffset> {
         let mut capture = CaptureRoots(Vec::new());
-        let mut heap_roots = *self
-            .gc_heap
-            .isolate_roots::<crate::gc_trace::HeapRoots>()
-            .expect("snapshot shell owns its heap roots");
+        let mut heap_roots = crate::gc_trace::HeapRoots::of(&self.gc_heap).fixed;
         self.visit_snapshot_roots(&mut heap_roots, &mut capture);
         capture.0
     }

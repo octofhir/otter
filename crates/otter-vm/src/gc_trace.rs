@@ -1,7 +1,8 @@
 //! Root storage and tracing for values owned by the VM.
 //!
 //! # Contents
-//! - [HeapRoots] shares the shape and unit-string walk with snapshots.
+//! - [HeapRoots] owns fixed, persistent and pending roots independently of dispatch.
+//! - [FixedRoots] defines the shape and unit-string snapshot order.
 //! - [RootCell] stores collector-writable words behind a shared borrow.
 //! - [HandlePass] walks typed handles for collection and fixed snapshot roots.
 //!
@@ -18,7 +19,7 @@
 #![forbid(unsafe_code)]
 
 use crate::native_function::NativeFunction;
-use otter_gc::{Gc, RootTrace, SafeTraceable};
+use otter_gc::{Gc, GcStore, RootTrace, SafeTraceable};
 
 /// Fixed snapshot positions include empty handles. A collector visits only
 /// populated positions. Implementations can only replace a handle with one
@@ -37,27 +38,61 @@ impl HandlePass for RootTrace<'_> {
 
 /// Heap-only roots. Snapshots visit both fields even for an empty shell.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct HeapRoots {
+pub(crate) struct FixedRoots {
     pub(crate) null_shape: Gc<crate::object::ShapeBody>,
     pub(crate) unit_strings: Gc<crate::value_slab::ValueSlabBody>,
 }
 
-impl HeapRoots {
+impl FixedRoots {
     pub(crate) fn visit_snapshot(&mut self, pass: &mut impl HandlePass) {
         pass.handle(std::cell::Cell::from_mut(&mut self.null_shape));
         pass.handle(std::cell::Cell::from_mut(&mut self.unit_strings));
     }
 }
 
-impl otter_gc::RootStorage for HeapRoots {
+/// Dynamic host roots belong to one live heap. They are never copied into
+/// the fixed startup image or shared with an isolate restored from it.
+#[derive(Default)]
+pub(crate) struct HeapRoots {
+    pub(crate) fixed: FixedRoots,
+    pub(crate) persistent: crate::persistent_roots::PersistentRoots,
+    pub(crate) pending: Vec<otter_gc::root_arena::RootArena<crate::Value>>,
+}
+
+impl HeapRoots {
+    pub(crate) fn of(heap: &otter_gc::GcHeap) -> &Self {
+        heap.isolate_roots::<Self>()
+            .expect("initialized VM heap roots")
+    }
+}
+
+impl otter_gc::RootStorage for crate::Value {
     fn mark(&self, visit: &mut dyn FnMut(otter_gc::GcEdge)) {
-        self.null_shape.mark(visit);
-        self.unit_strings.mark(visit);
+        self.visit_gc_edges(visit);
     }
 
     fn relocate(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
-        self.null_shape.relocate_root(pass);
-        self.unit_strings.relocate_root(pass);
+        self.relocate_root(pass);
+    }
+}
+
+impl otter_gc::RootStorage for HeapRoots {
+    fn mark(&self, visit: &mut dyn FnMut(otter_gc::GcEdge)) {
+        self.fixed.null_shape.mark(visit);
+        self.fixed.unit_strings.mark(visit);
+        self.persistent.mark(visit);
+        for table in &self.pending {
+            table.mark(visit);
+        }
+    }
+
+    fn relocate(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
+        self.fixed.null_shape.relocate_root(pass);
+        self.fixed.unit_strings.relocate_root(pass);
+        self.persistent.relocate(pass);
+        for table in &mut self.pending {
+            table.relocate(pass);
+        }
     }
 }
 

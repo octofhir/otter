@@ -319,6 +319,7 @@ impl JsString {
     fn unit_strings(heap: &GcHeap) -> Option<crate::value_slab::ValueSlabHandle> {
         let slab = heap
             .isolate_roots::<crate::gc_trace::HeapRoots>()?
+            .fixed
             .unit_strings;
         (!slab.is_null()).then_some(slab)
     }
@@ -347,6 +348,7 @@ impl JsString {
         let slab =
             crate::value_slab::alloc_value_slab(heap, EMPTY_STRING_INDEX + 1, &mut no_extra_roots)?;
         heap.isolate_roots_mut::<crate::gc_trace::HeapRoots>()
+            .fixed
             .unit_strings = slab;
         for index in 0..=EMPTY_STRING_INDEX {
             let unit = [index as u8];

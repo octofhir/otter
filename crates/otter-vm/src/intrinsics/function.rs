@@ -1,5 +1,6 @@
 //! `%Function%` constructor installer.
 //!
+//! # Contents
 //! Routes through `couch!`. The constructor body builds a fresh
 //! function via `build_function_constructor_with_roots` and applies
 //! the new-target prototype override (§20.2). Prototype methods come
@@ -21,6 +22,8 @@
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-function-objects>
+
+#![forbid(unsafe_code)]
 
 use crate::ValueWindow;
 use crate::function_prototype;
@@ -128,6 +131,9 @@ fn install_function_prototype_callable_and_accessors(
     global: JsObject,
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    scope.local(global);
+    scope.local(ctor.handle());
     let descriptor = ctor
         .own_property_descriptor(heap, "prototype")
         .map_err(JsSurfaceError::from)?;
@@ -139,23 +145,10 @@ fn install_function_prototype_callable_and_accessors(
         None => return Ok(()),
     };
 
-    let mut global_root = Value::object(global);
-    let mut prototype_root = Value::object(prototype);
-    let mut ctor_root = Value::native_function(ctor);
-    let prototype_call = crate::bootstrap::native_static_with_value_roots(
-        heap,
-        "",
-        0,
-        function_prototype_call,
-        &mut [&mut global_root, &mut prototype_root, &mut ctor_root],
-    )
-    .map_err(JsSurfaceError::from)?;
-    // `native_static_with_value_roots` may move every rooted bootstrap object.
-    // Reload the receiver from its rewritten root slot; the raw `prototype`
-    // captured before the allocation is no longer valid.
-    let mut prototype = prototype_root
-        .as_object()
-        .expect("Function.prototype root must remain an object");
+    let receiver = scope.local(prototype);
+    let prototype_call =
+        crate::native_function::NativeFunction::new_static(heap, "", 0, function_prototype_call)?;
+    let mut prototype = receiver.get();
     object::set_call_native(&mut prototype, heap, Value::native_function(prototype_call));
 
     let prototype_length = PropertyDescriptor::data(Value::number_i32(0), false, false, true);
@@ -163,31 +156,14 @@ fn install_function_prototype_callable_and_accessors(
         return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
     };
 
-    // String allocation is another moving-GC boundary. Publish the updated
-    // receiver and reload it before the next property write.
-    let prototype_root = Value::object(prototype);
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        global_root.trace_value_slots(visitor);
-        prototype_root.trace_value_slots(visitor);
-        ctor_root.trace_value_slots(visitor);
-    };
-    let prototype_name_value = Value::string(
-        crate::string::JsString::from_str_with_roots("", heap, &mut external_visit)
-            .map_err(JsSurfaceError::from)?,
-    );
-    let mut prototype = prototype_root
-        .as_object()
-        .expect("Function.prototype root must remain an object");
+    let prototype_name_value = Value::string(crate::string::JsString::from_str("", heap)?);
+    let mut prototype = receiver.get();
     let prototype_name = PropertyDescriptor::data(prototype_name_value, false, false, true);
     if !object::define_own_property_in_place(&mut prototype, heap, "name", prototype_name)? {
         return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
     };
 
-    function_prototype::install_restricted_accessors(
-        heap,
-        prototype,
-        &mut [&mut global_root, &mut ctor_root],
-    )
+    function_prototype::install_restricted_accessors(heap, &receiver)
 }
 
 /// `Function.prototype()` — returns `undefined` per §20.2.3.

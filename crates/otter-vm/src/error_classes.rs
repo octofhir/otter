@@ -23,7 +23,9 @@
 //!   + prototype objects keyed by [`ErrorKind`].
 //!
 //! # Invariants
-//! - Every registry built through [`ErrorClassRegistry::new`] is
+//! - Bootstrap keeps each object in a typed local until publication.
+//!   The published registry stores collector-writable cells in snapshot order.
+//! - Every registry built through [`ErrorClassRegistry::prepare`] is
 //!   self-consistent: subclass prototypes' `[[Prototype]]` always
 //!   resolves to `Error.prototype`, and every constructor's
 //!   `prototype` own property points to the matching prototype
@@ -49,17 +51,18 @@
 //! - <https://tc39.es/ecma262/#sec-error-message>
 //! - <https://tc39.es/ecma262/#sec-error.prototype.tostring>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
-use crate::gc_trace::GcRootVisitor;
+use crate::gc_trace::{GcRootVisitor, RootCell};
 use crate::native_abi::CommittedValueError;
 use crate::native_function::NativeFunction;
 use crate::number::NumberValue;
 use crate::object::{self, JsObject, PropertyDescriptor};
-use crate::rooting::RootScopeExt;
 use crate::string::JsString;
 use crate::{ExecutionContext, Local, NativeScope, Value};
 use crate::{NativeCtx, NativeError};
-use otter_gc::raw::RawGc;
+use otter_gc::HandleScope;
 
 /// A canonical ECMAScript or WebAssembly native error class.
 ///
@@ -155,7 +158,7 @@ impl ErrorKind {
     /// Iterator over every variant in declaration order. Stable
     /// for the lifetime of the crate so registry construction
     /// stays deterministic.
-    pub fn all() -> &'static [Self] {
+    pub const fn all() -> &'static [Self] {
         &[
             Self::Error,
             Self::TypeError,
@@ -172,123 +175,31 @@ impl ErrorKind {
     }
 }
 
-/// Per-class entry in the registry — pair of prototype +
-/// constructor [`JsObject`]s.
+const CLASS_COUNT: usize = ErrorKind::all().len();
+
 #[derive(Debug, Clone)]
-struct ClassEntry {
-    /// The class's `prototype` object — shared by every instance
-    /// of the class as its `[[Prototype]]`.
-    prototype: JsObject,
-    /// The class's constructor object. Carries the matching
-    /// `prototype` own property so `Op::Instanceof` can resolve
-    /// `instance instanceof Class`.
-    constructor: JsObject,
+struct ClassEntry<T> {
+    prototype: T,
+    constructor: T,
 }
 
-impl ClassEntry {
-    fn trace_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        visitor(std::ptr::addr_of!(self.prototype) as *mut RawGc);
-        visitor(std::ptr::addr_of!(self.constructor) as *mut RawGc);
-    }
+type ObjectLocal<'s> = otter_gc::Local<'s, object::ObjectBody>;
+
+/// The heap can collect before a realm has a traced registry. Keep the
+/// actual handles, not copies of their offsets, through the last allocation.
+pub(crate) struct PreparedErrorClasses<'s> {
+    entries: [ClassEntry<ObjectLocal<'s>>; CLASS_COUNT],
 }
 
-unsafe fn trace_class_entries(slot: *mut (), visitor: &mut dyn FnMut(*mut RawGc)) {
-    // SAFETY: `ErrorClassRegistry::new` keeps the Vec value in a Box and
-    // registers that stable heap address for exactly the lifetime of the
-    // enclosing `RootScope`. Reallocating the Vec's backing buffer is fine
-    // because the Vec value itself is read here on every trace.
-    let entries = unsafe { &mut *slot.cast::<Vec<(ErrorKind, ClassEntry)>>() };
-    for (_, entry) in entries {
-        visitor(std::ptr::addr_of_mut!(entry.prototype).cast::<RawGc>());
-        visitor(std::ptr::addr_of_mut!(entry.constructor).cast::<RawGc>());
-    }
-}
-
-fn trace_value_roots(roots: &mut [&mut Value], visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-    for value in roots.iter_mut() {
-        value.trace_value_slot_mut(visitor);
-    }
-}
-
-fn alloc_registry_object(
-    gc_heap: &mut otter_gc::GcHeap,
-    roots: &mut [&mut Value],
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        trace_value_roots(roots, visitor);
-    };
-    crate::object::alloc_dictionary_object_with_roots(gc_heap, &mut external_visit)
-}
-
-/// Allocate a `JsString` while keeping `roots` live across the allocation.
-///
-/// Bootstrap builds a prototype's `name` / `message` strings one at a time; the
-/// string body allocation can drive a collection that relocates the young
-/// prototype (and sweep a prior, still-unrooted string), so the caller passes
-/// the prototype and any earlier string as roots. Mirrors [`alloc_registry_object`].
-fn from_str_rooted(
-    s: &str,
-    gc_heap: &mut otter_gc::GcHeap,
-    roots: &mut [&mut Value],
-) -> Result<JsString, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        trace_value_roots(roots, visitor);
-    };
-    JsString::from_str_with_roots(s, gc_heap, &mut external_visit)
-}
-
-fn native_static_with_roots(
-    gc_heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeFastFn,
-    roots: &mut [&mut Value],
-) -> Result<NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        trace_value_roots(roots, visitor);
-    };
-    NativeFunction::new_static_with_roots(gc_heap, name, length, call, &mut external_visit)
-}
-
-fn native_receiver_constructor_static_with_roots(
-    gc_heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeFastFn,
-    roots: &mut [&mut Value],
-) -> Result<NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        trace_value_roots(roots, visitor);
-    };
-    NativeFunction::new_receiver_constructor_static_with_roots(
-        gc_heap,
-        name,
-        length,
-        call,
-        &mut external_visit,
-    )
-}
-
-/// Per-realm registry of canonical ECMAScript and WebAssembly error classes.
-///
-/// Constructed once at interpreter startup and threaded through
-/// intrinsic error creation so implicit failures use the same prototype chain.
+/// Per-realm registry. ErrorKind declaration order is also snapshot order.
 #[derive(Debug, Clone)]
 pub struct ErrorClassRegistry {
-    error: ClassEntry,
-    type_error: ClassEntry,
-    range_error: ClassEntry,
-    syntax_error: ClassEntry,
-    reference_error: ClassEntry,
-    uri_error: ClassEntry,
-    eval_error: ClassEntry,
-    aggregate_error: ClassEntry,
-    wasm_compile_error: ClassEntry,
-    wasm_link_error: ClassEntry,
-    wasm_runtime_error: ClassEntry,
-    /// `%CallSite.prototype%`, inherited by the call sites
-    /// `Error.prepareStackTrace` receives.
-    call_site_prototype: JsObject,
+    entries: [ClassEntry<RootCell<JsObject>>; CLASS_COUNT],
+    call_site_prototype: RootCell<JsObject>,
+}
+
+fn alloc_registry_object(heap: &mut otter_gc::GcHeap) -> Result<JsObject, otter_gc::OutOfMemory> {
+    object::alloc_dictionary_object_with_roots(heap, &mut |_| {})
 }
 
 /// §20.5.3.4 Error.prototype.toString — single source of truth for
@@ -490,55 +401,26 @@ impl ErrorClassRegistry {
     /// `trace_gc_roots` order.
     #[must_use]
     pub(crate) fn restored_shell() -> Self {
-        let entry = || ClassEntry {
-            prototype: crate::object::JsObject::null(),
-            constructor: crate::object::JsObject::null(),
-        };
         Self {
-            error: entry(),
-            type_error: entry(),
-            range_error: entry(),
-            syntax_error: entry(),
-            reference_error: entry(),
-            uri_error: entry(),
-            eval_error: entry(),
-            aggregate_error: entry(),
-            wasm_compile_error: entry(),
-            wasm_link_error: entry(),
-            wasm_runtime_error: entry(),
-            call_site_prototype: crate::object::JsObject::null(),
+            entries: std::array::from_fn(|_| ClassEntry {
+                prototype: RootCell::new(JsObject::null()),
+                constructor: RootCell::new(JsObject::null()),
+            }),
+            call_site_prototype: RootCell::new(JsObject::null()),
         }
     }
 
-    /// Walk every GC-managed object held by the registry.
-    ///
-    /// The interpreter roots this registry across every full-GC
-    /// cycle. Each entry owns two `JsObject` handles — the
-    /// prototype and constructor — and those objects in turn trace
-    /// their prototype/property graph through `ObjectBody`.
     pub(crate) fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        for entry in [
-            &self.error,
-            &self.type_error,
-            &self.range_error,
-            &self.syntax_error,
-            &self.reference_error,
-            &self.uri_error,
-            &self.eval_error,
-            &self.aggregate_error,
-            &self.wasm_compile_error,
-            &self.wasm_link_error,
-            &self.wasm_runtime_error,
-        ] {
-            entry.trace_roots(visitor);
+        for entry in &self.entries {
+            entry.prototype.trace_object(visitor);
+            entry.constructor.trace_object(visitor);
         }
-        visitor(std::ptr::addr_of!(self.call_site_prototype) as *mut RawGc);
+        self.call_site_prototype.trace_object(visitor);
     }
 
-    /// `%CallSite.prototype%`.
     #[must_use]
     pub(crate) fn call_site_prototype(&self) -> JsObject {
-        self.call_site_prototype
+        self.call_site_prototype.get()
     }
 
     /// Build the intrinsic prototypes + constructors and link the
@@ -563,85 +445,33 @@ impl ErrorClassRegistry {
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-error-objects>
     /// - <https://tc39.es/ecma262/#sec-native-error-types-used-in-this-standard>
-    #[allow(unused_assignments)] // RootScope observes canonical slots through raw pointers.
-    pub fn new(gc_heap: &mut otter_gc::GcHeap) -> Result<Self, crate::js_surface::JsSurfaceError> {
-        // Bootstrap allocations run under GC stress from the first allocation.
-        // Keep exactly one mutable slot for each value that can cross an
-        // allocation; the collector rewrites those slots in place. Completed
-        // class entries are rooted directly instead of copied into temporary
-        // `Vec<Value>` snapshots that become stale after a moving collection.
-        let mut error_proto_root = Value::undefined();
-        let mut error_name_root = Value::undefined();
-        let mut empty_root = Value::undefined();
-        let mut to_string_root = Value::undefined();
-        let mut stack_get_root = Value::undefined();
-        let mut stack_set_root = Value::undefined();
-        let mut error_ctor_root = Value::undefined();
-        let mut proto_root = Value::undefined();
-        let mut class_name_root = Value::undefined();
-        let mut ctor_root = Value::undefined();
-        let mut native_root = Value::undefined();
-        let mut entries: Box<Vec<(ErrorKind, ClassEntry)>> =
-            Box::new(Vec::with_capacity(ErrorKind::all().len()));
-        let mut roots = otter_gc::RootScope::new(gc_heap);
-        // SAFETY: every slot above is declared before `roots`, so it outlives
-        // the scope and remains at a stable stack address until construction
-        // completes (or unwinds).
-        unsafe {
-            roots.add_value(&mut error_proto_root);
-            roots.add_value(&mut error_name_root);
-            roots.add_value(&mut empty_root);
-            roots.add_value(&mut to_string_root);
-            roots.add_value(&mut stack_get_root);
-            roots.add_value(&mut stack_set_root);
-            roots.add_value(&mut error_ctor_root);
-            roots.add_value(&mut proto_root);
-            roots.add_value(&mut class_name_root);
-            roots.add_value(&mut ctor_root);
-            roots.add_value(&mut native_root);
-            roots.add_erased(
-                (entries.as_mut() as *mut Vec<(ErrorKind, ClassEntry)>).cast::<()>(),
-                trace_class_entries,
-            );
-        }
-
-        error_proto_root = Value::object(alloc_registry_object(gc_heap, &mut [])?);
+    pub(crate) fn prepare<'s>(
+        gc_heap: &mut otter_gc::GcHeap,
+        scope: &'s HandleScope,
+    ) -> Result<PreparedErrorClasses<'s>, crate::js_surface::JsSurfaceError> {
+        let error_proto_root = scope.local(alloc_registry_object(gc_heap)?);
         // §20.5.3.{4,5} — `Error.prototype.name = "Error"` and
         // `Error.prototype.message = ""` are data properties with
         // attributes `{ writable: true, enumerable: false,
         // configurable: true }`. The plain `set` path leaves
         // `enumerable: true` which fails every `name`/`message`
         // descriptor test in `built-ins/{Error,NativeErrors}/prototype/*`.
-        error_name_root = Value::string(from_str_rooted(
-            "Error",
-            gc_heap,
-            &mut [&mut error_proto_root],
-        )?);
-        empty_root = Value::string(from_str_rooted(
-            "",
-            gc_heap,
-            &mut [&mut error_proto_root, &mut error_name_root],
-        )?);
-        // The string allocations above may have relocated the young prototype;
-        // take its current handle from the rooted Value, and write through
-        // `_in_place` so each define reflects any further relocation.
-        let mut error_proto = error_proto_root
-            .as_object()
-            .expect("error prototype is an object");
-        let _ = object::define_own_property_in_place(
+        let empty = scope.local(JsString::from_str("", gc_heap)?.handle());
+        let error_name = JsString::from_str("Error", gc_heap)?;
+        let mut error_proto = error_proto_root.get();
+        object::define_own_property_in_place(
             &mut error_proto,
             gc_heap,
             "name",
-            PropertyDescriptor::data(error_name_root, true, false, true),
+            PropertyDescriptor::data(Value::string(error_name), true, false, true),
         )?;
-        error_proto_root = Value::object(error_proto);
-        let _ = object::define_own_property_in_place(
+        let message = Value::string(JsString::from_handle(empty.get(), gc_heap));
+        object::define_own_property_in_place(
             &mut error_proto,
             gc_heap,
             "message",
-            PropertyDescriptor::data(empty_root, true, false, true),
+            PropertyDescriptor::data(message, true, false, true),
         )?;
-        error_proto_root = Value::object(error_proto);
 
         // §20.5.3.4 Error.prototype.toString — install as a real
         // function-valued data property so `Error.prototype.toString`
@@ -677,23 +507,19 @@ impl ErrorClassRegistry {
             let s = JsString::from_str(&display, ctx.heap_mut()).map_err(NativeError::from)?;
             Ok(Value::string(s))
         }
-        to_string_root = Value::native_function(native_static_with_roots(
+        let to_string_root = Value::native_function(NativeFunction::new_static(
             gc_heap,
             "toString",
             0,
             error_prototype_to_string,
-            &mut [&mut error_proto_root],
         )?);
-        let mut error_proto = error_proto_root
-            .as_object()
-            .expect("error prototype is an object");
+        let mut error_proto = error_proto_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_proto,
             gc_heap,
             "toString",
             PropertyDescriptor::data(to_string_root, true, false, true),
         )?;
-        error_proto_root = Value::object(error_proto);
         // `get`/`set Error.prototype.stack` — the Error Stacks proposal
         // (`sec-get-error.prototype.stack`). `stack` is an accessor on
         // `%Error.prototype%` (non-enumerable, configurable). The getter
@@ -881,30 +707,28 @@ impl ErrorClassRegistry {
                 Ok(Value::undefined())
             })
         }
-        stack_get_root = Value::native_function(native_static_with_roots(
-            gc_heap,
-            "get stack",
-            0,
-            error_stack_get,
-            &mut [&mut error_proto_root],
-        )?);
-        stack_set_root = Value::native_function(native_static_with_roots(
+        let stack_get_root = scope
+            .local(NativeFunction::new_static(gc_heap, "get stack", 0, error_stack_get)?.handle());
+        let stack_set_root = Value::native_function(NativeFunction::new_static(
             gc_heap,
             "set stack",
             1,
             error_stack_set,
-            &mut [&mut error_proto_root],
         )?);
-        let mut error_proto = error_proto_root
-            .as_object()
-            .expect("error prototype is an object");
+        let mut error_proto = error_proto_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_proto,
             gc_heap,
             "stack",
-            PropertyDescriptor::accessor(Some(stack_get_root), Some(stack_set_root), false, true),
+            PropertyDescriptor::accessor(
+                Some(Value::native_function(NativeFunction::from_gc(
+                    stack_get_root.get(),
+                ))),
+                Some(stack_set_root),
+                false,
+                true,
+            ),
         )?;
-        error_proto_root = Value::object(error_proto);
 
         // §20.5.3.4 Error.prototype.toString is intercepted by
         // `object_prototype_intercept` in the dispatcher when the
@@ -927,29 +751,21 @@ impl ErrorClassRegistry {
         // can't distinguish thrown constructors, breaking ~28+
         // strict-mode caller / arguments tests.
         fn install_ctor_metadata(
-            ctor: &mut JsObject,
+            ctor: &ObjectLocal<'_>,
             name: &str,
             length: i32,
             gc_heap: &mut otter_gc::GcHeap,
         ) -> Result<(), otter_gc::OutOfMemory> {
-            let mut name_root = Value::undefined();
-            let mut roots = otter_gc::RootScope::new(gc_heap);
-            // SAFETY: `ctor` belongs to the caller and `name_root` is declared
-            // before the scope, so both slots remain live and stable until the
-            // guard is dropped.
-            unsafe {
-                roots.add_object(ctor);
-                roots.add_value(&mut name_root);
-            }
-            name_root = Value::string(JsString::from_str(name, gc_heap)?);
+            let name_root = Value::string(JsString::from_str(name, gc_heap)?);
+            let mut ctor = ctor.get();
             let _ = object::define_own_property_in_place(
-                ctor,
+                &mut ctor,
                 gc_heap,
                 "name",
                 PropertyDescriptor::data(name_root, false, false, true),
             )?;
             let _ = object::define_own_property_in_place(
-                ctor,
+                &mut ctor,
                 gc_heap,
                 "length",
                 PropertyDescriptor::data(
@@ -1281,50 +1097,37 @@ impl ErrorClassRegistry {
         // is the Error constructor, with attribute
         // `[[Configurable]]: true`, `[[Writable]]: true`,
         // `[[Enumerable]]: false`.
-        error_ctor_root = Value::object(alloc_registry_object(
-            gc_heap,
-            &mut [&mut error_proto_root, &mut to_string_root],
-        )?);
+        let error_ctor_root = scope.local(alloc_registry_object(gc_heap)?);
         // §20.5.2 — `Error.prototype` lives on the constructor as
         // `{ writable: false, enumerable: false, configurable: false }`.
         // §20.5.3 — `Error.prototype.constructor` is
         // `{ writable: true, enumerable: false, configurable: true }`.
-        let mut error_ctor = error_ctor_root
-            .as_object()
-            .expect("Error constructor is an object");
-        let error_proto = error_proto_root
-            .as_object()
-            .expect("error prototype is an object");
+        let mut error_ctor = error_ctor_root.get();
+        let error_proto = error_proto_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_ctor,
             gc_heap,
             "prototype",
             PropertyDescriptor::data(Value::object(error_proto), false, false, false),
         )?;
-        error_ctor_root = Value::object(error_ctor);
-        let mut error_proto = error_proto_root
-            .as_object()
-            .expect("error prototype is an object");
+        let mut error_proto = error_proto_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_proto,
             gc_heap,
             "constructor",
             PropertyDescriptor::data(Value::object(error_ctor), true, false, true),
         )?;
-        error_proto_root = Value::object(error_proto);
-        native_root = Value::native_function(native_receiver_constructor_static_with_roots(
-            gc_heap,
-            "Error",
-            1,
-            ctor_error,
-            &mut [&mut error_proto_root, &mut error_ctor_root],
-        )?);
-        error_ctor = error_ctor_root
-            .as_object()
-            .expect("Error constructor is an object");
+        let native_root =
+            Value::native_function(NativeFunction::new_receiver_constructor_static_with_roots(
+                gc_heap,
+                "Error",
+                1,
+                ctor_error,
+                &mut |_| {},
+            )?);
+        error_ctor = error_ctor_root.get();
         object::set_constructor_native(&mut error_ctor, gc_heap, native_root);
-        install_ctor_metadata(&mut error_ctor, "Error", 1, gc_heap)?;
-        error_ctor_root = Value::object(error_ctor);
+        install_ctor_metadata(&error_ctor_root, "Error", 1, gc_heap)?;
         // §20.5.8.1 `Error.isError(arg)` — IsError(arg): an ordinary
         // Object carrying the `[[ErrorData]]` internal slot. Proxies and
         // plain objects shaped like errors return `false`; the marker is
@@ -1339,23 +1142,19 @@ impl ErrorClassRegistry {
                 .is_some_and(|obj| crate::object::has_error_data(obj, ctx.heap()));
             Ok(Value::boolean(is_error))
         }
-        native_root = Value::native_function(native_static_with_roots(
+        let native_root = Value::native_function(NativeFunction::new_static(
             gc_heap,
             "isError",
             1,
             error_is_error,
-            &mut [],
         )?);
-        error_ctor = error_ctor_root
-            .as_object()
-            .expect("Error constructor is an object");
+        error_ctor = error_ctor_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_ctor,
             gc_heap,
             "isError",
             PropertyDescriptor::data(native_root, true, false, true),
         )?;
-        error_ctor_root = Value::object(error_ctor);
         // Non-standard `Error.captureStackTrace(target[, constructorOpt])`:
         // record the current call stack onto `target.stack`. When
         // `constructorOpt` is a function, every frame at or above the
@@ -1453,23 +1252,19 @@ impl ErrorClassRegistry {
             }
             Ok(Value::undefined())
         }
-        native_root = Value::native_function(native_static_with_roots(
+        let native_root = Value::native_function(NativeFunction::new_static(
             gc_heap,
             "captureStackTrace",
             2,
             error_capture_stack_trace,
-            &mut [],
         )?);
-        error_ctor = error_ctor_root
-            .as_object()
-            .expect("Error constructor is an object");
+        error_ctor = error_ctor_root.get();
         let _ = object::define_own_property_in_place(
             &mut error_ctor,
             gc_heap,
             "captureStackTrace",
             PropertyDescriptor::data(native_root, true, false, true),
         )?;
-        error_ctor_root = Value::object(error_ctor);
         // Non-standard `Error.stackTraceLimit` (default 10): the maximum
         // number of frames captured for `Error.prototype.stack`. Writable
         // so user code can raise, lower, or disable (`0`) capture.
@@ -1484,100 +1279,58 @@ impl ErrorClassRegistry {
                 true,
             ),
         )?;
-        error_ctor_root = Value::object(error_ctor);
-        entries.push((
-            ErrorKind::Error,
-            ClassEntry {
-                prototype: error_proto_root
-                    .as_object()
-                    .expect("error prototype is an object"),
-                constructor: error_ctor_root
-                    .as_object()
-                    .expect("Error constructor is an object"),
-            },
-        ));
+        let mut entries = [const { None }; CLASS_COUNT];
+        entries[ErrorKind::Error as usize] = Some(ClassEntry {
+            prototype: error_proto_root.clone(),
+            constructor: error_ctor_root,
+        });
 
         // Subclasses. §20.5.6 — each `<NativeError>.prototype`
         // has a `constructor` own data property pointing back
         // to its constructor, mirroring the Error case.
-        for &kind in &[
-            ErrorKind::TypeError,
-            ErrorKind::RangeError,
-            ErrorKind::SyntaxError,
-            ErrorKind::ReferenceError,
-            ErrorKind::URIError,
-            ErrorKind::EvalError,
-            ErrorKind::AggregateError,
-            ErrorKind::WasmCompileError,
-            ErrorKind::WasmLinkError,
-            ErrorKind::WasmRuntimeError,
-        ] {
-            proto_root = Value::object(alloc_registry_object(gc_heap, &mut [])?);
-            let mut proto = proto_root
-                .as_object()
-                .expect("native error prototype is an object");
-            let error_proto = error_proto_root
-                .as_object()
-                .expect("error prototype is an object");
+        for &kind in &ErrorKind::all()[1..] {
+            let proto_root = scope.local(alloc_registry_object(gc_heap)?);
+            let mut proto = proto_root.get();
+            let error_proto = error_proto_root.get();
             if !object::set_prototype(&mut proto, gc_heap, Some(error_proto))? {
                 return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                     "NativeError.prototype.[[Prototype]]",
                 ));
             }
-            proto_root = Value::object(proto);
             // §20.5.6.3.{2,3} — `<NativeError>.prototype.{name,message}`
             // share the same descriptor shape as `Error.prototype`'s.
-            class_name_root = Value::string(from_str_rooted(
-                kind.class_name(),
-                gc_heap,
-                &mut [&mut proto_root],
-            )?);
-            empty_root = Value::string(from_str_rooted(
-                "",
-                gc_heap,
-                &mut [&mut proto_root, &mut class_name_root],
-            )?);
-            // The string allocations may have relocated the young prototype;
-            // refresh it from the rooted Value and write through `_in_place`.
-            proto = proto_root
-                .as_object()
-                .expect("native error prototype is an object");
-            let _ = object::define_own_property_in_place(
+            let class_name = JsString::from_str(kind.class_name(), gc_heap)?;
+            proto = proto_root.get();
+            object::define_own_property_in_place(
                 &mut proto,
                 gc_heap,
                 "name",
-                PropertyDescriptor::data(class_name_root, true, false, true),
+                PropertyDescriptor::data(Value::string(class_name), true, false, true),
             )?;
-            proto_root = Value::object(proto);
-            let _ = object::define_own_property_in_place(
+            let message = Value::string(JsString::from_handle(empty.get(), gc_heap));
+            object::define_own_property_in_place(
                 &mut proto,
                 gc_heap,
                 "message",
-                PropertyDescriptor::data(empty_root, true, false, true),
+                PropertyDescriptor::data(message, true, false, true),
             )?;
-            proto_root = Value::object(proto);
-            ctor_root = Value::object(alloc_registry_object(gc_heap, &mut [])?);
+            let ctor_root = scope.local(alloc_registry_object(gc_heap)?);
             // §20.5.6.{2,3} — same prototype/constructor shape.
-            let mut ctor = ctor_root
-                .as_object()
-                .expect("native error constructor is an object");
-            proto = proto_root
-                .as_object()
-                .expect("native error prototype is an object");
+            let mut ctor = ctor_root.get();
+            proto = proto_root.get();
             let _ = object::define_own_property_in_place(
                 &mut ctor,
                 gc_heap,
                 "prototype",
                 PropertyDescriptor::data(Value::object(proto), false, false, false),
             )?;
-            ctor_root = Value::object(ctor);
+            proto = proto_root.get();
             let _ = object::define_own_property_in_place(
                 &mut proto,
                 gc_heap,
                 "constructor",
                 PropertyDescriptor::data(Value::object(ctor), true, false, true),
             )?;
-            proto_root = Value::object(proto);
             // §20.5.7.2 — `AggregateError(errors, message?)` has
             // `length` 2; every other native error has `length` 1.
             let length = if kind == ErrorKind::AggregateError {
@@ -1598,71 +1351,29 @@ impl ErrorClassRegistry {
                 ErrorKind::WasmLinkError => ctor_wasm_link,
                 ErrorKind::WasmRuntimeError => ctor_wasm_runtime,
             };
-            native_root = Value::native_function(native_receiver_constructor_static_with_roots(
-                gc_heap,
-                kind.class_name(),
-                length as u8,
-                dispatcher,
-                &mut [],
-            )?);
-            ctor = ctor_root
-                .as_object()
-                .expect("native error constructor is an object");
+            let native_root =
+                Value::native_function(NativeFunction::new_receiver_constructor_static_with_roots(
+                    gc_heap,
+                    kind.class_name(),
+                    length as u8,
+                    dispatcher,
+                    &mut |_| {},
+                )?);
+            ctor = ctor_root.get();
             object::set_constructor_native(&mut ctor, gc_heap, native_root);
-            install_ctor_metadata(&mut ctor, kind.class_name(), length, gc_heap)?;
-            ctor_root = Value::object(ctor);
-            entries.push((
-                kind,
-                ClassEntry {
-                    prototype: proto_root
-                        .as_object()
-                        .expect("native error prototype is an object"),
-                    constructor: ctor_root
-                        .as_object()
-                        .expect("native error constructor is an object"),
-                },
-            ));
+            install_ctor_metadata(&ctor_root, kind.class_name(), length, gc_heap)?;
+            entries[kind as usize] = Some(ClassEntry {
+                prototype: proto_root,
+                constructor: ctor_root,
+            });
         }
-
-        let mut take = |target: ErrorKind| -> ClassEntry {
-            let pos = entries
-                .iter()
-                .position(|(k, _)| *k == target)
-                .expect("ErrorKind variants enumerated above");
-            entries.swap_remove(pos).1
-        };
-        Ok(Self {
-            error: take(ErrorKind::Error),
-            type_error: take(ErrorKind::TypeError),
-            range_error: take(ErrorKind::RangeError),
-            syntax_error: take(ErrorKind::SyntaxError),
-            reference_error: take(ErrorKind::ReferenceError),
-            uri_error: take(ErrorKind::URIError),
-            eval_error: take(ErrorKind::EvalError),
-            aggregate_error: take(ErrorKind::AggregateError),
-            wasm_compile_error: take(ErrorKind::WasmCompileError),
-            wasm_link_error: take(ErrorKind::WasmLinkError),
-            wasm_runtime_error: take(ErrorKind::WasmRuntimeError),
-            call_site_prototype: JsObject::null(),
+        Ok(PreparedErrorClasses {
+            entries: entries.map(|entry| entry.expect("one entry per ErrorKind")),
         })
     }
+}
 
-    fn entry(&self, kind: ErrorKind) -> &ClassEntry {
-        match kind {
-            ErrorKind::Error => &self.error,
-            ErrorKind::TypeError => &self.type_error,
-            ErrorKind::RangeError => &self.range_error,
-            ErrorKind::SyntaxError => &self.syntax_error,
-            ErrorKind::ReferenceError => &self.reference_error,
-            ErrorKind::URIError => &self.uri_error,
-            ErrorKind::EvalError => &self.eval_error,
-            ErrorKind::AggregateError => &self.aggregate_error,
-            ErrorKind::WasmCompileError => &self.wasm_compile_error,
-            ErrorKind::WasmLinkError => &self.wasm_link_error,
-            ErrorKind::WasmRuntimeError => &self.wasm_runtime_error,
-        }
-    }
-
+impl<'s> PreparedErrorClasses<'s> {
     /// Wire the realm-level prototype chain that requires
     /// `%Function.prototype%` and `%Object.prototype%` (which only
     /// exist after bootstrap), and register the eight ECMAScript constructors
@@ -1680,39 +1391,23 @@ impl ErrorClassRegistry {
     /// Constructors land on `globalThis` as `{ writable: true,
     /// enumerable: false, configurable: true }` per §17.
     pub(crate) fn finalize_after_bootstrap(
-        &mut self,
+        self,
         gc_heap: &mut otter_gc::GcHeap,
-        mut function_prototype: JsObject,
-        mut object_prototype: JsObject,
-        mut global_this: JsObject,
-    ) -> Result<(), crate::js_surface::JsSurfaceError> {
-        use crate::rooting::RootScopeExt;
-        unsafe fn trace_registry(
-            slot: *mut (),
-            visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-        ) {
-            // SAFETY: registered only for the stationary registry borrowed below.
-            unsafe { (&*slot.cast::<ErrorClassRegistry>()).trace_gc_roots(visitor) };
-        }
-        let mut native_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(gc_heap);
-        // SAFETY: the registry and parameters remain stationary throughout this
-        // method, including root preparation and descriptor allocation.
-        unsafe {
-            roots.add_erased((self as *mut Self).cast(), trace_registry);
-            roots.add_object(&mut function_prototype);
-            roots.add_object(&mut object_prototype);
-            roots.add_object(&mut global_this);
-            roots.add_value(&mut native_root);
-        }
-        let mut constructor = self.error.constructor;
+        scope: &'s HandleScope,
+        function_prototype: JsObject,
+        object_prototype: JsObject,
+        global: &ObjectLocal<'_>,
+    ) -> Result<ErrorClassRegistry, crate::js_surface::JsSurfaceError> {
+        let object_prototype = scope.local(object_prototype);
+        let base = &self.entries[ErrorKind::Error as usize];
+        let mut constructor = base.constructor.get();
         if !object::set_prototype(&mut constructor, gc_heap, Some(function_prototype))? {
             return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                 "Error.[[Prototype]]",
             ));
         }
-        let mut prototype = self.error.prototype;
-        if !object::set_prototype(&mut prototype, gc_heap, Some(object_prototype))? {
+        let mut prototype = base.prototype.get();
+        if !object::set_prototype(&mut prototype, gc_heap, Some(object_prototype.get()))? {
             return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                 "Error.prototype.[[Prototype]]",
             ));
@@ -1722,8 +1417,8 @@ impl ErrorClassRegistry {
         // its original constructors through its static namespace bootstrap.
         let kinds = ErrorKind::all();
         for kind in &kinds[1..] {
-            let mut constructor = self.entry(*kind).constructor;
-            if !object::set_prototype(&mut constructor, gc_heap, Some(self.error.constructor))? {
+            let mut constructor = self.entries[*kind as usize].constructor.get();
+            if !object::set_prototype(&mut constructor, gc_heap, Some(base.constructor.get()))? {
                 return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                     "native Error.[[Prototype]]",
                 ));
@@ -1734,7 +1429,7 @@ impl ErrorClassRegistry {
         for &kind in kinds {
             object::root_for_prototype(
                 gc_heap,
-                Some(self.entry(kind).prototype),
+                Some(self.entries[kind as usize].prototype.get()),
                 object::ShapeState::ORDINARY,
                 &mut |_| {},
             )?;
@@ -1750,35 +1445,29 @@ impl ErrorClassRegistry {
             ("AggregateError", ErrorKind::AggregateError),
         ] {
             let descriptor = PropertyDescriptor::data(
-                Value::object(self.entry(kind).constructor),
+                Value::object(self.entries[kind as usize].constructor.get()),
                 true,
                 false,
                 true,
             );
+            let mut global_this = global.get();
             if !object::define_own_property_in_place(&mut global_this, gc_heap, name, descriptor)? {
                 return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                     name,
                 ));
             }
         }
-        // The registry is rooted, so every allocation below rewrites the
-        // prototype field in place; each define reads it afresh.
-        self.call_site_prototype = alloc_registry_object(gc_heap, &mut [])?;
-        let mut prototype = self.call_site_prototype;
-        if !object::set_prototype(&mut prototype, gc_heap, Some(object_prototype))? {
+        let call_site = scope.local(alloc_registry_object(gc_heap)?);
+        let mut prototype = call_site.get();
+        if !object::set_prototype(&mut prototype, gc_heap, Some(object_prototype.get()))? {
             return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
                 "CallSite.prototype.[[Prototype]]",
             ));
         }
         for &(name, length, call) in crate::call_site::METHODS {
-            native_root = Value::native_function(native_static_with_roots(
-                gc_heap,
-                name,
-                length,
-                call,
-                &mut [],
-            )?);
-            let mut prototype = self.call_site_prototype;
+            let native_root =
+                Value::native_function(NativeFunction::new_static(gc_heap, name, length, call)?);
+            let mut prototype = call_site.get();
             let descriptor = PropertyDescriptor::data(native_root, true, false, true);
             if !object::define_own_property_in_place(&mut prototype, gc_heap, name, descriptor)? {
                 return Err(crate::js_surface::JsSurfaceError::DefinePropertyFailed(
@@ -1786,13 +1475,23 @@ impl ErrorClassRegistry {
                 ));
             }
         }
-        Ok(())
+        // The last allocation is complete. Transfer current offsets in
+        // snapshot order while all the handles still belong to this scope.
+        Ok(ErrorClassRegistry {
+            entries: self.entries.map(|entry| ClassEntry {
+                prototype: RootCell::new(entry.prototype.get()),
+                constructor: RootCell::new(entry.constructor.get()),
+            }),
+            call_site_prototype: RootCell::new(call_site.get()),
+        })
     }
+}
 
+impl ErrorClassRegistry {
     /// Borrow the canonical constructor `JsObject` for `kind`.
     #[must_use]
     pub fn constructor(&self, kind: ErrorKind) -> JsObject {
-        self.entry(kind).constructor
+        self.entries[kind as usize].constructor.get()
     }
 
     /// Borrow the `prototype` object for `kind`. Exposed for
@@ -1800,7 +1499,7 @@ impl ErrorClassRegistry {
     /// contract (e.g. stack-rooted VM error throwable conversion).
     #[must_use]
     pub fn prototype(&self, kind: ErrorKind) -> JsObject {
-        self.entry(kind).prototype
+        self.entries[kind as usize].prototype.get()
     }
 
     /// Allocate the fresh Error shell used by ordinary calls.

@@ -111,6 +111,12 @@ duplicate-name validation, feature/capability gating, and any lazy/tiered
 installation choices. Do not scatter ad-hoc global mutation across builtin
 modules.
 
+The initial realm and host-created realms share `bootstrap_global`. Before
+the interpreter can trace a new realm, typed heap locals keep its global,
+constructors and prototypes alive. Reload each local after any allocation
+that can collect. Publish the completed global and error registry together
+before allocating again. Do not register pointers to installer stack slots.
+
 Installation is fallible. The VM constructor returns the one current
 `JsSurfaceError`; an allocation failure retains its actual cause, while a
 rejected descriptor remains a descriptor error. Runtime builders propagate

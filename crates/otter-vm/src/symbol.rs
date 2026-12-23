@@ -597,12 +597,31 @@ impl WellKnownSymbols {
     /// Returns the first [`WellKnownInitError`] encountered while
     /// interning a description string or allocating a body.
     pub fn new(gc_heap: &mut otter_gc::GcHeap) -> Result<Self, WellKnownInitError> {
+        let scope = otter_gc::HandleScope::new(gc_heap.handle_stack());
         let mut entries = Vec::with_capacity(WellKnown::all().len());
         for tag in WellKnown::all() {
-            let desc = JsString::from_str(tag.description_text(), gc_heap)?;
-            entries.push(JsSymbol::well_known(gc_heap, *tag, desc)?);
+            // The singleton and its cached description have the same lifetime.
+            // Neither may move while heap-only installers borrow the table.
+            let units: smallvec::SmallVec<[u16; 32]> =
+                tag.description_text().encode_utf16().collect();
+            let handle = crate::string::gc_body::alloc_old_string_body_with_roots(
+                gc_heap,
+                &units,
+                &mut |_| {},
+            )?;
+            let desc = JsString::from_handle(handle, gc_heap);
+            let symbol = JsSymbol::well_known(gc_heap, *tag, desc)?;
+            scope.local(symbol.handle());
+            entries.push(symbol);
         }
         Ok(Self { entries })
+    }
+
+    /// Keep every singleton reachable for the rest of the caller's scope.
+    pub(crate) fn root_in(&self, scope: &otter_gc::HandleScope) {
+        for symbol in &self.entries {
+            scope.local(symbol.handle());
+        }
     }
 
     /// Resolve a tag to its singleton symbol.

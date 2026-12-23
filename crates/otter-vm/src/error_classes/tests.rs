@@ -105,3 +105,27 @@ fn complete_intrinsic_registry_survives_collection_and_snapshot_restore() {
     restored.force_gc().expect("real restored collection");
     assert_complete_registry(&restored);
 }
+
+#[test]
+fn host_realm_error_registry_survives_moving_bootstrap_and_full_gc() {
+    for stride in 1..=16 {
+        let mut vm = Interpreter::new().expect("default realm");
+        let before = vm.gc_heap_mut().gc_stats().minor_slot_updates;
+        vm.gc_heap_mut().set_gc_stress(stride, false);
+        let realm = vm.create_host_realm().expect("host realm");
+        vm.gc_heap_mut().set_gc_stress(0, false);
+        assert!(
+            vm.gc_heap_mut().gc_stats().minor_slot_updates > before,
+            "stride {stride}"
+        );
+        vm.force_gc().expect("collect published realms");
+        let main = vm.error_classes.constructor(ErrorKind::Error);
+        vm.with_host_realm(realm, |vm| {
+            assert_ne!(main, vm.error_classes.constructor(ErrorKind::Error));
+            assert_complete_registry(vm);
+            Ok(())
+        })
+        .expect("enter host realm");
+        assert_complete_registry(&vm);
+    }
+}

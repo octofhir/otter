@@ -3,9 +3,8 @@
 //! # Contents
 //! - `new` / `with_string_heap_cap` bootstrap the heap, realm surfaces,
 //!   shape runtime, caches, and JIT state.
-//! - Host-realm construction publishes a provisional traced `RealmState`
-//!   before any later allocation and finalizes JS-visible error globals through
-//!   the handle arena.
+//! - All realms build the global and error classes in one typed scope.
+//!   The host realm publishes both before populating caches and native tags.
 //! - Realm activation swaps the complete global, lexical, template, module,
 //!   namespace, inline-cache, and evaluation state as one isolate-local unit.
 //! - Configuration and introspection accessors expose property-IC, JIT,
@@ -15,8 +14,8 @@
 //! # Invariants
 //! - Every partially built GC graph is owned either by an RAII bootstrap root
 //!   scope or by the interpreter's ordinary traced realm graph.
-//! - Root providers are dropped before their stack slots move into the
-//!   interpreter, and no GC allocation occurs during that move.
+//! - Bootstrap publishes the current offsets from typed locals without
+//!   collecting between the last read and transfer into interpreter state.
 //! - A half-built interpreter is never observable outside this module;
 //!   canonical construction returns the actual surface or allocation failure.
 //! - No realm-owned GC handle remains in an unswapped isolate-global cache.
@@ -24,30 +23,43 @@
 //!   refuses a disposed realm instead of substituting the active global.
 //! - Protector and shape epochs start at zero and are isolate-local plain data,
 //!   not GC roots.
-#![allow(unused_imports)]
-use crate::rooting::RootScopeExt;
+#![forbid(unsafe_code)]
 use crate::*;
 
-unsafe fn trace_bootstrap_well_known_symbols(
-    slot: *mut (),
-    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-) {
-    // SAFETY: the matching scope in `with_string_heap_cap` is nested inside
-    // the table's lifetime and is dropped before the table moves into the
-    // completed interpreter.
-    let table = unsafe { &*slot.cast::<WellKnownSymbols>() };
-    for symbol in table.entries() {
-        symbol.trace_value_slots(visitor);
-    }
-}
-
-unsafe fn trace_bootstrap_error_classes(
-    slot: *mut (),
-    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-) {
-    // SAFETY: same construction-scope contract as the well-known table above.
-    let registry = unsafe { &*slot.cast::<ErrorClassRegistry>() };
-    registry.trace_gc_roots(visitor);
+/// Keep the entire unpublished graph in typed locals. The caller must put
+/// both results in traced realm storage before the next heap allocation.
+fn bootstrap_global(
+    heap: &mut otter_gc::GcHeap,
+    symbols: &WellKnownSymbols,
+    mark: impl Fn(&str),
+) -> Result<(JsObject, ErrorClassRegistry), crate::js_surface::JsSurfaceError> {
+    use crate::js_surface::JsSurfaceError;
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    symbols.root_in(&scope);
+    mark("vm_well_known_symbols");
+    let classes = ErrorClassRegistry::prepare(heap, &scope)?;
+    mark("vm_error_classes");
+    let global = scope.local(bootstrap::build_global_this(heap, symbols)?);
+    mark("vm_global_this");
+    crate::intrinsics::symbol::install_symbol_well_knowns_post_bootstrap(
+        heap,
+        global.get(),
+        symbols,
+    )?;
+    let function = scope.local(
+        resolve_ctor_prototype(heap, global.get(), "Function")
+            .ok_or(JsSurfaceError::DefinePropertyFailed("Function.prototype"))?,
+    );
+    function_prototype::install_symbol_has_instance(
+        heap,
+        function.get(),
+        symbols.get(symbol::WellKnown::HasInstance),
+    )?;
+    let object = resolve_ctor_prototype(heap, global.get(), "Object")
+        .ok_or(JsSurfaceError::DefinePropertyFailed("Object.prototype"))?;
+    let registry =
+        classes.finalize_after_bootstrap(heap, &scope, function.get(), object, &global)?;
+    Ok((global.get(), registry))
 }
 
 impl Interpreter {
@@ -89,94 +101,16 @@ impl Interpreter {
         // Before any string: the empty and one-unit strings are shared.
         crate::JsString::install_unit_strings(&mut gc_heap)?;
         startup_timer.mark("vm_shape_runtime");
-        let mut well_known_symbols =
+        let well_known_symbols =
             WellKnownSymbols::new(&mut gc_heap).map_err(|error| match error {
                 crate::symbol::WellKnownInitError::OutOfMemory(error) => {
                     crate::js_surface::JsSurfaceError::OutOfMemory(error)
                 }
             })?;
-        let mut well_known_scope = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: the table precedes the scope and the scope is explicitly
-        // dropped before the table moves into `Interpreter`.
-        unsafe {
-            well_known_scope.add_erased(
-                (&mut well_known_symbols as *mut WellKnownSymbols).cast::<()>(),
-                trace_bootstrap_well_known_symbols,
-            );
-        }
-        startup_timer.mark("vm_well_known_symbols");
-        let mut error_classes = ErrorClassRegistry::new(&mut gc_heap)?;
-        let mut error_scope = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: the registry precedes the scope and remains stationary until
-        // the scope is dropped immediately before the struct move.
-        unsafe {
-            error_scope.add_erased(
-                (&mut error_classes as *mut ErrorClassRegistry).cast::<()>(),
-                trace_bootstrap_error_classes,
-            );
-        }
-        startup_timer.mark("vm_error_classes");
-        let mut global_this = bootstrap::build_global_this(&mut gc_heap, &well_known_symbols)?;
-        let mut global_scope = otter_gc::RootScope::new(&mut gc_heap);
-        // SAFETY: the global handle precedes the scope and stays stationary
-        // until the explicit drop below.
-        unsafe { crate::rooting::RootScopeExt::add_object(&mut global_scope, &mut global_this) };
-        startup_timer.mark("vm_global_this");
-        // §20.4.2 — install well-known symbols on the realm's
-        // `Symbol` constructor + `Symbol.prototype[@@toPrimitive]`.
-        // Bootstrap allocates the ctor + prototype objects; this
-        // hook attaches the per-realm singleton symbols once
-        // `WellKnownSymbols` exists.
-        crate::intrinsics::symbol::install_symbol_well_knowns_post_bootstrap(
-            &mut gc_heap,
-            global_this,
-            &well_known_symbols,
-        )?;
-        // §20.2.3.6 — install `Function.prototype[@@hasInstance]`.
-        // Bootstrap can't see `WellKnownSymbols`, so we wire the
-        // realm-local @@hasInstance after both Function.prototype
-        // and the symbol table exist.
-        let function_prototype_handle = if let Some(function_proto) =
-            resolve_ctor_prototype(&mut gc_heap, global_this, "Function")
-        {
-            let has_instance = well_known_symbols.get(symbol::WellKnown::HasInstance);
-            let mut global_root = Value::object(global_this);
-            function_prototype::install_symbol_has_instance(
-                &mut gc_heap,
-                function_proto,
-                has_instance,
-                &mut [&mut global_root],
-            )?;
-            // The installer can allocate and relocate the young prototype.
-            // Resolve it again through the rooted global graph instead of
-            // returning the pre-allocation copy.
-            resolve_ctor_prototype(&mut gc_heap, global_this, "Function")
-        } else {
-            None
-        };
-        // §20.5.6 — finalize the native error class hierarchy now
-        // that `%Function.prototype%` and `%Object.prototype%` are
-        // installed: link constructor and prototype `[[Prototype]]`
-        // chains and surface every error constructor on `globalThis`
-        // as a writable, non-enumerable, configurable data property.
-        if let Some(function_prototype) = function_prototype_handle
-            && let Some(object_prototype) =
-                resolve_ctor_prototype(&mut gc_heap, global_this, "Object")
-        {
-            error_classes.finalize_after_bootstrap(
-                &mut gc_heap,
-                function_prototype,
-                object_prototype,
-                global_this,
-            )?;
-        }
-        // No GC allocation occurs between these drops and the struct move.
-        // Dropping in reverse registration order keeps the frame-root stack
-        // strictly LIFO and prevents providers from pointing at moved-from
-        // stack values after the fields enter `Interpreter`.
-        drop(global_scope);
-        drop(error_scope);
-        drop(well_known_scope);
+        let (global_this, error_classes) =
+            bootstrap_global(&mut gc_heap, &well_known_symbols, |phase| {
+                startup_timer.mark(phase)
+            })?;
         let jit_code_registry = crate::jit_registry::JitCodeRegistry::new_boxed();
         let compile_shared = std::sync::Arc::new(crate::compile_shared::CompileShared::new(
             jit_code_registry.entry_directory(),
@@ -561,20 +495,15 @@ impl Interpreter {
     }
 
     fn build_realm_state(&mut self, id: u32) -> Result<usize, VmError> {
-        // Building the new realm's error registry can collect before the
-        // provisional RealmState is published below. Keep every already-live
-        // interpreter/realm root visible during that bootstrap window.
-        let error_classes = self
-            .with_runtime_roots(|vm| ErrorClassRegistry::new(&mut vm.gc_heap))
-            .map_err(|error| self.bootstrap_surface_error(error, "Error"))?;
+        let (global_this, error_classes) = self
+            .with_runtime_roots(|vm| {
+                bootstrap_global(&mut vm.gc_heap, &vm.well_known_symbols, |_| {})
+            })
+            .map_err(|error| self.bootstrap_surface_error(error, "globalThis"))?;
         let state_index = self.extra_realms.len();
         self.extra_realms.push(RealmState {
             id,
-            // Temporary duplicate of the active global. Moving-GC can now
-            // trace `error_classes` through the normal Interpreter root walk
-            // while the real realm global is built below; no raw root slots or
-            // contributor-facing heap API are needed.
-            global_this: self.global_this,
+            global_this,
             error_classes,
             realm_intrinsics: realm_intrinsics::RealmIntrinsics::default(),
             regexp_legacy: crate::regexp_legacy::RegExpLegacyState::default(),
@@ -605,7 +534,7 @@ impl Interpreter {
             rejection_tracker: crate::promise_rejection::RejectionTracker::default(),
             intl_fallback_symbol: None,
         });
-        let result = self.initialize_realm_state(state_index);
+        let result = self.with_runtime_roots(|vm| vm.initialize_realm_state(state_index));
         if result.is_err() {
             self.extra_realms.remove(state_index);
         }
@@ -613,58 +542,23 @@ impl Interpreter {
     }
 
     fn initialize_realm_state(&mut self, state_index: usize) -> Result<(), VmError> {
-        // The provisional state is already present in `extra_realms`, but
-        // bootstrap helpers receive only `&mut GcHeap`. Register the owning
-        // interpreter for the complete initialization so every collection
-        // reaches both existing realms and the realm under construction.
-        self.with_runtime_roots(|vm| vm.bootstrap_realm(state_index))
-    }
-
-    fn bootstrap_realm(&mut self, state_index: usize) -> Result<(), VmError> {
-        let global_this = bootstrap::build_global_this(&mut self.gc_heap, &self.well_known_symbols)
-            .map_err(|err| self.bootstrap_surface_error(err, "globalThis"))?;
-        self.extra_realms[state_index].global_this = global_this;
-        crate::intrinsics::symbol::install_symbol_well_knowns_post_bootstrap(
-            &mut self.gc_heap,
-            self.extra_realms[state_index].global_this,
-            &self.well_known_symbols,
-        )
-        .map_err(|err| self.bootstrap_surface_error(err, "Symbol"))?;
-        let global_this = self.extra_realms[state_index].global_this;
-        let function_prototype = resolve_ctor_prototype(&mut self.gc_heap, global_this, "Function");
-        if let Some(function_prototype) = function_prototype {
-            let has_instance = self
-                .well_known_symbols
-                .get(crate::symbol::WellKnown::HasInstance);
-            let mut global_root = Value::object(global_this);
-            function_prototype::install_symbol_has_instance(
-                &mut self.gc_heap,
-                function_prototype,
-                has_instance,
-                &mut [&mut global_root],
-            )
-            .map_err(|err| self.bootstrap_surface_error(err, "Function"))?;
-            // The installer above allocates. Re-read both objects from the
-            // rooted realm graph instead of using pre-safepoint raw handles.
-            let global_this = self.extra_realms[state_index].global_this;
-            let function_prototype =
-                resolve_ctor_prototype(&mut self.gc_heap, global_this, "Function")
-                    .ok_or(VmError::InvalidOperand)?;
-            if let Some(object_prototype) =
-                resolve_ctor_prototype(&mut self.gc_heap, global_this, "Object")
-            {
-                self.finalize_extra_realm_error_classes(
-                    state_index,
-                    function_prototype,
-                    object_prototype,
-                )?;
-            }
+        // Registry-only namespace intrinsics are not reachable from the
+        // global graph before Web installation. Stamp their canonical native
+        // call/construct entry too: an unstamped native selects the default
+        // realm even when invoked while this additional realm is active.
+        let global = self.extra_realms[state_index].global_this;
+        for &kind in ErrorKind::all() {
+            let constructor = self.extra_realms[state_index]
+                .error_classes
+                .constructor(kind);
+            self.tag_native_value_realm(Value::object(constructor), global);
         }
         let mut realm_intrinsics = realm_intrinsics::RealmIntrinsics::default();
         let global_this = self.extra_realms[state_index].global_this;
         realm_intrinsics.populate(&mut self.gc_heap, global_this);
         self.extra_realms[state_index].realm_intrinsics = realm_intrinsics;
         self.make_namespaces_fast(|interp| interp.extra_realms[state_index].global_this);
+        let global_this = self.extra_realms[state_index].global_this;
         if let Some(iter_proto) = object::get(global_this, &self.gc_heap, "Iterator")
             .and_then(|ctor| {
                 if let Some(obj) = ctor.as_object() {
@@ -788,120 +682,6 @@ impl Interpreter {
                 queue.push(proto);
             }
         }
-    }
-
-    /// Finish a host realm's native error hierarchy through the interpreter's
-    /// high-level handle arena. The realm registry itself already lives in
-    /// `extra_realms` and is traced by the normal runtime root walk; every
-    /// JS-visible global write resolves its object/value handles after the
-    /// preceding allocation.
-    fn finalize_extra_realm_error_classes(
-        &mut self,
-        state_index: usize,
-        function_prototype: JsObject,
-        object_prototype: JsObject,
-    ) -> Result<(), VmError> {
-        self.with_handle_scope(|interp, scope| {
-            let function_prototype = interp.scoped_value(scope, Value::object(function_prototype));
-            let object_prototype = interp.scoped_value(scope, Value::object(object_prototype));
-            let error_constructor = interp.scoped_value(
-                scope,
-                Value::object(
-                    interp.extra_realms[state_index]
-                        .error_classes
-                        .constructor(ErrorKind::Error),
-                ),
-            );
-            let error_prototype = interp.scoped_value(
-                scope,
-                Value::object(
-                    interp.extra_realms[state_index]
-                        .error_classes
-                        .prototype(ErrorKind::Error),
-                ),
-            );
-            interp.scoped_set_prototype(scope, error_constructor, Some(function_prototype))?;
-            interp.scoped_set_prototype(scope, error_prototype, Some(object_prototype))?;
-            for kind in [
-                ErrorKind::TypeError,
-                ErrorKind::RangeError,
-                ErrorKind::SyntaxError,
-                ErrorKind::ReferenceError,
-                ErrorKind::URIError,
-                ErrorKind::EvalError,
-                ErrorKind::AggregateError,
-                ErrorKind::WasmCompileError,
-                ErrorKind::WasmLinkError,
-                ErrorKind::WasmRuntimeError,
-            ] {
-                let constructor = interp.scoped_value(
-                    scope,
-                    Value::object(
-                        interp.extra_realms[state_index]
-                            .error_classes
-                            .constructor(kind),
-                    ),
-                );
-                interp.scoped_set_prototype(scope, constructor, Some(error_constructor))?;
-            }
-            Ok::<(), VmError>(())
-        })?;
-        // Cache each instance root before cap enforcement can require an
-        // emergency error, as the default realm's finalizer does. Registry
-        // slots are traced runtime roots and are reloaded for every kind.
-        for &kind in ErrorKind::all() {
-            let prototype = self.extra_realms[state_index].error_classes.prototype(kind);
-            object::root_for_prototype(
-                &mut self.gc_heap,
-                Some(prototype),
-                object::ShapeState::ORDINARY,
-                &mut |_| {},
-            )?;
-        }
-        for (name, kind) in [
-            ("Error", ErrorKind::Error),
-            ("TypeError", ErrorKind::TypeError),
-            ("RangeError", ErrorKind::RangeError),
-            ("SyntaxError", ErrorKind::SyntaxError),
-            ("ReferenceError", ErrorKind::ReferenceError),
-            ("URIError", ErrorKind::URIError),
-            ("EvalError", ErrorKind::EvalError),
-            ("AggregateError", ErrorKind::AggregateError),
-        ] {
-            self.with_handle_scope(|interp, scope| {
-                let global = interp.scoped_value(
-                    scope,
-                    Value::object(interp.extra_realms[state_index].global_this),
-                );
-                let constructor = interp.scoped_value(
-                    scope,
-                    Value::object(
-                        interp.extra_realms[state_index]
-                            .error_classes
-                            .constructor(kind),
-                    ),
-                );
-                interp.scoped_define_data(
-                    scope,
-                    global,
-                    name,
-                    constructor,
-                    object::PropertyFlags::new(true, false, true),
-                )
-            })?;
-        }
-        // Registry-only namespace intrinsics are not reachable from the
-        // global graph before Web installation. Stamp their canonical native
-        // call/construct entry too: an unstamped native selects the default
-        // realm even when invoked while this additional realm is active.
-        let global = self.extra_realms[state_index].global_this;
-        for &kind in ErrorKind::all() {
-            let constructor = self.extra_realms[state_index]
-                .error_classes
-                .constructor(kind);
-            self.tag_native_value_realm(Value::object(constructor), global);
-        }
-        Ok(())
     }
 
     fn tag_native_value_realm(&mut self, value: Value, global: JsObject) {

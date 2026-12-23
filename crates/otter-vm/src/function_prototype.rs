@@ -21,11 +21,12 @@
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-function-prototype-object>
 //! - [JS surface builders](../../../docs/book/src/extensions/js-surface-builders.md)
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::js_surface::{Attr, JsSurfaceError, MethodSpec};
 use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject, PropertyDescriptor};
-use crate::rooting::RootScopeExt;
 use crate::symbol;
 use crate::{NativeCall, NativeCtx, NativeError, Value, VmIntrinsicFunction};
 
@@ -50,35 +51,21 @@ pub static FUNCTION_PROTOTYPE_METHODS: &[MethodSpec] = &[
 /// `"[Symbol.hasInstance]"` and `length` of `1`.
 pub(crate) fn install_symbol_has_instance(
     heap: &mut otter_gc::GcHeap,
-    mut prototype: JsObject,
+    prototype: JsObject,
     well_known_has_instance: symbol::JsSymbol,
-    value_roots: &mut [&mut Value],
 ) -> Result<(), JsSurfaceError> {
-    let mut value_root = Value::undefined();
-    let mut scope = otter_gc::RootScope::new(heap);
-    // SAFETY: both locals are declared before the scope and remain at stable
-    // addresses until it is dropped.
-    unsafe {
-        scope.add_object(&mut prototype);
-        scope.add_value(&mut value_root);
-    }
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    value_root = Value::native_function(
-        NativeFunction::from_call_with_roots(
-            heap,
-            "[Symbol.hasInstance]",
-            1,
-            NativeCall::VmIntrinsic(VmIntrinsicFunction::FunctionPrototypeSymbolHasInstance),
-            &mut external_visit,
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    let descriptor = PropertyDescriptor::data(value_root, false, false, false);
-    if !object::define_own_symbol_property(prototype, heap, well_known_has_instance, descriptor)? {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let prototype = scope.local(prototype);
+    let symbol = scope.local(well_known_has_instance.handle());
+    let method = NativeFunction::from_call(
+        heap,
+        "[Symbol.hasInstance]",
+        1,
+        NativeCall::VmIntrinsic(VmIntrinsicFunction::FunctionPrototypeSymbolHasInstance),
+    )?;
+    let descriptor = PropertyDescriptor::data(Value::native_function(method), false, false, false);
+    let key = symbol::JsSymbol::from_handle(heap, symbol.get());
+    if !object::define_own_symbol_property(prototype.get(), heap, key, descriptor)? {
         return Err(JsSurfaceError::DefinePropertyFailed("[Symbol.hasInstance]"));
     }
     Ok(())
@@ -103,29 +90,18 @@ const fn intrinsic_method(
 /// the realm's `%ThrowTypeError%` intrinsic.
 pub(crate) fn install_restricted_accessors(
     heap: &mut otter_gc::GcHeap,
-    mut prototype: JsObject,
-    value_roots: &mut [&mut Value],
+    prototype: &otter_gc::Local<'_, object::ObjectBody>,
 ) -> Result<(), JsSurfaceError> {
-    let mut thrower = Value::undefined();
-    let mut scope = otter_gc::RootScope::new(heap);
-    // SAFETY: both locals are declared before the scope and remain at stable
-    // addresses until it is dropped. One canonical `thrower` slot is reused
-    // for both accessor descriptors and rewritten by every intervening GC.
-    unsafe {
-        scope.add_object(&mut prototype);
-        scope.add_value(&mut thrower);
-    }
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    thrower = Value::native_function(NativeFunction::throw_type_error_with_roots(
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let method = NativeFunction::throw_type_error_with_roots(
         heap,
         throw_restricted_function_property,
-        &mut external_visit,
-    )?);
+        &mut |_| {},
+    )?;
+    let method = scope.local(method.handle());
     for name in ["caller", "arguments"] {
+        let mut prototype = prototype.get();
+        let thrower = Value::native_function(NativeFunction::from_gc(method.get()));
         let descriptor = PropertyDescriptor::accessor(Some(thrower), Some(thrower), false, true);
         if !object::define_own_property_in_place(&mut prototype, heap, name, descriptor)? {
             return Err(JsSurfaceError::DefinePropertyFailed(name));

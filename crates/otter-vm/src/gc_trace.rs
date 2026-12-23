@@ -61,6 +61,14 @@ impl<T: Copy> RootCell<T> {
     }
 }
 
+impl RootCell<JsObject> {
+    /// JsObject is a transparent compressed offset. Only the Cell supplies
+    /// writable storage, including when restoring an initially null root.
+    pub(crate) fn trace_object(&self, visitor: &mut GcRootVisitor<'_>) {
+        visitor(self.as_mut_ptr().cast());
+    }
+}
+
 impl RootCell<crate::Value> {
     pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
         crate::Value::trace_root_cell(&self.0, visitor);

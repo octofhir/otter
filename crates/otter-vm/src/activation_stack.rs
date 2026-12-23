@@ -110,6 +110,50 @@ impl<'a> DispatchFrame<'a> {
             })
     }
 
+    /// Re-enter a freshly compiled body with the current, relocated inputs.
+    /// The trampoline inherits the caller linkage and constructor state.
+    pub(crate) fn stage_lazy_tail(
+        &mut self,
+        request: &mut crate::native_abi::CallRequest,
+        caller_return_pc: u64,
+    ) -> Result<(), crate::VmError> {
+        // SAFETY: this dispatch guard owns the live machine activation.
+        // Only the independent input queue is mutated during staging.
+        let record = unsafe { self.record.as_ref() };
+        let active = crate::ActiveFrameRef::from_frame(record);
+        let count = active.incoming_argument_count();
+        self.stack.stage_call_with(
+            active.self_value(),
+            record.this_value(),
+            record.is_construct().then(|| record.new_target()),
+            None,
+            |out| {
+                out.reserve(count);
+                for index in 0..count {
+                    out.push(active.incoming_argument(index)?);
+                }
+                Ok::<_, crate::VmError>(())
+            },
+        )?;
+        if !self.stack.take_request_into(request) {
+            return Err(crate::VmError::InvalidOperand);
+        }
+        request.return_destination = record.return_destination;
+        request.caller = record.caller;
+        request.caller_return_pc = caller_return_pc;
+        request.construct_layout = record.construct_layout.get();
+        request.construct_receiver = record.construct_receiver.get();
+        request.super_origin = record.super_origin;
+        let inherited =
+            record.header.flags.bits() & crate::native_abi::NativeFrameFlags::DERIVED_CONSTRUCTOR;
+        request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
+            request.header.flags.bits()
+                | inherited
+                | crate::native_abi::NativeFrameFlags::TAIL_CALL,
+        );
+        Ok(())
+    }
+
     pub(crate) fn complete(&mut self) -> &mut Frame {
         self.stack.complete(self.record.as_ptr())
     }

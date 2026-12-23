@@ -22,6 +22,32 @@ fn run(runtime: &mut Runtime, source: &str) -> String {
 }
 
 #[test]
+fn lazy_constructor_preserves_spilled_actuals_and_receiver_identity() {
+    let mut runtime = Runtime::builder().build().expect("runtime");
+    run(
+        &mut runtime,
+        r#"
+        function Capture(first) {
+            this.valid = new.target === Capture && arguments.length === 12
+                && first === arguments[11] && arguments[9].id === 9;
+        }
+    "#,
+    );
+    let before = runtime.lazy_function_bodies_compiled();
+    assert_eq!(
+        run(
+            &mut runtime,
+            r#"
+        const shared = {};
+        new Capture(shared, 1, 2, 3, 4, 5, 6, 7, 8, {id: 9}, 10, shared).valid
+    "#
+        ),
+        "true"
+    );
+    assert_eq!(runtime.lazy_function_bodies_compiled(), before + 1);
+}
+
+#[test]
 fn a_body_compiles_on_its_first_call_and_only_once() {
     let mut runtime = Runtime::builder().build().expect("runtime");
     let before = runtime.lazy_function_bodies_compiled();

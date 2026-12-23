@@ -4,6 +4,7 @@
 //! - [`DispatchOutcome`] returns completion or a pending call to assembly.
 //! - [`interpreter_entry`] executes one published activation.
 //! - Host invocation publishes one shared execution context for its extent.
+//! - Lazy entry reads the callee and actuals from the published frame after compilation.
 //! - asm.js linking borrows the exact source from the activation's chunk.
 //!
 //! # Invariants
@@ -60,14 +61,13 @@ fn link_asm_module(
     vm: &mut Interpreter,
     stack: &mut crate::activation_stack::ActivationStack,
     context: &crate::ExecutionContext,
-    frame: *mut crate::native_abi::Frame,
+    function_id: u32,
 ) -> Result<Option<Value>, VmError> {
     let Some(linker) = crate::object::get(vm.global_this.get(), &vm.gc_heap, ASM_LINKER_GLOBAL)
         .filter(|linker| linker.is_callable())
     else {
         return Ok(None);
     };
-    let function_id = unsafe { (*frame).header.function_id };
     let Some(source) = context.function_source_text(function_id) else {
         return Ok(None);
     };
@@ -75,10 +75,9 @@ fn link_asm_module(
         let linker = vm.scoped_value(scope, linker);
         let source =
             crate::JsString::from_str(source, vm.gc_heap_mut()).map_err(crate::oom_to_vm)?;
-        // SAFETY: the original activation stays published and its
-        // collector-rewritten registers are read after allocating the source.
-        let active = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        // Reacquire the relocated inputs after allocating the source.
+        let active =
+            crate::ActiveFrameRef::from_frame(stack.last().ok_or(VmError::InvalidOperand)?);
         let mut args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
         args.push(Value::string(source));
         args.push(Value::number_i32(function_id as i32));
@@ -116,10 +115,14 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         return NativeResultPair::fatal_internal();
     };
     let frame = ctx.native_frame;
-    if frame.is_null() {
+    // SAFETY: the trampoline publishes the entry frame until this turn returns.
+    // Keep only scalar metadata across owner resolution and stack mutation.
+    let Some(entry) = (unsafe { frame.as_ref() }) else {
         return NativeResultPair::fatal_internal();
-    }
-    let function_id = unsafe { (*frame).header.function_id };
+    };
+    let function_id = entry.header.function_id;
+    let interpreted = entry.header.kind == crate::native_abi::NativeFrameKind::Interpreter;
+    let initial_pc = entry.header.pc;
     // The published bytecode owner, and the activation's CodeBlock once an
     // earlier entry resolved it, from the isolate's owner cache at their
     // stable addresses; a first entry resolves and caches them.
@@ -197,39 +200,38 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
     if fresh_entry
         && !tier_completion
         && matches!(resume, crate::prepared_call::ResumeInput::Normal)
-        && unsafe { (*frame).header.pc } == 0
-        && unsafe { (*frame).header.kind } == crate::native_abi::NativeFrameKind::Interpreter
+        && initial_pc == 0
+        && interpreted
         && cached_function.is_none()
         && context.lazy_pending(function_id)
     {
-        return enter_lazy_body(ctx, vm, stack, context, frame);
+        // SAFETY: this interpreter entry owns a live trampoline machine frame.
+        let return_pc = unsafe { (*frame).return_pc_into_caller() };
+        return enter_lazy_body(ctx, vm, stack, context, function_id, return_pc);
     }
     // The activation's CodeBlock, resolved once for every entry decision
     // below and for the dispatch run itself.
-    let function =
-        if unsafe { (*frame).header.kind } != crate::native_abi::NativeFrameKind::Interpreter {
-            None
-        } else if cached_function.is_some() {
-            cached_function
-        } else {
-            let function = match context.try_exec_function(function_id) {
-                Ok(function) => function,
-                Err(error) => return fatal(vm, ctx, vm.err_resource(error)),
-            };
-            if let Some(function) = function {
-                vm.owner_cache
-                    .borrow_mut()
-                    .set_code_block(function_id, function);
-            }
-            function
+    let function = if !interpreted {
+        None
+    } else if cached_function.is_some() {
+        cached_function
+    } else {
+        let function = match context.try_exec_function(function_id) {
+            Ok(function) => function,
+            Err(error) => return fatal(vm, ctx, vm.err_resource(error)),
         };
+        if let Some(function) = function {
+            vm.owner_cache
+                .borrow_mut()
+                .set_code_block(function_id, function);
+        }
+        function
+    };
     if tier_completion && let Some(status) = completion.validate(NativeResultDomain::Compiled) {
         vm.jit_code_registry
             .note_completion(u64::from(generation), status);
     }
-    if tier_completion
-        && unsafe { (*frame).header.kind } == crate::native_abi::NativeFrameKind::Interpreter
-    {
+    if tier_completion && interpreted {
         // A cold inline deopt already resumed and completed this activation.
         // Its generated exit returns the committed completion to assembly.
         return if completion
@@ -253,20 +255,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         vm.frame_release_cold(unsafe { &mut *frame });
         return completion;
     }
-    // A call this activation staged has completed. The activation stands
-    // at the staging instruction; a call instruction moves past it on a
-    // normal completion. Only a frame waiting on its call carries the bit.
     let awaiting_child = stack.has_prepared_call();
-    let advance_on_resume = !awaiting_child && !tier_completion && {
-        let header = unsafe { &mut (*frame).header };
-        let staged_past = header
-            .flags
-            .contains(crate::native_abi::NativeFrameFlags::ADVANCE_ON_RESUME);
-        header.flags = header
-            .flags
-            .without(crate::native_abi::NativeFrameFlags::ADVANCE_ON_RESUME);
-        staged_past
-    };
     let resume_error = if awaiting_child {
         // Inline reconstruction queues the child before entering its waiting
         // parent. This entry's initial completion carries no child result.
@@ -278,31 +267,33 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
             Err(error) => Some(error),
         }
     } else {
+        // SAFETY: this ordinary completion owns the published frame. The
+        // borrow ends before a suspended body can allocate or re-enter.
+        let record = unsafe { &mut *frame };
+        let advance = crate::native_abi::NativeFrameFlags::ADVANCE_ON_RESUME;
+        let advance_on_resume = record.header.flags.contains(advance);
+        record.header.flags = record.header.flags.without(advance);
         match completion.validate(NativeResultDomain::Execution) {
             Some(NativeResultStatus::Success) => {
-                if destination != u32::MAX {
-                    // SAFETY: the published record and its register window
-                    // are live for this whole entry.
-                    let registers = unsafe { &mut (*frame).registers };
-                    if registers
+                if destination != u32::MAX
+                    && record
+                        .registers
                         .set(destination as usize, completion.payload_value())
                         .is_none()
-                    {
-                        return NativeResultPair::fatal_internal();
-                    }
+                {
+                    return NativeResultPair::fatal_internal();
                 }
                 if advance_on_resume {
-                    let header = unsafe { &mut (*frame).header };
-                    let Some(next) = header.pc.checked_add(1) else {
+                    let Some(next) = record.header.pc.checked_add(1) else {
                         return NativeResultPair::fatal_internal();
                     };
-                    header.pc = next;
+                    record.header.pc = next;
                 }
                 None
             }
             Some(NativeResultStatus::Throw) => {
                 vm.set_pending_uncaught_throw(completion.payload_value());
-                vm.abandon_pending_ladders(unsafe { &mut *frame });
+                vm.abandon_pending_ladders(record);
                 Some(VmError::Uncaught)
             }
             Some(NativeResultStatus::StackOverflow) => Some(
@@ -349,7 +340,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         // A `"use asm"` module offers itself to the host linker once per
         // entry: linked exports replace the body's completion.
         if resume_error.is_none() && function.is_some_and(|function| function.asm_module) {
-            match link_asm_module(vm, stack, context, frame) {
+            match link_asm_module(vm, stack, context, function_id) {
                 Ok(Some(exports)) => {
                     vm.frame_release_cold(unsafe { &mut *frame });
                     return NativeResultPair::success(exports);
@@ -411,17 +402,23 @@ fn enter_lazy_body(
     vm: &mut Interpreter,
     stack: &mut ActivationStack,
     context: &ExecutionContext,
-    frame: *mut crate::native_abi::Frame,
+    function_id: u32,
+    return_pc: u64,
 ) -> NativeResultPair {
-    // SAFETY: the trampoline published this frame for the whole entry.
-    let record = unsafe { &mut *frame };
-    let function_id = record.header.function_id;
+    let Some(record) = stack.last() else {
+        return NativeResultPair::fatal_internal();
+    };
     let callee = record.self_value();
     let closure_context = callee
         .as_closure(&vm.gc_heap)
         .map_or(Value::undefined(), |closure| closure.context(&vm.gc_heap));
-    if let Err(error) = vm.compile_lazy_body(context, function_id, closure_context) {
-        vm.frame_release_cold(record);
+    let compiled = vm.compile_lazy_body(context, function_id, closure_context);
+    // Compilation may collect. No frame borrow or callee copy crosses it.
+    let Some(mut activation) = crate::activation_stack::DispatchFrame::current(stack) else {
+        return NativeResultPair::fatal_internal();
+    };
+    if let Err(error) = compiled {
+        vm.frame_release_cold(activation.frame_mut());
         return match error {
             VmError::Uncaught => match vm.take_pending_uncaught_throw() {
                 Some(exception) => NativeResultPair::throw_value(exception),
@@ -435,53 +432,11 @@ fn enter_lazy_body(
             }
         };
     }
-    let construct = record.is_construct();
-    let arguments: smallvec::SmallVec<[Value; 8]> = if record.argument_count == 0 {
-        smallvec::SmallVec::new()
-    } else {
-        // SAFETY: the actual window holds `argument_count` initialized
-        // values for the frame's whole extent.
-        unsafe { std::slice::from_raw_parts(record.actuals, record.argument_count as usize) }
-            .iter()
-            .copied()
-            .collect()
-    };
-    stack.stage_call(
-        callee,
-        record.this_value(),
-        construct.then_some(record.new_target()),
-        arguments,
-        None,
-    );
-    // SAFETY: the published record is anchored at its live machine frame.
-    let caller_return_pc = unsafe { record.return_pc_into_caller() };
-    if stack
-        .update_request(|request| {
-            request.return_destination = record.return_destination;
-            request.caller = record.caller;
-            request.caller_return_pc = caller_return_pc;
-            request.construct_layout = record.construct_layout.get();
-            request.construct_receiver = record.construct_receiver.get();
-            request.super_origin = record.super_origin;
-            let inherited = record.header.flags.bits()
-                & crate::native_abi::NativeFrameFlags::DERIVED_CONSTRUCTOR;
-            request.header.flags = crate::native_abi::NativeFrameFlags::from_bits(
-                request.header.flags.bits()
-                    | inherited
-                    | crate::native_abi::NativeFrameFlags::TAIL_CALL,
-            );
-        })
-        .is_none()
-    {
-        return NativeResultPair::fatal_internal();
-    }
-    vm.frame_release_cold(record);
-    match stack.take_request() {
-        Some(packet) => {
-            ctx.pending_call = packet;
-            NativeResultPair::continue_execution()
-        }
-        None => NativeResultPair::fatal_internal(),
+    let staged = activation.stage_lazy_tail(&mut ctx.pending_call, return_pc);
+    vm.frame_release_cold(activation.frame_mut());
+    match staged {
+        Ok(()) => NativeResultPair::continue_execution(),
+        Err(_) => NativeResultPair::fatal_internal(),
     }
 }
 

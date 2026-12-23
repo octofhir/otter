@@ -625,7 +625,9 @@ impl<'s, 'heap> Worker<'s, 'heap> {
     unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent_header: Option<*mut GcHeader>) {
         // SAFETY: slot is dereferenceable per precondition.
         unsafe {
-            if self.in_dirty_scan {
+            // Roots are visited before workers scan any parent. Keep
+            // parent-only accounting out of their per-edge callback.
+            if parent_header.is_some() && self.in_dirty_scan {
                 // Count both remembered-parent scans and the promoted-body
                 // closure whose children use the same immediate-promotion
                 // policy.
@@ -659,7 +661,9 @@ impl<'s, 'heap> Worker<'s, 'heap> {
                 }
                 SpaceKind::NewTo => {
                     // Already evacuated during this scavenge: still young.
-                    if self.parent_old {
+                    if let Some(parent_header) = parent_header
+                        && self.parent_old
+                    {
                         self.remember(parent_header);
                     }
                 }
@@ -668,12 +672,14 @@ impl<'s, 'heap> Worker<'s, 'heap> {
         }
     }
 
-    /// Evacuate a from-space target and rewrite its slot.
+    /// Evacuate a from-space target and rewrite its slot. Inline the
+    /// writeback so roots skip parent bookkeeping. The copy and forwarding
+    /// algorithm stays out of line for both roots and body edges.
     ///
     /// # Safety
     ///
     /// `slot` holds `header`, a live from-space object, under the STW pause.
-    #[inline(never)]
+    #[inline(always)]
     unsafe fn evacuate_slot(
         &mut self,
         slot: RelocationSlot<'_>,
@@ -694,7 +700,8 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             // storage (Box/Vec/SmallVec) outside the cage, while re-tracing
             // the whole parent reaches every slot through the refreshed
             // slab base.
-            if self.parent_old
+            if let Some(parent_header) = parent_header
+                && self.parent_old
                 && (*self.cage.add(new_offset as usize).cast::<GcHeader>()).is_young()
             {
                 self.remember(parent_header);
@@ -710,15 +717,12 @@ impl<'s, 'heap> Worker<'s, 'heap> {
     ///
     /// # Safety
     ///
-    /// `parent_header`, when present, must be a live old or large object
+    /// `parent_header` must be a live old or large object
     /// header under the current STW scavenge.
     #[cold]
-    unsafe fn remember(&mut self, parent_header: Option<*mut GcHeader>) {
+    unsafe fn remember(&mut self, parent_header: *mut GcHeader) {
         // SAFETY: preconditions are inherited from `visit`.
         unsafe {
-            let Some(parent_header) = parent_header else {
-                return;
-            };
             debug_assert!(is_old_body(parent_header));
             if !(*parent_header).is_remembered() {
                 (*parent_header).set_remembered();
@@ -768,6 +772,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
     /// # Safety
     ///
     /// `header` must reference a from-space object.
+    #[inline(never)]
     unsafe fn evacuate(&mut self, header: *mut GcHeader) -> u32 {
         // SAFETY: header is a from-space object per caller. Every
         // dereference goes through raw pointers so no shared reference

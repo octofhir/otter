@@ -46,9 +46,10 @@ fn old_to_young_pointer_survives_via_remembered_set() {
 
     // Allocate parent, promote it to old by running two
     // scavenges with it rooted.
-    let parent_offset_after_promotion;
+    let parent_scope = HandleScope::new(heap.handle_stack());
+    let parent;
     {
-        let scope = HandleScope::new(heap.handle_stack());
+        let scope = otter_gc::EscapableHandleScope::new(&parent_scope);
         let p = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         let local = scope.local(p);
         heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
@@ -57,51 +58,28 @@ fn old_to_young_pointer_survives_via_remembered_set() {
         // the new offset.
         let promoted = local.get();
         assert!(unsafe { (*promoted.as_header_ptr()).is_old() });
-        parent_offset_after_promotion = promoted.offset();
+        parent = scope.escape(&local);
 
         // Allocate a fresh young child and store via barrier.
         let child = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         assert!(unsafe { (*child.as_header_ptr()).is_young() });
-        // Write parent.child = child. Need pointer to the slot.
-        unsafe {
-            let parent_payload = (promoted.as_header_ptr() as *mut u8)
-                .add(std::mem::size_of::<otter_gc::GcHeader>())
-                as *mut Box1;
-            let slot_addr = std::ptr::addr_of_mut!((*parent_payload).child);
-            (*slot_addr) = child;
-            // Fire the barrier.
-            heap.write_barrier(promoted, child);
-        }
+        heap.with_payload(promoted, |body| body.child = child);
+        heap.record_write(promoted, &child);
         // The parent must now be recorded in the remembered set.
         assert!(
             unsafe { (*promoted.as_header_ptr()).is_remembered() },
             "parent not remembered after barrier"
         );
-        // Scope still holds parent rooted; child is reachable
-        // ONLY through parent.child via the remembered set.
-        let _ = local;
-        // Hold parent via branded root so it survives scope close.
-        // The intentional leak keeps the root live for the
-        // post-scavenge assertions without exposing unbranded
-        // `GlobalHandle` construction to external callers.
-        otter_gc::with_gc_session(&mut heap, |mut session| {
-            let root = session.root(promoted);
-            std::mem::forget(root);
-        });
     }
     // Run a scavenge.
     heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
 
     // Re-acquire the parent (its offset is stable — old gen).
-    let parent: Gc<Box1> = unsafe { Gc::from_offset(parent_offset_after_promotion) };
+    let parent = parent.get();
     let parent_header = parent.as_header_ptr();
     assert!(unsafe { (*parent_header).is_old() });
     // Read parent.child — must be non-null and live.
-    let child_after = unsafe {
-        let payload =
-            (parent_header as *mut u8).add(std::mem::size_of::<otter_gc::GcHeader>()) as *mut Box1;
-        (*payload).child
-    };
+    let child_after = heap.read_payload(parent, |body| body.child);
     assert!(
         !child_after.is_null(),
         "child reaped despite the remembered set"
@@ -121,11 +99,7 @@ fn old_to_young_pointer_survives_via_remembered_set() {
         );
     }
     heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
-    let child_promoted = unsafe {
-        let payload =
-            (parent_header as *mut u8).add(std::mem::size_of::<otter_gc::GcHeader>()) as *mut Box1;
-        (*payload).child
-    };
+    let child_promoted = heap.read_payload(parent, |body| body.child);
     assert!(!child_promoted.is_null());
     unsafe {
         assert!(
@@ -168,11 +142,10 @@ fn old_to_young_pointer_behind_boxed_slot_survives_scavenge() {
     // the old parent's boxed slot via the remembered set.
     let _ = child_local;
     drop(scope);
-    otter_gc::with_gc_session(&mut heap, |mut session| {
-        let root = session.root(parent);
-        std::mem::forget(root);
-    });
+    let parent_scope = HandleScope::new(heap.handle_stack());
+    let parent = parent_scope.local(parent);
     heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
+    let parent = parent.get();
     let child_after = heap.read_payload(parent, |body| *body.child);
     assert!(
         !child_after.is_null(),
@@ -225,17 +198,18 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Box1>();
 
-    let parent_offset_after_promotion;
+    let parent_scope = HandleScope::new(heap.handle_stack());
+    let parent;
     let child_slot;
     {
-        let scope = HandleScope::new(heap.handle_stack());
+        let scope = otter_gc::EscapableHandleScope::new(&parent_scope);
         let p = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         let local = scope.local(p);
         heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
         heap.collect_minor(otter_gc::EmptyRoots).expect("minor GC");
         let promoted = local.get();
         assert!(unsafe { (*promoted.as_header_ptr()).is_old() });
-        parent_offset_after_promotion = promoted.offset();
+        parent = scope.escape(&local);
 
         let child = heap.alloc(Box1 { child: Gc::null() }).unwrap();
         assert!(unsafe { (*child.as_header_ptr()).is_young() });
@@ -248,10 +222,6 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
             child_slot = slot_addr;
             heap.write_barrier(promoted, child);
         }
-        otter_gc::with_gc_session(&mut heap, |mut session| {
-            let root = session.root(promoted);
-            std::mem::forget(root);
-        });
     }
 
     // Simulate an external root provider that visits an interior slot
@@ -266,7 +236,7 @@ fn old_slot_already_rewritten_to_to_space_re_remembers_parent() {
     heap.collect_minor_with_roots(&mut external)
         .expect("minor GC");
 
-    let parent: Gc<Box1> = unsafe { Gc::from_offset(parent_offset_after_promotion) };
+    let parent = parent.get();
     let child_after = heap.read_payload(parent, |body| body.child);
     assert!(
         !child_after.is_null(),

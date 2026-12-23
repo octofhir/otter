@@ -4,7 +4,7 @@
 //! - [HandleStack] owns collector-writable root words.
 //! - [HandleScope] bounds each [Local] by a borrow of the scope.
 //! - [EscapableHandleScope] reserves one parent slot for a nested result.
-//! - Global handles use separate dense strong and weak tables.
+//! - Session roots live in separate arenas owned by [crate::branded].
 //!
 //! # Invariants
 //! - The heap owns the stack. Dropping it closes all surviving scopes.
@@ -16,6 +16,8 @@
 //! # See also
 //! - [crate::branded] for roots held beyond a local operation.
 //! - [crate::root_arena] for independently released root keys.
+
+#![forbid(unsafe_code)]
 
 mod strong;
 
@@ -269,9 +271,7 @@ impl<T: ?Sized> Local<'_, T> {
     /// Reload the current handle after any intervening collection.
     #[inline]
     pub fn get(&self) -> Gc<T> {
-        // SAFETY: this slot belongs to the borrowed scope, contains this T
-        // and has been updated by each moving collection.
-        unsafe { self.raw().cast() }
+        Gc::from_local(self)
     }
 
     /// Compressed representation for collector code.
@@ -303,90 +303,5 @@ impl<T: ?Sized> std::fmt::Debug for Local<'_, T> {
             .field("idx", &self.idx)
             .field("offset", &format_args!("0x{:x}", self.raw().0))
             .finish()
-    }
-}
-
-/// The table owns only slot metadata and compressed words. Its lifetime
-/// is independent of the heap address. A handle can always release its slot.
-type Slots = std::rc::Rc<std::cell::RefCell<crate::root_arena::RootArena<std::cell::Cell<RawGc>>>>;
-
-pub(crate) struct GlobalHandle<T: ?Sized> {
-    key: crate::root_arena::RootKey,
-    slots: Slots,
-    _t: PhantomData<*const T>,
-}
-
-impl<T: ?Sized> GlobalHandle<T> {
-    pub(crate) fn raw(&self) -> RawGc {
-        self.slots
-            .borrow()
-            .get(self.key)
-            .expect("owned root slot")
-            .get()
-    }
-
-    pub(crate) fn get(&self, table: &GlobalHandleTable) -> Gc<T> {
-        assert!(
-            table
-                .strong
-                .get()
-                .is_some_and(|slots| std::rc::Rc::ptr_eq(slots, &self.slots)),
-            "root belongs to another heap"
-        );
-        // SAFETY: the strong slot holds this T and participates in every move.
-        unsafe { self.raw().cast() }
-    }
-
-    pub(crate) fn upgrade(&self, table: &GlobalHandleTable) -> Option<Gc<T>> {
-        if !std::rc::Rc::ptr_eq(table.weak.get()?, &self.slots) {
-            return None;
-        }
-        let raw = self.raw();
-        // SAFETY: both collectors update or clear this weak T before reuse.
-        (!raw.is_null()).then(|| unsafe { raw.cast() })
-    }
-}
-
-impl<T: ?Sized> Drop for GlobalHandle<T> {
-    fn drop(&mut self) {
-        self.slots.borrow_mut().remove(self.key);
-    }
-}
-
-/// Separate dense tables prevent weak entries from joining strong marking.
-/// Heaps that do not use branded handles allocate neither table.
-#[derive(Default)]
-pub(crate) struct GlobalHandleTable {
-    strong: std::cell::OnceCell<Slots>,
-    weak: std::cell::OnceCell<Slots>,
-}
-
-impl GlobalHandleTable {
-    fn insert<T: ?Sized>(table: &std::cell::OnceCell<Slots>, gc: Gc<T>) -> GlobalHandle<T> {
-        let slots = table.get_or_init(Slots::default);
-        let key = slots.borrow_mut().insert(std::cell::Cell::new(gc.raw()));
-        GlobalHandle {
-            key,
-            slots: slots.clone(),
-            _t: PhantomData,
-        }
-    }
-
-    pub(crate) fn create<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
-        Self::insert(&self.strong, gc)
-    }
-
-    pub(crate) fn weak<T: ?Sized>(&self, gc: Gc<T>) -> GlobalHandle<T> {
-        Self::insert(&self.weak, gc)
-    }
-
-    pub(crate) fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
-        if let Some(slots) = self.weak.get() {
-            for word in slots.borrow().values() {
-                if !word.get().is_null() {
-                    word.set(resolve(word.get()).unwrap_or(RawGc::NULL));
-                }
-            }
-        }
     }
 }

@@ -126,11 +126,9 @@ impl GcHeap {
         // the spaces, remembered set and worker state at the same time.
         let strong = crate::handle::StrongRoots {
             locals: &self.handle_stack,
-            globals: &self.global_handles,
             embedder: &self.embedder_roots,
         };
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
-            self.global_handles.process_weak(resolve);
             self.extra_roots
                 .for_each_unique(|source| source.process_weak(resolve));
         };

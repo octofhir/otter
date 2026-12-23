@@ -14,7 +14,7 @@
 use super::{GcHeap, PendingRoots};
 use crate::compressed::RawGc;
 use crate::extra_roots::RootTrace;
-use crate::handle::{GlobalHandleTable, HandleStack};
+use crate::handle::HandleStack;
 use crate::marking::MarkingState;
 
 impl GcHeap {
@@ -89,12 +89,6 @@ impl GcHeap {
     /// Borrow the heap's handle stack.
     pub fn handle_stack(&self) -> &HandleStack {
         &self.handle_stack
-    }
-
-    /// Borrow the heap's global handle table for crate-internal
-    /// rooting APIs.
-    pub(crate) fn global_handles(&self) -> &GlobalHandleTable {
-        &self.global_handles
     }
 
     /// The handle in embedder root slot `index`; null until set.
@@ -208,7 +202,6 @@ impl GcHeap {
         let mut mark = |target| unsafe { marking.shade_target(target) };
         crate::handle::StrongRoots {
             locals: &self.handle_stack,
-            globals: &self.global_handles,
             embedder: &self.embedder_roots,
         }
         .mark(&mut mark);

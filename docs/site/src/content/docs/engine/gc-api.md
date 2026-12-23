@@ -15,14 +15,18 @@ do not invent a macro-first GC API that exposes raw collector internals.
 - `Local<'gc, T>` is a stack-scoped root created by a handle scope.
 - `EscapableHandleScope<'gc>` is the explicit way to return one
   `Local<'gc, T>` from a nested scope.
-- `Root<'iso, T>` is a persistent isolate-owned root.
+- `Root<'iso, T>` keeps a body alive until the root drops or the session
+  ends. Read the current payload with `root.read(&session, |body| ...)`.
+  A reference to the body cannot escape this callback.
 - `Weak<'iso, T>` is a weak handle. It can only be upgraded through a
   matching `GcSession<'iso, '_>`. A minor collection updates a surviving
-  target in place. A dead target upgrades to `None`. Clones share one weak
+  target in place. A successful upgrade returns an independent strong
+  root. A dead target upgrades to `None`. Clones share one weak
   slot, released when the last clone drops.
 - Raw `Gc<T>` handles are VM values, not persistence handles. Do not
-  store them across async, worker, or host-operation boundaries; use a
-  `Root` and re-enter the owning isolate.
+  store them across async, worker, or host-operation boundaries. A branded
+  root also stays within its synchronous session. Return owned data from
+  the callback when results must outlive the session.
 
 ## Native Context
 
@@ -62,13 +66,21 @@ weak operations:
 
 ```rust,ignore
 ctx.with_gc_session(|mut session| {
-    let local = session.alloc(MyBody::default())?;
-    let root = session.root(local);
-    let weak = session.weak(root.get(&session));
-    assert!(weak.upgrade(&session).is_some());
+    let root = session.alloc(MyBody::default())?;
+    let weak = root.downgrade();
+    let retained = weak.upgrade(&session).unwrap();
+    drop(root);
+    let count = retained.read(&session, |body| body.count);
+    assert_eq!(count, 0);
     Ok::<_, otter_gc::OutOfMemory>(())
 })?;
 ```
+
+The session owns separate strong and weak arenas. Allocation and weak
+upgrade publish a strong slot before returning. Only strong slots enter
+marking and relocation. The callback cannot import an arbitrary handle
+or replace the heap. Returning or unwinding releases the entire arena,
+including any forgotten slots.
 
 ## Mutation
 

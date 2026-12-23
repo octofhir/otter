@@ -102,7 +102,7 @@ use crate::ephemeron::EphemeronRegistry;
 use crate::external::SharedExternalState;
 use crate::extra_roots::SourceRegistry;
 use crate::finalize::WeakFinalizationRegistry;
-use crate::handle::{GlobalHandleTable, HandleStack};
+use crate::handle::HandleStack;
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::marking::MarkingState;
@@ -417,7 +417,6 @@ pub struct GcHeap {
     /// prunes dead parents from it after sweep.
     remembered_parents: Vec<RawGc>,
     handle_stack: HandleStack,
-    global_handles: GlobalHandleTable,
     /// Strong handles the embedder keeps at fixed indices for code that holds
     /// only the heap. Traced as roots and rewritten in place when their
     /// targets move.
@@ -611,7 +610,6 @@ impl GcHeap {
             marking: MarkingState::new(),
             remembered_parents: Vec::new(),
             handle_stack: HandleStack::new(),
-            global_handles: GlobalHandleTable::default(),
             embedder_roots: Default::default(),
             isolate_data: None,
             extra_roots: SourceRegistry::default(),

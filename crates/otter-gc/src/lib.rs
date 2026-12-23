@@ -116,7 +116,7 @@ pub mod test_support;
 #[doc(hidden)]
 pub mod trace;
 
-pub use branded::{GcSession, MutationSession, Root, Weak, with_gc_session};
+pub use branded::{GcSession, Root, Weak, with_gc_session};
 pub use census::{HeapCensus, LivePayload, SpaceCensus, TagRow};
 pub use collection_goal::FullGcGoal;
 pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_with_size};

@@ -235,6 +235,27 @@ pub struct Gc<T: ?Sized> {
 }
 
 impl<T: ?Sized> Gc<T> {
+    /// A local can only reload its own typed slot while the stack is live.
+    #[inline]
+    pub(crate) fn from_local(local: &crate::handle::Local<'_, T>) -> Self {
+        Self {
+            offset: local.raw().offset(),
+            _marker: PhantomData,
+        }
+    }
+
+    /// A session root can only reload the type published at allocation.
+    #[inline]
+    pub(crate) fn from_session_root(root: &crate::branded::Root<'_, T>) -> Self
+    where
+        T: Sized + crate::SafeTraceable,
+    {
+        Self {
+            offset: root.raw().offset(),
+            _marker: PhantomData,
+        }
+    }
+
     /// The null offset. Decompresses to the cage base, which is
     /// reserved (no valid GC object lives at offset 0).
     #[inline]
@@ -374,6 +395,14 @@ impl<T: ?Sized> std::hash::Hash for Gc<T> {
 pub struct RawGc(pub(crate) u32);
 
 impl RawGc {
+    /// Preserve a resolved weak target without a claim about its payload.
+    pub(crate) const fn erase(self) -> Gc<()> {
+        Gc {
+            offset: self.offset(),
+            _marker: PhantomData,
+        }
+    }
+
     /// Numeric offset for encoding and diagnostics. An integer alone cannot
     /// establish a live handle.
     #[inline]

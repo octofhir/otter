@@ -1,31 +1,31 @@
-error[E0277]: `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>` cannot be sent between threads safely
-  --> tests/compile_fail/branded_root_native_closure_rejected.rs:15:31
+error[E0277]: `RefCell<RootArena<Cell<Gc<()>>>>` cannot be shared between threads safely
+  --> tests/compile_fail/branded_root_native_closure_rejected.rs:14:31
    |
-15 |           store_native_callback(move || {
-   |           --------------------- ^------
-   |           |                     |
-   |  _________|_____________________within this `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`
+14 |           store_native_callback(move || {
+   |  _________---------------------_^
    | |         |
    | |         required by a bound introduced by this call
-16 | |             std::hint::black_box(root);
-17 | |         });
-   | |_________^ `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>` cannot be sent between threads safely
+15 | |             std::hint::black_box(root);
+16 | |         });
+   | |_________^ `RefCell<RootArena<Cell<Gc<()>>>>` cannot be shared between threads safely
    |
-   = help: within `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`, the trait `Send` is not implemented for `Rc<RefCell<RootArena<Cell<otter_gc::compressed::RawGc>>>>`
-note: required because it appears within the type `handle::GlobalHandle<OpaqueLeaf>`
-  --> $WORKSPACE/crates/otter-gc/src/handle.rs
+   = help: within `branded::SessionRoots`, the trait `Sync` is not implemented for `RefCell<RootArena<Cell<Gc<()>>>>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
+note: required because it appears within the type `branded::SessionRoots`
+  --> $WORKSPACE/crates/otter-gc/src/branded.rs
    |
-   | pub(crate) struct GlobalHandle<T: ?Sized> {
-   |                   ^^^^^^^^^^^^
+   | struct SessionRoots {
+   |        ^^^^^^^^^^^^
+   = note: required for `&branded::SessionRoots` to implement `Send`
 note: required because it appears within the type `Root<'_, OpaqueLeaf>`
   --> $WORKSPACE/crates/otter-gc/src/branded.rs
    |
-   | pub struct Root<'iso, T: ?Sized> {
+   | pub struct Root<'iso, T> {
    |            ^^^^
 note: required because `root` is used within this closure
-  --> tests/compile_fail/branded_root_native_closure_rejected.rs:16:34
+  --> tests/compile_fail/branded_root_native_closure_rejected.rs:15:34
    |
-16 |             std::hint::black_box(root);
+15 |             std::hint::black_box(root);
    |                                  ^^^^
 note: required by a bound in `store_native_callback`
   --> tests/compile_fail/branded_root_native_closure_rejected.rs:4:40
@@ -33,36 +33,34 @@ note: required by a bound in `store_native_callback`
  4 | fn store_native_callback<F: FnOnce() + Send + 'static>(_callback: F) {}
    |                                        ^^^^ required by this bound in `store_native_callback`
 
-error[E0277]: `*const OpaqueLeaf` cannot be sent between threads safely
-  --> tests/compile_fail/branded_root_native_closure_rejected.rs:15:31
+error[E0277]: `RefCell<RootArena<branded::Observation>>` cannot be shared between threads safely
+  --> tests/compile_fail/branded_root_native_closure_rejected.rs:14:31
    |
-15 |           store_native_callback(move || {
-   |           --------------------- ^------
-   |           |                     |
-   |  _________|_____________________within this `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`
+14 |           store_native_callback(move || {
+   |  _________---------------------_^
    | |         |
    | |         required by a bound introduced by this call
-16 | |             std::hint::black_box(root);
-17 | |         });
-   | |_________^ `*const OpaqueLeaf` cannot be sent between threads safely
+15 | |             std::hint::black_box(root);
+16 | |         });
+   | |_________^ `RefCell<RootArena<branded::Observation>>` cannot be shared between threads safely
    |
-   = help: within `{closure@$DIR/tests/compile_fail/branded_root_native_closure_rejected.rs:15:31: 15:38}`, the trait `Send` is not implemented for `*const OpaqueLeaf`
-note: required because it appears within the type `PhantomData<*const OpaqueLeaf>`
-  --> $RUST/core/src/marker.rs
-note: required because it appears within the type `handle::GlobalHandle<OpaqueLeaf>`
-  --> $WORKSPACE/crates/otter-gc/src/handle.rs
+   = help: within `branded::SessionRoots`, the trait `Sync` is not implemented for `RefCell<RootArena<branded::Observation>>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
+note: required because it appears within the type `branded::SessionRoots`
+  --> $WORKSPACE/crates/otter-gc/src/branded.rs
    |
-   | pub(crate) struct GlobalHandle<T: ?Sized> {
-   |                   ^^^^^^^^^^^^
+   | struct SessionRoots {
+   |        ^^^^^^^^^^^^
+   = note: required for `&branded::SessionRoots` to implement `Send`
 note: required because it appears within the type `Root<'_, OpaqueLeaf>`
   --> $WORKSPACE/crates/otter-gc/src/branded.rs
    |
-   | pub struct Root<'iso, T: ?Sized> {
+   | pub struct Root<'iso, T> {
    |            ^^^^
 note: required because `root` is used within this closure
-  --> tests/compile_fail/branded_root_native_closure_rejected.rs:16:34
+  --> tests/compile_fail/branded_root_native_closure_rejected.rs:15:34
    |
-16 |             std::hint::black_box(root);
+15 |             std::hint::black_box(root);
    |                                  ^^^^
 note: required by a bound in `store_native_callback`
   --> tests/compile_fail/branded_root_native_closure_rejected.rs:4:40

@@ -56,6 +56,8 @@ fn compile_fail_pelt_derive_invariants() {
 #[test]
 fn compile_fail_branded_gc_session_invariants() {
     let t = trybuild::TestCases::new();
+    t.compile_fail("tests/compile_fail/branded_root_escape_rejected.rs");
+    t.compile_fail("tests/compile_fail/branded_payload_escape_rejected.rs");
     t.compile_fail("tests/compile_fail/branded_root_cross_isolate_rejected.rs");
     t.compile_fail("tests/compile_fail/branded_weak_cross_isolate_rejected.rs");
     t.compile_fail("tests/compile_fail/branded_session_across_await_rejected.rs");

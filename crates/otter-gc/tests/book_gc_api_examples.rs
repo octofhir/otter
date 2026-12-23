@@ -1,4 +1,4 @@
-//! Buildable examples backing `docs/book/src/engine/gc-api.md`.
+//! Buildable examples backing `docs/site/src/content/docs/engine/gc-api.md`.
 
 use otter_gc::test_support::OpaqueLeaf;
 use otter_gc::{EscapableHandleScope, GcHeap, HandleScope, with_gc_session};
@@ -41,11 +41,11 @@ fn book_example_uses_branded_root_and_weak_handles() {
     heap.register_traceable::<OpaqueLeaf>();
 
     with_gc_session(&mut heap, |mut session| {
-        let gc = session.alloc(OpaqueLeaf { payload: 95 }).unwrap();
-        let root = session.root(gc);
-        let weak = session.weak(root.get(&session));
-
-        assert_eq!(root.get(&session).offset(), gc.offset());
-        assert_eq!(weak.upgrade(&session).unwrap().offset(), gc.offset());
+        let root = session.alloc(OpaqueLeaf { payload: 95 }).unwrap();
+        let weak = root.downgrade();
+        let retained = weak.upgrade(&session).unwrap();
+        drop(root);
+        session.collect_minor().unwrap();
+        assert_eq!(retained.read(&session, |leaf| leaf.payload), 95);
     });
 }

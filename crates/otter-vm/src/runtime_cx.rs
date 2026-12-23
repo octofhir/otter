@@ -665,6 +665,14 @@ impl<'rt> NativeCtx<'rt> {
         self.cx.heap()
     }
 
+    /// Allocate rooted values for a synchronous native operation.
+    pub fn with_gc_session<R>(
+        &mut self,
+        f: impl for<'iso> FnOnce(otter_gc::GcSession<'iso, '_>) -> R,
+    ) -> R {
+        otter_gc::with_gc_session(self.cx.heap_mut(), f)
+    }
+
     /// Borrow the GC heap mutably.
     #[must_use]
     pub fn heap_mut(&mut self) -> &mut otter_gc::GcHeap {

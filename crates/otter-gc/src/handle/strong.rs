@@ -1,7 +1,7 @@
 //! Strong root cells owned by the heap.
 //!
 //! # Contents
-//! - [StrongRoots] enumerates locals, persistent handles and embedder slots.
+//! - [StrongRoots] enumerates locals and embedder slots.
 //!
 //! # Invariants
 //! - Marking consumes copies. Only relocation borrows writable cells.
@@ -13,11 +13,10 @@
 
 #![forbid(unsafe_code)]
 
-use super::{Cell, GlobalHandleTable, HandleStack, INLINE, RawGc};
+use super::{Cell, HandleStack, INLINE, RawGc};
 
 pub(crate) struct StrongRoots<'a> {
     pub(crate) locals: &'a HandleStack,
-    pub(crate) globals: &'a GlobalHandleTable,
     pub(crate) embedder: &'a [Cell<RawGc>],
 }
 
@@ -39,13 +38,6 @@ impl StrongRoots<'_> {
         if count > INLINE {
             for cell in &stack.overflow.borrow()[..count - INLINE] {
                 visit(cell);
-            }
-        }
-        if let Some(slots) = self.globals.strong.get() {
-            for cell in slots.borrow().values() {
-                if !cell.get().is_null() {
-                    visit(cell);
-                }
             }
         }
         for cell in self.embedder {

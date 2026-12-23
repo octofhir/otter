@@ -7,10 +7,9 @@ fn main() {
     let mut heap = otter_gc::GcHeap::new().unwrap();
 
     otter_gc::with_gc_session(&mut heap, |mut session| {
-        let gc = session
+        let root = session
             .alloc(otter_gc::test_support::OpaqueLeaf { payload: 93 })
             .unwrap();
-        let root = session.root(gc);
 
         store_native_callback(move || {
             std::hint::black_box(root);

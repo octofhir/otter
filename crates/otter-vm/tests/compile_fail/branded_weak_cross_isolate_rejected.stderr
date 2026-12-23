@@ -1,12 +1,12 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile_fail/branded_weak_cross_isolate_rejected.rs:12:21
+  --> tests/compile_fail/branded_weak_cross_isolate_rejected.rs:15:21
    |
- 9 |         let weak = left_session.weak(otter_gc::Gc::<otter_gc::test_support::OpaqueLeaf>::null());
+ 9 |         let weak = left_session
    |             ---- `weak` declared here, outside of the closure body
-10 |
-11 |         otter_gc::with_gc_session(&mut right, |right_session| {
+...
+14 |         otter_gc::with_gc_session(&mut right, |right_session| {
    |                                                ------------- `right_session` is only valid in the closure body
-12 |             let _ = weak.upgrade(&right_session);
+15 |             let _ = weak.upgrade(&right_session);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `right_session` escapes the closure body here
    |
    = note: requirement occurs because of the type `otter_gc::Weak<'_, OpaqueLeaf>`, which makes the generic argument `'_` invariant
@@ -14,15 +14,15 @@ error[E0521]: borrowed data escapes outside of closure
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile_fail/branded_weak_cross_isolate_rejected.rs:12:21
+  --> tests/compile_fail/branded_weak_cross_isolate_rejected.rs:15:21
    |
- 8 |     otter_gc::with_gc_session(&mut left, |left_session| {
-   |                                           ------------
+ 8 |     otter_gc::with_gc_session(&mut left, |mut left_session| {
+   |                                           ----------------
    |                                           |
    |                                           `left_session` is only valid in the closure body
    |                                           has type `GcSession<'1, '_>`
 ...
-12 |             let _ = weak.upgrade(&right_session);
+15 |             let _ = weak.upgrade(&right_session);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |                     |
    |                     `left_session` escapes the closure body here

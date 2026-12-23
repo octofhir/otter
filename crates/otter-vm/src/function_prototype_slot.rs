@@ -25,6 +25,8 @@
 //! - `crate::closure_construct` — the rare record's layout.
 //! - `crate::function_ops` — the ordinary function property operations.
 
+#![forbid(unsafe_code)]
+
 use crate::{ActivationStack, ExecutionContext, Interpreter, JsObject, Value, VmError, object};
 
 impl Interpreter {
@@ -58,22 +60,18 @@ impl Interpreter {
     /// allocation roots `value` and the closure.
     pub(crate) fn store_function_prototype(
         &mut self,
-        stack: Option<&ActivationStack>,
+        stack: &ActivationStack,
         owner: Option<crate::closure::JsClosure>,
         function_id: u32,
         value: Value,
     ) -> Result<(), VmError> {
         match owner {
             Some(closure) => self.with_handle_scope(|interp, scope| {
-                // The handle arena roots the value across the rare-record
-                // allocation; the closure slot is rewritten in place.
                 let value = interp.scoped_value(scope, value);
-                let mut closure_value = Value::closure(closure);
-                interp.ensure_closure_rare(stack, &mut closure_value, &mut [])?;
+                let owner = interp.scoped_value(scope, Value::closure(closure));
+                let closure =
+                    interp.with_allocation_roots(stack, |vm| vm.ensure_closure_rare(owner))?;
                 let value = interp.escape_scoped(value);
-                let closure = closure_value
-                    .as_closure(&interp.gc_heap)
-                    .ok_or(VmError::TypeMismatch)?;
                 interp.retire_instanceof_proofs_for(closure);
                 closure.set_prototype_value(&mut interp.gc_heap, value);
                 Ok::<(), VmError>(())
@@ -94,19 +92,18 @@ impl Interpreter {
     /// allocated the default object first, so the frozen slot holds a value.
     pub(crate) fn freeze_function_prototype(
         &mut self,
-        stack: Option<&ActivationStack>,
+        stack: &ActivationStack,
         owner: Option<crate::closure::JsClosure>,
         function_id: u32,
     ) -> Result<(), VmError> {
         match owner {
-            Some(closure) => {
-                let mut closure_value = Value::closure(closure);
-                self.ensure_closure_rare(stack, &mut closure_value, &mut [])?;
-                closure_value
-                    .as_closure(&self.gc_heap)
-                    .ok_or(VmError::TypeMismatch)?
-                    .freeze_prototype(&mut self.gc_heap);
-            }
+            Some(closure) => self.with_handle_scope(|vm, scope| {
+                let owner = vm.scoped_value(scope, Value::closure(closure));
+                let closure =
+                    vm.with_allocation_roots(stack, |vm| vm.ensure_closure_rare(owner))?;
+                closure.freeze_prototype(&mut vm.gc_heap);
+                Ok::<(), VmError>(())
+            })?,
             None => {
                 let value = self
                     .function_prototype_slots
@@ -147,28 +144,27 @@ impl Interpreter {
                 owner_handle
                     .and_then(|handle| interp.escape_scoped(handle).as_closure(&interp.gc_heap))
             };
-            let proto = interp.alloc_stack_rooted_object_with_extra_roots(stack, &mut [])?;
+            let prototype = interp
+                .realm_intrinsics
+                .object_prototype()
+                .or_else(|| {
+                    object::get(interp.global_this, &interp.gc_heap, "Object")
+                        .and_then(|v| v.as_object())
+                        .and_then(|object_ctor| {
+                            object::get(object_ctor, &interp.gc_heap, "prototype")
+                        })
+                        .and_then(|v| v.as_object())
+                })
+                .map_or_else(Value::null, Value::object);
+            let proto = interp
+                .with_allocation_roots(stack, |vm| vm.alloc_object_with_prototype(prototype))?;
             let proto_handle = interp.scoped_value(scope, Value::object(proto));
             let proto_now = |interp: &Self| -> JsObject {
                 interp
                     .escape_scoped(proto_handle)
                     .as_object()
-                    .expect("prototype handle holds an object")
+                    .expect("rooted prototype")
             };
-            if let Some(object_proto) = interp.realm_intrinsics.object_prototype().or_else(|| {
-                object::get(interp.global_this, &interp.gc_heap, "Object")
-                    .and_then(|v| v.as_object())
-                    .and_then(|object_ctor| {
-                        object::get(object_ctor, &interp.gc_heap, "prototype")
-                            .and_then(|v| v.as_object())
-                    })
-            }) {
-                let mut prototype = proto_now(interp);
-                if !object::set_prototype(&mut prototype, &mut interp.gc_heap, Some(object_proto))?
-                {
-                    return Err(VmError::TypeError);
-                }
-            }
             let is_generator = context
                 .function(function_id)
                 .is_some_and(|function| function.is_generator);
@@ -185,8 +181,7 @@ impl Interpreter {
                         return Err(VmError::TypeError);
                     }
                 } else {
-                    let parent =
-                        interp.alloc_stack_rooted_object_with_extra_roots(stack, &mut [])?;
+                    let parent = interp.with_allocation_roots(stack, Self::alloc_bare_object)?;
                     let proto = proto_now(interp);
                     interp.finish_generator_function_prototype(
                         context,
@@ -217,7 +212,7 @@ impl Interpreter {
                 )?;
             }
             let value = Value::object(proto_now(interp));
-            interp.store_function_prototype(Some(stack), owner_now(interp), function_id, value)?;
+            interp.store_function_prototype(stack, owner_now(interp), function_id, value)?;
             Ok(interp.escape_scoped(proto_handle))
         })
     }

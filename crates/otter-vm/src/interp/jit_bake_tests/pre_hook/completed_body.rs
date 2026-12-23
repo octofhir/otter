@@ -176,9 +176,8 @@ fn completed_body_publication(tier: JitDebugTier, cancel_before_hook: bool) {
     );
     let marker = vm.with_handle_scope(|vm, scope| {
         let value = vm.scoped_value(scope, Value::number_i32(947));
-        let done = vm.scoped_value(scope, Value::boolean(true));
         let marker = vm
-            .scoped_iterator_result(scope, value, done)
+            .scoped_iterator_result(scope, value, true)
             .expect("young marked object");
         vm.escape_scoped(marker)
     });

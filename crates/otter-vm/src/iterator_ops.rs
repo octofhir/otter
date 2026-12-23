@@ -3659,8 +3659,7 @@ impl Interpreter {
             }
             let jobs = match completion {
                 Ok(value) => {
-                    let record =
-                        interp.make_runtime_rooted_iter_result(value, done, &mut [], &mut [])?;
+                    let record = interp.make_iterator_result(value, done)?;
                     interp
                         .escape_scoped(promise)
                         .as_promise()
@@ -3768,10 +3767,10 @@ impl Interpreter {
             // `return` echoes its argument, `throw` re-raises.
             return match kind {
                 GeneratorResumeKind::Next(_) => self
-                    .make_runtime_rooted_iter_result(Value::undefined(), true, &mut [], &mut [])
+                    .make_iterator_result(Value::undefined(), true)
                     .map_err(CommittedValueError::JavaScript),
                 GeneratorResumeKind::Return(arg) => self
-                    .make_runtime_rooted_iter_result(arg, true, &mut [], &mut [])
+                    .make_iterator_result(arg, true)
                     .map_err(CommittedValueError::JavaScript),
                 GeneratorResumeKind::Throw(reason) => {
                     self.set_pending_uncaught_throw(reason);
@@ -3789,7 +3788,7 @@ impl Interpreter {
             Some(pair) => pair,
             None => {
                 return self
-                    .make_runtime_rooted_iter_result(Value::undefined(), true, &mut [], &mut [])
+                    .make_iterator_result(Value::undefined(), true)
                     .map_err(CommittedValueError::JavaScript);
             }
         };
@@ -3849,7 +3848,7 @@ impl Interpreter {
                     return Ok(Value::undefined());
                 }
                 return self
-                    .make_runtime_rooted_iter_result(*arg, true, &mut [], &mut [])
+                    .make_iterator_result(*arg, true)
                     .map_err(CommittedValueError::JavaScript);
             }
             GeneratorResumeKind::Throw(reason) => {
@@ -3896,7 +3895,7 @@ impl Interpreter {
                         return Ok(v);
                     }
                     return self
-                        .make_runtime_rooted_iter_result(v, false, &mut [], &mut [])
+                        .make_iterator_result(v, false)
                         .map_err(CommittedValueError::JavaScript);
                 }
                 // Body ran to completion or `Op::Await` parked the
@@ -3924,7 +3923,7 @@ impl Interpreter {
                     self.async_generator_drain_done(stack, Some(context), handle)?;
                     return Ok(Value::undefined());
                 }
-                self.make_runtime_rooted_iter_result(value, true, &mut [], &mut [])
+                self.make_iterator_result(value, true)
                     .map_err(CommittedValueError::JavaScript)
             }
             Err(err) => {

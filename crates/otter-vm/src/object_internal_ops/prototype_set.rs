@@ -217,7 +217,7 @@ impl Interpreter {
                 .or_else(|| owner.map(|closure| closure.cached_function_id))
                 .is_some()
             {
-                interp.set_function_prototype_override(&current_target, Some(current_proto));
+                interp.set_function_prototype_override(current_target, current_proto).map_err(CommittedValueError::JavaScript)?;
                 return Ok(true);
             }
             if let Some(bound) = current_target.as_bound_function() {

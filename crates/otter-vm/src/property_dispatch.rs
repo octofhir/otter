@@ -214,72 +214,17 @@ impl Interpreter {
         self.load_from_string_prototype(stack, context, receiver, key)
     }
 
-    /// [`Self::function_user_bag_with_stack_roots`] for a store whose
-    /// receiver and value live in the frame's registers: the closure is read
-    /// from its register now, because the checks before a bag is needed can
-    /// allocate and move it, and the register slots root both across the bag
-    /// allocation.
+    /// Earlier descriptor checks may collect. Reload the owner from the
+    /// frame; the source register remains traced by the same stack.
     pub(crate) fn function_user_bag_for_register(
         &mut self,
         stack: &ActivationStack,
         top_idx: usize,
         obj_reg: u16,
-        value_reg: u16,
         function_id: u32,
     ) -> Result<JsObject, VmError> {
-        let mut receiver = *read_register(&stack[top_idx], obj_reg)?;
-        let mut value = *read_register(&stack[top_idx], value_reg)?;
-        let owner = receiver.as_closure(&self.gc_heap);
-        self.function_user_bag_with_stack_roots(
-            stack,
-            owner,
-            function_id,
-            &mut [&mut receiver, &mut value],
-        )
-    }
-
-    fn function_user_bag_with_stack_roots(
-        &mut self,
-        stack: &ActivationStack,
-        owner: Option<crate::closure::JsClosure>,
-        function_id: u32,
-        value_roots: &mut [&mut Value],
-    ) -> Result<JsObject, VmError> {
-        if let Some(c) = owner {
-            if let Some(bag) = c.own_props(&self.gc_heap) {
-                return Ok(bag);
-            }
-            // The rare-record and bag allocations can move the closure: root
-            // it with the caller's values and attach the bag to its current
-            // location.
-            let mut owner_value = Value::closure(c);
-            self.ensure_closure_rare(Some(stack), &mut owner_value, value_roots)?;
-            // The bag inherits the closure's own `[[Prototype]]`, so its shape
-            // fixes the function's ordinary lookup for every key the closure
-            // does not synthesize: property ICs use it as the function's map.
-            let prototype = self.get_prototype_for_op(&owner_value)?;
-            let prototype = self.function_lookup_parent(prototype);
-            let mut roots: smallvec::SmallVec<[&mut Value; 4]> =
-                value_roots.iter_mut().map(|value| &mut **value).collect();
-            roots.push(&mut owner_value);
-            let bag =
-                self.alloc_stack_rooted_object_with_prototype_value(stack, &mut roots, prototype)?;
-            drop(roots);
-            let owner_now = owner_value
-                .as_closure(&self.gc_heap)
-                .ok_or(VmError::TypeMismatch)?;
-            self.retire_instanceof_proofs_for(owner_now);
-            owner_now.set_own_props(&mut self.gc_heap, bag);
-            return Ok(bag);
-        }
-        match self.function_user_props.get(&function_id).copied() {
-            Some(bag) => Ok(bag),
-            None => {
-                let bag = self.alloc_stack_rooted_object_with_extra_roots(stack, value_roots)?;
-                self.function_user_props.insert(function_id, bag);
-                Ok(bag)
-            }
-        }
+        let owner = read_register(&stack[top_idx], obj_reg)?.as_closure(&self.gc_heap);
+        self.function_user_bag(stack, owner, function_id)
     }
 
     pub(crate) fn run_delete_property_reg(

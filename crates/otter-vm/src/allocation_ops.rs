@@ -5,7 +5,8 @@
 //! the main dispatch loop can keep allocation tails out of `lib.rs`.
 //!
 //! # Contents
-//! - Object literal allocation.
+//! - Object literal allocation and creation in a caller-selected prototype shape.
+//! - Fixed-layout iterator results with a rooted cold layout lookup.
 //! - Array literal allocation from variadic register operands.
 //! - Dense virtual-object graph materialization for optimizing deopt.
 //! - Array push helper used by spread/rest lowering.
@@ -364,27 +365,38 @@ impl Interpreter {
         self.with_runtime_roots(|vm| vm.allocate_iterator_body(state).map_err(VmError::from))
     }
 
-    pub(crate) fn make_runtime_rooted_iter_result(
+    /// The record allocator forwards both fields in place. Only the first
+    /// layout lookup can collect before the fields reach the allocator.
+    pub(crate) fn make_iterator_result(
         &mut self,
         value: Value,
         done: bool,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<Value, VmError> {
-        self.with_handle_scope(|interp, scope| {
-            let value = interp.scoped_value(scope, value);
-            for root in value_roots.iter_mut() {
-                let _ = interp.scoped_value(scope, **root);
-            }
-            for slice in slice_roots.iter_mut() {
-                for root in slice.iter_mut() {
-                    let _ = interp.scoped_value(scope, *root);
-                }
-            }
+        self.with_runtime_roots(|vm| {
+            let (layout, value) = match vm.realm_intrinsics.iterator_result {
+                Some(layout) => (layout, value),
+                None => vm.prepare_iterator_result(value)?,
+            };
+            vm.allocate_object_with_layout(
+                layout,
+                &mut [value, Value::boolean(done)],
+                otter_gc::SitePlacement::Young(0),
+            )
+        })
+    }
 
-            let done = interp.scoped_boolean(scope, done);
-            let result = interp.scoped_iterator_result(scope, value, done)?;
-            Ok(interp.escape_scoped(result))
+    #[cold]
+    fn prepare_iterator_result(
+        &mut self,
+        value: Value,
+    ) -> Result<(crate::handles::ObjectLayout, Value), VmError> {
+        self.with_handle_scope(|vm, scope| {
+            let value = vm.scoped_value(scope, value);
+            let tag = vm.host_atom("IteratorResult");
+            let keys = [vm.host_atom("value"), vm.host_atom("done")];
+            let layout = vm.object_layout_for_atoms(&tag, &[&keys[0], &keys[1]])?;
+            vm.realm_intrinsics.iterator_result = Some(layout);
+            Ok((layout, vm.escape_scoped(value)))
         })
     }
 
@@ -416,27 +428,13 @@ impl Interpreter {
         &mut self,
         scope: &'s crate::handles::HandleScope,
         value: crate::Local<'_>,
-        done: crate::Local<'_>,
+        done: bool,
     ) -> Result<crate::Local<'s>, VmError> {
-        let layout = match self.realm_intrinsics.iterator_result {
-            Some(layout) => layout,
-            None => {
-                let tag = self.host_atom("IteratorResult");
-                let keys = [self.host_atom("value"), self.host_atom("done")];
-                let layout = self.object_layout_for_atoms(&tag, &[&keys[0], &keys[1]])?;
-                self.realm_intrinsics.iterator_result = Some(layout);
-                layout
-            }
-        };
-        self.scoped_object_with_layout(scope, layout, &[value, done])
-    }
-
-    pub(crate) fn alloc_stack_rooted_object_with_extra_roots(
-        &mut self,
-        stack: &ActivationStack,
-        extra_roots: &mut [&mut Value],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.alloc_stack_rooted_object_with_value_roots(stack, extra_roots, &mut [])
+        if !self.handle_arena.owns(value) {
+            return Err(VmError::TypeMismatch);
+        }
+        let result = self.make_iterator_result(self.escape_scoped(value), done)?;
+        Ok(self.scoped_value(scope, result))
     }
 
     /// Allocate an ordinary object while forwarding caller-owned mutable
@@ -466,71 +464,22 @@ impl Interpreter {
         })
     }
 
-    /// Allocate an ordinary object whose `[[Prototype]]` is the value
-    /// `prototype` (an object, a non-ordinary function value, or `null`),
-    /// rooting the frame stack and `value_roots`.
-    pub(crate) fn alloc_stack_rooted_object_with_prototype_value(
+    /// Allocate directly in the final shape. A caller with a detached
+    /// activation stack publishes it around the whole operation.
+    pub(crate) fn alloc_object_with_prototype(
         &mut self,
-        stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
         prototype: Value,
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-            };
-            let root = crate::object::heap_instance_root(
-                crate::object::object_prototype_of_value(Some(prototype)),
+    ) -> Result<crate::JsObject, VmError> {
+        self.with_runtime_roots(|vm| {
+            let root = crate::object::root_for_prototype_value(
                 &mut vm.gc_heap,
-                crate::object::DEFAULT_INLINE_CAPACITY,
+                Some(prototype),
                 crate::object::ShapeState::ORDINARY,
-                &mut external_visit,
+                &mut |_| {},
             )?;
             vm.shape_runtime.register_shape(&vm.gc_heap, root);
-            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
+            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut |_| {})
                 .map_err(VmError::from)
-        })
-    }
-
-    pub(crate) fn alloc_stack_rooted_object_with_value_roots(
-        &mut self,
-        stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [Value],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.alloc_stack_rooted_object_with_value_roots_and_slices(
-            stack,
-            value_roots,
-            &mut [slice_roots],
-        )
-    }
-
-    pub(crate) fn alloc_stack_rooted_object_with_value_roots_and_slices(
-        &mut self,
-        stack: &ActivationStack,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.with_allocation_roots(stack, |vm| {
-            let shape_root = vm.null_prototype_root();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            crate::object::alloc_object_with_shape_roots(
-                &mut vm.gc_heap,
-                shape_root,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
         })
     }
 

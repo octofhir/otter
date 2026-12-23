@@ -984,7 +984,7 @@ impl Interpreter {
                 if writable {
                     let value =
                         *read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
-                    self.store_function_prototype(Some(stack), owner, fid, value)
+                    self.store_function_prototype(stack, owner, fid, value)
                         .map_err(CommittedValueError::JavaScript)?;
                 } else {
                     self.failed_set_result(
@@ -1015,7 +1015,7 @@ impl Interpreter {
                         // Own writable metadata (made writable via
                         // defineProperty): overwrite in place.
                         let bag = self
-                            .function_user_bag_for_register(stack, top_idx, obj_reg, src, fid)
+                            .function_user_bag_for_register(stack, top_idx, obj_reg, fid)
                             .map_err(CommittedValueError::JavaScript)?;
                         Some(bag)
                     }
@@ -1043,7 +1043,7 @@ impl Interpreter {
                         }
                         MetadataProtoSet::Create => {
                             let bag = self
-                                .function_user_bag_for_register(stack, top_idx, obj_reg, src, fid)
+                                .function_user_bag_for_register(stack, top_idx, obj_reg, fid)
                                 .map_err(CommittedValueError::JavaScript)?;
                             if let Some(metadata_key) =
                                 function_metadata::ordinary_function_metadata_key(name)
@@ -1088,14 +1088,14 @@ impl Interpreter {
                     }
                     MetadataProtoSet::Create => {
                         let bag = self
-                            .function_user_bag_for_register(stack, top_idx, obj_reg, src, fid)
+                            .function_user_bag_for_register(stack, top_idx, obj_reg, fid)
                             .map_err(CommittedValueError::JavaScript)?;
                         Some(bag)
                     }
                 }
             } else {
                 let bag = self
-                    .function_user_bag_for_register(stack, top_idx, obj_reg, src, fid)
+                    .function_user_bag_for_register(stack, top_idx, obj_reg, fid)
                     .map_err(CommittedValueError::JavaScript)?;
                 Some(bag)
             }

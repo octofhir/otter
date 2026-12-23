@@ -184,9 +184,8 @@ fn moving_pause_refusal_keeps_pending_roots_and_requires_a_fresh_request() {
             vm.gc_heap.set_gc_stress(0, false);
             let (root, captured_global) = vm.with_handle_scope(|vm, scope| {
                 let marker = vm.scoped_value(scope, Value::number_i32(id as i32 + 731));
-                let done = vm.scoped_value(scope, Value::boolean(true));
                 let object = vm
-                    .scoped_iterator_result(scope, marker, done)
+                    .scoped_iterator_result(scope, marker, true)
                     .expect("young marked root");
                 // A distinct young realm handle is reachable only through the
                 // contiguous capture after the active realm is restored.

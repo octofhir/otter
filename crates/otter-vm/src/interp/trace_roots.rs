@@ -166,60 +166,6 @@ impl Interpreter {
             .map(|(value, _)| value)
     }
 
-    pub(crate) fn set_function_prototype_override(&mut self, value: &Value, proto: Option<Value>) {
-        // A closure is one function object per evaluation of its
-        // definition: the override belongs in that instance's body, not
-        // in a table keyed by the shared bytecode template id.
-        if let Some(closure) = value.as_closure(&self.gc_heap) {
-            self.retire_instanceof_proofs_for(closure);
-            let mut closure_value = Value::closure(closure);
-            match proto {
-                Some(proto) => {
-                    // The override lives in the closure's rare record; its
-                    // allocation roots the closure and the new prototype.
-                    let mut proto = proto;
-                    let rooted =
-                        self.ensure_closure_rare(None, &mut closure_value, &mut [&mut proto]);
-                    if rooted.is_err() {
-                        return;
-                    }
-                    if let Some(closure) = closure_value.as_closure(&self.gc_heap) {
-                        closure.set_proto_override(&mut self.gc_heap, proto);
-                    }
-                    // A re-parented function keeps a bag mirroring its new
-                    // [[Prototype]], so its named lookups stay cacheable.
-                    if closure_value
-                        .as_closure(&self.gc_heap)
-                        .is_some_and(|closure| closure.own_props(&self.gc_heap).is_none())
-                    {
-                        let _ = self.ensure_closure_bag(None, &mut closure_value, &mut [], 0);
-                        return;
-                    }
-                }
-                None => closure.clear_proto_override(&mut self.gc_heap),
-            }
-            // The own-property bag mirrors the function's [[Prototype]] (see
-            // `function_lookup_parent`): the property caches key a function's
-            // lookup on the bag's shape.
-            if let Some(closure) = closure_value.as_closure(&self.gc_heap)
-                && let Some(mut bag) = closure.own_props(&self.gc_heap)
-                && let Ok(prototype) = self.get_prototype_for_op(&closure_value)
-            {
-                let prototype = self.function_lookup_parent(prototype);
-                let _ = object::set_prototype_value(&mut bag, &mut self.gc_heap, Some(prototype));
-            }
-            return;
-        }
-        let Some(function_id) = value.as_function() else {
-            return;
-        };
-        if let Some(proto) = proto {
-            self.function_prototype_overrides.insert(function_id, proto);
-        } else {
-            self.function_prototype_overrides.remove(&function_id);
-        }
-    }
-
     /// The `[[Prototype]]` override for an ordinary function value, read
     /// from the closure instance when there is one and from the interned
     /// template table otherwise.

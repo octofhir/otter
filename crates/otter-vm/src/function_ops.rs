@@ -1688,144 +1688,6 @@ impl Interpreter {
         None
     }
 
-    /// Give the closure in `closure` its rare record if it has none.
-    ///
-    /// The allocation roots the frame stack (or, without one, the runtime
-    /// roots), the closure slot and `value_roots`; the caller reads each of
-    /// them back relocated.
-    pub(crate) fn ensure_closure_rare(
-        &mut self,
-        stack: Option<&ActivationStack>,
-        closure: &mut Value,
-        value_roots: &mut [&mut Value],
-    ) -> Result<(), VmError> {
-        let owner = closure
-            .as_closure(&self.gc_heap)
-            .ok_or(VmError::TypeMismatch)?;
-        if owner.rare(&self.gc_heap).is_some() {
-            return Ok(());
-        }
-        let allocate = |vm: &mut Self| {
-            crate::closure_construct::alloc_closure_rare_with_roots(
-                &mut vm.gc_heap,
-                &mut |visitor| {
-                    closure.trace_value_slot_mut(visitor);
-                    for value in value_roots.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                },
-            )
-        };
-        let rare = match stack {
-            Some(stack) => self.with_allocation_roots(stack, allocate),
-            None => self.with_runtime_roots(allocate),
-        }?;
-        let owner = closure
-            .as_closure(&self.gc_heap)
-            .ok_or(VmError::TypeMismatch)?;
-        owner.install_rare(&mut self.gc_heap, rare);
-        Ok(())
-    }
-
-    /// The own-property bag of the closure in `closure`, created on first
-    /// use. The bag inherits the closure's own `[[Prototype]]` (see
-    /// `function_lookup_parent`), so its shape fixes the function's ordinary
-    /// lookup for every key the closure does not synthesize: property ICs use
-    /// it as the function's map. A closure re-parented onto a closure without
-    /// a bag gives that parent its bag first, so every link of the lookup
-    /// chain is an object the caches walk.
-    ///
-    /// The allocations root the frame stack (or, without one, the runtime
-    /// roots), the closure slot and `value_roots`; the caller reads each of
-    /// them back relocated.
-    pub(crate) fn ensure_closure_bag(
-        &mut self,
-        stack: Option<&ActivationStack>,
-        closure: &mut Value,
-        value_roots: &mut [&mut Value],
-        depth: usize,
-    ) -> Result<JsObject, VmError> {
-        let owner = closure
-            .as_closure(&self.gc_heap)
-            .ok_or(VmError::TypeMismatch)?;
-        if let Some(bag) = owner.own_props(&self.gc_heap) {
-            return Ok(bag);
-        }
-        self.ensure_closure_rare(stack, closure, value_roots)?;
-        let mut parent = self.get_prototype_for_op(closure)?;
-        if depth < object::PROTO_CHAIN_HARD_CAP
-            && parent
-                .as_closure(&self.gc_heap)
-                .is_some_and(|parent| parent.own_props(&self.gc_heap).is_none())
-        {
-            let mut roots: SmallVec<[&mut Value; 4]> = SmallVec::new();
-            roots.push(&mut *closure);
-            roots.extend(value_roots.iter_mut().map(|value| &mut **value));
-            self.ensure_closure_bag(stack, &mut parent, &mut roots, depth + 1)?;
-        }
-        let prototype = self.function_lookup_parent(parent);
-        let bag = match stack {
-            Some(stack) => {
-                let mut roots: SmallVec<[&mut Value; 4]> = SmallVec::new();
-                roots.push(&mut *closure);
-                roots.extend(value_roots.iter_mut().map(|value| &mut **value));
-                self.alloc_stack_rooted_object_with_prototype_value(stack, &mut roots, prototype)?
-            }
-            None => self.with_runtime_roots(|vm| {
-                let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    closure.trace_value_slot_mut(visitor);
-                    for value in value_roots.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                };
-                let root = object::heap_instance_root(
-                    object::object_prototype_of_value(Some(prototype)),
-                    &mut vm.gc_heap,
-                    object::DEFAULT_INLINE_CAPACITY,
-                    object::ShapeState::ORDINARY,
-                    &mut visit,
-                )?;
-                vm.shape_runtime.register_shape(&vm.gc_heap, root);
-                object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut visit)
-            })?,
-        };
-        let owner = closure
-            .as_closure(&self.gc_heap)
-            .ok_or(VmError::TypeMismatch)?;
-        self.retire_instanceof_proofs_for(owner);
-        owner.set_own_props(&mut self.gc_heap, bag);
-        Ok(bag)
-    }
-
-    pub(crate) fn function_user_bag(
-        &mut self,
-        stack: &mut ActivationStack,
-        owner: Option<crate::closure::JsClosure>,
-        function_id: u32,
-        value_roots: &mut [&mut Value],
-    ) -> Result<JsObject, VmError> {
-        self.with_handle_scope(|interp, scope| {
-            // Park every transient descriptor input in the handle arena instead
-            // of materialising another roots snapshot for this allocation.
-            for value in value_roots.iter_mut() {
-                let _ = interp.scoped_value(scope, **value);
-            }
-            let owner = owner.map(|owner| interp.scoped_value(scope, Value::closure(owner)));
-            if let Some(owner) = owner {
-                let mut closure_value = interp.escape_scoped(owner);
-                return interp.ensure_closure_bag(Some(stack), &mut closure_value, value_roots, 0);
-            }
-            match interp.function_user_props.get(&function_id).copied() {
-                Some(bag) => Ok(bag),
-                None => {
-                    let bag = interp.alloc_stack_rooted_object_with_extra_roots(stack, &mut [])?;
-                    interp.function_user_props.insert(function_id, bag);
-                    Ok(bag)
-                }
-            }
-        })
-    }
-
     /// §10.1.3 / §10.1.4 ordinary function `[[Extensible]]`.
     ///
     /// A closure is a distinct function object per evaluation of its
@@ -2188,10 +2050,10 @@ impl Interpreter {
                 };
                 let writable = descriptor.flags.writable();
                 let owner = this.iteration_anchor(owner_slot).as_closure(&this.gc_heap);
-                this.store_function_prototype(Some(stack), owner, function_id, value)?;
+                this.store_function_prototype(stack, owner, function_id, value)?;
                 if !writable {
                     let owner = this.iteration_anchor(owner_slot).as_closure(&this.gc_heap);
-                    this.freeze_function_prototype(Some(stack), owner, function_id)?;
+                    this.freeze_function_prototype(stack, owner, function_id)?;
                 }
                 return Ok(true);
             }
@@ -2214,7 +2076,7 @@ impl Interpreter {
             // the bag allocation so the closure→bag edge is installed on the
             // live body, not on a vacated nursery copy.
             let owner = this.iteration_anchor(owner_slot).as_closure(&this.gc_heap);
-            let mut bag = this.function_user_bag(stack, owner, function_id, &mut [])?;
+            let mut bag = this.function_user_bag(stack, owner, function_id)?;
             let kind = match (value_slot, getter_slot, setter_slot) {
                 (Some(value_slot), _, _) => object::DescriptorKind::Data {
                     value: this.iteration_anchor(value_slot),
@@ -2504,7 +2366,7 @@ impl Interpreter {
                                 return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
                             }
                             let mut bag = this
-                                .function_user_bag(stack, owner, function_id, &mut [])
+                                .function_user_bag(stack, owner, function_id)
                                 .map_err(CommittedValueError::JavaScript)?;
                             // Creating the bag allocates, which can move the
                             // descriptor's values: coerce it again from the

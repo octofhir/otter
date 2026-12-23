@@ -1162,7 +1162,7 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
         property_slot.record_attempt();
-        let mut receiver =
+        let receiver =
             *read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let mut value =
             *read_register(&stack[top_idx], src_reg).map_err(CommittedValueError::Fatal)?;
@@ -1493,26 +1493,16 @@ impl Interpreter {
             // the slow store funnel, whose §10.1.9 OrdinarySet walk
             // honours inherited accessors (the §B.2.2.1 `__proto__`
             // setter) before creating an own property.
-            let own_in_bag = self.callable_bag_read(owner, fid).is_some_and(|bag| {
-                !matches!(
-                    object::lookup_own(bag, &self.gc_heap, name),
-                    object::PropertyLookup::Absent
-                )
-            });
-            if !own_in_bag {
+            let Some(bag) = self.callable_bag_read(owner, fid) else {
+                return Ok(false);
+            };
+            if matches!(
+                object::lookup_own(bag, &self.gc_heap, name),
+                object::PropertyLookup::Absent
+            ) {
                 return Ok(false);
             }
-            match self.callable_bag_read(owner, fid) {
-                Some(bag) => bag,
-                None => self
-                    .function_user_bag_with_stack_roots(
-                        stack,
-                        owner,
-                        fid,
-                        &mut [&mut receiver, &mut value],
-                    )
-                    .map_err(CommittedValueError::JavaScript)?,
-            }
+            bag
         } else {
             return Ok(false);
         };

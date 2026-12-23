@@ -475,7 +475,7 @@ impl Interpreter {
             if let VmPropertyKey::Symbol(sym) = key {
                 let owner = target.as_closure(&self.gc_heap);
                 let (mut bag, descriptor) = self.with_descriptor_anchored(descriptor, |this| {
-                    this.function_user_bag(stack, owner, function_id, &mut [])
+                    this.function_user_bag(stack, owner, function_id)
                         .map_err(CommittedValueError::JavaScript)
                 })?;
                 return object::define_own_symbol_property_partial(

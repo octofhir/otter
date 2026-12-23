@@ -105,10 +105,7 @@ fn pure_receiver_probe_uses_current_moving_aliases_and_revoked_real_proof() {
         .unwrap();
         let target = vm.scoped_value(scope, Value::closure(closure));
         miss(probe(vm, vm.escape_scoped(target), 9));
-        let mut target_value = vm.escape_scoped(target);
-        vm.ensure_closure_rare(None, &mut target_value, &mut [])
-            .unwrap();
-        let target_now = vm.escape_scoped(target).as_closure(&vm.gc_heap).unwrap();
+        let target_now = vm.ensure_closure_rare(target).unwrap();
         let proto_now = vm.escape_scoped(prototype);
         target_now.set_prototype_value(&mut vm.gc_heap, proto_now);
         miss(probe(vm, vm.escape_scoped(target), 9));

@@ -142,8 +142,7 @@ impl Interpreter {
             let target = vm.scoped_value(scope, new_target);
             let prototype = vm.scoped_value(scope, prototype);
             if vm.escape_scoped(target).as_closure(&vm.gc_heap).is_some() {
-                let mut target_now = vm.escape_scoped(target);
-                vm.ensure_closure_rare(None, &mut target_now, &mut [])?;
+                vm.ensure_closure_rare(target)?;
             }
             let target_now = vm.escape_scoped(target);
             let Some(head) = vm.constructor_layout_head(target_now) else {

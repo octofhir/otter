@@ -683,24 +683,11 @@ impl JsClosure {
         self.with_rare(heap, |rare| rare.proto_override)
     }
 
-    /// Drop the per-instance `[[Prototype]]` override, restoring the
-    /// intrinsic `%Function.prototype%` walk.
-    pub fn clear_proto_override(self, heap: &mut GcHeap) {
-        if let Some(rare) = self.rare(heap) {
-            heap.with_payload(rare, |rare| rare.proto_override = Value::undefined());
-        }
-        heap.with_payload(self.handle, |body| {
-            body.set_named_lookup_bits(CLOSURE_LOOKUP_PROTO_OVERRIDE, false);
-        });
-    }
-
     /// Install the per-instance `[[Prototype]]` override into the rare record
     /// the caller already allocated. The new prototype may be younger than
     /// the record, so every heap slot the value carries is recorded in the
     /// remembered set.
     pub fn set_proto_override(self, heap: &mut GcHeap, proto: Value) {
-        use crate::pelt::PeltField as _;
-
         let rare = self
             .rare(heap)
             .expect("a prototype override is installed into an allocated rare record");
@@ -708,14 +695,7 @@ impl JsClosure {
         heap.with_payload(self.handle, |body| {
             body.set_named_lookup_bits(CLOSURE_LOOKUP_PROTO_OVERRIDE, true);
         });
-        let mut child = proto;
-        let mut visit = |slot: *mut RawGc| {
-            // SAFETY: `pelt_trace` hands out pointers into the local copy
-            // of the value; the slot is read to record its edge only.
-            let raw = unsafe { *slot };
-            heap.record_write_edge(rare, raw);
-        };
-        child.pelt_trace(&mut visit);
+        heap.record_write(rare, &proto);
     }
 
     /// Identity comparison via GC handle offset.

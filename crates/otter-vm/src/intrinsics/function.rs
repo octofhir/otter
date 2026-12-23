@@ -103,16 +103,21 @@ fn dynamic_function_ctor_call(
         let result_handle = scope.value(result);
         let new_target_proto =
             crate::bootstrap::native_new_target_prototype(scope.context(), "Function")?;
-        let new_target_proto = new_target_proto.map(|prototype| scope.value(prototype));
-        let result = scope.raw(result_handle);
-        let new_target_proto = new_target_proto.map(|prototype| scope.raw(prototype));
-        scope.with_turn_parts(|interp, _| {
-            if let (Some(native), Some(proto)) = (result.as_native_function(), new_target_proto) {
-                native.set_prototype_override(interp.gc_heap_mut(), Some(proto));
-            } else {
-                interp.set_function_prototype_override(&result, new_target_proto);
-            }
-        });
+        if let Some(proto) = new_target_proto {
+            let result = scope.raw(result_handle);
+            scope.with_turn_parts(|interp, _| {
+                if let Some(native) = result.as_native_function() {
+                    native.set_prototype_override(interp.gc_heap_mut(), Some(proto));
+                    Ok(())
+                } else {
+                    interp
+                        .set_function_prototype_override(result, proto)
+                        .map_err(|error| {
+                            crate::native_function::vm_to_native_error(interp, error, "Function")
+                        })
+                }
+            })?;
+        }
         Ok(scope.finish(result_handle))
     })
 }

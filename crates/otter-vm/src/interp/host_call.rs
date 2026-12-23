@@ -729,18 +729,10 @@ fn native_construct_with(
             .constructor_prototype_value("Object")
             .map_err(CommittedValueError::Fatal)?,
     };
-    // The frame's receiver slot roots the prototype across the allocation.
-    turn.frame_mut().this_value = proto;
-    let mut receiver = turn
+    let receiver = turn
         .vm
-        .alloc_stack_rooted_object_with_extra_roots(turn.stack, &mut [])
+        .with_allocation_roots(turn.stack, |vm| vm.alloc_object_with_prototype(proto))
         .map_err(CommittedValueError::JavaScript)?;
-    let proto = turn.frame().this_value;
-    if !crate::object::set_prototype_value(&mut receiver, &mut turn.vm.gc_heap, Some(proto))
-        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-    {
-        return Err(CommittedValueError::JavaScript(VmError::TypeError));
-    }
     turn.frame_mut().this_value = Value::object(receiver);
     let this_value = turn.frame().this_value;
     let new_target = turn.frame().new_target_value;

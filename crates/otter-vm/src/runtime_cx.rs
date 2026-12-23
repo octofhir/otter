@@ -1820,7 +1820,6 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         value: Local<'_>,
         done: bool,
     ) -> Result<Local<'scope>, NativeError> {
-        let done = self.boolean(done);
         let result = self
             .ctx
             .cx

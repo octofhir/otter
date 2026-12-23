@@ -844,7 +844,7 @@ impl Interpreter {
         scope: &'s HandleScope,
     ) -> Result<Local<'s>, VmError> {
         let object = match self.object_prototype_object_opt() {
-            Some(proto) => self.alloc_runtime_rooted_object_with_proto(proto, &mut [], &mut [])?,
+            Some(proto) => self.alloc_object_with_prototype(Value::object(proto))?,
             None => self.alloc_bare_object()?,
         };
         Ok(self.scoped_value(scope, Value::object(object)))
@@ -1175,21 +1175,18 @@ impl Interpreter {
         Err(VmError::TypeMismatch)
     }
 
-    /// Allocate an ordinary object whose prototype is the object held by the
-    /// `proto` handle, and park it in the current scope. Same rooting contract
-    /// as [`Self::scoped_object`]: the object is allocated first (the alloc may
-    /// relocate the still-young prototype), then the prototype is read back
-    /// through the arena and installed, so no stale offset can be baked in. A
-    /// `proto` handle that does not hold an object installs a `null` prototype.
+    /// Create an object with the supplied object or null prototype, including
+    /// callable and exotic objects that have no ordinary object handle.
     pub(crate) fn scoped_object_with_proto<'s>(
         &mut self,
         scope: &'s HandleScope,
         proto: Local<'_>,
     ) -> Result<Local<'s>, VmError> {
-        let object = match self.handle_arena.get(proto.index()).as_object() {
-            Some(proto) => self.alloc_runtime_rooted_object_with_proto(proto, &mut [], &mut [])?,
-            None => self.alloc_bare_object()?,
-        };
+        let prototype = self.escape_scoped(proto);
+        if !prototype.is_object_type() && !prototype.is_null() {
+            return Err(VmError::TypeMismatch);
+        }
+        let object = self.alloc_object_with_prototype(prototype)?;
         Ok(self.scoped_value(scope, Value::object(object)))
     }
 

@@ -562,29 +562,15 @@ impl Interpreter {
         stack: &mut ActivationStack,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let mut proto = args.first().cloned().unwrap_or(Value::undefined());
-        // Validate the argument type up front, but DO NOT snapshot the
-        // prototype `Value` yet: the allocation below can trigger a
-        // scavenge that relocates `proto`. The alloc roots `&proto`, so
-        // the local is forwarded in place — but a copy taken before the
-        // alloc would dangle and be written as the object's prototype,
-        // corrupting the proto chain (observable only when the alloc
-        // happens to be the one that triggers the GC). Re-derive the
-        // prototype slot from the relocated `proto` *after* the alloc.
+        let proto = args.first().copied().unwrap_or(Value::undefined());
         if !proto.is_object_type() && !proto.is_null() {
             return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
         }
-        let mut obj = self
-            .alloc_stack_rooted_object_with_value_roots(stack, &mut [&mut proto], &mut [])
+        // The prototype is part of the initial shape. Read the descriptor
+        // source from the live argument window only after allocation.
+        let obj = self
+            .with_allocation_roots(stack, |vm| vm.alloc_object_with_prototype(proto))
             .map_err(CommittedValueError::JavaScript)?;
-        let proto_value = if proto.is_null() { None } else { Some(proto) };
-        if !object::set_prototype_value(&mut obj, &mut self.gc_heap, proto_value)
-            .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-        {
-            return Err(CommittedValueError::JavaScript(
-                self.err_type(("Object.create failed".to_string()).into()),
-            ));
-        }
         if let Some(props_arg) = args.get(1)
             && !props_arg.is_undefined()
         {

@@ -4053,9 +4053,7 @@ fn iterator_result_record_uses_runtime_rooted_young_allocation() {
     let value = Value::number(NumberValue::from_i32(44));
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
 
-    let result = interp
-        .make_runtime_rooted_iter_result(value, true, &mut [], &mut [])
-        .unwrap();
+    let result = interp.make_iterator_result(value, true).unwrap();
 
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
     assert!(

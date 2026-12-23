@@ -5,9 +5,12 @@
 //! # Contents
 //! - [`ClosureRareBody`] — GC body a closure points at once it needs any of
 //!   this state.
-//! - [`alloc_closure_rare_with_roots`] — allocator.
+//! - [`Interpreter::ensure_closure_rare`] installs a record on a rooted owner.
+//! - [`Interpreter::function_user_bag`] builds missing parent bags first.
 //!
 //! # Invariants
+//! - A pending chain contains scoped locals, not borrowed stack slots.
+//!   Re-read each owner after allocation before attaching its new bag.
 //! - A plain closure has no rare record; a closure gets one the first time it
 //!   receives an own property or a prototype override, and keeps it.
 //! - `own_props` is the sole traced property-bag handle; zero means absent.
@@ -36,10 +39,13 @@
 //! - `crate::constructor_layout` — seven terminal construction samples.
 //! - `closure` — the closure body and its rare handle.
 
-use crate::{JsObject, Value};
-use otter_gc::heap::RootSlotVisitor;
+#![forbid(unsafe_code)]
+
+use crate::{
+    ActivationStack, Interpreter, JsObject, Local, Value, VmError, closure::JsClosure,
+    handles::HandleScope, object,
+};
 use otter_gc::raw::SlotVisitor;
-use otter_gc::{GcHeap, OutOfMemory};
 
 /// Reserved [`otter_gc::Traceable::TYPE_TAG`] for [`ClosureRareBody`].
 pub const CLOSURE_RARE_BODY_TYPE_TAG: u8 = 0x30;
@@ -109,14 +115,125 @@ impl ClosureRareBody {
     }
 }
 
-/// Allocate an empty rare record while exposing the caller's roots across
-/// any allocation-triggered collection.
-///
-/// # Errors
-/// Surfaces [`OutOfMemory`] verbatim.
-pub fn alloc_closure_rare_with_roots(
-    heap: &mut GcHeap,
-    external_visit: &mut RootSlotVisitor<'_>,
-) -> Result<ClosureRareHandle, OutOfMemory> {
-    heap.alloc_with_roots(ClosureRareBody::default(), external_visit)
+impl Interpreter {
+    fn closure_owner(&self, owner: Local<'_>) -> Result<JsClosure, VmError> {
+        self.escape_scoped(owner)
+            .as_closure(&self.gc_heap)
+            .ok_or(VmError::TypeMismatch)
+    }
+
+    /// The caller has published its stack. Return the relocated owner, even
+    /// on the first write, when installing the record may collect.
+    pub(crate) fn ensure_closure_rare(&mut self, owner: Local<'_>) -> Result<JsClosure, VmError> {
+        let closure = self.closure_owner(owner)?;
+        if closure.rare(&self.gc_heap).is_some() {
+            return Ok(closure);
+        }
+        let rare = self.gc_heap.alloc(ClosureRareBody::default())?;
+        let closure = self.closure_owner(owner)?;
+        closure.install_rare(&mut self.gc_heap, rare);
+        Ok(closure)
+    }
+
+    /// Each closure has its own property bag. Bare templates share one
+    /// interpreter entry by function id. A hit never opens a scope.
+    pub(crate) fn function_user_bag(
+        &mut self,
+        stack: &ActivationStack,
+        owner: Option<JsClosure>,
+        function_id: u32,
+    ) -> Result<JsObject, VmError> {
+        if let Some(bag) = self.callable_bag_read(owner, function_id) {
+            return Ok(bag);
+        }
+        self.with_allocation_roots(stack, |vm| {
+            if let Some(owner) = owner {
+                return vm.with_handle_scope(|vm, scope| {
+                    let owner = vm.scoped_value(scope, Value::closure(owner));
+                    vm.ensure_closure_bag(scope, owner)
+                });
+            }
+            let bag = vm.alloc_bare_object()?;
+            vm.function_user_props.insert(function_id, bag);
+            Ok(bag)
+        })
+    }
+
+    /// Build a missing chain from the oldest parent down. One arena range
+    /// keeps the owners alive without rebuilding a root list at each depth.
+    fn ensure_closure_bag<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        mut owner: Local<'s>,
+    ) -> Result<JsObject, VmError> {
+        let mut pending = smallvec::SmallVec::<[_; 4]>::new();
+        let mut prototype = loop {
+            let closure = self.closure_owner(owner)?;
+            if let Some(bag) = closure.own_props(&self.gc_heap) {
+                if pending.is_empty() {
+                    return Ok(bag);
+                }
+                break Value::object(bag);
+            }
+            if pending.len() >= object::PROTO_CHAIN_HARD_CAP {
+                return Err(VmError::TypeError);
+            }
+            self.ensure_closure_rare(owner)?;
+            pending.push(owner);
+            let parent = self.get_prototype_for_op(&self.escape_scoped(owner))?;
+            if parent.as_closure(&self.gc_heap).is_none() {
+                break self.function_lookup_parent(parent);
+            }
+            owner = self.scoped_value(scope, parent);
+        };
+        for owner in pending.into_iter().rev() {
+            let bag = self.alloc_object_with_prototype(prototype)?;
+            let closure = self.closure_owner(owner)?;
+            self.retire_instanceof_proofs_for(closure);
+            closure.set_own_props(&mut self.gc_heap, bag);
+            prototype = Value::object(bag);
+        }
+        prototype.as_object().ok_or(VmError::TypeMismatch)
+    }
+
+    /// Prepare the lookup chain before publishing the override. Allocation
+    /// failure must not report a successful change or leave a stale owner.
+    pub(crate) fn set_function_prototype_override(
+        &mut self,
+        value: Value,
+        proto: Value,
+    ) -> Result<(), VmError> {
+        if let Some(function_id) = value.as_function() {
+            self.function_prototype_overrides.insert(function_id, proto);
+            return Ok(());
+        }
+        self.with_handle_scope(|vm, scope| {
+            let owner = vm.scoped_value(scope, value);
+            let parent = vm.scoped_value(scope, proto);
+            vm.ensure_closure_rare(owner)?;
+            let prototype = vm.escape_scoped(parent);
+            let lookup = if prototype.as_closure(&vm.gc_heap).is_some() {
+                Value::object(vm.ensure_closure_bag(scope, parent)?)
+            } else {
+                vm.function_lookup_parent(prototype)
+            };
+            let existing = vm.closure_owner(owner)?.own_props(&vm.gc_heap);
+            let bag = if let Some(mut bag) = existing {
+                if !object::set_prototype_value(&mut bag, &mut vm.gc_heap, Some(lookup))? {
+                    return Err(VmError::TypeError);
+                }
+                bag
+            } else {
+                vm.alloc_object_with_prototype(lookup)?
+            };
+            let closure = vm.closure_owner(owner)?;
+            vm.retire_instanceof_proofs_for(closure);
+            if existing.is_none() {
+                closure.set_own_props(&mut vm.gc_heap, bag);
+            }
+            let proto = vm.escape_scoped(parent);
+            closure.set_proto_override(&mut vm.gc_heap, proto);
+            Ok(())
+        })
+    }
 }

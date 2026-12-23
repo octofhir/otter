@@ -1790,10 +1790,9 @@ fn create_owned_iterator_result(
     value: Value,
     done: bool,
 ) -> Result<Value, crate::NativeError> {
-    ctx.scope(|mut scope| {
-        let value = scope.value(value);
-        let result = scope.iterator_result(value, done)?;
-        Ok(scope.finish(result))
+    let vm = ctx.interp_mut();
+    vm.make_iterator_result(value, done).map_err(|error| {
+        crate::native_function::vm_to_native_error(vm, error, "CreateIteratorResultObject")
     })
 }
 

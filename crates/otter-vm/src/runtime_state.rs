@@ -147,8 +147,8 @@ impl<'a> RuntimeState<'a> {
         interp.dynamic_import_registry().trace_gc_roots(visitor);
         // 4) Symbol registry + well-known table.
         interp.symbol_registry_for_trace().trace_gc_roots(visitor);
-        if let Some(symbol) = interp.intl_fallback_symbol_for_trace() {
-            symbol.trace_value_slots(visitor);
+        if let Some(symbol) = &interp.intl_fallback_symbol {
+            symbol.trace_handle(visitor);
         }
         for value in interp.typeof_strings_for_trace() {
             value.trace(visitor);
@@ -213,11 +213,11 @@ impl<'a> RuntimeState<'a> {
         // 8) Pending throw side-channels retain arbitrary JS values. They are
         //    roots even while no frame or job queue references the thrown
         //    value, and a moving collection must rewrite their slots in place.
-        if let Some(value) = interp.pending_uncaught_throw_for_trace() {
-            value.trace_value_slots(visitor);
+        if let Some(value) = interp.pending_uncaught_throw.as_ref() {
+            value.trace(visitor);
         }
-        if let Some(value) = interp.completed_activation_result_for_trace() {
-            value.trace_value_slots(visitor);
+        if let Some(value) = interp.completed_activation_result.as_ref() {
+            value.trace(visitor);
         }
         // 8a) The async context is reachable only from here between jobs, and a
         //     moving collection must rewrite it in place.

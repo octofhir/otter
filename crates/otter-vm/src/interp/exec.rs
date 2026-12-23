@@ -1129,7 +1129,7 @@ impl Interpreter {
                     Err(err) => {
                         if matches!(err, VmError::Uncaught)
                             && !stack.is_at_floor(floor)
-                            && let Some(thrown) = self.pending_uncaught_throw.take()
+                            && let Some(thrown) = self.take_pending_uncaught_throw()
                         {
                             let unwind =
                                 self.unwind_throw_above(context, stack, floor, thrown, site);
@@ -1140,16 +1140,13 @@ impl Interpreter {
                                 // native boundary) can still unwind
                                 // with identity intact instead of the
                                 // rendered string.
-                                self.pending_uncaught_throw = Some(thrown);
+                                self.set_pending_uncaught_throw(thrown);
                             }
                             unwind?;
                             if stack.is_at_floor(floor) {
                                 // An async activation that absorbed the throw
                                 // completes with its rejected result promise.
-                                let result = self
-                                    .completed_activation_result
-                                    .take()
-                                    .unwrap_or_else(Value::undefined);
+                                let result = self.take_activation_result();
                                 break Ok(DispatchOutcome::Returned(result));
                             }
                             continue;
@@ -1172,10 +1169,7 @@ impl Interpreter {
                                     context, stack, floor, thrown, uncaught, site,
                                 )?;
                                 if stack.is_at_floor(floor) {
-                                    let result = self
-                                        .completed_activation_result
-                                        .take()
-                                        .unwrap_or_else(Value::undefined);
+                                    let result = self.take_activation_result();
                                     break Ok(DispatchOutcome::Returned(result));
                                 }
                                 continue;

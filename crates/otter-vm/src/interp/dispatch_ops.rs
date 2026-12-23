@@ -797,7 +797,7 @@ impl Interpreter {
             // the thrown VALUE so outer loops / native
             // boundaries keep identity instead of the
             // rendered string.
-            self.pending_uncaught_throw = Some(value);
+            self.set_pending_uncaught_throw(value);
         }
         unwind?;
         Ok(OpStep::Activation)

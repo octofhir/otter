@@ -417,6 +417,28 @@ fn concurrent_large_numeric_tables_detach_only_their_own_writes() {
 }
 
 #[test]
+fn restored_symbol_roots_retain_keys_and_descriptions_after_donor_drop() {
+    let mut donor = Runtime::builder().build().unwrap();
+    donor.eval(SourceInput::from_javascript(
+        "const registered = Symbol.for('shared-key'); const tags = { [Symbol.iterator]: 17, [registered]: 23 };",
+    )).unwrap();
+    donor.force_gc().unwrap();
+    donor.force_gc().unwrap();
+    let image = donor.capture_isolate_snapshot().unwrap();
+    drop(donor);
+    let mut restored = Runtime::from_isolate_snapshot(&image).unwrap();
+    drop(image);
+    restored.force_gc().unwrap();
+    let result = restored.eval(SourceInput::from_javascript(
+        "[tags[Symbol.iterator], tags[Symbol.for('shared-key')], Symbol.iterator.description, Symbol.keyFor(registered), registered.description].join(',')",
+    )).unwrap();
+    assert_eq!(
+        result.completion_string(),
+        "17,23,Symbol.iterator,shared-key,shared-key"
+    );
+}
+
+#[test]
 fn prototype_keys_stay_local_across_template_recapture() {
     let template = Runtime::builder()
         .build_template(

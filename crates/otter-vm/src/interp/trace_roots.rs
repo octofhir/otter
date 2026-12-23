@@ -37,7 +37,7 @@ impl Interpreter {
             .iter()
             .chain(self.completed_activation_result.iter())
         {
-            crate::code_liveness::visit_value(value, visitor);
+            crate::code_liveness::visit_value(&value.get(), visitor);
         }
         crate::code_liveness::visit_value(&self.async_context(), visitor);
         for anchor in &self.iteration_anchors {
@@ -278,16 +278,11 @@ impl Interpreter {
         self.async_context.set(value);
     }
 
-    /// Borrow the pending uncaught throw side-channel slot for GC
-    /// root tracing.
-    #[must_use]
-    pub fn pending_uncaught_throw_for_trace(&self) -> Option<&Value> {
-        self.pending_uncaught_throw.as_ref()
-    }
-
-    /// Absorbed async completion awaiting its activation's exit.
-    pub(crate) fn completed_activation_result_for_trace(&self) -> Option<&Value> {
-        self.completed_activation_result.as_ref()
+    /// Consume the completion published when an async activation exits.
+    pub(crate) fn take_activation_result(&mut self) -> Value {
+        self.completed_activation_result
+            .take()
+            .map_or_else(Value::undefined, |slot| slot.get())
     }
 
     /// Borrow the iteration-anchor stack for GC root tracing.
@@ -341,7 +336,7 @@ impl Interpreter {
     /// [`Value`] (an `Error` instance, a string, etc.) instead of
     /// the lossy `Display` rendering carried by the `VmError`.
     pub fn take_pending_uncaught_throw(&mut self) -> Option<Value> {
-        self.pending_uncaught_throw.take()
+        self.pending_uncaught_throw.take().map(|slot| slot.get())
     }
 
     /// Stash a [`Value`] on the pending-uncaught-throw side channel
@@ -355,7 +350,7 @@ impl Interpreter {
     /// The host reads the slot with [`Self::take_pending_uncaught_throw`] and
     /// writes it back through here when it decides the throw still escapes.
     pub fn set_pending_uncaught_throw(&mut self, value: Value) {
-        self.pending_uncaught_throw = Some(value);
+        self.pending_uncaught_throw = Some(crate::gc_trace::RootCell::new(value));
     }
 }
 

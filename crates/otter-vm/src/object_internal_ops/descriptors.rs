@@ -930,67 +930,48 @@ impl Interpreter {
                 return;
             }
         }
-        // A new name grows the list, which allocates. The proxy, the name
-        // and the value are all live roots across it.
-        let previous = self
-            .gc_heap
-            .read_payload(proxy.handle(), |body| body.private_elements);
-        let existing = if previous.is_null() {
-            Vec::new()
+        // The proxy retains the previous list. Copy it only after allocation
+        // so every field comes from its current, collector-updated home.
+        let len = if slots.is_null() {
+            0
         } else {
             self.gc_heap
-                .read_payload(previous, |body| body.slots().to_vec())
+                .read_payload(slots, crate::proxy::PrivateSlotsBody::len)
         };
-        let mut proxy_handle = proxy.handle();
-        let mut name_value = crate::Value::symbol(sym);
-        let mut stored = value;
-        let grown = {
-            let proxy_slot = std::ptr::addr_of_mut!(proxy_handle);
-            let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                visitor(proxy_slot.cast::<otter_gc::raw::RawGc>());
-                name_value.trace_value_slot_mut(visitor);
-                stored.trace_value_slot_mut(visitor);
-                for slot in &existing {
-                    slot.name.trace_value_slots(visitor);
-                    slot.value.trace_value_slots(visitor);
-                }
+        self.with_handle_scope(|vm, scope| {
+            let proxy = vm.scoped_value(scope, Value::proxy(*proxy));
+            let name = vm.scoped_value(scope, Value::symbol(sym));
+            let value = vm.scoped_value(scope, value);
+            let Ok(grown) =
+                crate::proxy::alloc_private_slots(&mut vm.gc_heap, len + 1, &mut |_| {})
+            else {
+                return;
             };
-            match crate::proxy::alloc_private_slots(
-                &mut self.gc_heap,
-                existing.len() + 1,
-                &mut visit,
-            ) {
-                Ok(handle) => handle,
-                // Out of memory installing a private field leaves the
-                // proxy exactly as it was; the caller's operation fails
-                // through the ordinary allocation path instead.
-                Err(_) => return,
-            }
-        };
-        self.gc_heap.with_payload(grown, |body| {
-            let slots = body.slots_mut();
-            for (target, source) in slots.iter_mut().zip(existing.iter()) {
-                *target = *source;
-            }
-            let last = slots.len() - 1;
-            slots[last] = crate::proxy::PrivateSlot {
-                name: sym,
-                value: stored,
+            let proxy = vm.escape_scoped(proxy).as_proxy_gc().unwrap();
+            let previous = vm.gc_heap.read_payload(proxy, |body| body.private_elements);
+            let existing = if previous.is_null() {
+                Vec::new()
+            } else {
+                vm.gc_heap
+                    .read_payload(previous, |body| body.slots().to_vec())
             };
-            true
+            let name = vm.escape_scoped(name).as_symbol(&vm.gc_heap).unwrap();
+            let value = vm.escape_scoped(value);
+            vm.gc_heap.with_payload(grown, |body| {
+                let slots = body.slots_mut();
+                slots[..len].copy_from_slice(&existing);
+                slots[len] = crate::proxy::PrivateSlot { name, value };
+            });
+            vm.gc_heap
+                .with_payload(proxy, |body| body.private_elements = grown);
+            vm.gc_heap.record_write(proxy, &grown);
+            for slot in &existing {
+                vm.gc_heap.record_write(grown, &slot.name);
+                vm.gc_heap.record_write(grown, &slot.value);
+            }
+            vm.gc_heap.record_write(grown, &name);
+            vm.gc_heap.record_write(grown, &value);
         });
-        self.gc_heap
-            .with_payload(proxy_handle, |body| body.private_elements = grown);
-        // The list handle and every pair were installed by raw payload
-        // writes, so record the edges the barrier would have.
-        self.gc_heap.record_write(proxy_handle, &grown);
-        for slot in &existing {
-            self.gc_heap
-                .record_write(grown, &crate::Value::symbol(slot.name));
-            self.gc_heap.record_write(grown, &slot.value);
-        }
-        self.gc_heap.record_write(grown, &name_value);
-        self.gc_heap.record_write(grown, &stored);
     }
 
     pub(crate) fn private_element_lookup(

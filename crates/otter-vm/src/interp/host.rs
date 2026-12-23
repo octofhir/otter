@@ -670,9 +670,7 @@ impl Interpreter {
         // order is identical on every isolate. Only the body handle is
         // walked — one slot per symbol, state-independent; the wrapper's
         // description cache is re-read from the restored body.
-        for symbol in self.well_known_symbols.entries() {
-            symbol.visit_handle_slot(visitor);
-        }
+        self.well_known_symbols.visit_handles(visitor);
         // The error class registry's sixteen prototype/constructor
         // handles are realm-authoritative, fixed in count and order.
         self.error_classes.trace_gc_roots(visitor);

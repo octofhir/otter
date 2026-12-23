@@ -144,32 +144,27 @@ impl CallRequest {
     /// Trace a complete active return-anchor request before child publication.
     ///
     /// # Safety
-    /// The stopped synchronous owner retains each initialized source span until
-    /// transfer. Pointer/count validation is structural; publishers also prove
-    /// the backing allocation's full readable extent before any collecting step.
+    /// An active return anchor owns initialized, writable argument and
+    /// register spans for the duration of this pause. Only individually
+    /// borrowed words may alias another published frame's register cells.
     pub(crate) unsafe fn trace_return_roots(
-        &self,
+        &mut self,
         visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
     ) {
         assert_ne!(self.caller_return_pc, 0);
         assert_ne!(self.caller, 0);
         for value in [
-            &self.callee,
-            &self.receiver,
-            &self.new_target,
-            &self.construct_receiver,
+            &mut self.callee,
+            &mut self.receiver,
+            &mut self.new_target,
+            &mut self.construct_receiver,
         ] {
-            value.trace_value_slots(visitor);
+            value.trace_value_slot_mut(visitor);
         }
-        for slot in [
-            std::ptr::addr_of!(self.arguments_object).cast::<otter_gc::raw::RawGc>(),
-            std::ptr::addr_of!(self.construct_layout).cast(),
-            std::ptr::addr_of!(self.derived_this_context).cast(),
-        ] {
-            if unsafe { (*slot).0 } != 0 {
-                visitor(slot.cast_mut());
-            }
-        }
+        use crate::frame_state::FrameEdges;
+        visitor.handle(&mut self.arguments_object);
+        visitor.handle(&mut self.construct_layout);
+        visitor.handle(&mut self.derived_this_context);
         assert!(self.initial_register_count <= u32::from(self.header.register_count));
         for (pointer, count) in [
             (self.arguments, self.argument_count),
@@ -187,7 +182,10 @@ impl CallRequest {
                 .expect("initialized request span size");
             assert!(pointer.addr().checked_add(bytes).is_some());
             for index in 0..count as usize {
-                unsafe { (&*pointer.add(index)).trace_value_slots(visitor) };
+                // SAFETY: the active publisher retains writable word storage
+                // until transfer. Do not construct a shared reference to Value.
+                let cell = unsafe { &*pointer.add(index).cast::<std::cell::Cell<Value>>() };
+                Value::trace_root_cell(cell, visitor);
             }
         }
     }

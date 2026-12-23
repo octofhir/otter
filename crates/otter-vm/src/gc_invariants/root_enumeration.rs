@@ -58,14 +58,43 @@ fn pending_uncaught_throw_is_enumerated_as_a_root() {
     interp.set_pending_uncaught_throw(crate::Value::object(thrown));
 
     let expected_slot = interp
-        .pending_uncaught_throw_for_trace()
-        .expect("pending throw") as *const crate::Value as *mut RawGc;
+        .pending_uncaught_throw
+        .as_ref()
+        .expect("pending throw")
+        .as_mut_ptr()
+        .cast::<RawGc>();
     let mut found = false;
     RuntimeState::new(&interp).trace_roots(otter_gc::RootSet::All, &mut |slot| {
         found |= slot == expected_slot;
     });
 
     assert!(found, "pending uncaught throw must be part of the root set");
+}
+
+#[test]
+fn throw_completion_and_regexp_subject_follow_young_string() {
+    let mut vm = Interpreter::new().unwrap();
+    let subject = crate::JsString::from_str("relocated subject", vm.gc_heap_mut()).unwrap();
+    let value = crate::Value::string(subject);
+    let before = value.as_raw_gc().unwrap();
+    vm.set_pending_uncaught_throw(value);
+    vm.completed_activation_result = Some(crate::gc_trace::RootCell::new(value));
+    vm.regexp_legacy.set_input(value);
+    vm.collect_minor_tracing_runtime_roots();
+
+    let moved = vm.take_pending_uncaught_throw().unwrap();
+    assert_ne!(before, moved.as_raw_gc().unwrap());
+    assert_eq!(vm.take_activation_result(), moved);
+    assert_eq!(vm.regexp_legacy.input(), Some(moved));
+    assert_eq!(
+        moved
+            .as_string(vm.gc_heap())
+            .unwrap()
+            .to_lossy_string(vm.gc_heap()),
+        "relocated subject"
+    );
+    assert!(vm.take_pending_uncaught_throw().is_none());
+    assert!(vm.take_activation_result().is_undefined());
 }
 
 #[test]

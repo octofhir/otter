@@ -233,7 +233,11 @@ fn user_throw_identity_is_owned_by_the_pending_root_through_real_moving_gc() {
     let before = vm.gc_heap().gc_cycle_counts();
     vm.collect_minor_tracing_runtime_roots();
     assert!(vm.gc_heap().gc_cycle_counts().0 > before.0);
-    let expected = vm.pending_uncaught_throw.expect("live pending exception");
+    let expected = vm
+        .pending_uncaught_throw
+        .as_ref()
+        .map(crate::gc_trace::RootCell::get)
+        .expect("live pending exception");
     assert_ne!(expected.as_object().unwrap().offset(), original);
     NativeCtx::with_host_context(&mut vm, NativeCallInfo::default_call(), None, |ctx| {
         ctx.scope(|scope| {
@@ -257,7 +261,11 @@ fn user_throw_identity_is_owned_by_the_pending_root_through_real_moving_gc() {
         });
     vm.force_gc()
         .expect("real full collection while only pending throw owns the symbol");
-    let expected = vm.pending_uncaught_throw.expect("pending symbol");
+    let expected = vm
+        .pending_uncaught_throw
+        .as_ref()
+        .map(crate::gc_trace::RootCell::get)
+        .expect("pending symbol");
     assert!(expected.is_symbol());
     NativeCtx::with_host_context(&mut vm, NativeCallInfo::default_call(), None, |ctx| {
         ctx.scope(|scope| {

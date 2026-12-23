@@ -502,6 +502,26 @@ pub enum GeneratorResumeKind {
     Throw(Value),
 }
 
+/// The pending pair owns both elements until its slab is initialized.
+/// Keep the tenured iterator live across the allocation, including its source.
+fn iterator_entry(
+    heap: &mut otter_gc::GcHeap,
+    iter: IteratorHandle,
+    key: Value,
+    value: Value,
+) -> Result<Value, VmError> {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let _iterator = scope.local(iter);
+    crate::array::from_values_with_roots(
+        heap,
+        &mut [key, value],
+        otter_gc::SitePlacement::Young(0),
+        &mut |_| {},
+    )
+    .map(Value::array)
+    .map_err(VmError::from)
+}
+
 /// Drive an iterator one step. Returns `(value, done)`. Once an
 /// iterator hands back `done = true`, its state transitions to
 /// `Exhausted` so subsequent calls are stable no-ops (matches the
@@ -600,25 +620,13 @@ pub(crate) fn step_iterator(
             } else {
                 let v = crate::array::get(array, gc_heap, index);
                 let index_val = Value::number(crate::number::NumberValue::from_f64(index as f64));
-                // Materialise [index, value] dense array. Roots both
-                // operands via the visitor so a GC during allocation
-                // sees them.
-                let pair = {
-                    let array_root = Value::array(array);
-                    let mut visitor = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                        array_root.trace_value_slots(visit);
-                        index_val.trace_value_slots(visit);
-                        v.trace_value_slots(visit);
-                    };
-                    crate::array::from_elements_with_roots(gc_heap, [index_val, v], &mut visitor)
-                        .map_err(|_| VmError::TypeMismatch)?
-                };
+                let pair = iterator_entry(gc_heap, iter, index_val, v)?;
                 gc_heap.with_payload(iter, |state| {
                     if let IteratorState::ArrayEntry { index, .. } = &mut **state {
                         *index += 1;
                     }
                 });
-                Some(Value::array(pair))
+                Some(pair)
             }
         }
         FastIteratorSnapshot::ArrayLike(object, index, kind) => {
@@ -666,20 +674,9 @@ pub(crate) fn step_iterator(
                             .unwrap_or_else(Value::undefined);
                         let index_val =
                             Value::number(crate::number::NumberValue::from_f64(index as f64));
-                        let pair = {
-                            let mut visitor = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                                index_val.trace_value_slots(visit);
-                                element.trace_value_slots(visit);
-                            };
-                            crate::array::from_elements_with_roots(
-                                gc_heap,
-                                [index_val, element],
-                                &mut visitor,
-                            )
-                            .map_err(|_| VmError::TypeMismatch)?
-                        };
+                        let pair = iterator_entry(gc_heap, iter, index_val, element)?;
                         advance(gc_heap);
-                        Some(Value::array(pair))
+                        Some(pair)
                     }
                 }
             }
@@ -720,20 +717,9 @@ pub(crate) fn step_iterator(
                     ArrayIterKind::Entry => {
                         let index_val =
                             Value::number(crate::number::NumberValue::from_f64(index as f64));
-                        let pair = {
-                            let mut visitor = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                                index_val.trace_value_slots(visit);
-                                element.trace_value_slots(visit);
-                            };
-                            crate::array::from_elements_with_roots(
-                                gc_heap,
-                                [index_val, element],
-                                &mut visitor,
-                            )
-                            .map_err(|_| VmError::TypeMismatch)?
-                        };
+                        let pair = iterator_entry(gc_heap, iter, index_val, element)?;
                         advance(gc_heap);
-                        Some(Value::array(pair))
+                        Some(pair)
                     }
                 }
             }
@@ -772,23 +758,7 @@ pub(crate) fn step_iterator(
                 Some(match kind {
                     MapIteratorKind::Key => key,
                     MapIteratorKind::Value => value,
-                    MapIteratorKind::Entry => {
-                        let pair = {
-                            let map_root = Value::map(map);
-                            let mut visitor = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                                map_root.trace_value_slots(visit);
-                                key.trace_value_slots(visit);
-                                value.trace_value_slots(visit);
-                            };
-                            crate::array::from_elements_with_roots(
-                                gc_heap,
-                                [key, value],
-                                &mut visitor,
-                            )
-                            .map_err(|_| VmError::TypeMismatch)?
-                        };
-                        Value::array(pair)
-                    }
+                    MapIteratorKind::Entry => iterator_entry(gc_heap, iter, key, value)?,
                 })
             } else {
                 None
@@ -805,22 +775,7 @@ pub(crate) fn step_iterator(
                 });
                 Some(match kind {
                     SetIteratorKind::Value => value,
-                    SetIteratorKind::Entry => {
-                        let pair = {
-                            let set_root = Value::set(set);
-                            let mut visitor = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                                set_root.trace_value_slots(visit);
-                                value.trace_value_slots(visit);
-                            };
-                            crate::array::from_elements_with_roots(
-                                gc_heap,
-                                [value, value],
-                                &mut visitor,
-                            )
-                            .map_err(|_| VmError::TypeMismatch)?
-                        };
-                        Value::array(pair)
-                    }
+                    SetIteratorKind::Entry => iterator_entry(gc_heap, iter, value, value)?,
                 })
             } else {
                 None

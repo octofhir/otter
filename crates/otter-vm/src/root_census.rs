@@ -320,8 +320,8 @@ impl Interpreter {
         push(
             "pending_throws",
             count(|v| {
-                if let Some(value) = self.pending_uncaught_throw_for_trace() {
-                    value.trace_value_slots(v);
+                if let Some(value) = self.pending_uncaught_throw.as_ref() {
+                    value.trace(v);
                 }
             }),
         );

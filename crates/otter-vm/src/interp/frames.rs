@@ -466,6 +466,8 @@ impl Interpreter {
     /// the actual child/pending anchor even if old PC/call-site words are stale.
     pub(crate) fn trace_native_jit_activations(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
         if let Some(context) = self.jit_context {
+            // SAFETY: the stopped owner retains the mailbox. Read the anchor
+            // before taking exclusive access to a published request.
             let pending = unsafe { &(*context.as_ptr()).pending_call };
             if pending.caller_return_pc != 0 {
                 assert!(
@@ -476,7 +478,7 @@ impl Interpreter {
                 // SAFETY: the stopped native extent retains initialized request
                 // fields and source spans. Admission/classification never hides
                 // these roots behind a stale callable register.
-                unsafe { pending.trace_return_roots(visitor) };
+                unsafe { (*context.as_ptr()).pending_call.trace_return_roots(visitor) };
             }
         }
         for (native, child) in self.jit_native_frames_with_children() {

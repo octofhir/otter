@@ -22,7 +22,7 @@ use crate::error_classes::ErrorClassRegistry;
 use crate::microtask::MicrotaskQueue;
 use crate::native_function::NativeFunction;
 use crate::persistent_roots::PersistentRoots;
-use crate::symbol::{JsSymbol, SymbolRegistry, WellKnownSymbols};
+use crate::symbol::{SymbolRegistry, WellKnownSymbols};
 use crate::timers::TimerCallbacks;
 use otter_gc::raw::RawGc;
 
@@ -166,20 +166,10 @@ impl GcTrace for DynamicImportRegistry {
     }
 }
 
-impl GcTrace for JsSymbol {
-    /// Emit the storage address of the embedded `SymbolHandle` so the
-    /// scavenger can rewrite the compressed offset if the body moves.
-    fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.trace_value_slots(visitor);
-    }
-}
-
 impl GcTrace for WellKnownSymbols {
     /// Visit each well-known singleton so its body stays live.
     fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        for sym in self.entries() {
-            sym.trace_gc_roots(visitor);
-        }
+        self.visit_handles(visitor);
     }
 }
 
@@ -187,7 +177,7 @@ impl GcTrace for SymbolRegistry {
     /// Visit every registered symbol so `Symbol.for(k)` survivors stay
     /// live across collections.
     fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.for_each_entry(|sym| sym.trace_gc_roots(visitor));
+        self.trace_slots(visitor);
     }
 }
 

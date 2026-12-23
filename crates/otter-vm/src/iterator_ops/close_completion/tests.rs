@@ -131,7 +131,10 @@ fn collecting_return_get_and_call_preserve_incoming_throw_or_exact_absence() {
                         let interp = scope.context().interp_mut();
                         if has_incoming {
                             assert_eq!(
-                                interp.pending_uncaught_throw,
+                                interp
+                                    .pending_uncaught_throw
+                                    .as_ref()
+                                    .map(crate::gc_trace::RootCell::get),
                                 interp.persistent_root_get(root)
                             );
                         } else {

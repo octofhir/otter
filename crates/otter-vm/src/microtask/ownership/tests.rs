@@ -412,6 +412,8 @@ fn reporter_scope_preserves_moved_throw_on_unhandled_or_catchable_failure() {
                         .context()
                         .interp_mut()
                         .pending_uncaught_throw
+                        .as_ref()
+                        .map(crate::gc_trace::RootCell::get)
                         .ok_or(NativeError::InvalidOperand)?;
                     let value = scope.value(value);
                     scope
@@ -445,7 +447,12 @@ fn reporter_scope_preserves_moved_throw_on_unhandled_or_catchable_failure() {
         assert_eq!(error.message(), VmError::Uncaught.to_string());
         let current = vm.persistent_root_get(original).unwrap();
         assert_ne!(current.as_object().unwrap().offset(), before);
-        assert_eq!(vm.pending_uncaught_throw, Some(current));
+        assert_eq!(
+            vm.pending_uncaught_throw
+                .as_ref()
+                .map(crate::gc_trace::RootCell::get),
+            Some(current)
+        );
         assert_eq!(vm.error_detail(), error.detail);
         vm.persistent_root_remove(original);
     }
@@ -920,7 +927,12 @@ fn native_none_generator_next_return_throw_resolve_parked_source_and_move_return
             assert!(matches!(error, NativeError::Thrown { .. }));
             let current_child = scope.raw(child);
             assert_eq!(
-                scope.context().interp_mut().pending_uncaught_throw,
+                scope
+                    .context()
+                    .interp_mut()
+                    .pending_uncaught_throw
+                    .as_ref()
+                    .map(crate::gc_trace::RootCell::get),
                 Some(current_child)
             );
             assert!(scope.context().execution_context().is_none());

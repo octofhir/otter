@@ -432,7 +432,7 @@ pub(crate) struct RealmState {
     pub(crate) rejection_tracker: crate::promise_rejection::RejectionTracker,
     /// Per-realm `%Intl%.[[FallbackSymbol]]` — a fresh Symbol per realm per
     /// ECMA-402; parked here while the realm is inactive.
-    pub(crate) intl_fallback_symbol: Option<crate::symbol::JsSymbol>,
+    pub(crate) intl_fallback_symbol: Option<gc_trace::RootCell<crate::symbol::SymbolHandle>>,
 }
 
 impl RealmState {
@@ -446,7 +446,7 @@ impl RealmState {
             array.trace_handle(visitor);
         }
         if let Some(symbol) = &self.intl_fallback_symbol {
-            symbol.trace_value_slots(visitor);
+            symbol.trace_handle(visitor);
         }
         for object in self
             .module_environments
@@ -1296,11 +1296,11 @@ pub struct Interpreter {
     /// only return [`VmError::Uncaught`] to its caller, so the
     /// original thrown value is preserved here until the outer
     /// dispatch loop re-throws it on the still-live caller stack.
-    pending_uncaught_throw: Option<Value>,
+    pending_uncaught_throw: Option<crate::gc_trace::RootCell<Value>>,
     /// Completion of an async activation whose throw was absorbed into its
     /// result promise: that promise, delivered by the dispatch loop when the
     /// activation leaves. A collector root.
-    completed_activation_result: Option<Value>,
+    completed_activation_result: Option<crate::gc_trace::RootCell<Value>>,
     /// Whether the throw now escaping came from reporting a rejected promise
     /// nobody handled. Node names that origin `'unhandledRejection'` when it
     /// offers the throw to `process`, and the host reads this to tell the two
@@ -1379,7 +1379,7 @@ pub struct Interpreter {
     /// compatibility path (`Intl.DateTimeFormat.call(obj)` /
     /// `Intl.NumberFormat.call(obj)` on an instance-shaped receiver).
     /// Traced as a GC root once created.
-    intl_fallback_symbol: Option<crate::symbol::JsSymbol>,
+    intl_fallback_symbol: Option<gc_trace::RootCell<crate::symbol::SymbolHandle>>,
     /// The eight `typeof` result strings, created on first use and shared
     /// by every `typeof` so the operator never allocates. Traced as GC roots
     /// once created.
@@ -1589,13 +1589,13 @@ impl Interpreter {
     pub(crate) fn intl_fallback_symbol(
         &mut self,
     ) -> Result<crate::symbol::JsSymbol, otter_gc::OutOfMemory> {
-        if let Some(symbol) = self.intl_fallback_symbol {
+        if let Some(symbol) = self.existing_intl_fallback_symbol() {
             return Ok(symbol);
         }
         let description =
             crate::JsString::from_str("IntlLegacyConstructedSymbol", &mut self.gc_heap)?;
         let symbol = crate::symbol::JsSymbol::new(&mut self.gc_heap, Some(description))?;
-        self.intl_fallback_symbol = Some(symbol);
+        self.intl_fallback_symbol = Some(gc_trace::RootCell::new(symbol.handle()));
         Ok(symbol)
     }
 
@@ -1619,9 +1619,10 @@ impl Interpreter {
         &self.typeof_strings
     }
 
-    /// Trace accessor for the lazily-created legacy Intl fallback symbol.
-    pub(crate) fn intl_fallback_symbol_for_trace(&self) -> Option<&crate::symbol::JsSymbol> {
-        self.intl_fallback_symbol.as_ref()
+    pub(crate) fn existing_intl_fallback_symbol(&self) -> Option<crate::symbol::JsSymbol> {
+        self.intl_fallback_symbol
+            .as_ref()
+            .map(|slot| crate::symbol::JsSymbol::from_handle(&self.gc_heap, slot.get()))
     }
 
     /// Push `value` into JSON's strict-stack range in the shared handle arena,

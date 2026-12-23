@@ -1983,32 +1983,6 @@ impl Value {
     // GC tracing
     // -----------------------------------------------------------------------
 
-    /// Walk the `Gc<…>` slot held directly inside `self` and yield its
-    /// slot pointer to `visitor`.
-    ///
-    /// A heap-cell `Value` stores the full `cage_base + offset` address;
-    /// its low 32 bits are the compressed GC offset (the cage is 4 GiB-
-    /// aligned) and its high 32 bits are the constant cage prefix. The
-    /// low word lives at byte offset `0..4` on little-endian targets, so
-    /// `&self.0` cast to `*mut RawGc` is a valid offset slot: the
-    /// collector rewrites those 4 bytes in place on relocation and the
-    /// full address tracks the move automatically.
-    ///
-    /// Immediates and numbers hold no GC slot and are skipped.
-    #[allow(dead_code)]
-    pub fn trace_value_slots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        if is_cell_bits(self.0) {
-            debug_assert_eq!(
-                self.0 >> 32,
-                (otter_gc::cage_base() as u64) >> 32,
-                "trace_value_slots: cell bits {:#x} have a non-cage high word — a foreign 8-byte pointer (Arc/Box) is being traced as a Value",
-                self.0,
-            );
-            let slot = &self.0 as *const u64 as *mut otter_gc::raw::RawGc;
-            visitor(slot);
-        }
-    }
-
     /// Trace a collector-writable tagged word through its interior-mutable
     /// storage. Both allocation callbacks borrow the same cells, so the
     /// initializer sees any relocation performed during root traversal.

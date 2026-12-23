@@ -154,7 +154,7 @@ impl otter_gc::SafeTraceable for SymbolPropsBody {
             // relocate with the table: symbol property lookup is handle
             // identity, so an unvisited key would compare unequal to the
             // relocated well-known symbol after a snapshot restore.
-            sym.trace_value_slots(v);
+            sym.trace_slots(v);
             match &mut slot.kind {
                 SlotKind::Data => slot.value.trace_value_slot_mut(v),
                 SlotKind::Accessor(pair) => {

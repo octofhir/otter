@@ -20,6 +20,8 @@
 //! # See also
 //! - <https://github.com/tc39/proposal-regexp-legacy-features>
 
+#![forbid(unsafe_code)]
+
 use crate::Value;
 
 /// Number of `$1` … `$9` capture slots the accessors expose.
@@ -30,7 +32,7 @@ pub(crate) const LEGACY_CAPTURE_SLOTS: usize = 9;
 pub(crate) struct RegExpLegacyState {
     /// Subject of the last legacy-enabled match, or of the last
     /// `RegExp.input` assignment. Always a string value.
-    input: Option<Value>,
+    input: Option<crate::gc_trace::RootCell<Value>>,
     /// Every group's `[start, end)` inside `input`, group zero first, the
     /// way the matcher reported them ([`NO_OFFSET`] for a group that did not
     /// participate); empty before the first match. The accessors derive
@@ -49,7 +51,7 @@ impl RegExpLegacyState {
         matched: std::ops::Range<usize>,
         captures: impl Iterator<Item = Option<std::ops::Range<usize>>>,
     ) {
-        self.input = Some(input);
+        self.input = Some(crate::gc_trace::RootCell::new(input));
         self.offsets.clear();
         self.offsets
             .extend_from_slice(&[matched.start as u32, matched.end as u32]);
@@ -70,24 +72,17 @@ impl RegExpLegacyState {
         input: Value,
         slots: impl crate::regexp::engine::MatchGroups,
     ) {
-        self.input = Some(input);
+        self.input = Some(crate::gc_trace::RootCell::new(input));
         let groups = slots.groups();
         self.offsets.clear();
         self.offsets.reserve(2 * groups);
-        let words = self.offsets.as_mut_ptr();
         for index in 0..groups {
             let (start, end) = match slots.group(index) {
                 Some(range) => (range.start as u32, range.end as u32),
                 None => (NO_OFFSET, NO_OFFSET),
             };
-            // SAFETY: `2 * groups` words were reserved above.
-            unsafe {
-                words.add(2 * index).write(start);
-                words.add(2 * index + 1).write(end);
-            }
+            self.offsets.extend_from_slice(&[start, end]);
         }
-        // SAFETY: every word below `2 * groups` was written above.
-        unsafe { self.offsets.set_len(2 * groups) };
     }
 
     /// Record one successful match from its group offsets (see
@@ -97,7 +92,7 @@ impl RegExpLegacyState {
         input: Value,
         offsets: &crate::regexp::engine::MatchOffsets,
     ) {
-        self.input = Some(input);
+        self.input = Some(crate::gc_trace::RootCell::new(input));
         // A match records a handful of offsets: an element loop, not a
         // library copy.
         self.offsets.clear();
@@ -117,12 +112,12 @@ impl RegExpLegacyState {
     /// Replace the subject without disturbing the recorded ranges, per
     /// `set RegExp.input`.
     pub(crate) fn set_input(&mut self, input: Value) {
-        self.input = Some(input);
+        self.input = Some(crate::gc_trace::RootCell::new(input));
     }
 
     /// The recorded subject, if any.
     pub(crate) fn input(&self) -> Option<Value> {
-        self.input
+        self.input.as_ref().map(crate::gc_trace::RootCell::get)
     }
 
     /// Slice bounds for one named legacy property, or `None` when the
@@ -154,7 +149,7 @@ impl RegExpLegacyState {
     /// Visit the one GC handle the state owns.
     pub(crate) fn trace_roots(&self, visitor: &mut crate::gc_trace::GcRootVisitor<'_>) {
         if let Some(input) = &self.input {
-            input.trace_value_slots(visitor);
+            input.trace(visitor);
         }
     }
 }

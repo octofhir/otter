@@ -557,7 +557,7 @@ pub(crate) fn unwrap_legacy_receiver(
     if let Some(intl) = receiver.as_intl(ctx.heap()) {
         return Ok(Some(intl));
     }
-    let Some(symbol) = ctx.cx.interp.intl_fallback_symbol_for_trace().copied() else {
+    let Some(symbol) = ctx.cx.interp.existing_intl_fallback_symbol() else {
         return Ok(None);
     };
     if let Some(object) = receiver.as_object() {

@@ -249,10 +249,7 @@ impl Interpreter {
             // without writing back to a caller register. An async activation
             // that absorbed its throw completes with its rejected result
             // promise.
-            let result = self
-                .completed_activation_result
-                .take()
-                .unwrap_or_else(Value::undefined);
+            let result = self.take_activation_result();
             return Ok(DispatchOutcome::Returned(result));
         };
         let entered_function = entered
@@ -333,10 +330,7 @@ impl Interpreter {
                 .flags
                 .contains(crate::native_abi::NativeFrameFlags::COMPLETED)
             {
-                let result = self
-                    .completed_activation_result
-                    .take()
-                    .unwrap_or_else(Value::undefined);
+                let result = self.take_activation_result();
                 return Ok(DispatchOutcome::Returned(result));
             }
             // The PC lives in a register while opcodes only compute: an

@@ -59,6 +59,8 @@ fn deferred_text_job_does_not_consume_a_preceding_turns_moved_throw() {
     assert!(vm.gc_heap().gc_cycle_counts().0 > before.0);
     assert_ne!(
         vm.pending_uncaught_throw
+            .as_ref()
+            .map(crate::gc_trace::RootCell::get)
             .unwrap()
             .as_object()
             .unwrap()
@@ -143,7 +145,14 @@ impl IntoJs for FreshThrow {
         cx.ctx().interp_mut().collect_minor_tracing_runtime_roots();
         assert!(cx.heap().gc_cycle_counts().0 > before.0);
         let current = cx.escape(thrown);
-        assert_eq!(cx.ctx().interp_mut().pending_uncaught_throw, Some(current));
+        assert_eq!(
+            cx.ctx()
+                .interp_mut()
+                .pending_uncaught_throw
+                .as_ref()
+                .map(crate::gc_trace::RootCell::get),
+            Some(current)
+        );
         self.after
             .store(current.as_object().unwrap().offset(), Ordering::SeqCst);
         Err(JsError::from_native(error))

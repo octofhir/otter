@@ -234,7 +234,7 @@ so denied imports fail at resolve time, not at call time.
 Replaces hand-written `Traceable` impls on GC body structs. The
 derive walks fields:
 
-- `Gc<T>` / `Value` → emit `slot.trace_value_slots(visitor)`
+- `Gc<T>` / `Value` → call `PeltField::pelt_trace` on the mutable field
 - `Option<Gc<T>>` → emit conditional trace
 - `[Gc<T>; N]` / `SmallVec<[Gc<T>; _]>` → emit per-element trace
 - Plain `Copy` primitives / non-GC fields → skip

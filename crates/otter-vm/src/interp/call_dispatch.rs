@@ -392,7 +392,7 @@ fn interpreter_turn(ctx: *mut JitCtx, entering: bool) -> NativeResultPair {
         }
         Ok(DispatchOutcome::Tier(entry)) => tier_request(ctx, entry),
         Ok(DispatchOutcome::Returned(value)) => NativeResultPair::success(value),
-        Err(VmError::Uncaught) => match vm.pending_uncaught_throw.take() {
+        Err(VmError::Uncaught) => match vm.take_pending_uncaught_throw() {
             Some(exception) => NativeResultPair::throw_value(exception),
             None => NativeResultPair::fatal_internal(),
         },
@@ -421,7 +421,7 @@ fn enter_lazy_body(
     if let Err(error) = vm.compile_lazy_body(context, function_id, closure_context) {
         vm.frame_release_cold(record);
         return match error {
-            VmError::Uncaught => match vm.pending_uncaught_throw.take() {
+            VmError::Uncaught => match vm.take_pending_uncaught_throw() {
                 Some(exception) => NativeResultPair::throw_value(exception),
                 None => NativeResultPair::fatal_internal(),
             },

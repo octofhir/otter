@@ -124,7 +124,13 @@ fn check(fatal: bool) {
                     );
                 } else {
                     result.expect("catchable cleanup loses to the incoming throw");
-                    assert_eq!(interp.pending_uncaught_throw, Some(current));
+                    assert_eq!(
+                        interp
+                            .pending_uncaught_throw
+                            .as_ref()
+                            .map(crate::gc_trace::RootCell::get),
+                        Some(current)
+                    );
                     assert_eq!(
                         interp.error_detail(),
                         Some(crate::ErrorDetail::Uncaught("original completion".into()))

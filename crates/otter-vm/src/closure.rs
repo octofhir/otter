@@ -709,12 +709,6 @@ impl JsClosure {
     pub fn identity_addr(self) -> *const () {
         self.handle.offset() as usize as *const ()
     }
-
-    /// Visit the embedded GC handle slot during root tracing.
-    pub fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = &self.handle as *const JsClosureHandle as *mut RawGc;
-        visitor(p);
-    }
 }
 
 /// Allocate one closure over `context` (a context value or `undefined`).

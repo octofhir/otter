@@ -1255,11 +1255,11 @@ impl otter_gc::SafeTraceable for ExoticSlots {
             data.trace_gc_slots(v);
         }
         // Wrapper internal slots hold heap handles that may be young.
-        if let Some(string) = &self.string_data {
+        if let Some(string) = &mut self.string_data {
             string.trace_handle_slot(v);
         }
-        if let Some(symbol) = &self.symbol_data {
-            symbol.trace_value_slots(v);
+        if let Some(symbol) = &mut self.symbol_data {
+            symbol.trace_slots(v);
         }
         if let Some(bigint) = &mut self.bigint_data {
             bigint.trace_handle_slot(v);

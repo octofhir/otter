@@ -21,8 +21,6 @@
 use crate::native_abi::CommittedValueError;
 use smallvec::SmallVec;
 
-use otter_gc::raw::RawGc;
-
 use super::{
     MetadataProtoSet, canonical_numeric_index_string, regexp_ensure_expando,
     typed_array_integer_index,
@@ -1275,16 +1273,15 @@ impl Interpreter {
             let bag = if let Some(bag) = p.expando(&self.gc_heap) {
                 bag
             } else {
-                let p_value = receiver;
-                let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                    p_value.trace_value_slots(visitor);
-                };
+                let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+                let promise = scope.local(p.body_handle());
                 let bag = crate::object::alloc_dictionary_object_with_roots(
                     &mut self.gc_heap,
-                    &mut external_visit,
+                    &mut |_| {},
                 )
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-                p.set_expando(&mut self.gc_heap, bag);
+                crate::promise::PurePromise::from_gc(promise.get())
+                    .set_expando(&mut self.gc_heap, bag);
                 bag
             };
             Some(bag)

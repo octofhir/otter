@@ -586,7 +586,7 @@ impl Interpreter {
                     }
                     let value = vm.escape_scoped(thrown);
                     let display = vm.render_thrown(&value);
-                    vm.pending_uncaught_throw = Some(value);
+                    vm.set_pending_uncaught_throw(value);
                     return Err(vm.err_uncaught(display.into()));
                 }
                 let frame = stack.last_mut().expect("frame present");
@@ -612,7 +612,9 @@ impl Interpreter {
                         .result_promise;
                     vm.frame_release_cold(popped);
                     // The rejected promise is the activation's completion.
-                    vm.completed_activation_result = Some(Value::promise(result_promise));
+                    vm.completed_activation_result = Some(crate::gc_trace::RootCell::new(
+                        Value::promise(result_promise),
+                    ));
                     let reason = vm.escape_scoped(thrown);
                     let jobs = result_promise.reject(&mut vm.gc_heap, reason);
                     vm.note_settle_rejection(&jobs, Some(context));

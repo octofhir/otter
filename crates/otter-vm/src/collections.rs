@@ -2143,7 +2143,7 @@ mod tests {
             // Root the live local `key` through a real mutable raw pointer to
             // the local itself. The scavenger rewrites this slot in place to the
             // relocated address; deriving the slot from a shared `&self`
-            // (`key.trace_value_slots`) is UB the release optimizer exploits by
+            // is undefined behavior: the optimizer can invalidate the update by
             // assuming `key` is unchanged across the collection.
             visitor(std::ptr::addr_of_mut!(key) as *mut RawGc);
         };

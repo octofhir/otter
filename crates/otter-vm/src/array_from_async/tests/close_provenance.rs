@@ -152,7 +152,12 @@ fn close_with_incoming(getter: bool, fatal: bool, incoming: bool) {
                 assert_ne!(vm.pending_frames_for_test(), Some(&frames));
             } else if incoming {
                 result.expect("incoming catchable error wins");
-                assert_eq!(vm.pending_uncaught_throw, Some(current));
+                assert_eq!(
+                    vm.pending_uncaught_throw
+                        .as_ref()
+                        .map(crate::gc_trace::RootCell::get),
+                    Some(current)
+                );
                 assert_eq!(
                     vm.error_detail(),
                     Some(crate::ErrorDetail::Uncaught("original completion".into()))

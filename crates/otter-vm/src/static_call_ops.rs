@@ -33,7 +33,6 @@ use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
 use otter_bytecode::{Op, Operand, method_id};
-use otter_gc::raw::RawGc;
 use smallvec::SmallVec;
 
 use crate::{
@@ -150,16 +149,12 @@ impl Interpreter {
         let method =
             method_id::ArrayBufferMethod::from_u32(method_idx).ok_or(VmError::InvalidOperand)?;
         let result = self.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for arg in &args {
-                    arg.trace_value_slots(visitor);
-                }
-            };
+            // The stack owns the arguments. Only decoded lengths survive reservation.
             binary::dispatch::array_buffer_call_with_roots(
                 method,
                 ValueWindow::from(&args),
                 vm,
-                &mut external_visit,
+                &mut |_| {},
             )
         })?;
         finish_static_call(&mut stack[top_idx], dst, result)
@@ -178,16 +173,12 @@ impl Interpreter {
         let method = method_id::SharedArrayBufferMethod::from_u32(method_idx)
             .ok_or(VmError::InvalidOperand)?;
         let result = self.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for arg in &args {
-                    arg.trace_value_slots(visitor);
-                }
-            };
+            // The stack owns the arguments. Only decoded lengths survive reservation.
             binary::dispatch::shared_array_buffer_call_with_roots(
                 method,
                 ValueWindow::from(&args),
                 vm,
-                &mut external_visit,
+                &mut |_| {},
             )
         })?;
         finish_static_call(&mut stack[top_idx], dst, result)

@@ -162,7 +162,7 @@ impl otter_gc::SafeTraceable for PrivateSlotsBody {
 
     fn trace_slots_safe(&mut self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
         for slot in self.slots_mut() {
-            slot.name.trace_value_slots(visitor);
+            slot.name.trace_slots(visitor);
             slot.value.trace_value_slot_mut(visitor);
         }
     }

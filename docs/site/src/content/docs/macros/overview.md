@@ -297,7 +297,7 @@ non-`#[pelt(skip)]` field is funneled through
 `otter_vm::pelt::PeltField::pelt_trace`, which has blanket impls for
 the leaf shapes every body actually uses:
 
-- `Value` → calls `Value::trace_value_slots`.
+- `Value` → calls `Value::trace_value_slot_mut` on the actual field, not a copy.
 - `Gc<T>` (and aliases such as `JsObject = Gc<ObjectBody>`,
   `UpvalueCell = Gc<UpvalueCellBody>`) → visitor receives the inline
   field address as `*mut RawGc`; `Gc::null()` is skipped so the

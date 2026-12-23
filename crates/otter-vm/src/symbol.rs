@@ -28,6 +28,8 @@
 //!   the old-space allocation. Copied preallocation operands are not reused.
 //! - `JsSymbol::ptr_eq` is the only correctness-bearing equality —
 //!   description text is informational, never compared for identity.
+//! - Singleton handles are stored in tag order. Snapshot restore fills those
+//!   cells before rebuilding the cache of old-space descriptions.
 //! - Well-known symbols are NOT placed in the [`SymbolRegistry`];
 //!   `Symbol.keyFor(Symbol.iterator)` returns `undefined` per spec.
 //! - The registry's keys are arbitrary user strings ("foo", "@k",
@@ -44,6 +46,9 @@
 //! - <https://tc39.es/ecma262/#sec-symbol.for>
 //! - <https://tc39.es/ecma262/#sec-symbol.keyfor>
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
+use crate::gc_trace::RootCell;
 use std::cell::RefCell;
 
 use otter_gc::raw::SlotVisitor;
@@ -196,35 +201,6 @@ impl JsSymbol {
         Ok(Self::from_handle(heap, inner))
     }
 
-    /// Construct a well-known symbol singleton. Used by
-    /// [`WellKnownSymbols::new`] only — user code reaches these
-    /// through `Symbol.<name>` static accessors.
-    ///
-    /// # Errors
-    ///
-    /// Surfaces [`otter_gc::OutOfMemory`] verbatim.
-    /// A shell whose body handle the snapshot root walk fills in. The
-    /// well-known tag is spec-fixed; the description cache is re-read
-    /// from the restored body by [`Self::refresh_from_body`].
-    #[must_use]
-    pub(crate) fn restored_shell(tag: WellKnown) -> Self {
-        Self {
-            inner: SymbolHandle::null(),
-            description: None,
-            well_known: Some(tag),
-            registered: false,
-            private_name: false,
-        }
-    }
-
-    /// Re-read the wrapper-side caches from the (restored) body.
-    pub(crate) fn refresh_from_body(&mut self, heap: &otter_gc::GcHeap) {
-        if self.inner.is_null() {
-            return;
-        }
-        self.description = heap.read_payload(self.inner, |body| body.description);
-    }
-
     /// Allocate a well-known symbol's body with its spec tag and
     /// description.
     ///
@@ -366,24 +342,10 @@ impl JsSymbol {
         }
     }
 
-    /// Visit the embedded GC handle so the scavenger can rewrite the
-    /// compressed offset in place if the body moves. Called from
-    /// [`crate::Value::trace_value_slots`] and from
-    /// [`crate::gc_trace::GcTrace`] adapters for the registry / table.
-    /// Visit only the body handle, unconditionally — one slot per
-    /// symbol regardless of description state. The snapshot root walk
-    /// needs a shape that does not depend on isolate state; the
-    /// wrapper's description/well-known fields are caches over the
-    /// body, re-read after a restore rewrites the handle.
-    pub(crate) fn visit_handle_slot(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = &self.inner as *const SymbolHandle as *mut otter_gc::raw::RawGc;
-        visitor(p);
-    }
-
-    pub(crate) fn trace_value_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        let p = &self.inner as *const SymbolHandle as *mut otter_gc::raw::RawGc;
-        visitor(p);
-        if let Some(description) = &self.description {
+    /// Forward the handle and the cached description in a writable owner.
+    pub(crate) fn trace_slots(&mut self, visitor: &mut SlotVisitor<'_>) {
+        visitor(std::ptr::from_mut(&mut self.inner).cast());
+        if let Some(description) = &mut self.description {
             description.trace_handle_slot(visitor);
         }
     }
@@ -392,7 +354,7 @@ impl JsSymbol {
 /// The edges a stored symbol key carries — the body handle and the
 /// description string — so a write barrier can remember them against
 /// whatever holds the key. Must stay in step with
-/// [`JsSymbol::trace_value_slots`]: an edge the tracer follows but the
+/// [`JsSymbol::trace_slots`]: an edge the tracer follows but the
 /// barrier does not record is an old parent the scavenger never re-traces.
 impl otter_gc::GcStore for JsSymbol {
     fn visit_gc_edges(&self, visitor: &mut dyn FnMut(otter_gc::GcEdge)) {
@@ -558,34 +520,39 @@ impl WellKnown {
     }
 }
 
-/// Per-interpreter table of well-known symbol singletons. Eagerly
-/// initialised during [`crate::Interpreter::new`] so any reader path
-/// can hand out the canonical `Rc` without an allocation.
+/// One snapshot slot per singleton. Descriptions are allocated old, owned
+/// by the symbol body and cached here for heap-free access.
+#[derive(Debug)]
+struct Singleton {
+    handle: RootCell<SymbolHandle>,
+    description: Option<JsString>,
+}
+
+/// Per-interpreter table in the declaration order of [`WellKnown`].
 #[derive(Debug)]
 pub struct WellKnownSymbols {
-    entries: Vec<JsSymbol>,
+    entries: Vec<Singleton>,
 }
 
 impl WellKnownSymbols {
-    /// A shell for the snapshot restore path: one entry per spec tag,
-    /// in [`WellKnown::all`] order, each holding a null body handle.
-    /// The snapshot root walk writes the restored handles through
-    /// [`JsSymbol::visit_handle_slot`]; call
-    /// [`Self::refresh_from_bodies`] afterwards to re-read the
-    /// wrapper-side caches from the restored bodies.
+    /// Snapshot restore fills the same handle cells the collector walks.
     #[must_use]
     pub(crate) fn restored_shell() -> Self {
         let entries = WellKnown::all()
             .iter()
-            .map(|tag| JsSymbol::restored_shell(*tag))
+            .map(|_| Singleton {
+                handle: RootCell::new(SymbolHandle::null()),
+                description: None,
+            })
             .collect();
         Self { entries }
     }
 
-    /// Re-read each wrapper's description cache from its restored body.
     pub(crate) fn refresh_from_bodies(&mut self, heap: &otter_gc::GcHeap) {
-        for symbol in &mut self.entries {
-            symbol.refresh_from_body(heap);
+        for entry in &mut self.entries {
+            if let Some(handle) = entry.handle.get_handle() {
+                entry.description = heap.read_payload(handle, |body| body.description);
+            }
         }
     }
 
@@ -612,7 +579,10 @@ impl WellKnownSymbols {
             let desc = JsString::from_handle(handle, gc_heap);
             let symbol = JsSymbol::well_known(gc_heap, *tag, desc)?;
             scope.local(symbol.handle());
-            entries.push(symbol);
+            entries.push(Singleton {
+                handle: RootCell::new(symbol.handle()),
+                description: symbol.description,
+            });
         }
         Ok(Self { entries })
     }
@@ -620,24 +590,27 @@ impl WellKnownSymbols {
     /// Keep every singleton reachable for the rest of the caller's scope.
     pub(crate) fn root_in(&self, scope: &otter_gc::HandleScope) {
         for symbol in &self.entries {
-            scope.local(symbol.handle());
+            scope.local(symbol.handle.get());
         }
     }
 
     /// Resolve a tag to its singleton symbol.
     #[must_use]
     pub fn get(&self, tag: WellKnown) -> JsSymbol {
-        // Linear scan over 13 entries; no observable cost.
-        self.entries
-            .iter()
-            .find(|s| s.well_known_tag() == Some(tag))
-            .cloned()
-            .expect("well-known table populated by new()")
+        let entry = &self.entries[tag as usize];
+        JsSymbol {
+            inner: entry.handle.get(),
+            description: entry.description,
+            well_known: Some(tag),
+            registered: false,
+            private_name: false,
+        }
     }
 
-    /// Iterate the singletons for root tracing.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &JsSymbol> {
-        self.entries.iter()
+    pub(crate) fn visit_handles(&self, visitor: &mut SlotVisitor<'_>) {
+        for entry in &self.entries {
+            entry.handle.trace_handle(visitor);
+        }
     }
 }
 
@@ -721,12 +694,10 @@ impl SymbolRegistry {
             .map(|(_, s)| *s)
     }
 
-    /// Run `f` against each registered symbol. Used by
-    /// [`crate::gc_trace::GcTrace`] to keep registry entries live
-    /// across collections.
-    pub(crate) fn for_each_entry(&self, mut f: impl FnMut(&JsSymbol)) {
-        for (_, sym) in self.entries.borrow().iter() {
-            f(sym);
+    /// Borrow the registry exclusively for the duration of forwarding.
+    pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
+        for (_, symbol) in self.entries.borrow_mut().iter_mut() {
+            symbol.trace_slots(visitor);
         }
     }
 
@@ -788,6 +759,18 @@ mod tests {
     fn well_known_table_returns_stable_singletons() {
         let mut gc = fresh_gc_heap();
         let table = WellKnownSymbols::new(&mut gc).unwrap();
+        for (index, &tag) in WellKnown::all().iter().enumerate() {
+            assert_eq!(tag as usize, index);
+            let symbol = table.get(tag);
+            assert_eq!(
+                gc.read_payload(symbol.handle(), |body| body.well_known),
+                Some(tag)
+            );
+            assert_eq!(
+                symbol.description().unwrap().to_lossy_string(&gc),
+                tag.description_text()
+            );
+        }
         let a = table.get(WellKnown::Iterator);
         let b = table.get(WellKnown::Iterator);
         assert!(a.ptr_eq(b));

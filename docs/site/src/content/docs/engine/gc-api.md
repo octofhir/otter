@@ -173,6 +173,12 @@ its registers, arguments and detached cold record belong to the continuation.
 The same field walk updates moved references and records edges when the
 frame is installed in an old generator or async continuation.
 
+Pending exceptions, completed async results and the last RegExp input
+live in writable root cells. The symbol registry lends its entries
+exclusively during forwarding. Well-known symbols have one handle cell
+per tag in declaration order. Their descriptions live in old space and
+are reloaded from the symbol bodies after snapshot restore.
+
 Realm intrinsics keep each prototype, callable and accessor handle in a
 `RootCell`. Collection skips null handles. Snapshot restore walks the same
 slots in the same order, including empty cells. This lets a fresh realm

@@ -27,13 +27,13 @@ impl SafeTraceable for Child {
 }
 
 fn child_value(heap: &mut GcHeap, marker: u64) -> Value {
-    Value::from_other_gc(heap.alloc(Child { marker }).expect("child").raw())
+    Value::from_cell(heap.alloc(Child { marker }).expect("child").raw())
 }
 
 fn assert_marker(heap: &GcHeap, value: Value, marker: u64) {
     let child = value
         .as_raw_gc()
-        .and_then(|raw| raw.checked_cast::<Child>())
+        .and_then(|raw| heap.cast_raw_if_type::<Child>(raw))
         .expect("live child");
     assert_eq!(heap.read_payload(child, |body| body.marker), marker);
 }
@@ -45,12 +45,7 @@ fn young_slab_relocation_refreshes_old_owner_cache_and_traces_children() {
     let scope = HandleScope::new(heap.handle_stack());
     let owner = scope.local(array::alloc_array_old_for_fixture(&mut heap).expect("old owner"));
     let child = scope.local(heap.alloc(Child { marker: 317 }).expect("young child"));
-    array::push(
-        owner.get(),
-        &mut heap,
-        Value::from_other_gc(child.get().raw()),
-    )
-    .expect("tagged slab");
+    array::push(owner.get(), &mut heap, Value::from_cell(child.get().raw())).expect("tagged slab");
     let (before, address) = heap.read_payload(owner.get(), |body| {
         (body.slab.offset(), body.elements_ptr.get())
     });
@@ -160,7 +155,7 @@ fn remembered_slot_keeps_child_already_evacuated_by_root() {
             array.get(),
             &mut heap,
             0,
-            Value::from_other_gc(child.get().raw()),
+            Value::from_cell(child.get().raw()),
         )
         .expect("store child");
         heap.collect_minor(EmptyRoots).expect("first relocation");
@@ -221,7 +216,7 @@ fn fill_reservation_updates_the_pending_child_before_bulk_stores() {
         &mut heap,
         0,
         128,
-        Value::from_other_gc(child.get().raw()),
+        Value::from_cell(child.get().raw()),
         &mut |_| {},
     )
     .expect("collecting fill reservation");

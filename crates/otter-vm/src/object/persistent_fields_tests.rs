@@ -87,7 +87,7 @@ fn grown_suffix_owns_copied_children_before_publication() {
                     &mut object,
                     &mut heap,
                     &format!("p{overflow_slot}"),
-                    Value::from_other_gc(child.get().raw())
+                    Value::from_cell(child.get().raw())
                 )
                 .expect("fixture assignment allocation")
             );
@@ -117,7 +117,7 @@ fn grown_suffix_owns_copied_children_before_publication() {
         assert_eq!(copied, stored, "each slab rewrites its own copied word");
         let child = copied
             .as_raw_gc()
-            .and_then(|raw| raw.checked_cast::<Child>())
+            .and_then(|raw| heap.cast_raw_if_type::<Child>(raw))
             .expect("live copied child");
         assert_ne!(child.offset(), original_child, "actual relocation");
         assert_eq!(heap.read_payload(child, |body| body.marker), 317);
@@ -126,7 +126,7 @@ fn grown_suffix_owns_copied_children_before_publication() {
         let copied = heap.read_payload(grown.get(), |body| unsafe { *body.words_ptr() });
         let child = copied
             .as_raw_gc()
-            .and_then(|raw| raw.checked_cast::<Child>())
+            .and_then(|raw| heap.cast_raw_if_type::<Child>(raw))
             .expect("copied child after full GC");
         assert_eq!(heap.read_payload(child, |body| body.marker), 317);
     }
@@ -153,7 +153,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                     &mut object,
                     &mut heap,
                     "p0",
-                    Value::from_other_gc(inline.get().raw())
+                    Value::from_cell(inline.get().raw())
                 )
                 .expect("fixture assignment allocation")
             );
@@ -162,7 +162,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                     &mut object,
                     &mut heap,
                     &suffix_key,
-                    Value::from_other_gc(suffix.get().raw())
+                    Value::from_cell(suffix.get().raw())
                 )
                 .expect("fixture assignment allocation")
             );
@@ -177,7 +177,9 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                 .unwrap()
                 .as_raw_gc()
                 .unwrap();
-            let child = raw.checked_cast::<Child>().expect("moved bank child");
+            let child = heap
+                .cast_raw_if_type::<Child>(raw)
+                .expect("moved bank child");
             assert_ne!(child.offset(), original, "actual {key} relocation");
             assert_eq!(heap.read_payload(child, |body| body.marker), marker);
         }
@@ -200,7 +202,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                     &mut object,
                     &mut heap,
                     "p0",
-                    Value::from_other_gc(inline.get().raw())
+                    Value::from_cell(inline.get().raw())
                 )
                 .expect("fixture assignment allocation")
             );
@@ -209,7 +211,7 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                     &mut object,
                     &mut heap,
                     &suffix_key,
-                    Value::from_other_gc(suffix.get().raw())
+                    Value::from_cell(suffix.get().raw())
                 )
                 .expect("fixture assignment allocation")
             );
@@ -229,7 +231,9 @@ fn persistent_banks_rewrite_distinct_children_through_growth_and_delete() {
                 .unwrap()
                 .as_raw_gc()
                 .unwrap();
-            let child = raw.checked_cast::<Child>().expect("shifted bank child");
+            let child = heap
+                .cast_raw_if_type::<Child>(raw)
+                .expect("shifted bank child");
             assert_ne!(child.offset(), previous, "second actual {key} relocation");
             assert_eq!(heap.read_payload(child, |body| body.marker), marker);
         }

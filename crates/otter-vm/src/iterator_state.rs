@@ -41,13 +41,8 @@ use crate::string::JsString;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`IteratorState`].
 ///
-/// Previously shared `0x1c` with
-/// [`crate::BOUND_FUNCTION_BODY_TYPE_TAG`]. The collision is fatal
-/// once the eight-byte tagged [`crate::value::Value`] dispatches
-/// through [`otter_gc::raw::RawGc::checked_cast`] — both bodies live
-/// in the `TAG_PTR_FUNCTION` family, and a shared tag would let an
-/// iterator handle masquerade as a bound function. Bumped to a fresh
-/// value here.
+/// VM body tags must be unique so value decoding can distinguish an
+/// iterator from every callable and object body.
 pub const ITERATOR_STATE_TYPE_TAG: u8 = 0x24;
 
 /// Heap-shared iterator state handle.

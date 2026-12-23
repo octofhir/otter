@@ -18,16 +18,42 @@ use crate::page::{PAGE_HEADER_SIZE, page_base_from_offset};
 use crate::trace::SafeTraceable;
 
 impl GcHeap {
-    /// Type tag for a raw heap object.
+    /// Check page ownership before touching the candidate header. Nursery
+    /// pages are bounded and only the active semispace is addressable.
+    /// This cannot identify reuse of an offset in the same live region.
+    #[inline]
+    fn owns_region(&self, raw: RawGc) -> bool {
+        let offset = raw.offset();
+        if raw.is_null() {
+            return false;
+        }
+        if self.old_space.owns_region_start(offset)
+            || self.large_space.owns_region_start(offset)
+            || self.young_large_space.owns_region_start(offset)
+        {
+            return true;
+        }
+        let base = page_base_from_offset(offset);
+        self.new_space
+            .from_pages()
+            .iter()
+            .any(|page| page.base_ptr() == base)
+    }
+
+    /// Type tag for a current object on an active page of this heap.
     #[doc(hidden)]
     #[must_use]
     pub fn raw_type_tag(&self, raw: RawGc) -> Option<u8> {
+        if !self.owns_region(raw) {
+            return None;
+        }
         raw.header_type_tag()
     }
 
     /// Check the registered Rust type as well as the tag. A different
     /// type can declare the same tag without being registered here.
-    /// The caller still supplies a live offset belonging to this heap.
+    /// Reject foreign regions and inactive semispaces. The caller must still
+    /// root the target and reload it after a move or a sweep.
     #[doc(hidden)]
     #[must_use]
     pub fn cast_raw_if_type<T: SafeTraceable>(&self, raw: RawGc) -> Option<Gc<T>> {

@@ -563,7 +563,7 @@ pub(crate) fn alloc_accessor_cell(
         setter: setter.unwrap_or(Value::undefined()),
     };
     let cell = with_rooted_receiver(obj, heap, |heap, _| heap.alloc(body))?;
-    Ok(Value::from_object_gc(cell.raw()))
+    Ok(Value::from_cell(cell.raw()))
 }
 
 /// Read the `(getter, setter)` pair from an accessor slot's flat value,
@@ -572,10 +572,7 @@ fn read_accessor_cell(
     heap: &impl crate::heap_read::HeapRead,
     cell_value: Value,
 ) -> (Option<Value>, Option<Value>) {
-    let Some(cell) = cell_value
-        .as_raw_gc()
-        .and_then(|raw| raw.checked_cast::<AccessorCellBody>())
-    else {
+    let Some(cell) = cell_value.as_cell::<AccessorCellBody>() else {
         return (None, None);
     };
     heap.read_payload(cell, |body| {

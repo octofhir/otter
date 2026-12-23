@@ -828,7 +828,7 @@ impl Interpreter {
                 &mut |_| {},
             )?;
             vm.realm_intrinsics.set_restricted_callee(cell);
-            Ok(Value::from_object_gc(cell.raw()))
+            Ok(Value::from_cell(cell.raw()))
         })
     }
 

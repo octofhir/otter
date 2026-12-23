@@ -86,12 +86,8 @@ fn overlap_batches_preserve_every_byte_after_each_bound_moves_the_receiver() {
                                 .as_typed_array(scope.context().heap())
                                 .unwrap()
                                 .handle();
-                            let before_buffer = scope
-                                .raw(buffer)
-                                .as_raw_gc()
-                                .unwrap()
-                                .checked_cast::<crate::binary::LocalArrayBufferBodyGc>()
-                                .unwrap();
+                            let before_buffer =
+                                scope.raw(buffer).as_local_array_buffer_gc().unwrap();
                             // SAFETY: the scoped cells are current and no allocation intervenes.
                             unsafe {
                                 assert!((*before_view.as_header_ptr()).is_young());

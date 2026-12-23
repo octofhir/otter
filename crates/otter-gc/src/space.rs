@@ -25,6 +25,8 @@
 //! - Promotion (young → old) happens inside the scavenger for objects
 //!   below their page's `age_mark`, i.e. objects that already survived one
 //!   scavenge. New-space pages carry the mark; old-space pages do not.
+//! - Old and large spaces index only the first page of each owned region.
+//!   Standby reservations and released regions cannot satisfy a handle lookup.
 //! - Old allocation reuses swept holes, then available page tails. Promotion
 //!   preflight guarantees capacity before the first forwarding write; existing
 //!   contiguous tail space can satisfy that guarantee without standby pages.
@@ -320,6 +322,8 @@ impl NewSpace {
     }
 }
 
+mod owned_pages;
+use owned_pages::OwnedPages;
 mod free_list;
 mod old_discard;
 use free_list::{FreeEntry, OldFreeList};
@@ -329,7 +333,7 @@ use free_list::{FreeEntry, OldFreeList};
 /// range first, then bumps in one of the few pages that still have room,
 /// then grows by one page; it never walks the full page list.
 pub struct OldSpace {
-    pages: Vec<Page>,
+    pages: OwnedPages,
     free_list: OldFreeList,
     /// Empty pages reserved up front by the scavenger so promotion can
     /// never hit cage exhaustion after the first forwarding write. Held
@@ -365,7 +369,7 @@ impl OldSpace {
     /// demand arrives.
     pub fn new() -> Self {
         Self {
-            pages: Vec::new(),
+            pages: OwnedPages::default(),
             free_list: OldFreeList::default(),
             standby: Vec::new(),
             open: Vec::new(),
@@ -630,7 +634,7 @@ impl OldSpace {
     pub(crate) fn begin_sweep(&mut self) {
         self.clear_free_list();
         self.open.clear();
-        for page in &mut self.pages {
+        for page in self.pages.iter_mut() {
             let header = page.header_mut();
             header.allocated_bytes = header.live_bytes.min(header.allocated_bytes);
         }
@@ -758,9 +762,8 @@ impl OldSpace {
         &self.pages
     }
 
-    /// Mutable view.
-    pub fn pages_mut(&mut self) -> &mut [Page] {
-        &mut self.pages
+    pub(crate) fn owns_region_start(&self, offset: u32) -> bool {
+        self.pages.contains(offset)
     }
 
     /// Bytes allocated in old-space: the sum of every page's allocated bytes.
@@ -788,7 +791,7 @@ impl OldSpace {
     /// Clear the live-bytes counter on every page so a fresh
     /// mark phase can accumulate.
     pub fn reset_live_bytes(&mut self) {
-        for page in &mut self.pages {
+        for page in self.pages.iter_mut() {
             page.header_mut().live_bytes = 0;
         }
     }
@@ -806,7 +809,7 @@ impl Default for OldSpace {
 /// while the nursery admits them.
 pub struct LargeObjectSpace {
     kind: SpaceKind,
-    pages: Vec<Page>,
+    pages: OwnedPages,
     allocated_bytes: usize,
 }
 
@@ -825,7 +828,7 @@ impl LargeObjectSpace {
         debug_assert!(matches!(kind, SpaceKind::Large | SpaceKind::NewLarge));
         Self {
             kind,
-            pages: Vec::new(),
+            pages: OwnedPages::default(),
             allocated_bytes: 0,
         }
     }
@@ -842,7 +845,7 @@ impl LargeObjectSpace {
         debug_assert_eq!(old.kind, SpaceKind::Large);
         let mut released = 0;
         self.allocated_bytes = 0;
-        for mut page in self.pages.drain(..) {
+        for mut page in self.pages.drain() {
             let bytes = page.header().allocated_bytes;
             if promoted(&page) {
                 page.set_space(SpaceKind::Large);
@@ -898,6 +901,10 @@ impl LargeObjectSpace {
         &self.pages
     }
 
+    pub(crate) fn owns_region_start(&self, offset: u32) -> bool {
+        self.pages.contains(offset)
+    }
+
     /// Bytes in large cells owned by this space.
     pub fn allocated_bytes(&self) -> usize {
         self.allocated_bytes
@@ -921,7 +928,7 @@ impl LargeObjectSpace {
 
     /// Reset live-bytes for next mark cycle.
     pub fn reset_live_bytes(&mut self) {
-        for page in &mut self.pages {
+        for page in self.pages.iter_mut() {
             page.header_mut().live_bytes = 0;
         }
     }

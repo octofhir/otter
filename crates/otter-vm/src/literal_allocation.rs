@@ -384,7 +384,7 @@ mod tests {
                 vm.gc_heap.set_gc_stress(0, false);
                 let child = vm.gc_heap.alloc(LiteralChild { marker: 731 })?;
                 let original = child.offset();
-                let values = vec![Value::from_other_gc(child.raw()); COUNT];
+                let values = vec![Value::from_cell(child.raw()); COUNT];
                 vm.gc_heap.set_gc_stress(stride, false);
                 let before_minor = vm.gc_heap.gc_stats().minor_gc_cycles;
                 for _ in 1..stride {
@@ -424,7 +424,7 @@ mod tests {
                         let first = crate::object::layout_slot(object, &vm.gc_heap, 0);
                         let moved = first
                             .as_raw_gc()
-                            .and_then(|raw| raw.checked_cast::<LiteralChild>())
+                            .and_then(|raw| vm.gc_heap.cast_raw_if_type::<LiteralChild>(raw))
                             .expect("input remains the exact child type");
                         assert_ne!(moved.offset(), original, "pending input really relocated");
                         assert_eq!(vm.gc_heap.read_payload(moved, |body| body.marker), 731);
@@ -454,7 +454,7 @@ mod tests {
                     let last = crate::object::layout_slot(object, &vm.gc_heap, COUNT - 1);
                     let child = last
                         .as_raw_gc()
-                        .and_then(|raw| raw.checked_cast::<LiteralChild>())
+                        .and_then(|raw| vm.gc_heap.cast_raw_if_type::<LiteralChild>(raw))
                         .expect("retained final field child");
                     assert_eq!(vm.gc_heap.read_payload(child, |body| body.marker), 731);
                     Ok::<_, VmError>(())

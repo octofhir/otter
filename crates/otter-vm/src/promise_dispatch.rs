@@ -2874,7 +2874,7 @@ fn alloc_already_resolved_cell(
     heap: &mut otter_gc::GcHeap,
 ) -> Result<Value, otter_gc::OutOfMemory> {
     let cell = crate::alloc_upvalue(heap, Value::boolean(false))?;
-    Ok(Value::from_object_gc(cell.raw()))
+    Ok(Value::from_cell(cell.raw()))
 }
 
 /// Consume the pair's `[[AlreadyResolved]]` flag from `captures[1]`.
@@ -2885,8 +2885,7 @@ fn alloc_already_resolved_cell(
 fn consume_already_resolved(interp: &mut Interpreter, captures: ValueWindow<'_>) -> bool {
     let cell = captures
         .get(1)
-        .and_then(|flag| flag.as_raw_gc())
-        .and_then(|raw| raw.checked_cast::<crate::UpvalueCellBody>())
+        .and_then(|flag| flag.as_cell::<crate::UpvalueCellBody>())
         .expect("resolving pair captures its [[AlreadyResolved]] cell at index 1");
     if crate::read_upvalue(interp.gc_heap(), cell)
         .as_boolean()

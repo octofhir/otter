@@ -32,7 +32,7 @@ fn old_array(heap: &mut GcHeap, value: Value) -> JsArray {
 fn marker(heap: &GcHeap, value: Value) -> u64 {
     let child = value
         .as_raw_gc()
-        .and_then(|raw| raw.checked_cast::<Child>())
+        .and_then(|raw| heap.cast_raw_if_type::<Child>(raw))
         .expect("live child");
     heap.read_payload(child, |body| body.marker)
 }
@@ -54,7 +54,7 @@ fn splice_moves_young_children_in_both_directions_inside_a_remembered_old_slab()
                 array.get(),
                 &mut heap,
                 from,
-                Value::from_other_gc(child.get().raw()),
+                Value::from_cell(child.get().raw()),
             )
             .unwrap();
         }
@@ -98,7 +98,7 @@ fn splice_regrays_the_actual_old_slab_before_finish_mark() {
         heap.set_gc_stress(0, false);
         let scope = HandleScope::new(heap.handle_stack());
         let child = heap.alloc_old(Child { marker: 911 }).unwrap();
-        let array = scope.local(old_array(&mut heap, Value::from_other_gc(child.raw())));
+        let array = scope.local(old_array(&mut heap, Value::from_cell(child.raw())));
         set_length(array.get(), &mut heap, 16).unwrap();
         let slab = heap.read_payload(array.get(), |body| body.slab);
         heap.start_incremental_mark_phase(&mut |_| {}).unwrap();

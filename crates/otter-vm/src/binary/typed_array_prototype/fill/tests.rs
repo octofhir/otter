@@ -63,12 +63,7 @@ fn bigint_fill_moves_receiver_and_pending_payload_in_both_bound_coercions() {
                             .as_typed_array(scope.context().heap())
                             .unwrap()
                             .handle();
-                        let before_payload = scope
-                            .raw(payload)
-                            .as_raw_gc()
-                            .unwrap()
-                            .checked_cast::<crate::bigint::BigIntBody>()
-                            .unwrap();
+                        let before_payload = scope.raw(payload).as_big_int_gc().unwrap();
                         // SAFETY: both scoped values are current, with no allocation in these reads.
                         unsafe {
                             assert!((*before_view.as_header_ptr()).is_young());

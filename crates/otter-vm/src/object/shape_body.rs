@@ -1242,14 +1242,13 @@ impl ShapeKey {
     /// The key as a string, when it is one.
     #[must_use]
     pub(crate) fn as_string(self) -> Option<JsStringHandle> {
-        self.raw()
-            .checked_cast::<crate::string::gc_body::JsStringBody>()
+        crate::Value::from_cell(self.raw()).as_string_gc()
     }
 
     /// The key as a symbol, when it is one.
     #[must_use]
     pub(crate) fn as_symbol(self) -> Option<crate::symbol::SymbolHandle> {
-        self.raw().checked_cast::<crate::symbol::SymbolBody>()
+        crate::Value::from_cell(self.raw()).as_symbol_gc()
     }
 }
 

@@ -64,7 +64,7 @@ impl OldSpace {
                 )
             });
         }
-        for page in &self.pages {
+        for page in self.pages.iter() {
             let cursor = page.header().bump_cursor;
             debug_assert!(cursor >= PAGE_HEADER_SIZE && cursor <= page.header().span_bytes());
             // SAFETY: a swept trailing dead run moved the cursor backwards;

@@ -50,7 +50,9 @@ fn append(heap: &mut GcHeap, dst: array::JsArray, src: array::JsArray) {
 }
 
 fn marker(heap: &GcHeap, value: Value) -> u64 {
-    let child = value.as_raw_gc().unwrap().checked_cast::<Child>().unwrap();
+    let child = heap
+        .cast_raw_if_type::<Child>(value.as_raw_gc().unwrap())
+        .unwrap();
     heap.read_payload(child, |body| body.marker)
 }
 
@@ -258,13 +260,7 @@ fn dense_append_reservation_relocates_source_and_pending_child() {
         .unwrap(),
     );
     let child = scope.local(heap.alloc(Child { marker: 731 }).unwrap());
-    array::set(
-        src.get(),
-        &mut heap,
-        8,
-        Value::from_other_gc(child.get().raw()),
-    )
-    .unwrap();
+    array::set(src.get(), &mut heap, 8, Value::from_cell(child.get().raw())).unwrap();
     let before_source = src.get().offset();
     let before_child = child.get().offset();
     // SAFETY: live handles name the current headers.
@@ -325,13 +321,7 @@ fn dense_append_reused_old_tagged_slab_remembers_only_owned_young_child() {
         let src = children.local(old_array(&mut heap, vec![Value::undefined(); 9]));
         let child = children.local(heap.alloc(Child { marker: 419 }).unwrap());
         child_before = child.get().offset();
-        array::set(
-            src.get(),
-            &mut heap,
-            8,
-            Value::from_other_gc(child.get().raw()),
-        )
-        .unwrap();
+        array::set(src.get(), &mut heap, 8, Value::from_cell(child.get().raw())).unwrap();
         append(&mut heap, dst.get(), src.get());
         heap.read_payload(dst.get(), |body| assert_eq!(body.slab, slab_before));
         assert_eq!(child.get().offset(), child_before);
@@ -370,7 +360,7 @@ fn dense_append_fresh_tagged_copy_shades_white_old_children_before_finish_mark()
                 .collect();
             let values = child_handles
                 .iter()
-                .map(|child| Value::from_other_gc(child.get().raw()))
+                .map(|child| Value::from_cell(child.get().raw()))
                 .collect();
             (old_array(&mut heap, values), offsets)
         };

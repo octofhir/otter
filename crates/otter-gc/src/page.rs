@@ -527,9 +527,8 @@ pub fn page_base_from_offset(cage_offset: u32) -> *mut u8 {
     let base = cage_base();
     debug_assert!(!base.is_null());
     let page_base = (cage_offset as usize) & !(PAGE_SIZE - 1);
-    // SAFETY: cage_offset was issued by Cage::alloc_page; the
-    // page-rounded byte index is in-cage.
-    unsafe { base.add(page_base) }
+    // Address comparison may precede ownership validation.
+    base.wrapping_add(page_base)
 }
 
 #[cfg(test)]

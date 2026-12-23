@@ -12,9 +12,8 @@
 //!   [`Value::number`], [`Value::function_id`].
 //! - Heap-backed: every object family stores its full low-48-bit cage address.
 //!   Because the cage is 4 GiB-aligned, its low 32 bits are the compressed GC
-//!   offset. Typed wrappers convert through [`Value::from_object_gc`],
-//!   [`Value::from_string_gc`], [`Value::from_function_gc`] or
-//!   [`Value::from_other_gc`]; the header type tag distinguishes families.
+//!   offset. VM constructors pack current handles internally. The header
+//!   type tag distinguishes families.
 //! - Engine-internal: [`Value::context`] and [`Value::eval_extension`]
 //!   carry binding contexts and eval extensions through registers. They
 //!   form the internal family ([`ValueKind::Internal`]): never an Object,
@@ -409,43 +408,21 @@ impl Value {
     }
 
     // -----------------------------------------------------------------------
-    // Constructors — pointer-tagged heap handles
-    //
-    // These take a `RawGc` (32-bit compressed offset) and the type-
-    // family tag. Per-type wrappers (`JsObject`, `JsArray`, `JsString`,
-    // …) construct values through these helpers using their already
-    // GC-backed handle.
-    // -----------------------------------------------------------------------
-
-    /// Build an object-family value (`TAG_PTR_OBJECT`). The caller
-    /// guarantees the body's `GcHeader::type_tag` belongs to the
-    /// object family.
+    /// Pack a current VM cell. Its header distinguishes the body family.
     #[inline]
-    #[must_use]
-    pub fn from_object_gc(raw: otter_gc::raw::RawGc) -> Self {
+    pub(crate) fn from_cell(raw: otter_gc::raw::RawGc) -> Self {
         Self::from_cell_offset(raw.offset())
     }
 
-    /// Build a string-family value. Recovered later through
-    /// [`otter_gc::header::GcHeader::type_tag`], not a value tag.
     #[inline]
-    #[must_use]
-    pub fn from_string_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.offset())
-    }
-
-    /// Build a callable-family value.
-    #[inline]
-    #[must_use]
-    pub fn from_function_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.offset())
-    }
-
-    /// Build a "other primitive" value — symbols, bigints.
-    #[inline]
-    #[must_use]
-    pub fn from_other_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.offset())
+    pub(crate) fn as_cell<T: otter_gc::SafeTraceable>(self) -> Option<otter_gc::Gc<T>> {
+        let raw = self.as_raw_gc()?;
+        if raw.header_type_tag()? != T::TYPE_TAG {
+            return None;
+        }
+        // SAFETY: callers decode current VM values into fixed VM body types
+        // with unique tags. Arbitrary Rust types require the heap registry.
+        Some(unsafe { raw.cast::<T>() })
     }
 
     /// Build a closure value. Packs the [`JsClosure`] handle under
@@ -455,7 +432,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn closure(c: JsClosure) -> Self {
-        Self::from_function_gc(c.raw())
+        Self::from_cell(c.raw())
     }
 
     /// Binding-context value ([`ValueKind::Internal`]).
@@ -477,98 +454,98 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn object(o: JsObject) -> Self {
-        Self::from_object_gc(o.raw())
+        Self::from_cell(o.raw())
     }
 
     /// Array value.
     #[inline]
     #[must_use]
     pub fn array(a: JsArray) -> Self {
-        Self::from_object_gc(a.raw())
+        Self::from_cell(a.raw())
     }
 
     /// Map value.
     #[inline]
     #[must_use]
     pub fn map(m: JsMap) -> Self {
-        Self::from_object_gc(m.raw())
+        Self::from_cell(m.raw())
     }
 
     /// Set value.
     #[inline]
     #[must_use]
     pub fn set(s: JsSet) -> Self {
-        Self::from_object_gc(s.raw())
+        Self::from_cell(s.raw())
     }
 
     /// WeakMap value.
     #[inline]
     #[must_use]
     pub fn weak_map(m: JsWeakMap) -> Self {
-        Self::from_object_gc(m.raw())
+        Self::from_cell(m.raw())
     }
 
     /// WeakSet value.
     #[inline]
     #[must_use]
     pub fn weak_set(s: JsWeakSet) -> Self {
-        Self::from_object_gc(s.raw())
+        Self::from_cell(s.raw())
     }
 
     /// WeakRef value.
     #[inline]
     #[must_use]
     pub fn weak_ref(w: JsWeakRef) -> Self {
-        Self::from_object_gc(w.raw())
+        Self::from_cell(w.raw())
     }
 
     /// FinalizationRegistry value.
     #[inline]
     #[must_use]
     pub fn finalization_registry(r: JsFinalizationRegistry) -> Self {
-        Self::from_object_gc(r.raw())
+        Self::from_cell(r.raw())
     }
 
     /// Bound function value (result of `Function.prototype.bind`).
     #[inline]
     #[must_use]
     pub fn bound_function(b: BoundFunction) -> Self {
-        Self::from_function_gc(b.raw())
+        Self::from_cell(b.raw())
     }
 
     /// Host-implemented callable.
     #[inline]
     #[must_use]
     pub fn native_function(n: NativeFunction) -> Self {
-        Self::from_function_gc(n.raw())
+        Self::from_cell(n.raw())
     }
 
     /// `class` value — constructor + prototype + statics wrapper.
     #[inline]
     #[must_use]
     pub fn class_constructor(c: ClassConstructor) -> Self {
-        Self::from_function_gc(c.raw())
+        Self::from_cell(c.raw())
     }
 
     /// Iterator handle.
     #[inline]
     #[must_use]
     pub fn iterator(i: IteratorHandle) -> Self {
-        Self::from_object_gc(i.raw())
+        Self::from_cell(i.raw())
     }
 
     /// Generator handle.
     #[inline]
     #[must_use]
     pub fn generator(g: JsGenerator) -> Self {
-        Self::from_object_gc(g.raw())
+        Self::from_cell(g.raw())
     }
 
     /// Compiled RegExp handle.
     #[inline]
     #[must_use]
     pub fn regexp(r: JsRegExp) -> Self {
-        Self::from_object_gc(r.raw())
+        Self::from_cell(r.raw())
     }
 
     /// Promise handle. Foundation slice only routes through
@@ -579,7 +556,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn promise(p: JsPromiseHandle) -> Self {
-        Self::from_object_gc(p.raw())
+        Self::from_cell(p.raw())
     }
 
     /// String value. Packs the [`JsStringHandle`] under `TAG_PTR_STRING`.
@@ -607,42 +584,42 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn temporal_gc(t: TemporalHandle) -> Self {
-        Self::from_object_gc(t.raw())
+        Self::from_cell(t.raw())
     }
 
     /// `Intl.*` value. Object-shaped per ECMA-402.
     #[inline]
     #[must_use]
     pub fn intl_gc(i: IntlHandle) -> Self {
-        Self::from_object_gc(i.raw())
+        Self::from_cell(i.raw())
     }
 
     /// `Proxy` value per ECMA-262 §28.2.
     #[inline]
     #[must_use]
     pub fn proxy_gc(p: ProxyHandle) -> Self {
-        Self::from_object_gc(p.raw())
+        Self::from_cell(p.raw())
     }
 
     /// `DataView` value per ECMA-262 §25.3.
     #[inline]
     #[must_use]
     pub fn data_view_gc(v: DataViewHandle) -> Self {
-        Self::from_object_gc(v.raw())
+        Self::from_cell(v.raw())
     }
 
     /// `TypedArray` value per ECMA-262 §23.2.
     #[inline]
     #[must_use]
     pub fn typed_array_gc(t: TypedArrayHandle) -> Self {
-        Self::from_object_gc(t.raw())
+        Self::from_cell(t.raw())
     }
 
     /// Non-shared `ArrayBuffer` value per ECMA-262 §25.1.
     #[inline]
     #[must_use]
     pub fn local_array_buffer_gc(b: LocalArrayBufferHandle) -> Self {
-        Self::from_object_gc(b.raw())
+        Self::from_cell(b.raw())
     }
 
     /// `SharedArrayBuffer` value per ECMA-262 §25.2. The body owns
@@ -651,7 +628,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn shared_array_buffer_gc(b: SharedArrayBufferHandle) -> Self {
-        Self::from_object_gc(b.raw())
+        Self::from_cell(b.raw())
     }
 
     /// Recover a closure handle when this value carries one.
@@ -667,7 +644,7 @@ impl Value {
     /// [`Self::as_closure`] over any heap reader.
     #[inline]
     pub(crate) fn as_closure_in(self, heap: &impl crate::heap_read::HeapRead) -> Option<JsClosure> {
-        let handle = self.as_raw_gc()?.checked_cast::<JsClosureBody>()?;
+        let handle = self.as_cell::<JsClosureBody>()?;
         let function_id = heap.read_payload(handle, |body| body.call_header.function_id);
         Some(JsClosure::from_parts(handle, function_id))
     }
@@ -676,79 +653,77 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_context(self) -> Option<crate::context::ContextHandle> {
-        self.as_raw_gc()?
-            .checked_cast::<crate::context::ContextBody>()
+        self.as_cell::<crate::context::ContextBody>()
     }
 
     /// Eval-extension handle.
     #[inline]
     #[must_use]
     pub fn as_eval_extension(self) -> Option<crate::eval_env::EvalExtensionHandle> {
-        self.as_raw_gc()?
-            .checked_cast::<crate::eval_env::EvalExtensionBody>()
+        self.as_cell::<crate::eval_env::EvalExtensionBody>()
     }
 
     /// Ordinary object handle.
     #[inline]
     #[must_use]
     pub fn as_object(self) -> Option<JsObject> {
-        self.as_raw_gc()?.checked_cast::<ObjectBody>()
+        self.as_cell::<ObjectBody>()
     }
 
     /// Array handle.
     #[inline]
     #[must_use]
     pub fn as_array(self) -> Option<JsArray> {
-        self.as_raw_gc()?.checked_cast::<ArrayBody>()
+        self.as_cell::<ArrayBody>()
     }
 
     /// Map handle.
     #[inline]
     #[must_use]
     pub fn as_map(self) -> Option<JsMap> {
-        self.as_raw_gc()?.checked_cast::<MapBody>()
+        self.as_cell::<MapBody>()
     }
 
     /// Set handle.
     #[inline]
     #[must_use]
     pub fn as_set(self) -> Option<JsSet> {
-        self.as_raw_gc()?.checked_cast::<SetBody>()
+        self.as_cell::<SetBody>()
     }
 
     /// WeakMap handle.
     #[inline]
     #[must_use]
     pub fn as_weak_map(self) -> Option<JsWeakMap> {
-        self.as_raw_gc()?.checked_cast::<WeakMapBody>()
+        self.as_cell::<WeakMapBody>()
     }
 
     /// WeakSet handle.
     #[inline]
     #[must_use]
     pub fn as_weak_set(self) -> Option<JsWeakSet> {
-        self.as_raw_gc()?.checked_cast::<WeakSetBody>()
+        self.as_cell::<WeakSetBody>()
     }
 
     /// WeakRef handle.
     #[inline]
     #[must_use]
     pub fn as_weak_ref(self) -> Option<JsWeakRef> {
-        self.as_raw_gc()?.checked_cast::<WeakRefBody>()
+        self.as_cell::<WeakRefBody>()
     }
 
     /// FinalizationRegistry handle.
     #[inline]
     #[must_use]
     pub fn as_finalization_registry(self) -> Option<JsFinalizationRegistry> {
-        self.as_raw_gc()?.checked_cast::<FinalizationRegistryBody>()
+        self.as_cell::<FinalizationRegistryBody>()
     }
 
     /// Bound function handle.
     #[inline]
     #[must_use]
     pub fn as_bound_function(self) -> Option<BoundFunction> {
-        let gc = self.as_raw_gc()?.checked_cast::<BoundFunctionBody>()?;
+        let gc = self.as_cell::<BoundFunctionBody>()?;
         Some(BoundFunction::from_gc(gc))
     }
 
@@ -756,7 +731,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_native_function(self) -> Option<NativeFunction> {
-        let gc = self.as_raw_gc()?.checked_cast::<NativeFunctionBody>()?;
+        let gc = self.as_cell::<NativeFunctionBody>()?;
         Some(NativeFunction::from_gc(gc))
     }
 
@@ -764,7 +739,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_class_constructor(self) -> Option<ClassConstructor> {
-        let gc = self.as_raw_gc()?.checked_cast::<ClassConstructorBody>()?;
+        let gc = self.as_cell::<ClassConstructorBody>()?;
         Some(ClassConstructor::from_gc(gc))
     }
 
@@ -772,8 +747,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_iterator(self) -> Option<IteratorHandle> {
-        self.as_raw_gc()?
-            .checked_cast::<crate::iterator_state::IteratorBody>()
+        self.as_cell::<crate::iterator_state::IteratorBody>()
     }
 
     // -----------------------------------------------------------------------
@@ -1449,7 +1423,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_generator(self) -> Option<JsGenerator> {
-        let gc = self.as_raw_gc()?.checked_cast::<GeneratorBody>()?;
+        let gc = self.as_cell::<GeneratorBody>()?;
         Some(JsGenerator::from_gc(gc))
     }
 
@@ -1457,7 +1431,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_regexp(self) -> Option<JsRegExp> {
-        let gc = self.as_raw_gc()?.checked_cast::<JsRegExpBody>()?;
+        let gc = self.as_cell::<JsRegExpBody>()?;
         Some(JsRegExp::from_gc(gc))
     }
 
@@ -1468,7 +1442,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_promise(self) -> Option<JsPromiseHandle> {
-        let gc = self.as_raw_gc()?.checked_cast::<PurePromiseBody>()?;
+        let gc = self.as_cell::<PurePromiseBody>()?;
         Some(JsPromiseHandle::from_pure(PurePromise::from_gc(gc)))
     }
 
@@ -1476,14 +1450,14 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_string_gc(self) -> Option<JsStringHandle> {
-        self.as_raw_gc()?.checked_cast::<JsStringBody>()
+        self.as_cell::<JsStringBody>()
     }
 
     /// GC-managed BigInt body handle.
     #[inline]
     #[must_use]
     pub fn as_big_int_gc(self) -> Option<BigIntHandle> {
-        self.as_raw_gc()?.checked_cast::<BigIntBody>()
+        self.as_cell::<BigIntBody>()
     }
 
     /// `true` when the value points at a [`BigIntBody`].
@@ -1497,7 +1471,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_symbol_gc(self) -> Option<SymbolHandle> {
-        self.as_raw_gc()?.checked_cast::<SymbolBody>()
+        self.as_cell::<SymbolBody>()
     }
 
     /// `true` when the value is a GC-managed Symbol body.
@@ -1511,7 +1485,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_temporal_gc(self) -> Option<TemporalHandle> {
-        self.as_raw_gc()?.checked_cast::<TemporalBody>()
+        self.as_cell::<TemporalBody>()
     }
 
     /// `true` when the value is a GC-managed Temporal body.
@@ -1525,7 +1499,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_intl_gc(self) -> Option<IntlHandle> {
-        self.as_raw_gc()?.checked_cast::<IntlBody>()
+        self.as_cell::<IntlBody>()
     }
 
     /// `true` when the value is a GC-managed Intl body.
@@ -1539,7 +1513,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_proxy_gc(self) -> Option<ProxyHandle> {
-        self.as_raw_gc()?.checked_cast::<ProxyBodyGc>()
+        self.as_cell::<ProxyBodyGc>()
     }
 
     /// `true` when the value is a GC-managed Proxy body.
@@ -1553,7 +1527,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_data_view_gc(self) -> Option<DataViewHandle> {
-        self.as_raw_gc()?.checked_cast::<DataViewBodyGc>()
+        self.as_cell::<DataViewBodyGc>()
     }
 
     /// `true` when the value is a GC-managed DataView body.
@@ -1567,7 +1541,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_typed_array_gc(self) -> Option<TypedArrayHandle> {
-        self.as_raw_gc()?.checked_cast::<TypedArrayBodyGc>()
+        self.as_cell::<TypedArrayBodyGc>()
     }
 
     /// `true` when the value is a GC-managed TypedArray body.
@@ -1581,7 +1555,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_local_array_buffer_gc(self) -> Option<LocalArrayBufferHandle> {
-        self.as_raw_gc()?.checked_cast::<LocalArrayBufferBodyGc>()
+        self.as_cell::<LocalArrayBufferBodyGc>()
     }
 
     /// `true` when the value is a GC-managed Local ArrayBuffer body.
@@ -1596,7 +1570,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_shared_array_buffer_gc(self) -> Option<SharedArrayBufferHandle> {
-        self.as_raw_gc()?.checked_cast::<SharedArrayBufferBodyGc>()
+        self.as_cell::<SharedArrayBufferBodyGc>()
     }
 
     /// `true` when the value is a GC-managed Shared ArrayBuffer body.

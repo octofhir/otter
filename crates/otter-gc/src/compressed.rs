@@ -458,25 +458,6 @@ impl RawGc {
         // immutable type tag is initialized before publication.
         Some(unsafe { (*header).type_tag() })
     }
-
-    /// Type-tag-checked downcast to `Gc<T>`.
-    ///
-    /// Returns `Some(Gc<T>)` iff the body header's
-    /// [`crate::header::GcHeader::type_tag`] matches
-    /// [`crate::trace::SafeTraceable::TYPE_TAG`]. Returns `None` for
-    /// the null offset or any tag mismatch. This is the safe accessor
-    /// `forbid(unsafe_code)` crates use when downcasting `RawGc`.
-    #[inline]
-    #[must_use]
-    pub fn checked_cast<T: crate::trace::SafeTraceable>(self) -> Option<Gc<T>> {
-        let tag = self.header_type_tag()?;
-        if tag != <T as crate::trace::SafeTraceable>::TYPE_TAG {
-            return None;
-        }
-        // SAFETY: type-tag matches the trait's reserved value, so
-        // this cell holds a `T` payload.
-        Some(unsafe { Gc::from_offset(self.0) })
-    }
 }
 
 /// One compressed weak observation shared with generated code. Generated

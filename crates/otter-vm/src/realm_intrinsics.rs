@@ -436,7 +436,7 @@ impl RealmIntrinsics {
     /// built.
     pub(crate) fn restricted_callee(&self) -> Option<crate::Value> {
         (!self.restricted_callee.get().raw().is_null())
-            .then(|| crate::Value::from_object_gc(self.restricted_callee.get().raw()))
+            .then(|| crate::Value::from_cell(self.restricted_callee.get().raw()))
     }
 
     pub(crate) fn set_restricted_callee(

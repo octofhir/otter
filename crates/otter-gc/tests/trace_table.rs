@@ -63,3 +63,41 @@ fn raw_cast_rejects_an_unregistered_type_with_the_same_tag() {
         leaf.offset()
     );
 }
+
+#[test]
+fn erased_handles_require_an_active_region_in_the_registering_heap() {
+    struct Collision {
+        _words: [u64; 4],
+    }
+    impl SafeTraceable for Collision {
+        const TYPE_TAG: u8 = Leaf::TYPE_TAG;
+        fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
+    }
+
+    let mut heap = GcHeap::new().unwrap();
+    heap.set_gc_stress(0, false);
+    let mut other = GcHeap::new().unwrap();
+    other.register_traceable::<Collision>();
+    let scope = HandleScope::new(heap.handle_stack());
+    let young = scope.local(heap.alloc(Leaf(1)).unwrap());
+    let old = scope.local(heap.alloc_old(Leaf(2)).unwrap());
+    let large = scope.local(
+        heap.alloc_trailing_with_roots(Leaf(3), 200 * 1024, &mut |_| {})
+            .unwrap(),
+    );
+    for _ in 0..2 {
+        for raw in [young.get().raw(), old.get().raw(), large.get().raw()] {
+            assert!(heap.cast_raw_if_type::<Leaf>(raw).is_some());
+            assert!(other.cast_raw_if_type::<Collision>(raw).is_none());
+        }
+        let previous = young.get().raw();
+        heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+        assert_ne!(young.get().offset(), previous.offset());
+        assert!(heap.raw_type_tag(previous).is_none());
+    }
+    let released = large.get().raw();
+    assert!(heap.cast_raw_if_type::<Leaf>(released).is_some());
+    drop(scope);
+    heap.collect_full(&mut |_| {}).unwrap();
+    assert!(heap.raw_type_tag(released).is_none());
+}

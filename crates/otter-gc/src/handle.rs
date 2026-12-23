@@ -260,11 +260,18 @@ impl<'parent> EscapableHandleScope<'parent> {
     }
 }
 
-/// Typed root that borrows its issuing scope.
+/// Typed root that borrows its issuing scope and preserves the exact payload type.
+///
+/// ```compile_fail
+/// use otter_gc::Local;
+/// fn change_type<'s>(root: Local<'s, fn(&u8)>) -> Local<'s, fn(&'static u8)> {
+///     root
+/// }
+/// ```
 pub struct Local<'gc, T: ?Sized> {
     idx: usize,
     scope: &'gc HandleScope,
-    _t: PhantomData<&'gc T>,
+    _t: PhantomData<Gc<T>>,
 }
 
 impl<T: ?Sized> Local<'_, T> {

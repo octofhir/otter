@@ -30,39 +30,16 @@ do not invent a macro-first GC API that exposes raw collector internals.
 
 ## Native Context
 
-Native functions receive `NativeCtx<'_>`. The public mutable raw heap
-borrow is intentionally not available to native authors. Use these helpers
-instead:
+Native functions receive `NativeCtx<'_>`. Use `ctx.scope` and
+[scoped operations](/otter/extensions/handle-scopes/) to build JavaScript values.
+Use `ctx.reserve_external(bytes)` to account for native memory. A reservation
+can trigger collection, so root inputs before requesting it.
 
-```rust,ignore
-fn native(
-    ctx: &mut otter_vm::NativeCtx<'_>,
-    _args: &[otter_vm::Value],
-    _captures: &[otter_vm::Value],
-) -> Result<otter_vm::Value, otter_vm::NativeError> {
-    let object = ctx.alloc_old(MyBody::default())?;
-    ctx.record_write(object, &otter_vm::Value::Undefined);
-
-    let backing = ctx.reserve_external(4096)?;
-    drop(backing);
-
-    Ok(otter_vm::Value::Undefined)
-}
-```
-
-Current stable helpers:
-
-- `alloc` / `alloc_old`: allocate through the owning isolate;
-- `record_write`: record outgoing GC edges after a store;
-- `reserve_external`: account native/off-object backing stores with RAII;
-- `with_gc_session`: enter branded root/weak operations;
-- `interp_mut`: use isolate services such as microtasks or string tables.
-
-`NativeCtx::heap()` is an immutable diagnostic/read path. The mutable heap
-borrow is crate-private; contributor code should not need it.
-
-Use `NativeCtx::with_gc_session` when a native path needs branded root or
-weak operations:
+`NativeCtx::heap()` borrows the heap for inspection. Direct access through
+`heap_mut()` is currently public and requires the caller to manage rooting
+and barriers. The session API handles rooting for synchronous native work.
+For example, the following callback keeps a body alive through a weak
+upgrade and returns an owned result.
 
 ```rust,ignore
 ctx.with_gc_session(|mut session| {
@@ -71,8 +48,7 @@ ctx.with_gc_session(|mut session| {
     let retained = weak.upgrade(&session).unwrap();
     drop(root);
     let count = retained.read(&session, |body| body.count);
-    assert_eq!(count, 0);
-    Ok::<_, otter_gc::OutOfMemory>(())
+    Ok::<_, otter_gc::OutOfMemory>(count)
 })?;
 ```
 
@@ -85,7 +61,7 @@ including any forgotten slots.
 ## Mutation
 
 Do not call write barriers directly. Store the value first, then record
-the store through `GcHeap::record_write` or `NativeCtx::record_write`. The
+the store through `GcHeap::record_write`. The
 stored value implements `GcStore`, and the heap records every outgoing GC
 edge without exposing raw slot pointers:
 
@@ -163,7 +139,14 @@ and only then touch JS values.
 
 All body registrations use `SafeTraceable`. The table checks the Rust type
 as well as its tag. Use `registered_as::<T>()` to test a layout before batch
-allocation; a tag alone does not establish a payload type.
+allocation. Two Rust types can declare the same numeric tag.
+
+`Gc<T>` and `Local<'_, T>` preserve the exact payload type, including
+lifetime distinctions in function signatures. For a current erased handle,
+`heap.cast_raw_if_type::<T>(raw)` checks registration and active region
+ownership before reading the tag. This rejects another heap's pages and
+inactive nursery pages. The check cannot distinguish consecutive objects
+at a reused offset. Always reload the handle from its root after a safepoint.
 
 Use `#[derive(Pelt)]` for ordinary VM bodies. Manual implementations of
 `SafeTraceable::trace_slots_safe` take `&mut self` and `&mut BodyTracer<'_>`.

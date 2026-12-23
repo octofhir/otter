@@ -53,7 +53,7 @@ error: future cannot be sent between threads safely
 9 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*const ObjectBody`
+  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*mut ObjectBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_frame_is_not_send.rs:8:30
   |
@@ -76,7 +76,7 @@ error: future cannot be sent between threads safely
 9 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`, the trait `Send` is not implemented for `*const otter_vm::constructor_layout::ConstructorLayoutBody`
+  = help: within `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`, the trait `Send` is not implemented for `*mut otter_vm::constructor_layout::ConstructorLayoutBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_frame_is_not_send.rs:8:30
   |
@@ -99,7 +99,7 @@ error: future cannot be sent between threads safely
 9 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<ContextBody>`, the trait `Send` is not implemented for `*const ContextBody`
+  = help: within `otter_gc::compressed::Gc<ContextBody>`, the trait `Send` is not implemented for `*mut ContextBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_frame_is_not_send.rs:8:30
   |

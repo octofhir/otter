@@ -1,13 +1,13 @@
-error[E0277]: `*const ()` cannot be sent between threads safely
+error[E0277]: `*mut ()` cannot be sent between threads safely
   --> tests/compile_fail/gc_handle_is_not_send.rs:10:17
    |
 10 |     assert_send(handle);
-   |     ----------- ^^^^^^ `*const ()` cannot be sent between threads safely
+   |     ----------- ^^^^^^ `*mut ()` cannot be sent between threads safely
    |     |
    |     required by a bound introduced by this call
    |
-   = help: within `Gc<()>`, the trait `Send` is not implemented for `*const ()`
-note: required because it appears within the type `PhantomData<*const ()>`
+   = help: within `Gc<()>`, the trait `Send` is not implemented for `*mut ()`
+note: required because it appears within the type `PhantomData<*mut ()>`
   --> $RUST/core/src/marker.rs
 note: required because it appears within the type `Gc<()>`
   --> $WORKSPACE/crates/otter-gc/src/compressed.rs

@@ -228,10 +228,20 @@ pub fn release_retained_pages() {
 /// `#[repr(transparent)]` over `u32`. `size_of::<Gc<T>>() == 4` —
 /// typed heap edges use this form. Tagged VM values retain their full
 /// eight-byte representation.
+///
+/// The type is invariant because a handle can grant mutable access.
+/// Even two static function types related by subtyping must stay distinct.
+///
+/// ```compile_fail
+/// use otter_gc::Gc;
+/// fn change_type(gc: Gc<fn(&u8)>) -> Gc<fn(&'static u8)> {
+///     gc
+/// }
+/// ```
 #[repr(transparent)]
 pub struct Gc<T: ?Sized> {
     offset: u32,
-    _marker: PhantomData<*const T>,
+    _marker: PhantomData<*mut T>,
 }
 
 impl<T: ?Sized> Gc<T> {

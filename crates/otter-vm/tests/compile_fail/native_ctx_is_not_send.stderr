@@ -147,14 +147,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const otter_vm::object::shape_body::ShapeBody` cannot be sent between threads safely
+error[E0277]: `*mut otter_vm::object::shape_body::ShapeBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const otter_vm::object::shape_body::ShapeBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut otter_vm::object::shape_body::ShapeBody` cannot be sent between threads safely
   |
-  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `*const otter_vm::object::shape_body::ShapeBody`
-note: required because it appears within the type `PhantomData<*const otter_vm::object::shape_body::ShapeBody>`
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `*mut otter_vm::object::shape_body::ShapeBody`
+note: required because it appears within the type `PhantomData<*mut otter_vm::object::shape_body::ShapeBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<otter_vm::object::shape_body::ShapeBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -449,14 +449,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const ObjectBody` cannot be sent between threads safely
+error[E0277]: `*mut ObjectBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const ObjectBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut ObjectBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*const ObjectBody`
-note: required because it appears within the type `PhantomData<*const ObjectBody>`
+  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*mut ObjectBody`
+note: required because it appears within the type `PhantomData<*mut ObjectBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ObjectBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -664,14 +664,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const SymbolBody` cannot be sent between threads safely
+error[E0277]: `*mut SymbolBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const SymbolBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut SymbolBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<SymbolBody>`, the trait `Send` is not implemented for `*const SymbolBody`
-note: required because it appears within the type `PhantomData<*const SymbolBody>`
+  = help: within `otter_gc::compressed::Gc<SymbolBody>`, the trait `Send` is not implemented for `*mut SymbolBody`
+note: required because it appears within the type `PhantomData<*mut SymbolBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<SymbolBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -708,14 +708,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const AccessorCellBody` cannot be sent between threads safely
+error[E0277]: `*mut AccessorCellBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const AccessorCellBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut AccessorCellBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<AccessorCellBody>`, the trait `Send` is not implemented for `*const AccessorCellBody`
-note: required because it appears within the type `PhantomData<*const AccessorCellBody>`
+  = help: within `otter_gc::compressed::Gc<AccessorCellBody>`, the trait `Send` is not implemented for `*mut AccessorCellBody`
+note: required because it appears within the type `PhantomData<*mut AccessorCellBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<AccessorCellBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -805,14 +805,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
+error[E0277]: `*mut otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
   |
-  = help: within `(u32, otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>)`, the trait `Send` is not implemented for `*const otter_vm::constructor_layout::ConstructorLayoutBody`
-note: required because it appears within the type `PhantomData<*const otter_vm::constructor_layout::ConstructorLayoutBody>`
+  = help: within `(u32, otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>)`, the trait `Send` is not implemented for `*mut otter_vm::constructor_layout::ConstructorLayoutBody`
+note: required because it appears within the type `PhantomData<*mut otter_vm::constructor_layout::ConstructorLayoutBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -896,14 +896,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const NativeFunctionBody` cannot be sent between threads safely
+error[E0277]: `*mut NativeFunctionBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const NativeFunctionBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut NativeFunctionBody` cannot be sent between threads safely
   |
-  = help: within `NativeFunction`, the trait `Send` is not implemented for `*const NativeFunctionBody`
-note: required because it appears within the type `PhantomData<*const NativeFunctionBody>`
+  = help: within `NativeFunction`, the trait `Send` is not implemented for `*mut NativeFunctionBody`
+note: required because it appears within the type `PhantomData<*mut NativeFunctionBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<NativeFunctionBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -948,14 +948,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const ContextBody` cannot be sent between threads safely
+error[E0277]: `*mut ContextBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const ContextBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut ContextBody` cannot be sent between threads safely
   |
-  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*const ContextBody`
-note: required because it appears within the type `PhantomData<*const ContextBody>`
+  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*mut ContextBody`
+note: required because it appears within the type `PhantomData<*mut ContextBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ContextBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1043,14 +1043,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const ArrayBody` cannot be sent between threads safely
+error[E0277]: `*mut ArrayBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const ArrayBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut ArrayBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<ArrayBody>`, the trait `Send` is not implemented for `*const ArrayBody`
-note: required because it appears within the type `PhantomData<*const ArrayBody>`
+  = help: within `otter_gc::compressed::Gc<ArrayBody>`, the trait `Send` is not implemented for `*mut ArrayBody`
+note: required because it appears within the type `PhantomData<*mut ArrayBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ArrayBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1141,14 +1141,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const UpvalueCellBody` cannot be sent between threads safely
+error[E0277]: `*mut UpvalueCellBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const UpvalueCellBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut UpvalueCellBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<UpvalueCellBody>`, the trait `Send` is not implemented for `*const UpvalueCellBody`
-note: required because it appears within the type `PhantomData<*const UpvalueCellBody>`
+  = help: within `otter_gc::compressed::Gc<UpvalueCellBody>`, the trait `Send` is not implemented for `*mut UpvalueCellBody`
+note: required because it appears within the type `PhantomData<*mut UpvalueCellBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<UpvalueCellBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1449,14 +1449,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const JsStringBody` cannot be sent between threads safely
+error[E0277]: `*mut JsStringBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const JsStringBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut JsStringBody` cannot be sent between threads safely
   |
-  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `*const JsStringBody`
-note: required because it appears within the type `PhantomData<*const JsStringBody>`
+  = help: within `NativeCtx<'static>`, the trait `Send` is not implemented for `*mut JsStringBody`
+note: required because it appears within the type `PhantomData<*mut JsStringBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<JsStringBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1508,14 +1508,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const PurePromiseBody` cannot be sent between threads safely
+error[E0277]: `*mut PurePromiseBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const PurePromiseBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut PurePromiseBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<PurePromiseBody>`, the trait `Send` is not implemented for `*const PurePromiseBody`
-note: required because it appears within the type `PhantomData<*const PurePromiseBody>`
+  = help: within `otter_gc::compressed::Gc<PurePromiseBody>`, the trait `Send` is not implemented for `*mut PurePromiseBody`
+note: required because it appears within the type `PhantomData<*mut PurePromiseBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<PurePromiseBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1566,14 +1566,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const GeneratorBody` cannot be sent between threads safely
+error[E0277]: `*mut GeneratorBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const GeneratorBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut GeneratorBody` cannot be sent between threads safely
   |
-  = help: within `VecDeque<Microtask>`, the trait `Send` is not implemented for `*const GeneratorBody`
-note: required because it appears within the type `PhantomData<*const GeneratorBody>`
+  = help: within `VecDeque<Microtask>`, the trait `Send` is not implemented for `*mut GeneratorBody`
+note: required because it appears within the type `PhantomData<*mut GeneratorBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<GeneratorBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1687,14 +1687,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const WeakRefBody` cannot be sent between threads safely
+error[E0277]: `*mut WeakRefBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const WeakRefBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut WeakRefBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*const WeakRefBody`
-note: required because it appears within the type `PhantomData<*const WeakRefBody>`
+  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*mut WeakRefBody`
+note: required because it appears within the type `PhantomData<*mut WeakRefBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<WeakRefBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -1755,14 +1755,14 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
-error[E0277]: `*const RegExpPatternBody` cannot be sent between threads safely
+error[E0277]: `*mut RegExpPatternBody` cannot be sent between threads safely
  --> tests/compile_fail/native_ctx_is_not_send.rs:6:19
   |
 6 |     assert_send::<otter_vm::NativeCtx<'static>>();
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*const RegExpPatternBody` cannot be sent between threads safely
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `*mut RegExpPatternBody` cannot be sent between threads safely
   |
-  = help: within `(Box<[u16]>, otter_gc::compressed::Gc<RegExpPatternBody>)`, the trait `Send` is not implemented for `*const RegExpPatternBody`
-note: required because it appears within the type `PhantomData<*const RegExpPatternBody>`
+  = help: within `(Box<[u16]>, otter_gc::compressed::Gc<RegExpPatternBody>)`, the trait `Send` is not implemented for `*mut RegExpPatternBody`
+note: required because it appears within the type `PhantomData<*mut RegExpPatternBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<RegExpPatternBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs

@@ -124,7 +124,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `*const otter_vm::object::shape_body::ShapeBody`
+  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `*mut otter_vm::object::shape_body::ShapeBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -330,7 +330,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*const ObjectBody`
+  = help: within `otter_gc::compressed::Gc<ObjectBody>`, the trait `Send` is not implemented for `*mut ObjectBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -445,7 +445,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<SymbolBody>`, the trait `Send` is not implemented for `*const SymbolBody`
+  = help: within `otter_gc::compressed::Gc<SymbolBody>`, the trait `Send` is not implemented for `*mut SymbolBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -468,7 +468,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<AccessorCellBody>`, the trait `Send` is not implemented for `*const AccessorCellBody`
+  = help: within `otter_gc::compressed::Gc<AccessorCellBody>`, the trait `Send` is not implemented for `*mut AccessorCellBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -505,17 +505,17 @@ note: required by a bound in `tokio::spawn`
   |         F: Future + Send + 'static,
   |                     ^^^^ required by this bound in `spawn`
 
-error[E0277]: `*const otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
+error[E0277]: `*mut otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
   |
 5 | /     tokio::spawn(async move {
 6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 7 | |         std::hint::black_box(ctx);
 8 | |     });
-  | |______^ `*const otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
+  | |______^ `*mut otter_vm::constructor_layout::ConstructorLayoutBody` cannot be sent between threads safely
   |
-  = help: within `(u32, otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>)`, the trait `Send` is not implemented for `*const otter_vm::constructor_layout::ConstructorLayoutBody`
-note: required because it appears within the type `PhantomData<*const otter_vm::constructor_layout::ConstructorLayoutBody>`
+  = help: within `(u32, otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>)`, the trait `Send` is not implemented for `*mut otter_vm::constructor_layout::ConstructorLayoutBody`
+note: required because it appears within the type `PhantomData<*mut otter_vm::constructor_layout::ConstructorLayoutBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<otter_vm::constructor_layout::ConstructorLayoutBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -590,7 +590,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `NativeFunction`, the trait `Send` is not implemented for `*const NativeFunctionBody`
+  = help: within `NativeFunction`, the trait `Send` is not implemented for `*mut NativeFunctionBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -613,7 +613,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*const ContextBody`
+  = help: within `otter_vm::activation_stack::QueuedInputs`, the trait `Send` is not implemented for `*mut ContextBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -650,17 +650,17 @@ note: required by a bound in `tokio::spawn`
   |         F: Future + Send + 'static,
   |                     ^^^^ required by this bound in `spawn`
 
-error[E0277]: `*const ArrayBody` cannot be sent between threads safely
+error[E0277]: `*mut ArrayBody` cannot be sent between threads safely
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
   |
 5 | /     tokio::spawn(async move {
 6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 7 | |         std::hint::black_box(ctx);
 8 | |     });
-  | |______^ `*const ArrayBody` cannot be sent between threads safely
+  | |______^ `*mut ArrayBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<ArrayBody>`, the trait `Send` is not implemented for `*const ArrayBody`
-note: required because it appears within the type `PhantomData<*const ArrayBody>`
+  = help: within `otter_gc::compressed::Gc<ArrayBody>`, the trait `Send` is not implemented for `*mut ArrayBody`
+note: required because it appears within the type `PhantomData<*mut ArrayBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<ArrayBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -731,17 +731,17 @@ note: required by a bound in `tokio::spawn`
   |         F: Future + Send + 'static,
   |                     ^^^^ required by this bound in `spawn`
 
-error[E0277]: `*const UpvalueCellBody` cannot be sent between threads safely
+error[E0277]: `*mut UpvalueCellBody` cannot be sent between threads safely
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
   |
 5 | /     tokio::spawn(async move {
 6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 7 | |         std::hint::black_box(ctx);
 8 | |     });
-  | |______^ `*const UpvalueCellBody` cannot be sent between threads safely
+  | |______^ `*mut UpvalueCellBody` cannot be sent between threads safely
   |
-  = help: within `otter_gc::compressed::Gc<UpvalueCellBody>`, the trait `Send` is not implemented for `*const UpvalueCellBody`
-note: required because it appears within the type `PhantomData<*const UpvalueCellBody>`
+  = help: within `otter_gc::compressed::Gc<UpvalueCellBody>`, the trait `Send` is not implemented for `*mut UpvalueCellBody`
+note: required because it appears within the type `PhantomData<*mut UpvalueCellBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<UpvalueCellBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs
@@ -913,7 +913,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `*const JsStringBody`
+  = help: within `{async block@$DIR/tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:18: 5:28}`, the trait `Send` is not implemented for `*mut JsStringBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -936,7 +936,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<PurePromiseBody>`, the trait `Send` is not implemented for `*const PurePromiseBody`
+  = help: within `otter_gc::compressed::Gc<PurePromiseBody>`, the trait `Send` is not implemented for `*mut PurePromiseBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -959,7 +959,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `VecDeque<Microtask>`, the trait `Send` is not implemented for `*const GeneratorBody`
+  = help: within `VecDeque<Microtask>`, the trait `Send` is not implemented for `*mut GeneratorBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -1007,7 +1007,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*const WeakRefBody`
+  = help: within `otter_gc::compressed::Gc<WeakRefBody>`, the trait `Send` is not implemented for `*mut WeakRefBody`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |
@@ -1021,17 +1021,17 @@ note: required by a bound in `tokio::spawn`
   |         F: Future + Send + 'static,
   |                     ^^^^ required by this bound in `spawn`
 
-error[E0277]: `*const RegExpPatternBody` cannot be sent between threads safely
+error[E0277]: `*mut RegExpPatternBody` cannot be sent between threads safely
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:5:5
   |
 5 | /     tokio::spawn(async move {
 6 | |         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 7 | |         std::hint::black_box(ctx);
 8 | |     });
-  | |______^ `*const RegExpPatternBody` cannot be sent between threads safely
+  | |______^ `*mut RegExpPatternBody` cannot be sent between threads safely
   |
-  = help: within `(Box<[u16]>, otter_gc::compressed::Gc<RegExpPatternBody>)`, the trait `Send` is not implemented for `*const RegExpPatternBody`
-note: required because it appears within the type `PhantomData<*const RegExpPatternBody>`
+  = help: within `(Box<[u16]>, otter_gc::compressed::Gc<RegExpPatternBody>)`, the trait `Send` is not implemented for `*mut RegExpPatternBody`
+note: required because it appears within the type `PhantomData<*mut RegExpPatternBody>`
  --> $RUST/core/src/marker.rs
 note: required because it appears within the type `otter_gc::compressed::Gc<RegExpPatternBody>`
  --> $WORKSPACE/crates/otter-gc/src/compressed.rs

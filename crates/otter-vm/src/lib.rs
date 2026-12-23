@@ -241,8 +241,6 @@ pub mod regexp_prototype;
 pub(crate) mod regexp_result;
 mod register_window;
 pub mod root_census;
-#[doc(hidden)]
-pub mod rooting;
 pub mod run_control;
 mod runtime_activation;
 pub mod runtime_cx;

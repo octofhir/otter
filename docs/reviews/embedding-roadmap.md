@@ -103,8 +103,9 @@ borrow returns, including during unwinding. A detached activation stack
 is scanned during collection without copying slot addresses into a vector.
 The collector keeps its erased registrations and their guards private.
 
-The next boundary is writable slots in ordinary strong tracers. Internal
-`RootScope` users still guarantee the lifetime of each raw slot manually.
+Temporary VM roots live in typed handle scopes, not in registered Rust
+stack slots. Reload a local after every allocating or reentrant operation.
+Frame providers still expose raw slots during a collection.
 Native contributors should use `NativeCtx::scope` and its typed builders.
 
 Measure warm schema lookups with

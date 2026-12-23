@@ -98,10 +98,6 @@ impl GcHeap {
         body(guard.owner, stack)
     }
 
-    pub(crate) fn open_root_scope(&self) -> crate::RootScope {
-        self.frame_root_providers.open_scope()
-    }
-
     /// Visit every active interpreter frame-stack root provider.
     pub fn trace_frame_root_providers(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
         self.frame_root_providers.trace(visitor);

@@ -105,7 +105,6 @@ pub mod page;
 pub mod pretenuring;
 pub mod read_right;
 pub mod root_arena;
-pub mod root_scope;
 #[doc(hidden)]
 pub mod scavenger;
 pub mod self_contained;
@@ -140,7 +139,6 @@ pub use observation::{
 };
 pub use oom::OutOfMemory;
 pub use page::{CARD_SIZE, PAGE_SIZE, Page, SpaceKind};
-pub use root_scope::{ErasedSlotTracer, RootScope};
 pub use self_contained::{EscapeRow, SelfContainmentAudit};
 pub use snapshot::{HeapSnapshot, SnapshotObject};
 pub use stats::{GcStats, TYPE_TAG_COUNT, TypeStats};

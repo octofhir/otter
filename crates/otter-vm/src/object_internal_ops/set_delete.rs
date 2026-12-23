@@ -16,13 +16,14 @@
 //! - `super::descriptors` owns receiver descriptor definition.
 //! - `super::array_define` owns Array length and index publication.
 
+#![forbid(unsafe_code)]
+
 use crate::native_abi::CommittedValueError;
-use crate::rooting::RootScopeExt;
 
 use crate::activation_stack::ActivationStack;
 use crate::{
-    ExecutionContext, Interpreter, Value, VmError, VmPropertyKey, abstract_ops, function_metadata,
-    object, regexp_prototype,
+    ExecutionContext, Interpreter, Local, Value, VmError, VmPropertyKey, abstract_ops,
+    function_metadata, object, regexp_prototype,
 };
 use smallvec::SmallVec;
 
@@ -43,129 +44,173 @@ impl Interpreter {
             self.activate_typed_array_length_protector();
         }
         self.observe_array_species_key(target, key.string_name());
-        let mut target =
-            self.with_handle_scope(|interp, scope| -> Result<Value, CommittedValueError> {
-                let target = interp.scoped_value(scope, target);
-                let current = interp.escape_scoped(target);
-                interp.ensure_deferred_namespace_ready(
-                    stack,
-                    context,
-                    &current,
-                    !Self::deferred_key_is_symbol_like(key),
-                )?;
-                Ok(interp.escape_scoped(target))
-            })?;
-        self.with_runtime_roots(|vm| {
-        let mut key_value = match key {
-            VmPropertyKey::Symbol(symbol) => Value::symbol(*symbol),
-            _ => Value::undefined(),
-        };
-        let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-        // SAFETY: the actual receiver and optional Symbol-key slots are stable
-        // until [[Delete]] completes, including typed OOM exits.
-        unsafe {
-            roots.add_value(&mut target);
-            roots.add_value(&mut key_value);
-        }
-        // §10.4.6.11 [[Delete]] — an exported string name cannot be
-        // deleted (returns false); a non-export string succeeds. Symbol
-        // keys fall through to the ordinary delete on own properties.
-        if let Some(obj) = target.as_object()
-            && let Some(env) = object::module_namespace_env(obj, &vm.gc_heap)
-            && let Some(name) = key.string_name()
-        {
-            return Ok(object::get(env, &vm.gc_heap, name).is_none());
-        }
-        if let Some(proxy) = target.as_proxy() {
-            let key_value = vm
-                .vm_property_key_to_value(key)
-                .map_err(CommittedValueError::JavaScript)?;
-            let trap_args: SmallVec<[Value; 8]> =
-                smallvec::smallvec![proxy.target(&vm.gc_heap), key_value];
-            return match vm.invoke_proxy_trap(
+        self.with_handle_scope(|vm, scope| {
+            let target_root = vm.scoped_value(scope, target);
+            let symbol = match key {
+                VmPropertyKey::Symbol(sym) => Some(vm.scoped_value(scope, Value::symbol(*sym))),
+                _ => None,
+            };
+            let current_key = |vm: &Interpreter| {
+                symbol.map(|root| {
+                    VmPropertyKey::Symbol(
+                        vm.escape_scoped(root)
+                            .as_symbol(&vm.gc_heap)
+                            .expect("rooted symbol"),
+                    )
+                })
+            };
+            vm.ensure_deferred_namespace_ready(
                 stack,
-                Some(context),
-                &proxy,
-                "deleteProperty",
-                trap_args,
-            )? {
-                crate::object_internal_ops::ProxyTrap::Trapped(value) => {
-                    let result = value.to_boolean(&vm.gc_heap);
-                    if !result {
-                        return Ok(false);
+                context,
+                &target,
+                !Self::deferred_key_is_symbol_like(key),
+            )?;
+            let target = vm.escape_scoped(target_root);
+            let refreshed = current_key(vm);
+            let key = refreshed.as_ref().unwrap_or(key);
+            // §10.4.6.11 [[Delete]] — an exported string name cannot be
+            // deleted (returns false); a non-export string succeeds. Symbol
+            // keys fall through to the ordinary delete on own properties.
+            if let Some(obj) = target.as_object()
+                && let Some(env) = object::module_namespace_env(obj, &vm.gc_heap)
+                && let Some(name) = key.string_name()
+            {
+                return Ok(object::get(env, &vm.gc_heap, name).is_none());
+            }
+            if target.is_proxy() {
+                let key_value = vm
+                    .vm_property_key_to_value(key)
+                    .map_err(CommittedValueError::JavaScript)?;
+                let proxy = vm
+                    .escape_scoped(target_root)
+                    .as_proxy()
+                    .expect("rooted proxy");
+                let underlying = vm.scoped_value(scope, proxy.target(&vm.gc_heap));
+                let trap_args: SmallVec<[Value; 8]> =
+                    smallvec::smallvec![vm.escape_scoped(underlying), key_value];
+                let trap = vm.invoke_proxy_trap(
+                    stack,
+                    Some(context),
+                    &proxy,
+                    "deleteProperty",
+                    trap_args,
+                )?;
+                let refreshed = current_key(vm);
+                let key = refreshed.as_ref().unwrap_or(key);
+                return match trap {
+                    crate::object_internal_ops::ProxyTrap::Trapped(value) => {
+                        let result = value.to_boolean(&vm.gc_heap);
+                        if !result {
+                            return Ok(false);
+                        }
+                        vm.verify_proxy_delete(stack, context, underlying, key, hops + 1)
                     }
-                    let target_value = proxy.target(&vm.gc_heap);
-                    let target_desc = vm.ordinary_get_own_property_descriptor_value(
-                        stack,
-                        Some(context),
-                        target_value,
-                        key,
-                        hops + 1,
-                    )?;
-                    if let Some(desc) = target_desc {
-                        if !desc.configurable() {
-                            return Err(CommittedValueError::JavaScript(vm.err_type((
+                    crate::object_internal_ops::ProxyTrap::NoTrap {
+                        target: fallthrough_target,
+                    } => {
+                        vm.ordinary_delete_value(stack, context, fallthrough_target, key, hops + 1)
+                    }
+                };
+            }
+            vm.delete_non_proxy_property(context, target_root, key)
+        })
+    }
+
+    // The trap may revoke the proxy. The original target still owns the
+    // invariants, even across a nested descriptor or extensibility trap.
+    fn verify_proxy_delete(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        underlying: Local<'_>,
+        key: &VmPropertyKey,
+        hops: usize,
+    ) -> Result<bool, CommittedValueError> {
+        let target_value = self.escape_scoped(underlying);
+        let target_desc = self.ordinary_get_own_property_descriptor_value(
+            stack,
+            Some(context),
+            target_value,
+            key,
+            hops,
+        )?;
+        if let Some(desc) = target_desc {
+            if !desc.configurable() {
+                return Err(CommittedValueError::JavaScript(self.err_type((
                                     "Proxy deleteProperty trap returned true but target has the property as non-configurable"
                                         .to_string()).into())));
-                        }
-                        let target_extensible =
-                            vm.is_extensible_value(stack, Some(context), &target_value)?;
-                        if !target_extensible {
-                            return Err(CommittedValueError::JavaScript(vm.err_type((
-                                    "Proxy deleteProperty trap returned true but target is non-extensible"
-                                        .to_string()).into())));
-                        }
-                    }
-                    Ok(true)
-                }
-                crate::object_internal_ops::ProxyTrap::NoTrap {
-                    target: fallthrough_target,
-                } => vm.ordinary_delete_value(stack, context, fallthrough_target, key, hops + 1),
-            };
+            }
+            let target_extensible =
+                self.is_extensible_value(stack, Some(context), &self.escape_scoped(underlying))?;
+            if !target_extensible {
+                return Err(CommittedValueError::JavaScript(
+                    self.err_type(
+                        ("Proxy deleteProperty trap returned true but target is non-extensible"
+                            .to_string())
+                        .into(),
+                    ),
+                ));
+            }
         }
+        Ok(true)
+    }
+
+    fn delete_non_proxy_property(
+        &mut self,
+        context: &ExecutionContext,
+        target_root: Local<'_>,
+        key: &VmPropertyKey,
+    ) -> Result<bool, CommittedValueError> {
+        let target = self.escape_scoped(target_root);
         if let Some(obj) = target.as_object() {
-            if let Some(desc) = vm
+            if let Some(desc) = self
                 .string_object_exotic_descriptor(obj, key)
                 .map_err(CommittedValueError::JavaScript)?
                 && !desc.configurable()
             {
                 return Ok(false);
             }
+            let obj = self
+                .escape_scoped(target_root)
+                .as_object()
+                .expect("rooted object");
             return Ok(if let Some(key) = key.string_name() {
-                object::delete(&mut { obj }, &mut vm.gc_heap, key)
+                object::delete(&mut { obj }, &mut self.gc_heap, key)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else if let VmPropertyKey::Symbol(sym) = key {
-                object::delete_symbol(&mut { obj }, &mut vm.gc_heap, *sym)
+                object::delete_symbol(&mut { obj }, &mut self.gc_heap, *sym)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else {
                 true
             });
         }
         if let Some(arr) = target.as_array() {
-            return vm
+            return self
                 .delete_array_own_property(arr, key)
                 .map_err(CommittedValueError::JavaScript);
         }
         let fid = target.as_function().or_else(|| {
             target
-                .as_closure(&vm.gc_heap)
+                .as_closure(&self.gc_heap)
                 .map(|c| c.cached_function_id)
         });
         if let Some(function_id) = fid {
-            let owner = target.as_closure(&vm.gc_heap);
+            let owner = target.as_closure(&self.gc_heap);
             return Ok(if let Some(key) = key.string_name() {
                 let has_prototype = context.function_has_prototype_property(function_id);
-                vm.ordinary_function_delete_own_property(owner, function_id, key, has_prototype)
+                self.ordinary_function_delete_own_property(owner, function_id, key, has_prototype)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else if let VmPropertyKey::Symbol(sym) = key {
-                let deleted = vm
+                let deleted = self
                     .callable_bag_read(owner, function_id)
-                    .map(|bag| object::delete_symbol(&mut { bag }, &mut vm.gc_heap, *sym))
+                    .map(|bag| object::delete_symbol(&mut { bag }, &mut self.gc_heap, *sym))
                     .transpose()
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                     .unwrap_or(true);
-                if deleted && let Some(owner) = owner {
-                    owner.release_empty_own_props(&mut vm.gc_heap);
+                if deleted
+                    && let Some(owner) = self.escape_scoped(target_root).as_closure(&self.gc_heap)
+                {
+                    owner.release_empty_own_props(&mut self.gc_heap);
                 }
                 deleted
             } else {
@@ -175,10 +220,10 @@ impl Interpreter {
         if let Some(native) = target.as_native_function() {
             return Ok(match key.string_name() {
                 Some(key) => native
-                    .delete_own_property(&mut vm.gc_heap, key)
+                    .delete_own_property(&mut self.gc_heap, key)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
                 None if let VmPropertyKey::Symbol(sym) = key => native
-                    .delete_own_symbol_property(&mut vm.gc_heap, *sym)
+                    .delete_own_symbol_property(&mut self.gc_heap, *sym)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?,
                 None => true,
             });
@@ -186,14 +231,14 @@ impl Interpreter {
         if let Some(bound) = target.as_bound_function() {
             return Ok(match key.string_name() {
                 Some(key) => {
-                    function_metadata::bound_delete_own_property(&bound, &mut vm.gc_heap, key)
+                    function_metadata::bound_delete_own_property(&bound, &mut self.gc_heap, key)
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                 }
                 None => match key {
                     VmPropertyKey::Symbol(sym) => {
                         let bag =
-                            crate::function_metadata::bound_own_properties(&bound, &vm.gc_heap);
-                        object::delete_symbol(&mut { bag }, &mut vm.gc_heap, *sym)
+                            crate::function_metadata::bound_own_properties(&bound, &self.gc_heap);
+                        object::delete_symbol(&mut { bag }, &mut self.gc_heap, *sym)
                             .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                     }
                     _ => true,
@@ -203,15 +248,15 @@ impl Interpreter {
         if target.is_regexp() {
             return Ok(key.string_name().is_none_or(|key| key != "lastIndex"));
         }
-        if let Some(t) = target.as_temporal(&vm.gc_heap) {
+        if let Some(t) = target.as_temporal(&self.gc_heap) {
             // Only ordinary expando entries are deletable; there are no
             // own non-configurable internal slots exposed as properties.
-            if let Some(bag) = t.expando(&vm.gc_heap) {
+            if let Some(bag) = t.expando(&self.gc_heap) {
                 return Ok(if let Some(name) = key.string_name() {
-                    object::delete(&mut { bag }, &mut vm.gc_heap, name)
+                    object::delete(&mut { bag }, &mut self.gc_heap, name)
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                 } else if let VmPropertyKey::Symbol(sym) = key {
-                    object::delete_symbol(&mut { bag }, &mut vm.gc_heap, *sym)
+                    object::delete_symbol(&mut { bag }, &mut self.gc_heap, *sym)
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                 } else {
                     true
@@ -227,12 +272,12 @@ impl Interpreter {
         {
             // Only ordinary expando entries are deletable; size and the
             // iterator methods are non-own prototype properties.
-            if let Some(bag) = vm.collection_expando(&target) {
+            if let Some(bag) = self.collection_expando(&target) {
                 return Ok(if let Some(name) = key.string_name() {
-                    object::delete(&mut { bag }, &mut vm.gc_heap, name)
+                    object::delete(&mut { bag }, &mut self.gc_heap, name)
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                 } else if let VmPropertyKey::Symbol(sym) = key {
-                    object::delete_symbol(&mut { bag }, &mut vm.gc_heap, *sym)
+                    object::delete_symbol(&mut { bag }, &mut self.gc_heap, *sym)
                         .map_err(|error| CommittedValueError::JavaScript(error.into()))?
                 } else {
                     true
@@ -240,19 +285,18 @@ impl Interpreter {
             }
             return Ok(true);
         }
-        if let Some(bag) = vm.existing_expando(&target) {
+        if let Some(bag) = self.existing_expando(&target) {
             return Ok(if let Some(name) = key.string_name() {
-                object::delete(&mut { bag }, &mut vm.gc_heap, name)
+                object::delete(&mut { bag }, &mut self.gc_heap, name)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else if let VmPropertyKey::Symbol(sym) = key {
-                object::delete_symbol(&mut { bag }, &mut vm.gc_heap, *sym)
+                object::delete_symbol(&mut { bag }, &mut self.gc_heap, *sym)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             } else {
                 true
             });
         }
         Ok(true)
-        })
     }
 
     /// Execute the value-level `[[Set]](key, value, receiver)` operation.

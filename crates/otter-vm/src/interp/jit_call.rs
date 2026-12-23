@@ -39,11 +39,10 @@
 #![allow(unused_imports)]
 use super::jit_compile::TemplateCompileOutcome;
 use crate::native_abi::CommittedValueError;
-use crate::*;
-use crate::{
-    native_abi::{Frame, NativeResultDomain, NativeResultPair, NativeResultStatus, SideExit},
-    rooting::RootScopeExt,
+use crate::native_abi::{
+    Frame, NativeResultDomain, NativeResultPair, NativeResultStatus, SideExit,
 };
+use crate::*;
 
 #[derive(Debug, Default)]
 struct GeneratedFunctionFeedback {
@@ -1112,13 +1111,11 @@ impl Interpreter {
             return result;
         };
 
-        let mut payload = result.payload_value();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: `payload` precedes `roots`, remains stationary until the
-        // explicit drop, and is the only moving value held across `operation`.
-        unsafe { roots.add_value(&mut payload) };
-        operation(self);
-        drop(roots);
+        let payload = self.with_handle_scope(|vm, scope| {
+            let payload = vm.scoped_value(scope, result.payload_value());
+            operation(vm);
+            vm.escape_scoped(payload)
+        });
 
         match status {
             NativeResultStatus::Success => NativeResultPair::success(payload),

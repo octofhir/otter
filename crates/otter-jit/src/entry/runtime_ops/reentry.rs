@@ -705,24 +705,19 @@ pub(crate) extern "C" fn jit_binding_value_stub(
 }
 
 /// Complete the exact published schema-owned global declaration or
-/// initialization from two boxed values. Declarations remain a separate
+/// initialization from the first boxed operand. Declarations remain a separate
 /// semantic family even though they share the committed physical ABI.
 pub(crate) extern "C" fn jit_global_declaration_value_stub(
     ctx: *mut JitCtx,
     value0_bits: u64,
-    value1_bits: u64,
+    _value1_bits: u64,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| {
-            runtime.global_declaration_values(
-                Value::from_bits(value0_bits),
-                Value::from_bits(value1_bits),
-            )
-        });
+        .and_then(|mut runtime| runtime.global_declaration_values(Value::from_bits(value0_bits)));
     committed_value_result(ctx, result)
 }
 

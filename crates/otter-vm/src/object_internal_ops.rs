@@ -787,18 +787,6 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        rhs: &Value,
-    ) -> Result<Option<Value>, CommittedValueError> {
-        self.with_handle_scope(|interp, scope| {
-            let rhs_handle = interp.scoped_value(scope, *rhs);
-            interp.instanceof_target_prototype_scoped(stack, context, rhs_handle)
-        })
-    }
-
-    fn instanceof_target_prototype_scoped(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
         rhs_handle: Local<'_>,
     ) -> Result<Option<Value>, CommittedValueError> {
         let rhs = self.escape_scoped(rhs_handle);
@@ -901,27 +889,23 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        lhs: Value,
-        target_proto: &Value,
+        current_handle: Local<'_>,
+        target_handle: Local<'_>,
     ) -> Result<bool, CommittedValueError> {
-        self.with_handle_scope(|interp, scope| {
-            let current_handle = interp.scoped_value(scope, lhs);
-            let target_handle = interp.scoped_value(scope, *target_proto);
-            for hops in 0..object::PROTO_CHAIN_HARD_CAP {
-                let current = interp.escape_scoped(current_handle);
-                let next = interp.ordinary_get_prototype_value(stack, context, current, hops)?;
-                interp.set_scoped(current_handle, next);
-                let current = interp.escape_scoped(current_handle);
-                if current.is_null() {
-                    return Ok(false);
-                }
-                let target_proto = interp.escape_scoped(target_handle);
-                if abstract_ops::same_value(&current, &target_proto, &interp.gc_heap) {
-                    return Ok(true);
-                }
+        for hops in 0..object::PROTO_CHAIN_HARD_CAP {
+            let current = self.escape_scoped(current_handle);
+            let next = self.ordinary_get_prototype_value(stack, context, current, hops)?;
+            self.set_scoped(current_handle, next);
+            let current = self.escape_scoped(current_handle);
+            if current.is_null() {
+                return Ok(false);
             }
-            Ok(false)
-        })
+            let target_proto = self.escape_scoped(target_handle);
+            if abstract_ops::same_value(&current, &target_proto, &self.gc_heap) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The `[[Prototype]]` an Array exotic object inherits from: a

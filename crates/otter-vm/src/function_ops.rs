@@ -42,8 +42,7 @@ use crate::{
     ActiveFrameMut, ClassConstructor, ExecutionContext, Frame, Interpreter, JsObject, JsString,
     PendingBindFunction, PendingBindStage, Value, VmError, VmGetOutcome, VmIntrinsicFunction,
     VmPropertyKey, abstract_ops, array, function_metadata, object, object_statics,
-    operand_decode::register_operand, read_register, rooting::RootScopeExt, symbol, to_length,
-    write_register,
+    operand_decode::register_operand, read_register, symbol, to_length, write_register,
 };
 
 pub(crate) enum BindMetadataGet {
@@ -1099,46 +1098,35 @@ impl Interpreter {
         c: &Value,
         o: &Value,
     ) -> Result<bool, CommittedValueError> {
-        let mut constructor = *c;
-        let mut object = *o;
-        let mut prototype = Value::undefined();
-        let mut bound_target = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: every registered local precedes `roots` and stays stationary
-        // through all getter, Proxy, @@hasInstance, and recursive calls below.
-        unsafe {
-            roots.add_value(&mut constructor);
-            roots.add_value(&mut object);
-            roots.add_value(&mut prototype);
-            roots.add_value(&mut bound_target);
-        }
-
-        if !self.is_callable_runtime(&constructor) {
+        if !self.is_callable_runtime(c) {
             return Ok(false);
         }
-        if let Some(bound) = constructor.as_bound_function() {
-            (bound_target, _, _) = bound.parts(&self.gc_heap);
-            return self.instanceof_operator(stack, context, &object, &bound_target);
+        if let Some(bound) = c.as_bound_function() {
+            let (bound_target, _, _) = bound.parts(&self.gc_heap);
+            return self.instanceof_operator(stack, context, o, &bound_target);
         }
-        if !object.is_object_type() {
+        if !o.is_object_type() {
             return Ok(false);
         }
-        let Some(resolved_prototype) =
-            self.instanceof_target_prototype(stack, context, &constructor)?
-        else {
-            return Ok(false);
-        };
-        prototype = resolved_prototype;
-        if !(prototype.is_object_type() || prototype.is_proxy()) {
-            return Err(CommittedValueError::JavaScript(
-                self.err_type(
-                    ("Function has non-object prototype 'undefined' in instanceof check"
-                        .to_string())
-                    .into(),
-                ),
-            ));
-        }
-        self.value_has_proxy_aware_prototype(stack, context, object, &prototype)
+        self.with_handle_scope(|vm, scope| {
+            let object = vm.scoped_value(scope, *o);
+            let constructor = vm.scoped_value(scope, *c);
+            let Some(prototype) = vm.instanceof_target_prototype(stack, context, constructor)?
+            else {
+                return Ok(false);
+            };
+            if !(prototype.is_object_type() || prototype.is_proxy()) {
+                return Err(CommittedValueError::JavaScript(
+                    vm.err_type(
+                        ("Function has non-object prototype 'undefined' in instanceof check"
+                            .to_string())
+                        .into(),
+                    ),
+                ));
+            }
+            let prototype = vm.scoped_value(scope, prototype);
+            vm.value_has_proxy_aware_prototype(stack, context, object, prototype)
+        })
     }
 
     /// §13.10.2 InstanceofOperator for a target whose `@@hasInstance` is the
@@ -1278,62 +1266,62 @@ impl Interpreter {
         v: &Value,
         target: &Value,
     ) -> Result<bool, CommittedValueError> {
-        let mut value = *v;
-        let mut target = *target;
-        let mut handler = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: these locals precede `roots` and remain stationary until the
-        // full `instanceof` operation, including observable getters/calls,
-        // commits or throws.
-        unsafe {
-            roots.add_value(&mut value);
-            roots.add_value(&mut target);
-            roots.add_value(&mut handler);
-        }
-
         if !target.is_object_type() {
             return Err(CommittedValueError::JavaScript(self.err_type(
                 ("Right-hand side of instanceof is not an object".to_string()).into(),
             )));
         }
-        if let Some(answer) = self.instanceof_fixed_target(&value, &target) {
+        if let Some(answer) = self.instanceof_fixed_target(v, target) {
             return Ok(answer);
         }
-        let has_instance_sym = self.well_known_symbols.get(symbol::WellKnown::HasInstance);
-        let key = VmPropertyKey::Symbol(has_instance_sym);
-        handler = match self.ordinary_get_value(stack, Some(context), target, target, &key, 0)? {
-            VmGetOutcome::Value(v) => v,
-            VmGetOutcome::InvokeGetter { getter } => self
-                .run_callable_sync_rooted(stack, Some(context), &getter, target, SmallVec::new())
-                .map_err(CommittedValueError::completed_call)?,
-        };
-        if !handler.is_nullish() {
-            if !self.is_callable_runtime(&handler) {
-                return Err(CommittedValueError::JavaScript(
-                    self.err_type(("@@hasInstance must be callable".to_string()).into()),
-                ));
+        self.with_handle_scope(|vm, scope| {
+            let value_root = vm.scoped_value(scope, *v);
+            let target_root = vm.scoped_value(scope, *target);
+            let has_instance_sym = vm.well_known_symbols.get(symbol::WellKnown::HasInstance);
+            let key = VmPropertyKey::Symbol(has_instance_sym);
+            let handler =
+                match vm.ordinary_get_value(stack, Some(context), *target, *target, &key, 0)? {
+                    VmGetOutcome::Value(v) => v,
+                    VmGetOutcome::InvokeGetter { getter } => vm
+                        .run_callable_sync_rooted(
+                            stack,
+                            Some(context),
+                            &getter,
+                            vm.escape_scoped(target_root),
+                            SmallVec::new(),
+                        )
+                        .map_err(CommittedValueError::completed_call)?,
+                };
+            let value = vm.escape_scoped(value_root);
+            let target = vm.escape_scoped(target_root);
+            if !handler.is_nullish() {
+                if !vm.is_callable_runtime(&handler) {
+                    return Err(CommittedValueError::JavaScript(
+                        vm.err_type(("@@hasInstance must be callable".to_string()).into()),
+                    ));
+                }
+                if let Some(native) = handler.as_native_function()
+                    && native.is_vm_intrinsic(
+                        &vm.gc_heap,
+                        VmIntrinsicFunction::FunctionPrototypeSymbolHasInstance,
+                    )
+                {
+                    return vm.ordinary_has_instance(stack, context, &target, &value);
+                }
+                let mut args: SmallVec<[Value; 8]> = SmallVec::new();
+                args.push(value);
+                let result = vm
+                    .run_callable_sync_rooted(stack, Some(context), &handler, target, args)
+                    .map_err(CommittedValueError::completed_call)?;
+                return Ok(result.to_boolean(&vm.gc_heap));
             }
-            if let Some(native) = handler.as_native_function()
-                && native.is_vm_intrinsic(
-                    &self.gc_heap,
-                    VmIntrinsicFunction::FunctionPrototypeSymbolHasInstance,
-                )
-            {
-                return self.ordinary_has_instance(stack, context, &target, &value);
+            if !vm.is_callable_runtime(&target) {
+                return Err(CommittedValueError::JavaScript(vm.err_type(
+                    ("Right-hand side of instanceof is not callable".to_string()).into(),
+                )));
             }
-            let mut args: SmallVec<[Value; 8]> = SmallVec::new();
-            args.push(value);
-            let result = self
-                .run_callable_sync_rooted(stack, Some(context), &handler, target, args)
-                .map_err(CommittedValueError::completed_call)?;
-            return Ok(result.to_boolean(&self.gc_heap));
-        }
-        if !self.is_callable_runtime(&target) {
-            return Err(CommittedValueError::JavaScript(self.err_type(
-                ("Right-hand side of instanceof is not callable".to_string()).into(),
-            )));
-        }
-        self.ordinary_has_instance(stack, context, &target, &value)
+            vm.ordinary_has_instance(stack, context, &target, &value)
+        })
     }
 
     /// Direct argv read for an untouched `arguments` object.
@@ -2270,32 +2258,29 @@ impl Interpreter {
         if key == "prototype" && has_prototype_property {
             return Ok(false);
         }
-        self.with_runtime_roots(|vm| {
-            let mut owner_value =
-                owner.map_or_else(|| Value::function(function_id), Value::closure);
-            let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: the actual callable slot precedes the guard and is reloaded
-            // after the allocating dictionary owner returns.
-            unsafe { roots.add_value(&mut owner_value) };
+        self.with_handle_scope(|vm, scope| {
+            let owner_root = owner.map(|o| vm.scoped_value(scope, Value::closure(o)));
+            let owner_now = |vm: &Self| {
+                owner_root.and_then(|root| vm.escape_scoped(root).as_closure(&vm.gc_heap))
+            };
             let Some(metadata_key) = function_metadata::ordinary_function_metadata_key(key) else {
-                let owner = owner_value.as_closure(&vm.gc_heap);
+                let owner = owner_now(vm);
                 let deleted = match vm.callable_bag_read(owner, function_id) {
                     Some(mut bag) => crate::object::delete(&mut bag, &mut vm.gc_heap, key)?,
                     None => true,
                 };
-                if deleted && let Some(owner) = owner {
+                if deleted && let Some(owner) = owner_now(vm) {
                     owner.release_empty_own_props(&mut vm.gc_heap);
                 }
                 return Ok(deleted);
             };
-            if let Some(mut bag) =
-                vm.callable_bag_read(owner_value.as_closure(&vm.gc_heap), function_id)
+            if let Some(mut bag) = vm.callable_bag_read(owner_now(vm), function_id)
                 && crate::object::get_own_descriptor(bag, &vm.gc_heap, key).is_some()
                 && !crate::object::delete(&mut bag, &mut vm.gc_heap, key)?
             {
                 return Ok(false);
             }
-            match owner_value.as_closure(&vm.gc_heap) {
+            match owner_now(vm) {
                 Some(closure) => closure.set_metadata_deleted(&mut vm.gc_heap, metadata_key, true),
                 None => {
                     vm.function_deleted_metadata

@@ -807,15 +807,10 @@ fn to_numeric_for_compare(value: &Value, heap: &otter_gc::GcHeap) -> Option<Nume
 mod tests {
     use super::*;
     use crate::number::NumberValue;
-    use crate::rooting::RootScopeExt;
     use crate::string::JsString;
 
     fn n(v: f64) -> Value {
         Value::number(NumberValue::Double(v))
-    }
-
-    fn s(v: &str, heap: &mut otter_gc::GcHeap) -> Value {
-        Value::string(JsString::from_str(v, heap).expect("foundation heap fits the literal"))
     }
 
     fn fresh_heap() -> otter_gc::GcHeap {
@@ -848,19 +843,12 @@ mod tests {
     #[test]
     fn strings_compare_by_content() {
         let mut heap = fresh_heap();
-        let mut hi1 = Value::undefined();
-        let mut hi2 = Value::undefined();
-        let mut bye = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: all slots precede the scope and remain stationary.
-        unsafe {
-            roots.add_value(&mut hi1);
-            roots.add_value(&mut hi2);
-            roots.add_value(&mut bye);
-        }
-        hi1 = s("hi", &mut heap);
-        hi2 = s("hi", &mut heap);
-        bye = s("bye", &mut heap);
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let hi1 = scope.local(JsString::from_str("hi", &mut heap).unwrap().handle());
+        let hi2 = scope.local(JsString::from_str("hi", &mut heap).unwrap().handle());
+        let bye = Value::string(JsString::from_str("bye", &mut heap).unwrap());
+        let hi1 = Value::string(JsString::from_handle(hi1.get(), &heap));
+        let hi2 = Value::string(JsString::from_handle(hi2.get(), &heap));
         assert!(same_value(&hi1, &hi2, &heap));
         assert!(!same_value(&hi1, &bye, &heap));
     }

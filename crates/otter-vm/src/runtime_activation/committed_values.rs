@@ -16,10 +16,9 @@
 //!   `NativeResultPair` domain.
 //!
 //! # Invariants
-//! - `value0` and `value1` are rooted as VM locals before any allocation,
-//!   collection, Proxy trap, getter, coercion, or nested JavaScript call. The
-//!   binary-operator kernels are the interpreter's and root both operands in
-//!   their own handle scope before the first coercion.
+//! - Single-use operands pass directly to their kernels. The right-hand side
+//!   of `in` must survive key coercion and is reloaded from a typed local.
+//!   Binary operators root their own operands before the first coercion.
 //! - A compiled object operation is explicit; its source/root record owns
 //!   tracing and reconstruction. Scalar operations retain source decoding.
 //!   Neither boxed-value family receives a destination or register index.
@@ -39,10 +38,7 @@
 
 use otter_bytecode::Op;
 
-use crate::{
-    Interpreter, Value, VmError, VmPropertyKey, abstract_ops, number::NumberValue,
-    rooting::RootScopeExt,
-};
+use crate::{Interpreter, Value, VmError, VmPropertyKey, abstract_ops, number::NumberValue};
 
 use super::RuntimeCall;
 
@@ -322,8 +318,8 @@ impl Interpreter {
         stack: &mut crate::ActivationStack,
         context: &crate::ExecutionContext,
         operation: ObjectProtocolValueOp,
-        mut value0: Value,
-        mut value1: Value,
+        value0: Value,
+        value1: Value,
     ) -> Result<Value, CommittedValueError> {
         // The binary kernels are the interpreter's own: they root both
         // operands in a handle scope before their first coercion, so they need
@@ -352,17 +348,7 @@ impl Interpreter {
         {
             return Ok(Value::boolean(true));
         }
-        let mut result = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: all three locals precede `roots` and remain stationary until
-        // the complete semantic operation returns.
-        unsafe {
-            roots.add_value(&mut value0);
-            roots.add_value(&mut value1);
-            roots.add_value(&mut result);
-        }
-
-        result = match operation {
+        let result = match operation {
             ObjectProtocolValueOp::Instanceof => {
                 Value::boolean(self.instanceof_operator(stack, context, &value0, &value1)?)
             }
@@ -377,45 +363,56 @@ impl Interpreter {
                 if !value1.is_object_type() {
                     return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
                 }
-                result = self.coerce_property_key_value(stack, context, value0)?;
-                if let (Some(proxy), Some(symbol)) =
-                    (value1.as_proxy(), result.as_symbol(&self.gc_heap))
-                    && symbol.is_private_name()
-                {
-                    Value::boolean(self.proxy_private_find(&proxy, symbol).is_some())
-                } else {
-                    let name: std::sync::Arc<str>;
-                    let mut digits = itoa::Buffer::new();
-                    let key = if let Some(symbol) = result.as_symbol(&self.gc_heap) {
-                        VmPropertyKey::Symbol(symbol)
-                    } else if let Some(string) = result.as_string(&self.gc_heap) {
-                        // An interned key spells its atom: no decoding, and
-                        // shape walks compare ids.
-                        if let Some((atom, spelling)) = self.interned_string_key(string) {
-                            name = spelling;
-                            VmPropertyKey::Atom(crate::property_atom::AtomizedPropertyKey::new(
-                                crate::property_atom::PropertyAtom::new(atom),
-                                &name,
-                            ))
+                self.with_handle_scope(|vm, scope| {
+                    let receiver = vm.scoped_value(scope, value1);
+                    let key_input = vm.scoped_value(scope, value0);
+                    let result =
+                        vm.coerce_property_key_value(stack, context, vm.escape_scoped(key_input))?;
+                    let value1 = vm.escape_scoped(receiver);
+                    let _key = vm.scoped_value(scope, result);
+                    Ok(
+                        if let (Some(proxy), Some(symbol)) =
+                            (value1.as_proxy(), result.as_symbol(&vm.gc_heap))
+                            && symbol.is_private_name()
+                        {
+                            Value::boolean(vm.proxy_private_find(&proxy, symbol).is_some())
                         } else {
-                            VmPropertyKey::OwnedString(string.to_key_spelling(&self.gc_heap))
-                        }
-                    } else if let Some(index) = result.as_i32() {
-                        // An integer key is spelled on the stack, not allocated.
-                        VmPropertyKey::Atom(self.index_atomized_key(index, &mut digits))
-                    } else if let Some(number) = result.as_number() {
-                        VmPropertyKey::OwnedString(number.to_display_string())
-                    } else {
-                        return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
-                    };
-                    Value::boolean(self.ordinary_has_property_value(
-                        stack,
-                        Some(context),
-                        value1,
-                        &key,
-                        0,
-                    )?)
-                }
+                            let name: std::sync::Arc<str>;
+                            let mut digits = itoa::Buffer::new();
+                            let key = if let Some(symbol) = result.as_symbol(&vm.gc_heap) {
+                                VmPropertyKey::Symbol(symbol)
+                            } else if let Some(string) = result.as_string(&vm.gc_heap) {
+                                // An interned key spells its atom: no decoding, and
+                                // shape walks compare ids.
+                                if let Some((atom, spelling)) = vm.interned_string_key(string) {
+                                    name = spelling;
+                                    VmPropertyKey::Atom(
+                                        crate::property_atom::AtomizedPropertyKey::new(
+                                            crate::property_atom::PropertyAtom::new(atom),
+                                            &name,
+                                        ),
+                                    )
+                                } else {
+                                    VmPropertyKey::OwnedString(string.to_key_spelling(&vm.gc_heap))
+                                }
+                            } else if let Some(index) = result.as_i32() {
+                                // An integer key is spelled on the stack, not allocated.
+                                VmPropertyKey::Atom(vm.index_atomized_key(index, &mut digits))
+                            } else if let Some(number) = result.as_number() {
+                                VmPropertyKey::OwnedString(number.to_display_string())
+                            } else {
+                                return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
+                            };
+                            Value::boolean(vm.ordinary_has_property_value(
+                                stack,
+                                Some(context),
+                                value1,
+                                &key,
+                                0,
+                            )?)
+                        },
+                    )
+                })?
             }
             ObjectProtocolValueOp::GetPrototype => {
                 if value0.is_proxy() {
@@ -446,22 +443,11 @@ impl Interpreter {
         stack: &mut crate::ActivationStack,
         context: &crate::ExecutionContext,
         operation: ScalarValueOp,
-        mut value0: Value,
-        mut value1: Value,
-        mut new_target: Value,
+        value0: Value,
+        value1: Value,
+        new_target: Value,
     ) -> Result<Value, CommittedValueError> {
-        let mut result = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the input, activation binding, and result locals all precede
-        // `roots` and remain stationary for the entire operation.
-        unsafe {
-            roots.add_value(&mut value0);
-            roots.add_value(&mut value1);
-            roots.add_value(&mut new_target);
-            roots.add_value(&mut result);
-        }
-
-        result = match operation {
+        let result = match operation {
             ScalarValueOp::BindThisValue
             | ScalarValueOp::LoadArgumentsLength
             | ScalarValueOp::LoadArgumentsElement

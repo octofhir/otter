@@ -659,7 +659,6 @@ mod tests {
     use crate::{
         ExecutionContext, Interpreter, JitElementFamily, Value, VmError, VmRuntimeActivation,
         native_abi::{Frame, NativeFrameKind, VmFrameHeader},
-        rooting::RootScopeExt,
     };
 
     use super::RuntimeCall;
@@ -921,19 +920,12 @@ mod tests {
         let mut receiver = vm
             .allocate_object_literal_value(0)
             .expect("ordinary receiver");
-        let mut setup_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-        // SAFETY: `receiver` remains live until `setup_roots` is dropped after
-        // both potentially allocating fixture stores.
-        unsafe {
-            setup_roots.add_value(&mut receiver);
-        }
         let mut object = receiver.as_object().expect("ordinary object");
         vm.create_data_property(&mut object, "x", Value::number_i32(11))
             .expect("x fixture");
-        let mut object = receiver.as_object().expect("relocated ordinary object");
         vm.create_data_property(&mut object, "y", Value::number_i32(22))
             .expect("y fixture");
-        drop(setup_roots);
+        receiver = Value::object(object);
         let mut stack = crate::test_support::FrameChainFixture::new();
         let mut activation = VmRuntimeActivation::new(&mut vm, &mut stack, Some(&context));
         let mut registers = [
@@ -1005,21 +997,10 @@ mod tests {
         let mut receiver = vm
             .allocate_object_literal_value(0)
             .expect("ordinary method receiver");
-        {
-            let mut setup_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: `receiver` outlives the scope and is re-read after the
-            // potentially allocating hidden-class transition.
-            unsafe {
-                setup_roots.add_value(&mut receiver);
-            }
-            vm.create_data_property(
-                &mut receiver.as_object().expect("method receiver object"),
-                "run",
-                Value::function(1),
-            )
+        let mut object = receiver.as_object().expect("method receiver object");
+        vm.create_data_property(&mut object, "run", Value::function(1))
             .expect("install bytecode method");
-        }
-
+        receiver = Value::object(object);
         let mut stack = crate::test_support::FrameChainFixture::new();
         let mut registers = [
             Value::undefined(),
@@ -1095,30 +1076,18 @@ mod tests {
                 crate::source_registry::SourceRegistry::default(),
             )
             .expect("valid bytecode fixture");
-        let mut first = vm
-            .allocate_object_literal_value(0)
-            .expect("first ordinary receiver");
-        let mut second = {
-            let mut allocation_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: `first` outlives the scope and is re-read only after the
-            // potentially moving second allocation has rewritten this slot.
-            unsafe {
-                allocation_roots.add_value(&mut first);
-            }
-            vm.allocate_object_literal_value(0)
-                .expect("second ordinary receiver")
-        };
-        {
-            let mut setup_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: both locals outlive the scope and are re-read after each
-            // potentially moving shape allocation.
-            unsafe {
-                setup_roots.add_value(&mut first);
-                setup_roots.add_value(&mut second);
-            }
+        let (first, second) = vm.with_handle_scope(|vm, scope| {
+            let first = vm
+                .allocate_object_literal_value(0)
+                .expect("first ordinary receiver");
+            let first = vm.scoped_value(scope, first);
+            let second = vm
+                .allocate_object_literal_value(0)
+                .expect("second ordinary receiver");
+            let second = vm.scoped_value(scope, second);
             assert!(
                 vm.ordinary_set_data_property(
-                    first.as_object().expect("first object"),
+                    vm.escape_scoped(first).as_object().expect("first object"),
                     "anchor",
                     Value::number_i32(1),
                 )
@@ -1126,7 +1095,7 @@ mod tests {
             );
             assert!(
                 vm.ordinary_set_data_property(
-                    second.as_object().expect("second object"),
+                    vm.escape_scoped(second).as_object().expect("second object"),
                     "anchor",
                     Value::number_i32(2),
                 )
@@ -1134,19 +1103,20 @@ mod tests {
             );
             // The fixture targets the null-prototype transition program so the
             // property key need not already be interned on `%Object.prototype%`.
-            let mut first_object = first.as_object().expect("first object");
+            let mut first_object = vm.escape_scoped(first).as_object().expect("first object");
             assert!(
                 crate::object::set_prototype(&mut first_object, vm.gc_heap_mut(), None,)
                     .expect("null-prototype fixture transition")
             );
-            first = Value::object(first_object);
-            let mut second_object = second.as_object().expect("second object");
+            vm.set_scoped(first, Value::object(first_object));
+            let mut second_object = vm.escape_scoped(second).as_object().expect("second object");
             assert!(
                 crate::object::set_prototype(&mut second_object, vm.gc_heap_mut(), None,)
                     .expect("null-prototype fixture transition")
             );
-            second = Value::object(second_object);
-        }
+            vm.set_scoped(second, Value::object(second_object));
+            (vm.escape_scoped(first), vm.escape_scoped(second))
+        });
         let parent_shape =
             crate::object::shape(first.as_object().expect("first object"), vm.gc_heap()).offset();
         assert_eq!(
@@ -1278,34 +1248,26 @@ mod tests {
                 crate::source_registry::SourceRegistry::default(),
             )
             .expect("valid bytecode fixture");
-        let mut first = Value::undefined();
-        let mut second = Value::undefined();
-        let mut first_rhs = Value::undefined();
-        let mut second_rhs = Value::undefined();
-        {
-            let mut setup_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: all four locals outlive the scope and are re-read only
-            // after every potentially moving object/shape allocation rewrites
-            // their exact slots.
-            unsafe {
-                setup_roots.add_value(&mut first);
-                setup_roots.add_value(&mut second);
-                setup_roots.add_value(&mut first_rhs);
-                setup_roots.add_value(&mut second_rhs);
-            }
-            first = vm
+        let (first, second, first_rhs, second_rhs) = vm.with_handle_scope(|vm, scope| {
+            let first = vm
                 .allocate_object_literal_value(0)
                 .expect("first ordinary peer");
-            second = vm
+            let first = vm.scoped_value(scope, first);
+            let second = vm
                 .allocate_object_literal_value(0)
                 .expect("second ordinary peer");
-            first_rhs = vm.allocate_object_literal_value(0).expect("first cell RHS");
-            second_rhs = vm
+            let second = vm.scoped_value(scope, second);
+            let first_rhs = vm.allocate_object_literal_value(0).expect("first cell RHS");
+            let first_rhs = vm.scoped_value(scope, first_rhs);
+            let second_rhs = vm
                 .allocate_object_literal_value(0)
                 .expect("second cell RHS");
+            let second_rhs = vm.scoped_value(scope, second_rhs);
             assert!(
                 vm.ordinary_set_data_property(
-                    first.as_object().expect("first ordinary peer"),
+                    vm.escape_scoped(first)
+                        .as_object()
+                        .expect("first ordinary peer"),
                     "anchor",
                     Value::number_i32(1),
                 )
@@ -1313,7 +1275,9 @@ mod tests {
             );
             assert!(
                 vm.ordinary_set_data_property(
-                    second.as_object().expect("second ordinary peer"),
+                    vm.escape_scoped(second)
+                        .as_object()
+                        .expect("second ordinary peer"),
                     "anchor",
                     Value::number_i32(2),
                 )
@@ -1321,7 +1285,9 @@ mod tests {
             );
             assert!(
                 vm.ordinary_set_data_property(
-                    first_rhs.as_object().expect("first cell RHS object"),
+                    vm.escape_scoped(first_rhs)
+                        .as_object()
+                        .expect("first cell RHS object"),
                     "marker",
                     Value::number_i32(41),
                 )
@@ -1329,14 +1295,21 @@ mod tests {
             );
             assert!(
                 vm.ordinary_set_data_property(
-                    second_rhs.as_object().expect("second cell RHS object"),
+                    vm.escape_scoped(second_rhs)
+                        .as_object()
+                        .expect("second cell RHS object"),
                     "marker",
                     Value::number_i32(42),
                 )
                 .expect("second RHS marker")
             );
-        }
-
+            (
+                vm.escape_scoped(first),
+                vm.escape_scoped(second),
+                vm.escape_scoped(first_rhs),
+                vm.escape_scoped(second_rhs),
+            )
+        });
         let first_object = first.as_object().expect("first peer object");
         let second_object = second.as_object().expect("second peer object");
         let parent_shape = crate::object::shape(first_object, vm.gc_heap()).offset();
@@ -1426,48 +1399,35 @@ mod tests {
                 crate::source_registry::SourceRegistry::default(),
             )
             .expect("valid bytecode fixture");
-        let mut prototype = Value::object(
-            vm.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
-                .expect("clean terminal prototype"),
-        );
-        let mut first = Value::undefined();
-        let mut second = Value::undefined();
-        {
-            let mut allocation_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: all three slots outlive the scope and are the sole
-            // authorities re-read after each potentially moving allocation.
-            unsafe {
-                allocation_roots.add_value(&mut prototype);
-                allocation_roots.add_value(&mut first);
-                allocation_roots.add_value(&mut second);
-            }
-            first = vm
+        let (prototype, first, second) = vm.with_handle_scope(|vm, scope| {
+            let prototype = Value::object(
+                vm.alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
+                    .expect("clean terminal prototype"),
+            );
+            let prototype = vm.scoped_value(scope, prototype);
+            let first = vm
                 .allocate_object_literal_value(0)
                 .expect("first direct-prototype receiver");
-            second = vm
+            let first = vm.scoped_value(scope, first);
+            let second = vm
                 .allocate_object_literal_value(0)
                 .expect("second direct-prototype receiver");
-            let mut first_object = first.as_object().expect("first object");
-            assert!(
-                crate::object::set_prototype(
-                    &mut first_object,
-                    vm.gc_heap_mut(),
-                    Some(prototype.as_object().expect("prototype object")),
-                )
-                .expect("first prototype fixture transition")
-            );
-            first = Value::object(first_object);
-            let mut second_object = second.as_object().expect("second object");
-            assert!(
-                crate::object::set_prototype(
-                    &mut second_object,
-                    vm.gc_heap_mut(),
-                    Some(prototype.as_object().expect("prototype object")),
-                )
-                .expect("second prototype fixture transition")
-            );
-            second = Value::object(second_object);
-        }
+            let second = vm.scoped_value(scope, second);
+            for receiver in [first, second] {
+                let mut object = vm.escape_scoped(receiver).as_object().expect("receiver");
+                let parent = vm.escape_scoped(prototype).as_object().expect("prototype");
+                assert!(
+                    crate::object::set_prototype(&mut object, vm.gc_heap_mut(), Some(parent))
+                        .expect("fixture prototype transition")
+                );
+                vm.set_scoped(receiver, Value::object(object));
+            }
+            (
+                vm.escape_scoped(prototype),
+                vm.escape_scoped(first),
+                vm.escape_scoped(second),
+            )
+        });
         let mut stack = crate::test_support::FrameChainFixture::new();
         let mut activation = VmRuntimeActivation::new(&mut vm, &mut stack, Some(&context));
         let mut registers = [prototype, first, second, Value::undefined()];

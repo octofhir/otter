@@ -15,7 +15,7 @@
 //! - Helpers advance the current frame PC exactly once on success.
 //! - Iterator helper callbacks never hold a GC payload borrow across VM
 //!   dispatch; state is snapshotted first.
-//! - Iterator records are reloaded from traced anchors after every property
+//! - Iterator records are reloaded from scoped handles after every property
 //!   lookup or callback that may move the young generation. The `chunks` /
 //!   `windows` element buffer follows the same rule: it is read back from the
 //!   state slot at every use and never carried across a step.
@@ -40,6 +40,8 @@
 //! # See also
 //! - [`crate::executable`]
 //! - [`crate::IteratorState`]
+
+#![forbid(unsafe_code)]
 
 mod close_completion;
 
@@ -633,7 +635,7 @@ impl Interpreter {
                         | IteratorState::ArrayEntry { index, .. } => *index += 1,
                         _ => {}
                     });
-                let mut value = self.load_property_value(
+                let value = self.load_property_value(
                     context,
                     stack,
                     Value::array(array),
@@ -642,11 +644,7 @@ impl Interpreter {
                 if entry {
                     let idx_value = Value::number_f64(index as f64);
                     let pair = self
-                        .alloc_runtime_rooted_array_from_values(
-                            [idx_value, value],
-                            &mut [&mut value],
-                            &mut [],
-                        )
+                        .alloc_array_from_pending(&mut [idx_value, value])
                         .map_err(CommittedValueError::JavaScript)?;
                     return Ok((Value::array(pair), false));
                 }
@@ -673,9 +671,9 @@ impl Interpreter {
         index: usize,
         kind: ArrayIterKind,
     ) -> Result<(Value, bool), CommittedValueError> {
-        let anchor = self.push_iteration_anchor(object) - 1;
-        let result = (|interp: &mut Self| -> Result<(Value, bool), CommittedValueError> {
-            let receiver = interp.iteration_anchor(anchor);
+        self.with_handle_scope(|interp, scope| {
+            let root = interp.scoped_value(scope, object);
+            let receiver = object;
             let length = interp.load_property_value(context, stack, receiver, "length")?;
             let len = crate::coerce::to_length_or_throw(interp, stack, context, &length)?;
             if index >= len {
@@ -693,23 +691,16 @@ impl Interpreter {
             if matches!(kind, ArrayIterKind::Key) {
                 return Ok((index_value, false));
             }
-            let receiver = interp.iteration_anchor(anchor);
-            let mut value =
-                interp.load_property_value(context, stack, receiver, &index.to_string())?;
+            let receiver = interp.escape_scoped(root);
+            let value = interp.load_property_value(context, stack, receiver, &index.to_string())?;
             if matches!(kind, ArrayIterKind::Entry) {
                 let pair = interp
-                    .alloc_runtime_rooted_array_from_values(
-                        [index_value, value],
-                        &mut [&mut value],
-                        &mut [],
-                    )
+                    .alloc_array_from_pending(&mut [index_value, value])
                     .map_err(CommittedValueError::JavaScript)?;
                 return Ok((Value::array(pair), false));
             }
             Ok((value, false))
-        })(self);
-        self.pop_iteration_anchors_to(anchor);
-        result
+        })
     }
 
     fn iterator_next_full_slow(
@@ -1044,16 +1035,17 @@ impl Interpreter {
                     let predicate = self.iterator_helper_callback(*iter, predicate);
                     // The kept value is yielded after the predicate ran and
                     // possibly moved it.
-                    let value_slot = self.push_iteration_anchor(v) - 1;
-                    let called = self.run_callable_sync_rooted(
-                        stack,
-                        Some(context),
-                        &predicate,
-                        Value::undefined(),
-                        smallvec::smallvec![v, counter_value],
-                    );
-                    let v = self.iteration_anchor(value_slot);
-                    self.pop_iteration_anchors_to(value_slot);
+                    let (called, v) = self.with_handle_scope(|vm, scope| {
+                        let value = vm.scoped_value(scope, v);
+                        let called = vm.run_callable_sync_rooted(
+                            stack,
+                            Some(context),
+                            &predicate,
+                            Value::undefined(),
+                            smallvec::smallvec![v, counter_value],
+                        );
+                        (called, vm.escape_scoped(value))
+                    });
                     let kept = match called {
                         Ok(kept) => {
                             self.gc_heap.with_payload(*iter, |state| {
@@ -1489,7 +1481,7 @@ impl Interpreter {
                         if done {
                             return Ok(false);
                         }
-                        self.append_to_iterator_buffer(*iter, source, v)
+                        self.append_to_iterator_buffer(*iter, v)
                             .map_err(CommittedValueError::JavaScript)?;
                         let Some(buffer) = self.iterator_helper_buffer(*iter) else {
                             // Re-entrant close folded the helper away.
@@ -1532,13 +1524,13 @@ impl Interpreter {
                 };
                 // Hand the buffer out as-is and start collecting into a
                 // fresh array, so every yielded chunk is distinct.
-                let mut yielded = Value::array(buffer);
-                let fresh = self
-                    .alloc_runtime_rooted_array_from_values(
-                        std::iter::empty(),
-                        &mut [&mut yielded],
-                        &mut [],
-                    )
+                let (fresh, yielded) = self
+                    .with_handle_scope(|vm, scope| {
+                        let _owner = vm.scoped_value(scope, Value::iterator(*iter));
+                        let yielded = vm.scoped_value(scope, Value::array(buffer));
+                        let fresh = vm.alloc_array_from_pending(&mut [])?;
+                        Ok::<_, VmError>((fresh, vm.escape_scoped(yielded)))
+                    })
                     .map_err(CommittedValueError::JavaScript)?;
                 self.gc_heap.with_payload(*iter, |state| {
                     if let IteratorState::Chunks { buffer: slot, .. } = &mut **state {
@@ -1582,7 +1574,7 @@ impl Interpreter {
                         if array::len(buffer, &self.gc_heap) as u64 >= u64::from(window_size) {
                             let _evicted = array::dense_shift(buffer, &mut self.gc_heap);
                         }
-                        self.append_to_iterator_buffer(*iter, source, v)
+                        self.append_to_iterator_buffer(*iter, v)
                             .map_err(CommittedValueError::JavaScript)?;
                         let Some(buffer) = self.iterator_helper_buffer(*iter) else {
                             return Ok(false);
@@ -1867,16 +1859,22 @@ impl Interpreter {
         let Some(target) = self.zip_list(iter, list) else {
             return Ok(());
         };
-        let target_root = Value::array(target);
-        let iter_root = Value::iterator(iter);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            target_root.trace_value_slots(visitor);
-            iter_root.trace_value_slots(visitor);
-            value.trace_value_slots(visitor);
-        };
-        array::push_with_roots(target, &mut self.gc_heap, value, 0, &mut external_visit)
-            .map_err(VmError::from)?;
-        Ok(())
+        self.append_iterator_value(iter, target, value)
+    }
+
+    /// The iterator owns the source and its list. The array allocator
+    /// independently traces its mutable receiver and pending element.
+    fn append_iterator_value(
+        &mut self,
+        iter: IteratorHandle,
+        target: array::JsArray,
+        value: Value,
+    ) -> Result<(), VmError> {
+        self.with_handle_scope(|vm, scope| {
+            let _owner = vm.scoped_value(scope, Value::iterator(iter));
+            array::push_with_roots(target, &mut vm.gc_heap, value, 0, &mut |_| {})?;
+            Ok(())
+        })
     }
 
     /// Snapshot the still-open inputs of a `Zip` helper.
@@ -2169,17 +2167,13 @@ impl Interpreter {
         let Some(scratch) = self.iterator_zip_results(iter) else {
             return Ok(Value::undefined());
         };
-        let results: Vec<Value> = (0..array::len(scratch, &self.gc_heap))
+        let mut results: Vec<Value> = (0..array::len(scratch, &self.gc_heap))
             .map(|index| array::get(scratch, &self.gc_heap, index))
             .collect();
-        let results = results.as_slice();
         if !keyed {
-            let array = self.alloc_runtime_rooted_array_from_values(
-                results.iter().copied(),
-                &mut [],
-                &mut [],
-            )?;
-            return Ok(Value::array(array));
+            return self
+                .alloc_array_from_pending(&mut results)
+                .map(Value::array);
         }
         let Some((_, _, keys)) = self.iterator_zip_arrays(iter) else {
             return Ok(Value::undefined());
@@ -2248,24 +2242,12 @@ impl Interpreter {
     fn append_to_iterator_buffer(
         &mut self,
         iter: IteratorHandle,
-        source: IteratorHandle,
         value: Value,
     ) -> Result<(), VmError> {
         let Some(buffer) = self.iterator_helper_buffer(iter) else {
             return Ok(());
         };
-        let buffer_root = Value::array(buffer);
-        let source_root = Value::iterator(source);
-        let iter_root = Value::iterator(iter);
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            buffer_root.trace_value_slots(visitor);
-            source_root.trace_value_slots(visitor);
-            iter_root.trace_value_slots(visitor);
-            value.trace_value_slots(visitor);
-        };
-        array::push_with_roots(buffer, &mut self.gc_heap, value, 0, &mut external_visit)
-            .map_err(VmError::from)?;
-        Ok(())
+        self.append_iterator_value(iter, buffer, value)
     }
 
     /// CreateArrayFromList over a helper's retained buffer — the copy is
@@ -2273,16 +2255,11 @@ impl Interpreter {
     /// consumer already holds.
     fn copy_iterator_buffer(&mut self, buffer: array::JsArray) -> Result<Value, VmError> {
         let len = array::len(buffer, &self.gc_heap);
-        let elements: Vec<Value> = (0..len)
+        let mut elements: Vec<Value> = (0..len)
             .map(|index| array::get(buffer, &self.gc_heap, index))
             .collect();
-        let mut buffer_root = Value::array(buffer);
-        let copy = self.alloc_runtime_rooted_array_from_values(
-            elements,
-            &mut [&mut buffer_root],
-            &mut [],
-        )?;
-        Ok(Value::array(copy))
+        self.alloc_array_from_pending(&mut elements)
+            .map(Value::array)
     }
 
     pub(crate) fn get_iterator_sync(
@@ -2291,11 +2268,10 @@ impl Interpreter {
         context: &ExecutionContext,
         iterable: &Value,
     ) -> Result<(Value, Value), CommittedValueError> {
-        let iterable_anchor = self.push_iteration_anchor(*iterable) - 1;
-        let anchor_base = iterable_anchor;
-        let result = (|interp: &mut Self| -> Result<(Value, Value), CommittedValueError> {
+        self.with_handle_scope(|interp, scope| {
+            let iterable_root = interp.scoped_value(scope, *iterable);
             let iterator_sym = interp.well_known_symbols.get(symbol::WellKnown::Iterator);
-            let iterable = interp.iteration_anchor(iterable_anchor);
+            let iterable = interp.escape_scoped(iterable_root);
             let method = match interp.ordinary_get_value(
                 stack,
                 Some(context),
@@ -2306,9 +2282,7 @@ impl Interpreter {
             )? {
                 VmGetOutcome::Value(v) => v,
                 VmGetOutcome::InvokeGetter { getter } => {
-                    let getter_anchor = interp.push_iteration_anchor(getter) - 1;
-                    let getter = interp.iteration_anchor(getter_anchor);
-                    let iterable = interp.iteration_anchor(iterable_anchor);
+                    let iterable = interp.escape_scoped(iterable_root);
                     interp
                         .run_callable_sync_rooted(
                             stack,
@@ -2323,12 +2297,10 @@ impl Interpreter {
             interp.get_iterator_from_method_sync(
                 stack,
                 context,
-                &interp.iteration_anchor(iterable_anchor),
+                &interp.escape_scoped(iterable_root),
                 &method,
             )
-        })(self);
-        self.pop_iteration_anchors_to(anchor_base);
-        result
+        })
     }
 
     /// §7.4.3 GetIteratorFromMethod — the caller already performed
@@ -2340,18 +2312,15 @@ impl Interpreter {
         iterable: &Value,
         method: &Value,
     ) -> Result<(Value, Value), CommittedValueError> {
-        let iterable_anchor = self.push_iteration_anchor(*iterable) - 1;
-        let anchor_base = iterable_anchor;
-        let result = (|interp: &mut Self| -> Result<(Value, Value), CommittedValueError> {
+        self.with_handle_scope(|interp, scope| {
+            let iterable_root = interp.scoped_value(scope, *iterable);
             let method = *method;
             if method.is_undefined() || method.is_null() || !interp.is_callable_runtime(&method) {
                 return Err(CommittedValueError::JavaScript(
                     interp.err_type(("iterator method is not callable".to_string()).into()),
                 ));
             }
-            let method_anchor = interp.push_iteration_anchor(method) - 1;
-            let method = interp.iteration_anchor(method_anchor);
-            let iterable = interp.iteration_anchor(iterable_anchor);
+            let iterable = interp.escape_scoped(iterable_root);
             let iterator = interp
                 .run_callable_sync_rooted(stack, Some(context), &method, iterable, SmallVec::new())
                 .map_err(CommittedValueError::completed_call)?;
@@ -2367,8 +2336,7 @@ impl Interpreter {
                     ("iterator method did not return an object".to_string()).into(),
                 )));
             }
-            let iterator_anchor = interp.push_iteration_anchor(iterator) - 1;
-            let iterator = interp.iteration_anchor(iterator_anchor);
+            let iterator_root = interp.scoped_value(scope, iterator);
             let next_method = match interp.ordinary_get_value(
                 stack,
                 Some(context),
@@ -2379,9 +2347,7 @@ impl Interpreter {
             )? {
                 VmGetOutcome::Value(v) => v,
                 VmGetOutcome::InvokeGetter { getter } => {
-                    let getter_anchor = interp.push_iteration_anchor(getter) - 1;
-                    let getter = interp.iteration_anchor(getter_anchor);
-                    let iterator = interp.iteration_anchor(iterator_anchor);
+                    let iterator = interp.escape_scoped(iterator_root);
                     interp
                         .run_callable_sync_rooted(
                             stack,
@@ -2393,10 +2359,8 @@ impl Interpreter {
                         .map_err(CommittedValueError::completed_call)?
                 }
             };
-            Ok((interp.iteration_anchor(iterator_anchor), next_method))
-        })(self);
-        self.pop_iteration_anchors_to(anchor_base);
-        result
+            Ok((interp.escape_scoped(iterator_root), next_method))
+        })
     }
 
     /// §7.4.6 IteratorStep — invoke `next` and read the result.
@@ -2968,8 +2932,8 @@ impl Interpreter {
     /// runtime-internal code passed, is read directly; a generator and a
     /// built-in iterator stepped by its built-in `next` run their states.
     /// Everything else runs `GetIterator` + `IteratorStepValue`. Values
-    /// collected across steps that can run code are parked on the anchor
-    /// stack. As the spec's IteratorToList, a throwing step propagates
+    /// collected across steps that can run code are parked in a handle
+    /// scope. As the spec's IteratorToList, a throwing step propagates
     /// without closing the iterator.
     ///
     /// # See also
@@ -3039,106 +3003,81 @@ impl Interpreter {
                 });
             }
         }
-        let base = self.push_iteration_anchor(iterable) - 1;
-        let result = self
-            .drain_iterable(context, stack, base, proven, self_iterator)
-            .map(|first| self.iteration_anchors[first..].to_vec());
-        self.pop_iteration_anchors_to(base);
-        result
-    }
-
-    /// Step the iterable anchored at `base` to exhaustion. The record it
-    /// steps is anchored right above it and every value above that; returns
-    /// the anchor index of the first value. Each step re-reads the record
-    /// from its anchor, since a step can run code and move it.
-    fn drain_iterable(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        base: usize,
-        proven: bool,
-        self_iterator: bool,
-    ) -> Result<usize, CommittedValueError> {
-        let iterable = self.iteration_anchor(base);
-        if iterable.is_generator()
-            && (self.caller_iterates_primordially(context, stack)
-                || self.proven_generator_iterable(iterable))
-        {
-            let first = base + 1;
-            loop {
-                let handle = self
-                    .iteration_anchor(base)
-                    .as_generator()
-                    .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                let result = self.resume_generator(
-                    stack,
-                    Some(context),
-                    &handle,
-                    GeneratorResumeKind::Next(Value::undefined()),
-                )?;
-                let Some(record) = result.as_object() else {
-                    return Err(CommittedValueError::JavaScript(self.err_type(
-                        ("generator next did not return an object".to_string()).into(),
-                    )));
+        self.with_handle_scope(|vm, scope| {
+            let input = vm.scoped_value(scope, iterable);
+            let mut values = SmallVec::<[crate::Local; 16]>::new();
+            if iterable.is_generator()
+                && (vm.caller_iterates_primordially(context, stack)
+                    || vm.proven_generator_iterable(iterable))
+            {
+                loop {
+                    let handle = vm
+                        .escape_scoped(input)
+                        .as_generator()
+                        .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+                    let result = vm.resume_generator(
+                        stack,
+                        Some(context),
+                        &handle,
+                        GeneratorResumeKind::Next(Value::undefined()),
+                    )?;
+                    let Some(record) = result.as_object() else {
+                        return Err(CommittedValueError::JavaScript(vm.err_type(
+                            ("generator next did not return an object".to_string()).into(),
+                        )));
+                    };
+                    let (value, done) = vm.iterator_result_parts(record);
+                    if done {
+                        break;
+                    }
+                    values.push(vm.scoped_value(scope, value));
+                }
+            } else {
+                let iterable = vm.escape_scoped(input);
+                let (record, next) = if proven {
+                    let state =
+                        crate::iteration_protocol::proven_iterator_state(iterable, &vm.gc_heap)
+                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+                    let handle = vm
+                        .alloc_stack_iterator(stack, state)
+                        .map_err(CommittedValueError::JavaScript)?;
+                    (vm.scoped_value(scope, Value::iterator(handle)), None)
+                } else if self_iterator {
+                    (input, None)
+                } else {
+                    let (iterator, method) = vm.get_iterator_sync(stack, context, &iterable)?;
+                    let next = (!vm.is_builtin_next(iterator, method))
+                        .then(|| vm.scoped_value(scope, method));
+                    (vm.scoped_value(scope, iterator), next)
                 };
-                let (value, done) = self.iterator_result_parts(record);
-                if done {
-                    return Ok(first);
+                loop {
+                    let iterator = vm.escape_scoped(record);
+                    let value = if let Some(method) = next {
+                        let next = vm.escape_scoped(method);
+                        let Some(value) =
+                            vm.iterator_step_sync(stack, context, &iterator, &next)?
+                        else {
+                            break;
+                        };
+                        value
+                    } else {
+                        let handle = iterator
+                            .as_iterator()
+                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+                        let (value, done) = vm.iterator_next_full(context, stack, &handle)?;
+                        if done {
+                            break;
+                        }
+                        value
+                    };
+                    values.push(vm.scoped_value(scope, value));
                 }
-                self.push_iteration_anchor(value);
             }
-        }
-        // Proving the generator above may have moved the iterable.
-        let iterable = self.iteration_anchor(base);
-        // A built-in state whose stepping is the built-in `next` runs
-        // directly: a proven iterable's fresh state, a proven iterator itself,
-        // or the record GetIterator produced with the built-in `next`.
-        let builtin = if proven {
-            let state = crate::iteration_protocol::proven_iterator_state(iterable, &self.gc_heap)
-                .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-            let handle = self
-                .alloc_stack_iterator(stack, state)
-                .map_err(CommittedValueError::JavaScript)?;
-            self.push_iteration_anchor(Value::iterator(handle));
-            true
-        } else if self_iterator {
-            self.push_iteration_anchor(iterable);
-            true
-        } else {
-            let (iterator, next_method) = self.get_iterator_sync(stack, context, &iterable)?;
-            let builtin = self.is_builtin_next(iterator, next_method);
-            self.push_iteration_anchor(iterator);
-            if !builtin {
-                self.push_iteration_anchor(next_method);
-            }
-            builtin
-        };
-        let record = base + 1;
-        if builtin {
-            let first = record + 1;
-            loop {
-                let handle = self
-                    .iteration_anchor(record)
-                    .as_iterator()
-                    .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                let (value, done) = self.iterator_next_full(context, stack, &handle)?;
-                if done {
-                    return Ok(first);
-                }
-                self.push_iteration_anchor(value);
-            }
-        }
-        let first = record + 2;
-        loop {
-            let iterator = self.iteration_anchor(record);
-            let next_method = self.iteration_anchor(record + 1);
-            match self.iterator_step_sync(stack, context, &iterator, &next_method)? {
-                Some(value) => {
-                    self.push_iteration_anchor(value);
-                }
-                None => return Ok(first),
-            }
-        }
+            Ok(values
+                .into_iter()
+                .map(|value| vm.escape_scoped(value))
+                .collect())
+        })
     }
 
     /// §27.6.3.8 AsyncGeneratorYield step 5 — `Set value to ? Await(value)`.

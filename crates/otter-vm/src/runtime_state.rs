@@ -223,13 +223,13 @@ impl<'a> RuntimeState<'a> {
         }
         // 8a) The async context is reachable only from here between jobs, and a
         //     moving collection must rewrite it in place.
-        interp.async_context_for_trace().trace_value_slots(visitor);
+        interp.async_context.trace(visitor);
         // 8b) Iteration-anchor stack — handles for in-flight
         //     iterator drains live here so a GC triggered inside a
         //     user `next` body cannot reclaim them. See
         //     [`Interpreter::push_iteration_anchor`].
         for value in interp.iteration_anchors_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
         // 8c) Promise-rejection tracker: rejected promises awaiting the
         //     unhandled-rejection checkpoint are roots until reported.

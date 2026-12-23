@@ -9,6 +9,7 @@
 //! Every collection reachable from JS values owned by the interpreter
 //! must be enumerated here or in [`crate::ActivationStack`];
 //! missing a source is a use-after-free under GC stress.
+#![forbid(unsafe_code)]
 #![allow(unused_imports)]
 use crate::*;
 
@@ -37,10 +38,12 @@ impl Interpreter {
             .chain(self.function_prototype_slots_for_trace())
             .chain(self.pending_uncaught_throw.iter())
             .chain(self.completed_activation_result.iter())
-            .chain(std::iter::once(&self.async_context))
-            .chain(self.iteration_anchors.iter())
         {
             crate::code_liveness::visit_value(value, visitor);
+        }
+        crate::code_liveness::visit_value(&self.async_context(), visitor);
+        for anchor in &self.iteration_anchors {
+            crate::code_liveness::visit_value(&anchor.get(), visitor);
         }
         for realm in &self.extra_realms {
             for value in realm.template_objects.values().chain(
@@ -183,29 +186,8 @@ impl Interpreter {
     /// Trace cached per-kind iterator prototypes, including the never-swapped
     /// default-realm copies, through legal interior-mutable root cells.
     pub fn trace_iterator_prototypes(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
-        let trace = |cell: &crate::gc_trace::RootCell<Option<JsObject>>,
-                     visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            // SAFETY: `RootCell` owns a stable slot inside `Interpreter`; root
-            // tracing is STW and fallback paths may retain this pointer until
-            // the collection starts immediately after the walk.
-            if let Some(object) = unsafe { (&mut *cell.as_mut_ptr()).as_mut() } {
-                visitor((object as *mut JsObject).cast::<otter_gc::raw::RawGc>());
-            }
-        };
-        for cell in [
-            &self.array_iterator_prototype,
-            &self.map_iterator_prototype,
-            &self.set_iterator_prototype,
-            &self.string_iterator_prototype,
-            &self.regexp_string_iterator_prototype,
-            &self.iterator_helper_prototype,
-            &self.wrap_for_valid_iterator_prototype,
-        ] {
-            trace(cell, visitor);
-        }
-        for cell in &self.default_realm_iterator_prototypes {
-            trace(cell, visitor);
-        }
+        self.iterator_prototypes.trace(visitor);
+        self.default_realm_iterator_prototypes.trace(visitor);
     }
 
     /// Borrow cached simple-constructor and arguments final shapes for root
@@ -257,12 +239,6 @@ impl Interpreter {
 }
 
 impl Interpreter {
-    /// The live async context, for the root walk.
-    #[must_use]
-    pub fn async_context_for_trace(&self) -> &Value {
-        &self.async_context
-    }
-
     /// The realm's fallback execution context, once a top-level run has
     /// established one. A host driving the loop between turns needs it to
     /// dispatch work that has no context of its own.
@@ -274,13 +250,13 @@ impl Interpreter {
     /// The async context jobs queued from here inherit.
     #[must_use]
     pub fn async_context(&self) -> Value {
-        self.async_context
+        self.async_context.get()
     }
 
     /// Replace the async context. Callers restore the previous value
     /// themselves; the interpreter never unwinds it on their behalf.
     pub fn set_async_context(&mut self, value: Value) {
-        self.async_context = value;
+        self.async_context.set(value);
     }
 
     /// Borrow the pending uncaught throw side-channel slot for GC
@@ -297,7 +273,7 @@ impl Interpreter {
 
     /// Borrow the iteration-anchor stack for GC root tracing.
     #[must_use]
-    pub(crate) fn iteration_anchors_for_trace(&self) -> &[Value] {
+    pub(crate) fn iteration_anchors_for_trace(&self) -> &[crate::gc_trace::RootCell<Value>] {
         &self.iteration_anchors
     }
 
@@ -313,7 +289,8 @@ impl Interpreter {
     /// Push a value onto the iteration-anchor stack. Returns the
     /// new stack depth so the matching pop can sanity-check.
     pub(crate) fn push_iteration_anchor(&mut self, value: Value) -> usize {
-        self.iteration_anchors.push(value);
+        self.iteration_anchors
+            .push(crate::gc_trace::RootCell::new(value));
         self.iteration_anchors.len()
     }
 
@@ -328,7 +305,7 @@ impl Interpreter {
     /// before each callback so a moving scavenge rewrites the live
     /// value, and read back afterwards via [`Self::iteration_anchor`].
     pub(crate) fn set_iteration_anchor(&mut self, index: usize, value: Value) {
-        self.iteration_anchors[index] = value;
+        self.iteration_anchors[index].set(value);
     }
 
     /// Read an iteration-anchor slot back after a reentrant callback —
@@ -336,7 +313,7 @@ impl Interpreter {
     /// relocated handle.
     #[must_use]
     pub(crate) fn iteration_anchor(&self, index: usize) -> Value {
-        self.iteration_anchors[index]
+        self.iteration_anchors[index].get()
     }
 
     /// Consume the pending uncaught-throw payload, if any. Embedder

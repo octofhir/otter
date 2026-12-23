@@ -71,7 +71,8 @@ pub(crate) use bodies::ShapeChildren;
 use otter_gc::raw::RawGc;
 use std::sync::Arc;
 
-pub(crate) const ITERATOR_PROTOTYPE_ROOT_COUNT: usize = 14;
+pub(crate) const ITERATOR_PROTOTYPE_ROOT_COUNT: usize =
+    2 * crate::iterator_state::IteratorPrototypes::COUNT;
 
 /// One dynamic-native closure carried by a snapshot, keyed by the
 /// host-ref index the captured bodies name it with.
@@ -298,23 +299,10 @@ impl crate::Interpreter {
         let dynamic_natives = crate::native_function::snapshot_dynamic_natives(self.gc_heap());
         let fixed_roots = self.capture_snapshot_roots();
         let mut iterator_prototype_roots = [RawGc::NULL; ITERATOR_PROTOTYPE_ROOT_COUNT];
-        for (slot, object) in iterator_prototype_roots[..7].iter_mut().zip([
-            self.array_iterator_prototype.get(),
-            self.map_iterator_prototype.get(),
-            self.set_iterator_prototype.get(),
-            self.string_iterator_prototype.get(),
-            self.regexp_string_iterator_prototype.get(),
-            self.iterator_helper_prototype.get(),
-            self.wrap_for_valid_iterator_prototype.get(),
-        ]) {
-            *slot = object.map_or(RawGc::NULL, crate::object::JsObject::raw);
-        }
-        for (slot, root) in iterator_prototype_roots[7..]
-            .iter_mut()
-            .zip(&self.default_realm_iterator_prototypes)
-        {
-            *slot = root.get().map_or(RawGc::NULL, crate::object::JsObject::raw);
-        }
+        let (active, default) =
+            iterator_prototype_roots.split_at_mut(crate::iterator_state::IteratorPrototypes::COUNT);
+        active.copy_from_slice(&self.iterator_prototypes.snapshot());
+        default.copy_from_slice(&self.default_realm_iterator_prototypes.snapshot());
         let function_kind_prototype_roots = self.function_kind_prototypes.snapshot_roots();
         let external_refs = self.gc_heap().external_refs().clone();
         let mut regexp_payloads = Vec::new();

@@ -479,33 +479,6 @@ fn build_global_this_impl(
     Ok(global)
 }
 
-/// Per-kind iterator prototypes built off `%IteratorPrototype%`.
-/// Returned from [`build_builtin_iterator_prototypes_post_bootstrap`]
-/// so the caller can stash them on the [`crate::Interpreter`] cache
-/// used by `intrinsic_prototype_object_for(Value::Iterator(_))`.
-pub struct BuiltinIteratorPrototypes {
-    /// `%ArrayIteratorPrototype%` — §23.1.5.2.
-    pub array: JsObject,
-    /// `%MapIteratorPrototype%` — §24.1.5.2.
-    pub map: JsObject,
-    /// `%SetIteratorPrototype%` — §24.2.5.2.
-    pub set: JsObject,
-    /// `%StringIteratorPrototype%` — §22.1.5.2.
-    pub string: JsObject,
-    /// `%RegExpStringIteratorPrototype%` — §22.2.7.2.
-    pub regexp_string: JsObject,
-    /// `%IteratorHelperPrototype%` — §27.1.2.1.
-    pub helper: JsObject,
-    /// `%WrapForValidIteratorPrototype%` — §27.1.3.2.
-    pub wrap_for_valid_iterator: JsObject,
-}
-
-/// §22.1.5.2 / §23.1.5.2 / §24.1.5.2 / §24.2.5.2 — materialise the
-/// per-kind iterator prototypes. Each inherits from
-/// `%IteratorPrototype%` and carries its own `@@toStringTag`. Caller
-/// (`Interpreter::new`) caches the resulting `JsObject`s so
-/// `[[GetPrototypeOf]]` on a `Value::Iterator` routes to the right
-/// per-kind prototype.
 fn namespace_native_function_count(spec: &NamespaceSpec) -> usize {
     spec.methods
         .len()

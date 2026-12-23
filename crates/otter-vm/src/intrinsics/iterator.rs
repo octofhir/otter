@@ -388,11 +388,11 @@ pub fn install_iterator_well_knowns_post_bootstrap(
 /// `%RegExpStringIteratorPrototype%`) chained off `parent`
 /// (`%IteratorPrototype%`). Called post-bootstrap once
 /// `%IteratorPrototype%` is reachable.
-pub fn build_builtin_iterator_prototypes_post_bootstrap(
+pub(crate) fn build_builtin_iterator_prototypes_post_bootstrap(
     heap: &mut otter_gc::GcHeap,
     parent: JsObject,
     well_known: &crate::symbol::WellKnownSymbols,
-) -> Result<crate::bootstrap::BuiltinIteratorPrototypes, JsSurfaceError> {
+) -> Result<crate::iterator_state::IteratorPrototypes, JsSurfaceError> {
     use crate::js_surface::{Attr, ObjectBuilder};
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let shape = scope.local(object::root_for_prototype(
@@ -446,15 +446,15 @@ pub fn build_builtin_iterator_prototypes_post_bootstrap(
         wrap_for_valid_iterator_next,
         Some(iterator_proto_return),
     )?;
-    Ok(crate::bootstrap::BuiltinIteratorPrototypes {
-        array: array.get(),
-        map: map.get(),
-        set: set.get(),
-        string: string.get(),
-        regexp_string: regexp_string.get(),
-        helper: helper.get(),
-        wrap_for_valid_iterator: wrap.get(),
-    })
+    Ok(crate::iterator_state::IteratorPrototypes::new([
+        array.get(),
+        map.get(),
+        set.get(),
+        string.get(),
+        regexp_string.get(),
+        helper.get(),
+        wrap.get(),
+    ]))
 }
 
 fn iterator_receiver(

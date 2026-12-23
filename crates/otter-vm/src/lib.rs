@@ -400,13 +400,7 @@ pub(crate) struct RealmState {
     pub(crate) error_classes: ErrorClassRegistry,
     pub(crate) realm_intrinsics: realm_intrinsics::RealmIntrinsics,
     pub(crate) regexp_legacy: regexp_legacy::RegExpLegacyState,
-    pub(crate) array_iterator_prototype: Option<JsObject>,
-    pub(crate) map_iterator_prototype: Option<JsObject>,
-    pub(crate) set_iterator_prototype: Option<JsObject>,
-    pub(crate) string_iterator_prototype: Option<JsObject>,
-    pub(crate) regexp_string_iterator_prototype: Option<JsObject>,
-    pub(crate) iterator_helper_prototype: Option<JsObject>,
-    pub(crate) wrap_for_valid_iterator_prototype: Option<JsObject>,
+    pub(crate) iterator_prototypes: iterator_state::IteratorPrototypes,
     pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), Value>,
     pub(crate) realm_context: Option<ExecutionContext>,
     pub(crate) module_environments: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
@@ -444,20 +438,7 @@ impl RealmState {
         self.error_classes.trace_gc_roots(visitor);
         self.realm_intrinsics.trace_roots(visitor);
         self.regexp_legacy.trace_roots(visitor);
-        for object in [
-            &self.array_iterator_prototype,
-            &self.map_iterator_prototype,
-            &self.set_iterator_prototype,
-            &self.string_iterator_prototype,
-            &self.regexp_string_iterator_prototype,
-            &self.iterator_helper_prototype,
-            &self.wrap_for_valid_iterator_prototype,
-        ]
-        .into_iter()
-        .filter_map(Option::as_ref)
-        {
-            object.trace_gc_roots(visitor);
-        }
+        self.iterator_prototypes.trace(visitor);
         for value in self.template_objects.values() {
             value.trace_value_slots(visitor);
         }
@@ -1328,7 +1309,7 @@ pub struct Interpreter {
     /// [`Interpreter::set_async_context`]; a microtask or timer captures it at
     /// enqueue and restores it around its own execution, which is what carries
     /// an `AsyncLocalStorage` store across `await`, `then`, and `setTimeout`.
-    async_context: Value,
+    async_context: gc_trace::RootCell<Value>,
     /// Iteration-anchor stack: GC roots for in-flight iterator
     /// drains. `iterator_to_list_sync` and similar helpers push the
     /// iterator + next-method handles here before each
@@ -1336,7 +1317,7 @@ pub struct Interpreter {
     /// `next` body cannot reclaim them. Frames pop their entries on
     /// the way out, matching the LIFO call shape. Traced by
     /// [`RuntimeState::trace_roots`].
-    iteration_anchors: Vec<Value>,
+    iteration_anchors: Vec<gc_trace::RootCell<Value>>,
     /// HTML HostPromiseRejectionTracker state: rejected promises awaiting the
     /// post-drain `unhandledrejection`/`rejectionhandled` checkpoint. Both
     /// internal lists are GC roots. See [`crate::promise_rejection`].
@@ -1446,13 +1427,7 @@ pub struct Interpreter {
     /// `intrinsic_prototype_object_for` (iterator family) to
     /// route `[[GetPrototypeOf]]` per ECMA-262
     /// §22.1.5 / §23.1.5 / §24.1.5 / §24.2.5.
-    array_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
-    map_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
-    set_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
-    string_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
-    regexp_string_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
-    iterator_helper_prototype: gc_trace::RootCell<Option<JsObject>>,
-    wrap_for_valid_iterator_prototype: gc_trace::RootCell<Option<JsObject>>,
+    iterator_prototypes: iterator_state::IteratorPrototypes,
     /// Default-realm copies of the per-kind iterator prototypes above,
     /// captured at bootstrap and NEVER swapped on a realm switch. A
     /// builtin iterator with no stored prototype override belongs to
@@ -1464,7 +1439,7 @@ pub struct Interpreter {
     /// Indexed by [`iterator_state::BuiltinIteratorOrigin`] discriminant
     /// order: array, map, set, string, regexp-string, helper,
     /// wrap-for-valid-iterator.
-    default_realm_iterator_prototypes: [gc_trace::RootCell<Option<JsObject>>; 7],
+    default_realm_iterator_prototypes: iterator_state::IteratorPrototypes,
     function_kind_prototypes: function_kind::FunctionKindPrototypes,
     /// Pool of cold-frame side records (try handlers, async parking,
     /// in-flight ToPrimitive/bind/iterator ladders, module URL, …).

@@ -328,7 +328,7 @@ impl Interpreter {
             "iteration_anchors",
             count(|v| {
                 for value in self.iteration_anchors_for_trace() {
-                    value.trace_value_slots(v);
+                    value.trace(v);
                 }
             }),
         );

@@ -229,7 +229,7 @@ impl Interpreter {
             pending_uncaught_throw: None,
             completed_activation_result: None,
             uncaught_from_promise_rejection: false,
-            async_context: Value::undefined(),
+            async_context: crate::gc_trace::RootCell::new(crate::Value::undefined()),
             iteration_anchors: Vec::new(),
             pending_throw_provenance: None,
             resource_account: otter_resource::ResourceAccount::default(),
@@ -249,16 +249,8 @@ impl Interpreter {
             timer_callbacks: timers::TimerCallbacks::new(),
             dynamic_import_loader: None,
             dynamic_import_registry: dynamic_import::DynamicImportRegistry::new(),
-            array_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            map_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            set_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            string_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            regexp_string_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            iterator_helper_prototype: crate::gc_trace::RootCell::new(None),
-            wrap_for_valid_iterator_prototype: crate::gc_trace::RootCell::new(None),
-            default_realm_iterator_prototypes: std::array::from_fn(|_| {
-                crate::gc_trace::RootCell::new(None)
-            }),
+            iterator_prototypes: Default::default(),
+            default_realm_iterator_prototypes: Default::default(),
             function_kind_prototypes: function_kind::FunctionKindPrototypes::default(),
             cold_frames: cold_frame::ColdFramePool::new(),
             realm_intrinsics: realm_intrinsics::RealmIntrinsics::default(),
@@ -325,61 +317,21 @@ impl Interpreter {
         // So do the namespace objects the installers built in dictionary
         // storage.
         interp.make_namespaces_fast(|interp| interp.global_this);
-        interp.with_handle_scope(|interp, scope| {
-            let mut iterator_roots = None;
-            // §22.1.5 / §23.1.5 / §24.1.5 / §24.2.5 — build the per-kind
-            // iterator prototypes once `%Iterator.prototype%` is wired
-            // into the global. The bootstrap helper owns the install
-            // logic; this site only caches the resulting handles so
-            // `intrinsic_prototype_object_for` (iterator family) can
-            // route without a global lookup per access.
-            if let Ok(iter_proto_value) = interp.constructor_prototype_value("Iterator")
-                && let Some(iter_proto) = iter_proto_value.as_object()
+        interp.with_runtime_roots(|interp| {
+            // Publish both sets before the next allocating bootstrap step.
+            if let Ok(value) = interp.constructor_prototype_value("Iterator")
+                && let Some(parent) = value.as_object()
             {
-                let protos =
+                let roots =
                     crate::intrinsics::iterator::build_builtin_iterator_prototypes_post_bootstrap(
                         &mut interp.gc_heap,
-                        iter_proto,
+                        parent,
                         &interp.well_known_symbols,
                     )?;
-                let built = [
-                    Value::object(protos.array),
-                    Value::object(protos.map),
-                    Value::object(protos.set),
-                    Value::object(protos.string),
-                    Value::object(protos.regexp_string),
-                    Value::object(protos.helper),
-                    Value::object(protos.wrap_for_valid_iterator),
-                ];
-                iterator_roots = Some(built.map(|value| interp.scoped_value(scope, value)));
+                interp.default_realm_iterator_prototypes = roots.clone();
+                interp.iterator_prototypes = roots;
             }
             interp.install_function_kind_prototypes_post_bootstrap()?;
-            let completed = iterator_roots.map_or([None; 7], |locals| {
-                locals.map(|local| interp.escape_scoped(local).as_object())
-            });
-            for (slot, value) in [
-                &interp.array_iterator_prototype,
-                &interp.map_iterator_prototype,
-                &interp.set_iterator_prototype,
-                &interp.string_iterator_prototype,
-                &interp.regexp_string_iterator_prototype,
-                &interp.iterator_helper_prototype,
-                &interp.wrap_for_valid_iterator_prototype,
-            ]
-            .into_iter()
-            .zip(completed)
-            {
-                slot.set(value);
-            }
-            // Never-swapped default-realm copies — bare (override-less) iterators
-            // resolve against these while an extra realm is active.
-            for (slot, value) in interp
-                .default_realm_iterator_prototypes
-                .iter()
-                .zip(completed)
-            {
-                slot.set(value);
-            }
             Ok(())
         })
     }
@@ -445,39 +397,9 @@ impl Interpreter {
             &mut self.intl_fallback_symbol,
             &mut state.intl_fallback_symbol,
         );
-        let swap_root = |cell: &crate::gc_trace::RootCell<Option<JsObject>>,
-                         slot: &mut Option<JsObject>| {
-            let current = cell.get();
-            cell.set(*slot);
-            *slot = current;
-        };
-        swap_root(
-            &self.array_iterator_prototype,
-            &mut state.array_iterator_prototype,
-        );
-        swap_root(
-            &self.map_iterator_prototype,
-            &mut state.map_iterator_prototype,
-        );
-        swap_root(
-            &self.set_iterator_prototype,
-            &mut state.set_iterator_prototype,
-        );
-        swap_root(
-            &self.string_iterator_prototype,
-            &mut state.string_iterator_prototype,
-        );
-        swap_root(
-            &self.regexp_string_iterator_prototype,
-            &mut state.regexp_string_iterator_prototype,
-        );
-        swap_root(
-            &self.iterator_helper_prototype,
-            &mut state.iterator_helper_prototype,
-        );
-        swap_root(
-            &self.wrap_for_valid_iterator_prototype,
-            &mut state.wrap_for_valid_iterator_prototype,
+        std::mem::swap(
+            &mut self.iterator_prototypes,
+            &mut state.iterator_prototypes,
         );
     }
 
@@ -505,13 +427,7 @@ impl Interpreter {
             error_classes,
             realm_intrinsics: realm_intrinsics::RealmIntrinsics::default(),
             regexp_legacy: crate::regexp_legacy::RegExpLegacyState::default(),
-            array_iterator_prototype: None,
-            map_iterator_prototype: None,
-            set_iterator_prototype: None,
-            string_iterator_prototype: None,
-            regexp_string_iterator_prototype: None,
-            iterator_helper_prototype: None,
-            wrap_for_valid_iterator_prototype: None,
+            iterator_prototypes: Default::default(),
             template_objects: rustc_hash::FxHashMap::default(),
             realm_context: None,
             module_environments: std::collections::HashMap::new(),
@@ -581,14 +497,7 @@ impl Interpreter {
                     &self.well_known_symbols,
                 )
                 .map_err(|err| self.bootstrap_surface_error(err, "Iterator"))?;
-            let state = &mut self.extra_realms[state_index];
-            state.array_iterator_prototype = Some(protos.array);
-            state.map_iterator_prototype = Some(protos.map);
-            state.set_iterator_prototype = Some(protos.set);
-            state.string_iterator_prototype = Some(protos.string);
-            state.regexp_string_iterator_prototype = Some(protos.regexp_string);
-            state.iterator_helper_prototype = Some(protos.helper);
-            state.wrap_for_valid_iterator_prototype = Some(protos.wrap_for_valid_iterator);
+            self.extra_realms[state_index].iterator_prototypes = protos;
         }
         let global_this = self.extra_realms[state_index].global_this;
         self.tag_array_realm_natives(global_this);
@@ -1143,8 +1052,7 @@ impl Interpreter {
         // default-realm iterator observed from `$262.createRealm()` code
         // would claim the foreign realm's prototypes.
         if self.active_realm_is_extra {
-            return self.default_realm_iterator_prototypes[Self::iterator_origin_index(origin)]
-                .get();
+            return self.default_realm_iterator_prototypes.get(origin);
         }
         self.active_realm_iterator_prototype_for(origin)
     }
@@ -1156,30 +1064,7 @@ impl Interpreter {
         &self,
         origin: BuiltinIteratorOrigin,
     ) -> Option<JsObject> {
-        match origin {
-            BuiltinIteratorOrigin::Array => self.array_iterator_prototype.get(),
-            BuiltinIteratorOrigin::Map => self.map_iterator_prototype.get(),
-            BuiltinIteratorOrigin::Set => self.set_iterator_prototype.get(),
-            BuiltinIteratorOrigin::String => self.string_iterator_prototype.get(),
-            BuiltinIteratorOrigin::RegExpString => self.regexp_string_iterator_prototype.get(),
-            BuiltinIteratorOrigin::Helper => self.iterator_helper_prototype.get(),
-            BuiltinIteratorOrigin::WrapForValidIterator => {
-                self.wrap_for_valid_iterator_prototype.get()
-            }
-        }
-    }
-
-    /// Index into [`Self::default_realm_iterator_prototypes`].
-    fn iterator_origin_index(origin: BuiltinIteratorOrigin) -> usize {
-        match origin {
-            BuiltinIteratorOrigin::Array => 0,
-            BuiltinIteratorOrigin::Map => 1,
-            BuiltinIteratorOrigin::Set => 2,
-            BuiltinIteratorOrigin::String => 3,
-            BuiltinIteratorOrigin::RegExpString => 4,
-            BuiltinIteratorOrigin::Helper => 5,
-            BuiltinIteratorOrigin::WrapForValidIterator => 6,
-        }
+        self.iterator_prototypes.get(origin)
     }
 
     #[cfg(test)]

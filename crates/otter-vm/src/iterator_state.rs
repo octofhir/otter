@@ -19,6 +19,9 @@
 //!   `BOUND_FUNCTION_BODY_TYPE_TAG` so the eight-byte tagged
 //!   [`crate::Value`] family-dispatch can disambiguate them).
 //!
+//! - Realm-local iterator prototype roots shared by bootstrap, collection
+//!   and snapshot traversal.
+//!
 //! # Invariants
 //! - Each iterator owns its prototype override and property bag independently
 //!   of state transitions. Both edges participate in every strong trace.
@@ -202,6 +205,41 @@ pub enum BuiltinIteratorOrigin {
     Helper,
     /// `%WrapForValidIteratorPrototype%` — §27.1.3.2.
     WrapForValidIterator,
+}
+
+/// One order for the active realm, parked realms and heap images.
+#[derive(Clone, Debug)]
+pub(crate) struct IteratorPrototypes([crate::gc_trace::RootCell<crate::JsObject>; Self::COUNT]);
+
+impl IteratorPrototypes {
+    pub(crate) const COUNT: usize = 7;
+
+    pub(crate) fn new(objects: [crate::JsObject; Self::COUNT]) -> Self {
+        Self(objects.map(crate::gc_trace::RootCell::new))
+    }
+
+    pub(crate) fn get(&self, origin: BuiltinIteratorOrigin) -> Option<crate::JsObject> {
+        let handle = self.0[origin as usize].get();
+        (!handle.is_null()).then_some(handle)
+    }
+
+    pub(crate) fn trace(&self, visitor: &mut crate::gc_trace::GcRootVisitor<'_>) {
+        for slot in &self.0 {
+            if !slot.get().is_null() {
+                slot.trace_handle(visitor);
+            }
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> [otter_gc::raw::RawGc; Self::COUNT] {
+        self.0.each_ref().map(|slot| slot.get().raw())
+    }
+}
+
+impl Default for IteratorPrototypes {
+    fn default() -> Self {
+        Self::new([crate::JsObject::null(); Self::COUNT])
+    }
 }
 
 /// Runtime state for iterator handles driven via `Op::IteratorNext`.

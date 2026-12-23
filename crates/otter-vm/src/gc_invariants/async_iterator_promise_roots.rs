@@ -224,6 +224,59 @@ fn iterator_owns_prototype_and_bag_across_minor_and_full_gc() {
 }
 
 #[test]
+fn iterator_prototypes_follow_the_creation_realm_after_collection() {
+    use crate::BuiltinIteratorOrigin as Origin;
+
+    let mut vm = Interpreter::new().unwrap();
+    let realm = vm.create_host_realm().unwrap();
+    vm.with_handle_scope(|vm, scope| {
+        let mut records = Vec::new();
+        for kind in [
+            Origin::Array,
+            Origin::Map,
+            Origin::Set,
+            Origin::String,
+            Origin::RegExpString,
+            Origin::Helper,
+            Origin::WrapForValidIterator,
+        ] {
+            let state = || IteratorState::Exhausted { origin: Some(kind) };
+            let iter = vm.allocate_iterator_body(state()).unwrap();
+            let default = vm.scoped_value(scope, Value::iterator(iter));
+            let (foreign, proto) = vm
+                .with_host_realm(realm, |vm| {
+                    let iter = vm.allocate_iterator_body(state())?;
+                    let expected = vm.active_realm_iterator_prototype_for(kind).unwrap();
+                    Ok((Value::iterator(iter), Value::object(expected)))
+                })
+                .unwrap();
+            let foreign = vm.scoped_value(scope, foreign);
+            let proto = vm.scoped_value(scope, proto);
+            records.push((kind, default, foreign, proto));
+        }
+        vm.collect_minor_tracing_runtime_roots();
+        vm.force_gc().unwrap();
+        for (kind, default, foreign, proto) in records {
+            let own = vm.active_realm_iterator_prototype_for(kind).unwrap();
+            assert_ne!(Some(own), vm.escape_scoped(proto).as_object());
+            let own = vm.scoped_value(scope, Value::object(own));
+            let actual = vm.get_prototype_for_op(&vm.escape_scoped(foreign)).unwrap();
+            assert_eq!(actual, vm.escape_scoped(proto));
+            vm.with_host_realm(realm, |vm| {
+                assert_eq!(
+                    vm.active_realm_iterator_prototype_for(kind),
+                    vm.escape_scoped(proto).as_object()
+                );
+                let actual = vm.get_prototype_for_op(&vm.escape_scoped(default))?;
+                assert_eq!(actual, vm.escape_scoped(own));
+                Ok(())
+            })
+            .unwrap();
+        }
+    });
+}
+
+#[test]
 fn generator_and_parked_frame_roots_register_values() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let function = empty_function();

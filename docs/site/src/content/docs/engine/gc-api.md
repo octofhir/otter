@@ -171,6 +171,18 @@ Realm intrinsics keep each prototype, callable and accessor handle in a
 slots in the same order, including empty cells. This lets a fresh realm
 receive every restored handle without writing through a shared reference.
 
+Iterator prototypes use the same ordered set of root cells for the active
+realm, parked realms and snapshots. Each iterator traces its own prototype
+override and property bag, even after exhaustion. Changing either edge
+requires a write barrier. The default prototype is implicit; an explicit
+JavaScript null prototype is a different state.
+
+During a synchronous drain, keep the iterator, cached next method and
+previously yielded values in the handle scope. Reload them after getters
+or callbacks. Likewise, keep descriptor values and accessors in scoped
+handles until the defining operation finishes. An absent field and a
+present field containing undefined must remain distinct.
+
 The VM's `GcTrace` and `ExtraRootSource` still have raw visitor paths.
 Do not derive writable slots from shared references. For a pending write,
 lend the actual mutable input to the allocator and use its relocated value

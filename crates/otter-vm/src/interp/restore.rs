@@ -23,6 +23,8 @@
 //!   slide, and the image names no dynamic closure. In process, admitted
 //!   bytecode is shared by `Arc` and dynamic closures are Arc-clones at
 //!   their captured host-ref indices.
+//! - Object roots and keyed handles must match their expected body type
+//!   after relocation, before they are installed in the interpreter.
 //! - Captured offsets select VM-specific repairs after keyed state is installed.
 //! - Weak collections, `WeakRef`s and `FinalizationRegistry`s rejoin the
 //!   collector's weak registries before anything can collect.
@@ -50,7 +52,21 @@ use crate::snapshot::IsolateSnapshot;
 use crate::{Interpreter, object, symbol::SymbolRegistry};
 use otter_gc::raw::RawGc;
 
+/// Check the relocated body type before publishing a restored
+/// root. A valid relocation alone does not establish the type of the slot.
+fn relocate_root<T: otter_gc::Traceable>(
+    heap: &otter_gc::GcHeap,
+    relocation: &otter_gc::Relocation,
+    captured: RawGc,
+) -> Result<otter_gc::Gc<T>, otter_gc::ImageError> {
+    relocation
+        .relocate_raw(captured)
+        .and_then(|raw| heap.cast_raw_if_type(raw))
+        .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })
+}
+
 fn relocate_object_roots<const N: usize>(
+    heap: &otter_gc::GcHeap,
     relocation: &otter_gc::Relocation,
     captured_roots: &[RawGc; N],
 ) -> Result<[Option<object::JsObject>; N], otter_gc::ImageError> {
@@ -59,12 +75,7 @@ fn relocate_object_roots<const N: usize>(
         if captured.is_null() {
             continue;
         }
-        let relocated = relocation
-            .relocate_raw(captured)
-            .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })?;
-        // SAFETY: the opaque snapshot arrays are populated only from
-        // `JsObject` fields, and relocation preserves each body type.
-        *slot = Some(unsafe { object::JsObject::from_offset(relocated.0) });
+        *slot = Some(relocate_root(heap, relocation, captured)?);
     }
     Ok(restored)
 }
@@ -128,11 +139,17 @@ impl Interpreter {
                 .expect("captured regexp pattern cell");
             gc_heap.with_payload(cell, |cell| cell.rebuild_after_restore(pattern));
         }
+        use crate::iterator_state::IteratorPrototypes;
         let iterator_prototype_roots =
-            relocate_object_roots(&relocation, &snapshot.iterator_prototype_roots)?;
+            relocate_object_roots(&gc_heap, &relocation, &snapshot.iterator_prototype_roots)?
+                .map(|object| object.unwrap_or_else(object::JsObject::null));
         let function_kind_prototypes =
             crate::function_kind::FunctionKindPrototypes::from_snapshot_roots(
-                relocate_object_roots(&relocation, &snapshot.function_kind_prototype_roots)?,
+                relocate_object_roots(
+                    &gc_heap,
+                    &relocation,
+                    &snapshot.function_kind_prototype_roots,
+                )?,
             );
         // No shell construction above mints object shapes. Publish the donor's
         // id floor only after page admission succeeds so a failed restore has
@@ -264,7 +281,7 @@ impl Interpreter {
             pending_uncaught_throw: None,
             completed_activation_result: None,
             uncaught_from_promise_rejection: false,
-            async_context: crate::Value::undefined(),
+            async_context: crate::gc_trace::RootCell::new(crate::Value::undefined()),
             iteration_anchors: Vec::new(),
             pending_throw_provenance: None,
             resource_account: account.clone(),
@@ -284,20 +301,12 @@ impl Interpreter {
             timer_callbacks: crate::timers::TimerCallbacks::new(),
             dynamic_import_loader: None,
             dynamic_import_registry: crate::dynamic_import::DynamicImportRegistry::new(),
-            array_iterator_prototype: crate::gc_trace::RootCell::new(iterator_prototype_roots[0]),
-            map_iterator_prototype: crate::gc_trace::RootCell::new(iterator_prototype_roots[1]),
-            set_iterator_prototype: crate::gc_trace::RootCell::new(iterator_prototype_roots[2]),
-            string_iterator_prototype: crate::gc_trace::RootCell::new(iterator_prototype_roots[3]),
-            regexp_string_iterator_prototype: crate::gc_trace::RootCell::new(
-                iterator_prototype_roots[4],
-            ),
-            iterator_helper_prototype: crate::gc_trace::RootCell::new(iterator_prototype_roots[5]),
-            wrap_for_valid_iterator_prototype: crate::gc_trace::RootCell::new(
-                iterator_prototype_roots[6],
-            ),
-            default_realm_iterator_prototypes: std::array::from_fn(|index| {
-                crate::gc_trace::RootCell::new(iterator_prototype_roots[7 + index])
-            }),
+            iterator_prototypes: IteratorPrototypes::new(std::array::from_fn(|i| {
+                iterator_prototype_roots[i]
+            })),
+            default_realm_iterator_prototypes: IteratorPrototypes::new(std::array::from_fn(|i| {
+                iterator_prototype_roots[IteratorPrototypes::COUNT + i]
+            })),
             function_kind_prototypes,
             cold_frames: crate::cold_frame::ColdFramePool::new(),
             realm_intrinsics: crate::realm_intrinsics::RealmIntrinsics::default(),
@@ -366,23 +375,13 @@ impl Interpreter {
         // Keyed state: global lexicals, registered symbols and dynamic-native
         // closures.
         for (name, cell, is_const) in &snapshot.global_lexicals {
-            let relocated = relocation
-                .relocate_raw(*cell)
-                .expect("lexical cell points into the image");
-            // SAFETY: the captured cell named an `UpvalueCellBody`; the
-            // relocated offset names its restored copy.
-            let cell = unsafe { crate::UpvalueCell::from_offset(relocated.0) };
+            let cell = relocate_root(&interp.gc_heap, &relocation, *cell)?;
             interp
                 .global_lexicals_mut()
                 .insert(name.clone(), (cell, *is_const));
         }
         for (key, symbol) in &snapshot.registered_symbols {
-            let relocated = relocation
-                .relocate_raw(*symbol)
-                .expect("registered symbol points into the image");
-            // SAFETY: the captured handle named a `SymbolBody`; the
-            // relocated offset names its restored copy.
-            let handle = unsafe { crate::symbol::SymbolHandle::from_offset(relocated.0) };
+            let handle = relocate_root(&interp.gc_heap, &relocation, *symbol)?;
             interp
                 .symbol_registry
                 .restore_entry(key, crate::JsSymbol::from_handle(&interp.gc_heap, handle));
@@ -393,13 +392,8 @@ impl Interpreter {
         {
             let heap = &mut interp.gc_heap;
             for (sidecar, record) in &snapshot.array_indexed_records {
-                let sidecar = relocation
-                    .relocate_raw(*sidecar)
-                    .expect("a captured array sidecar is in the image");
-                // SAFETY: the record was taken from a live `ArrayExoticSlots`
-                // at this captured offset; relocation names its copy.
-                let sidecar: otter_gc::Gc<crate::array::ArrayExoticSlots> =
-                    unsafe { otter_gc::Gc::from_offset(sidecar.0) };
+                let sidecar =
+                    relocate_root::<crate::array::ArrayExoticSlots>(heap, &relocation, *sidecar)?;
                 heap.with_payload(sidecar, |sidecar| sidecar.restore_indexed_snapshot(record));
             }
         }
@@ -517,7 +511,12 @@ mod tests {
             entries,
             restored.gc_heap.external_refs().addresses()
         ));
-        assert!(restored.array_iterator_prototype.get().is_some());
+        assert!(
+            restored
+                .iterator_prototypes
+                .get(crate::BuiltinIteratorOrigin::Array)
+                .is_some()
+        );
         let registered = restored.symbol_registry().snapshot_entries();
         assert_eq!(registered.len(), 1);
         assert_eq!(&*registered[0].0, "otter.image.registered");
@@ -526,10 +525,32 @@ mod tests {
                 .symbol_registry()
                 .key_for(crate::JsSymbol::from_handle(
                     &restored.gc_heap,
-                    // SAFETY: the registry holds a restored `SymbolBody` handle.
-                    unsafe { crate::symbol::SymbolHandle::from_offset(registered[0].1.0) },
+                    restored
+                        .gc_heap
+                        .cast_raw_if_type(registered[0].1)
+                        .expect("registered symbol"),
                 )),
             Some("otter.image.registered".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_symbol_in_iterator_prototype_slot() {
+        let mut source = Interpreter::new().unwrap();
+        source.symbol_for_key("wrong-body").unwrap();
+        source.collect_minor_tracing_runtime_roots();
+        source.force_gc().unwrap();
+        let mut snapshot = source.capture_isolate_snapshot().unwrap();
+        let data = std::sync::Arc::get_mut(&mut snapshot.data).unwrap();
+        let symbol = data.registered_symbols[0].1;
+        data.iterator_prototype_roots[0] = symbol;
+        drop(source);
+        let result = Interpreter::from_isolate_snapshot(
+            &snapshot,
+            &otter_resource::ResourceAccount::default(),
+        );
+        assert!(
+            matches!(result, Err(otter_gc::ImageError::DanglingSlot { offset }) if offset == symbol.0)
         );
     }
 
@@ -552,7 +573,12 @@ mod tests {
             .expect("restore at the exact image cap must not panic")
             .expect("the image itself fits the exact cap");
 
-        assert!(restored.array_iterator_prototype.get().is_some());
+        assert!(
+            restored
+                .iterator_prototypes
+                .get(crate::BuiltinIteratorOrigin::Array)
+                .is_some()
+        );
         assert!(
             restored
                 .function_kind_prototypes

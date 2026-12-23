@@ -124,7 +124,7 @@ error: future cannot be sent between threads safely
 14 | |         });
    | |__________^ future created by async block is not `Send`
    |
-   = help: the trait `Send` is not implemented for `(dyn IsolateRoots + 'static)`
+   = help: the trait `Send` is not implemented for `(dyn RootStorage + 'static)`
 note: captured value is not `Send`
   --> tests/compile_fail/branded_session_across_await_rejected.rs:13:34
    |

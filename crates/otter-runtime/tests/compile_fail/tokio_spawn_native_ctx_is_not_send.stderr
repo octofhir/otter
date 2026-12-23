@@ -308,7 +308,7 @@ error: future cannot be sent between threads safely
 8 | |     });
   | |______^ future created by async block is not `Send`
   |
-  = help: the trait `Send` is not implemented for `(dyn otter_gc::isolate_data::IsolateRoots + 'static)`
+  = help: the trait `Send` is not implemented for `(dyn otter_gc::root_arena::RootStorage + 'static)`
 note: captured value is not `Send`
  --> tests/compile_fail/tokio_spawn_native_ctx_is_not_send.rs:7:30
   |

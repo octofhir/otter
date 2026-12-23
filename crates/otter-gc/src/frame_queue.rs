@@ -15,22 +15,14 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{GcEdge, RootRelocator};
+use crate::{GcEdge, RootRelocator, RootStorage};
 use std::{cell::RefCell, rc::Rc};
-
-/// Strong edges of a queued interpreter call.
-pub trait FrameInputs: 'static {
-    /// Report copies of every strong target.
-    fn mark(&self, visit: &mut dyn FnMut(GcEdge));
-    /// Update those same targets in place during a nursery pause.
-    fn relocate(&mut self, pass: &mut RootRelocator<'_>);
-}
 
 /// The mutator's unique handle to a queue. Borrows end inside the callback.
 #[derive(Default, Debug)]
-pub struct FrameRoots<T: FrameInputs>(Rc<RefCell<T>>);
+pub struct FrameRoots<T: RootStorage>(Rc<RefCell<T>>);
 
-impl<T: FrameInputs> FrameRoots<T> {
+impl<T: RootStorage> FrameRoots<T> {
     /// Inspect staged data without retaining a borrow.
     #[inline]
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
@@ -51,7 +43,7 @@ impl<T: FrameInputs> FrameRoots<T> {
 }
 
 /// An owned frame queue for [crate::GcHeap::with_frame_roots].
-pub struct FramePublication(Rc<RefCell<dyn FrameInputs>>);
+pub struct FramePublication(Rc<RefCell<dyn RootStorage>>);
 
 #[derive(Clone, Default)]
 pub(crate) struct FrameStack {

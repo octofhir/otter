@@ -15,7 +15,7 @@ use super::{EmptyRoots, GcHeap, PendingRoots};
 use crate::compressed::RawGc;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
-use crate::{RootRelocator, RootTrace};
+use crate::{RootRelocator, RootStorage, RootTrace};
 use std::time::Instant;
 
 impl GcHeap {
@@ -124,8 +124,6 @@ impl GcHeap {
         self.prepare_collection_observations();
         // Borrow only the root sources. The scavenger exclusively borrows
         // the spaces, remembered set and worker state at the same time.
-        let locals = &self.handle_stack;
-        let roots = self.isolate_roots.as_deref();
         let mut process_weak = |resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>| {
             self.extra_roots
                 .for_each_unique(|source| source.process_weak(resolve));
@@ -133,6 +131,8 @@ impl GcHeap {
         if crate::scavenger::gc_verify_enabled() {
             self.verify_remembered_complete();
         }
+        let locals = &mut self.handle_stack;
+        let roots = self.isolate_roots.as_deref_mut();
         // SAFETY: STW pause for the duration of the call;
         // every type tag in from-space is registered.
         let scavenge_start = Instant::now();
@@ -143,12 +143,12 @@ impl GcHeap {
                 &mut self.old_space,
                 &self.trace_table,
                 |visit| {
-                    locals.relocate(&mut *visit);
+                    let mut pass = RootRelocator::new(visit);
+                    locals.relocate(&mut pass);
                     if let Some(roots) = roots {
-                        roots.trace_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));
+                        roots.relocate(&mut pass);
                     }
-                    self.frame_root_providers
-                        .relocate(&mut RootRelocator::new(visit));
+                    self.frame_root_providers.relocate(&mut pass);
                     self.extra_roots.for_each_unique(|source| {
                         source
                             .trace_extra_roots(&mut RootTrace::Relocate(RootRelocator::new(visit)));

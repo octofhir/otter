@@ -19,7 +19,8 @@
 //!   anchors across moving GC; nested calls share the current activation stack.
 //! - Generator resumption keeps the completed-body disposition through
 //!   direct method dispatch; local decode/preparation errors still throw.
-//! - Ordinary method lookup still funnels into `Interpreter::invoke`.
+//! - Cached ordinary methods copy register arguments directly into the rooted
+//!   call queue. Resolution paths reload registers after observable callbacks.
 //! - Resolved function intrinsics publish their call target before forwarding
 //!   to the receiver; callee effects and collection cannot precede observation.
 //! - Native and bound callable receivers use ordinary `[[Get]]`; accessors
@@ -38,10 +39,9 @@ use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
 use smallvec::SmallVec;
 
+use crate::argument_window::{ArgumentOperands, BytecodeArgumentWindow};
 use crate::function_ops::BindMetadataGet;
 use crate::native_abi::RuntimeStubId;
-#[cfg(test)]
-use crate::operand_decode::{const_operand, register_operand};
 use crate::{
     CodeBlock, CodeBlockInstruction, ExecutionContext, GeneratorResumeKind, Interpreter, JsString,
     NumberValue, PendingBindFunction, PendingBindStage, Value, VmError, VmGetOutcome,
@@ -145,42 +145,6 @@ pub(crate) fn is_function_prototype_intrinsic_value(
             .is_some_and(|native| native.is_vm_intrinsic(heap, intrinsic))
 }
 
-#[derive(Clone, Copy)]
-enum MethodOperands<'a> {
-    Execution {
-        function: &'a CodeBlock,
-        instruction: CodeBlockInstruction<'a>,
-    },
-    #[cfg(test)]
-    Decoded(crate::executable::OperandView<'a>),
-}
-
-impl MethodOperands<'_> {
-    #[inline]
-    fn register(self, index: usize) -> Option<u16> {
-        match self {
-            Self::Execution {
-                function,
-                instruction,
-            } => function.register(instruction, index),
-            #[cfg(test)]
-            Self::Decoded(operands) => register_operand(operands.get(index)).ok(),
-        }
-    }
-
-    #[inline]
-    fn const_index(self, index: usize) -> Option<u32> {
-        match self {
-            Self::Execution {
-                function,
-                instruction,
-            } => function.const_index(instruction, index),
-            #[cfg(test)]
-            Self::Decoded(operands) => const_operand(operands.get(index)).ok(),
-        }
-    }
-}
-
 /// The receiver and actuals of the `CallMethodValue` in the caller frame, read from
 /// their registers.
 ///
@@ -190,17 +154,12 @@ impl MethodOperands<'_> {
 fn read_method_call_values(
     frame: &crate::Frame,
     receiver_register: u16,
-    operands: MethodOperands<'_>,
+    operands: ArgumentOperands<'_>,
     argc: usize,
 ) -> Result<(Value, SmallVec<[Value; 8]>), VmError> {
     let receiver = read_register(frame, receiver_register)?;
-    let mut arguments = SmallVec::with_capacity(argc);
-    for index in 0..argc {
-        let register = operands
-            .register(4 + index)
-            .ok_or(VmError::InvalidOperand)?;
-        arguments.push(read_register(frame, register)?);
-    }
+    let arguments =
+        BytecodeArgumentWindow::from_operands(frame, operands, 4, argc).to_smallvec8()?;
     Ok((receiver, arguments))
 }
 
@@ -369,7 +328,7 @@ impl Interpreter {
         context: &ExecutionContext,
         operands: impl Into<crate::executable::OperandView<'a>>,
     ) -> Result<(), CommittedValueError> {
-        self.do_call_method_value_inner(stack, context, MethodOperands::Decoded(operands.into()))
+        self.do_call_method_value_inner(stack, context, ArgumentOperands::Decoded(operands.into()))
     }
 
     /// Execute a verified `CallMethodValue` record without re-decoding its
@@ -384,7 +343,7 @@ impl Interpreter {
         self.do_call_method_value_inner(
             stack,
             context,
-            MethodOperands::Execution {
+            ArgumentOperands::Execution {
                 function,
                 instruction,
             },
@@ -395,7 +354,7 @@ impl Interpreter {
     /// replay or retaining a movable callback across invocation.
     fn record_method_native_call(
         &mut self,
-        operands: MethodOperands<'_>,
+        operands: ArgumentOperands<'_>,
         method: Value,
         receiver: Value,
     ) {
@@ -403,12 +362,12 @@ impl Interpreter {
             return;
         }
         let source = match operands {
-            MethodOperands::Execution {
+            ArgumentOperands::Execution {
                 function,
                 instruction,
             } => Some((function, instruction)),
             #[cfg(test)]
-            MethodOperands::Decoded(_) => None,
+            ArgumentOperands::Decoded(_) => None,
         };
         if let Some((function, instruction)) = source {
             self.record_resolved_call_feedback(
@@ -424,47 +383,36 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        operands: MethodOperands<'_>,
+        operands: ArgumentOperands<'_>,
     ) -> Result<(), CommittedValueError> {
-        let dst = operands
-            .register(0)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let recv_reg = operands
-            .register(1)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let name_idx = operands
-            .const_index(2)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let argc = operands
-            .const_index(3)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)? as usize;
+        let (dst, recv_reg, name_idx, argc) = match operands.words() {
+            Some([dst, receiver, name, count, ..]) => {
+                (*dst as u16, *receiver as u16, *name, *count as usize)
+            }
+            Some(_) => return Err(CommittedValueError::Fatal(VmError::InvalidOperand)),
+            None => (
+                operands.register(0).map_err(CommittedValueError::Fatal)?,
+                operands.register(1).map_err(CommittedValueError::Fatal)?,
+                operands
+                    .const_index(2)
+                    .map_err(CommittedValueError::Fatal)?,
+                operands
+                    .const_index(3)
+                    .map_err(CommittedValueError::Fatal)? as usize,
+            ),
+        };
         if let Some(result) = self.continue_pending_bind_function(stack, context, dst) {
             return result;
         }
-        let caller = stack.last_mut().expect("method call requires a caller");
-        let (recv_value, mut arg_values) =
-            read_method_call_values(caller, recv_reg, operands, argc)
-                .map_err(CommittedValueError::Fatal)?;
-        if recv_value.is_nullish() {
-            // The method's name is the call site's own constant, so it is
-            // known without running anything: `x.y()` on an undefined `x`
-            // says it was reading `y`.
-            let name = context
-                .string_constant_str_for_function(caller.function_id, name_idx)
-                .map(str::to_owned);
-            return Err(CommittedValueError::JavaScript(
-                self.nullish_read_error(&recv_value, name.as_deref()),
-            ));
-        }
+        let mut activation = crate::activation_stack::DispatchFrame::current(stack)
+            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+        let caller = activation.frame();
+        let recv_value = read_register(caller, recv_reg).map_err(CommittedValueError::Fatal)?;
         // Verified instructions already carry the shared method cache site.
         let method_site = match operands {
-            MethodOperands::Execution { instruction, .. } => instruction.property_ic_site(),
+            ArgumentOperands::Execution { instruction, .. } => instruction.property_ic_site(),
             #[cfg(test)]
-            MethodOperands::Decoded(_) => context.property_ic_site(caller.function_id, caller.pc),
+            ArgumentOperands::Decoded(_) => context.property_ic_site(caller.function_id, caller.pc),
         }
         .unwrap_or(usize::MAX);
         // Fast monomorphic ordinary-method call: the callee is an own data slot
@@ -479,16 +427,30 @@ impl Interpreter {
                     crate::object::load_own_data_slot_by_shape(obj, &self.gc_heap, hit)
                 && self.is_callable_runtime(&method)
             {
-                caller.advance_pc().map_err(CommittedValueError::Fatal)?;
+                activation
+                    .stage_call(method, Some(recv_value), dst, operands, argc)
+                    .map_err(CommittedValueError::Fatal)?;
                 self.record_method_native_call(operands, method, recv_value);
-                return self
-                    .invoke(stack, context, &method, recv_value, arg_values, dst)
-                    .map_err(CommittedValueError::JavaScript);
+                return Ok(());
             }
             // The receiver shape moved on or the slot is no longer a callable
             // data property; drop the cache and fall back to full resolution,
             // which reinstalls only while the site stays monomorphic.
             self.method_feedback_mut().clear_method_ic(method_site);
+        }
+        let mut arg_values = BytecodeArgumentWindow::from_operands(caller, operands, 4, argc)
+            .to_smallvec8()
+            .map_err(CommittedValueError::Fatal)?;
+        if recv_value.is_nullish() {
+            // The method's name is the call site's own constant, so it is
+            // known without running anything: `x.y()` on an undefined `x`
+            // says it was reading `y`.
+            let name = context
+                .string_constant_str_for_function(caller.function_id, name_idx)
+                .map(str::to_owned);
+            return Err(CommittedValueError::JavaScript(
+                self.nullish_read_error(&recv_value, name.as_deref()),
+            ));
         }
         let property_slot =
             context.property_feedback_slot(caller.function_id, caller.pc, PropertyIcKind::Load);

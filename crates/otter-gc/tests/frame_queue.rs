@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use otter_gc::{
-    BodyTracer, EmptyRoots, FrameInputs, FrameRoots, Gc, GcEdge, GcHeap, RootRelocator,
+    BodyTracer, EmptyRoots, FrameRoots, Gc, GcEdge, GcHeap, RootRelocator, RootStorage,
     SafeTraceable,
 };
 use std::sync::{
@@ -40,7 +40,7 @@ struct Queue {
     only: Gc<Payload>,
 }
 
-impl FrameInputs for Queue {
+impl RootStorage for Queue {
     fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
         if let Some(edge) = GcEdge::from_gc(self.only) {
             visit(edge);

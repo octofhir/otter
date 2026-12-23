@@ -20,7 +20,6 @@ use crate::Gc;
 use crate::header::GcHeader;
 use crate::test_support::OpaqueLeaf;
 use crate::trace::{BodyTracer, SafeTraceable};
-use std::cell::Cell;
 
 const MIB: u64 = 1024 * 1024;
 const CELL_BYTES: usize = 8 * 1024;
@@ -46,18 +45,22 @@ fn heap() -> GcHeap {
 
 #[derive(Default)]
 struct Roots {
-    head: Cell<Gc<ChainCell>>,
-    sentinel: Cell<Gc<OpaqueLeaf>>,
+    head: Gc<ChainCell>,
+    sentinel: Gc<OpaqueLeaf>,
 }
-impl crate::IsolateRoots for Roots {
-    fn trace_roots(&self, pass: &mut crate::RootTrace<'_>) {
-        pass.handle(&self.head);
-        pass.handle(&self.sentinel);
+impl crate::RootStorage for Roots {
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge)) {
+        self.head.mark(visit);
+        self.sentinel.mark(visit);
+    }
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>) {
+        self.head.relocate_root(pass);
+        self.sentinel.relocate_root(pass);
     }
 }
 
 fn append(heap: &mut GcHeap, marker: u64) {
-    let next = heap.isolate_roots_mut::<Roots>().head.get();
+    let next = heap.isolate_roots_mut::<Roots>().head;
     let cell = heap
         .alloc_trailing_with_roots(
             ChainCell { next, marker },
@@ -66,7 +69,7 @@ fn append(heap: &mut GcHeap, marker: u64) {
         )
         .expect("young chain cell");
     // There is no allocation between the returned cell and its traced slot.
-    heap.isolate_roots_mut::<Roots>().head.set(cell);
+    heap.isolate_roots_mut::<Roots>().head = cell;
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
         (1..8).contains(&heap.gc_stats().gc_cycles),
         "bounded major count for fully live growth"
     );
-    let mut cell = heap.isolate_roots::<Roots>().unwrap().head.get();
+    let mut cell = heap.isolate_roots::<Roots>().unwrap().head;
     for expected in (0..cells).rev() {
         assert!(!cell.is_null());
         cell = heap.read_payload(cell, |body| {
@@ -122,7 +125,7 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
 fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
     let mut heap = heap();
     let sentinel = heap.alloc(OpaqueLeaf { payload: 317 }).unwrap();
-    heap.isolate_roots_mut::<Roots>().sentinel.set(sentinel);
+    heap.isolate_roots_mut::<Roots>().sentinel = sentinel;
     let mut peak_old = 0;
     'cohorts: for cohort in 0..48 {
         for index in 0..(2 * MIB / CELL_BYTES as u64) {
@@ -137,7 +140,7 @@ fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
         heap.collect_minor(crate::EmptyRoots).unwrap();
         heap.collect_minor(crate::EmptyRoots).unwrap();
         peak_old = peak_old.max(heap.old_generation_consumed_bytes());
-        heap.isolate_roots_mut::<Roots>().head.set(Gc::null());
+        heap.isolate_roots_mut::<Roots>().head = Gc::null();
     }
     assert_eq!(
         heap.gc_stats().gc_cycles,
@@ -150,7 +153,7 @@ fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
         "startup cannot retain the old 256 MiB allowance"
     );
     assert!(heap.stats().last_full_reclaimed as u64 >= 8 * MIB);
-    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
+    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel;
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 317));
 }
 
@@ -161,20 +164,20 @@ fn bootstrap_explicit_override_survives_first_minor_feedback() {
     heap.set_initial_old_generation_size(override_limit);
     let threshold = heap.concurrent_marking_start;
     let sentinel = heap.alloc(OpaqueLeaf { payload: 719 }).unwrap();
-    heap.isolate_roots_mut::<Roots>().sentinel.set(sentinel);
-    let before = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
+    heap.isolate_roots_mut::<Roots>().sentinel = sentinel;
+    let before = heap.isolate_roots::<Roots>().unwrap().sentinel;
     let cycles = heap.gc_cycle_counts();
     heap.collect_minor(crate::EmptyRoots).unwrap();
     assert_eq!(heap.gc_cycle_counts(), (cycles.0 + 1, cycles.1));
     assert_ne!(
-        heap.isolate_roots::<Roots>().unwrap().sentinel.get(),
+        heap.isolate_roots::<Roots>().unwrap().sentinel,
         before,
         "the rooted body really moved"
     );
     assert!(!heap.initial_old_limit_pending);
     assert_eq!(heap.old_generation_limit, override_limit);
     assert_eq!(heap.concurrent_marking_start, threshold);
-    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel.get();
+    let sentinel = heap.isolate_roots::<Roots>().unwrap().sentinel;
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 719));
 }
 

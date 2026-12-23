@@ -400,6 +400,12 @@ impl Interpreter {
         &mut self,
         f: impl FnOnce(&mut Interpreter, &HandleScope) -> R,
     ) -> R {
+        // An active turn already publishes this interpreter. Detached host
+        // construction still needs the scoped runtime registration.
+        if self.runtime_turn_depth != 0 {
+            debug_assert!(self.gc_heap.has_extra_root_source(self));
+            return with_handle_range(self, |vm| &mut vm.handle_arena, f);
+        }
         self.with_runtime_roots(|vm| with_handle_range(vm, |vm| &mut vm.handle_arena, f))
     }
 

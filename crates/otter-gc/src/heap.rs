@@ -413,7 +413,7 @@ pub struct GcHeap {
     remembered_parents: Vec<RawGc>,
     handle_stack: HandleStack,
     /// Heap-only operations and both collection phases share one typed owner.
-    isolate_roots: Option<Box<dyn crate::IsolateRoots>>,
+    isolate_roots: Option<Box<dyn crate::RootStorage>>,
     /// The embedder's per-isolate state; its old-space handles are marking
     /// roots.
     isolate_data: Option<crate::isolate_data::IsolateDataSlot>,

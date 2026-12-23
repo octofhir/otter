@@ -1,7 +1,7 @@
 //! Typed local roots for a moving collector and persistent session handles.
 //!
 //! # Contents
-//! - [HandleStack] owns collector-writable root words.
+//! - [HandleStack] owns a contiguous range of strong handles.
 //! - [HandleScope] bounds each [Local] by a borrow of the scope.
 //! - [EscapableHandleScope] reserves one parent slot for a nested result.
 //! - Session roots live in separate arenas owned by [crate::branded].
@@ -10,7 +10,8 @@
 //! - The heap owns the stack. Dropping it closes all surviving scopes.
 //! - Only the current scope appends slots. Closing an outer scope early
 //!   defers truncation until the last nested scope closes.
-//! - Moving GC writes the low-level root words only during a pause.
+//! - Marking borrows the live slice read-only. Relocation exclusively borrows
+//!   the same slice. No slot address escapes into a local or collector callback.
 //! - A local cannot outlive its scope. Clones share its slot.
 //!
 //! # See also
@@ -19,60 +20,31 @@
 
 #![forbid(unsafe_code)]
 
-mod strong;
-
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::RootStorage;
 use crate::compressed::{Gc, RawGc};
 
-// The common case fits in one allocation with the stack header. Larger
-// scopes keep their overflow capacity for the next operation.
-const INLINE: usize = 64;
-
+// Empty heaps allocate no slot buffer. Truncation keeps the high-water
+// capacity for the next scope, including after large argument lists.
 struct StackState {
     live: Cell<bool>,
-    top: Cell<usize>,
     depth: Cell<usize>,
-    words: [Cell<RawGc>; INLINE],
-    overflow: RefCell<Vec<Cell<RawGc>>>,
+    words: RefCell<Vec<Gc<()>>>,
     // Only used when an outer scope is explicitly dropped before its child.
     closed: RefCell<Vec<(usize, usize)>>,
 }
 
 impl StackState {
     #[inline]
-    fn write(&self, index: usize, raw: RawGc) {
-        if let Some(slot) = self.words.get(index) {
-            slot.set(raw);
-        } else {
-            self.write_overflow(index - INLINE, raw);
-        }
-    }
-
-    #[cold]
-    fn read_overflow(&self, index: usize) -> RawGc {
-        self.overflow.borrow()[index].get()
-    }
-
-    #[cold]
-    fn write_overflow(&self, index: usize, raw: RawGc) {
-        let mut overflow = self.overflow.borrow_mut();
-        if index == overflow.len() {
-            overflow.push(Cell::new(raw));
-        } else {
-            overflow[index].set(raw);
-        }
-    }
-
-    #[inline]
     fn close(&self, depth: usize, base: usize) {
         if depth != self.depth.get() {
             self.closed.borrow_mut().push((depth, base));
             return;
         }
-        self.top.set(base);
+        self.words.borrow_mut().truncate(base);
         self.depth.set(depth - 1);
         if !self.closed.borrow().is_empty() {
             self.finish_deferred();
@@ -84,7 +56,7 @@ impl StackState {
         let mut closed = self.closed.borrow_mut();
         while let Some(index) = closed.iter().position(|&(d, _)| d == self.depth.get()) {
             let (depth, base) = closed.swap_remove(index);
-            self.top.set(base);
+            self.words.borrow_mut().truncate(base);
             self.depth.set(depth - 1);
         }
     }
@@ -98,22 +70,34 @@ impl HandleStack {
     pub(crate) fn new() -> Self {
         Self(Rc::new(StackState {
             live: Cell::new(true),
-            top: Cell::new(0),
             depth: Cell::new(0),
-            words: std::array::from_fn(|_| Cell::new(RawGc::NULL)),
-            overflow: RefCell::default(),
+            words: RefCell::default(),
             closed: RefCell::default(),
         }))
     }
 
     /// Live slots, including reserved escape slots.
     pub fn len(&self) -> usize {
-        self.0.top.get()
+        self.0.words.borrow().len()
     }
 
     /// Whether the stack has no live slots.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+impl RootStorage for HandleStack {
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge)) {
+        for handle in self.0.words.borrow().iter() {
+            handle.mark(visit);
+        }
+    }
+
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>) {
+        for handle in self.0.words.borrow_mut().iter_mut() {
+            handle.relocate_root(pass);
+        }
     }
 }
 
@@ -160,21 +144,21 @@ impl HandleScope {
         Self {
             stack: stack.clone(),
             depth,
-            base: stack.top.get(),
+            base: stack.words.borrow().len(),
         }
     }
 
     #[inline(always)]
-    fn push(&self, raw: RawGc) -> usize {
+    fn push(&self, handle: Gc<()>) -> usize {
         assert!(self.stack.live.get(), "handle heap was dropped");
         assert_eq!(
             self.stack.depth.get(),
             self.depth,
             "root in the innermost scope"
         );
-        let idx = self.stack.top.get();
-        self.stack.write(idx, raw);
-        self.stack.top.set(idx + 1);
+        let mut words = self.stack.words.borrow_mut();
+        let idx = words.len();
+        words.push(handle);
         idx
     }
 
@@ -183,7 +167,7 @@ impl HandleScope {
     #[inline]
     pub fn local<T: ?Sized>(&self, gc: Gc<T>) -> Local<'_, T> {
         Local {
-            idx: self.push(gc.raw()),
+            idx: self.push(gc.erase()),
             scope: self,
             _t: PhantomData,
         }
@@ -221,7 +205,7 @@ pub struct EscapableHandleScope<'parent> {
 impl<'parent> EscapableHandleScope<'parent> {
     /// Reserve a slot in an active parent before opening its child.
     pub fn new(parent: &'parent HandleScope) -> Self {
-        let escape_idx = parent.push(RawGc::NULL);
+        let escape_idx = parent.push(Gc::null());
         Self {
             scope: HandleScope::open(&parent.stack),
             parent,
@@ -248,8 +232,8 @@ impl<'parent> EscapableHandleScope<'parent> {
             !self.escaped.replace(true),
             "EscapableHandleScope::escape called twice"
         );
-        let raw = local.raw();
-        self.parent.stack.write(self.escape_idx, raw);
+        let handle = local.get().erase();
+        self.parent.stack.words.borrow_mut()[self.escape_idx] = handle;
         Local {
             idx: self.escape_idx,
             scope: self.parent,
@@ -284,11 +268,7 @@ impl<T: ?Sized> Local<'_, T> {
     #[inline(always)]
     pub fn raw(&self) -> RawGc {
         assert!(self.scope.stack.live.get(), "handle heap was dropped");
-        if let Some(slot) = self.scope.stack.words.get(self.idx) {
-            slot.get()
-        } else {
-            self.scope.stack.read_overflow(self.idx - INLINE)
-        }
+        self.scope.stack.words.borrow()[self.idx].raw()
     }
 }
 

@@ -46,3 +46,27 @@ fn scoped_properties_survive_reentry_and_abrupt_completion() {
         r#"2|{"items":[{"n":8},{"n":8}]}|{"items":[{"n":"8[8]"},{"n":"8[8]"}]}|true"#
     );
 }
+
+#[test]
+fn cached_method_keeps_aliased_arguments_and_receiver_across_reentry() {
+    let mut runtime = Runtime::builder().build().unwrap();
+    let script = r#"
+        const obj = {
+            check(a, b, c, d, e, f, g, h, i, j) {
+                const nested = JSON.parse(JSON.stringify([a.id, j.id]));
+                return this === obj && a === j && arguments[9] === a
+                    && i === 8 && nested[0] === nested[1] ? nested[0] : -100;
+            }
+        };
+        let sum = 0;
+        for (let k = 0; k < 5; ++k) {
+            const shared = { id: k };
+            sum += obj.check(shared, 1, 2, 3, 4, 5, 6, 7, 8, shared);
+        }
+        sum;
+    "#;
+    let result = runtime
+        .run_script(SourceInput::from_javascript(script), "file:///method.js")
+        .unwrap();
+    assert_eq!(result.completion_string(), "10");
+}

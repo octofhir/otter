@@ -673,7 +673,11 @@ impl Interpreter {
     /// not it is filled, so the sequence has the same length and order on
     /// a built isolate and on an empty one. That is what lets a capture
     /// collect the slots into a list and a restore write them back.
-    pub(crate) fn visit_snapshot_roots(&self, visitor: &mut impl crate::gc_trace::HandlePass) {
+    pub(crate) fn visit_snapshot_roots(
+        &self,
+        heap_roots: &mut crate::gc_trace::HeapRoots,
+        visitor: &mut impl crate::gc_trace::HandlePass,
+    ) {
         self.global_this.trace_handle(visitor);
         self.realm_intrinsics.trace_roots(visitor);
         // The well-known symbol set is fixed by the spec, so its entry
@@ -684,10 +688,7 @@ impl Interpreter {
         // The error class registry's sixteen prototype/constructor
         // handles are realm-authoritative, fixed in count and order.
         self.error_classes.trace_gc_roots(visitor);
-        self.gc_heap
-            .isolate_roots::<crate::gc_trace::HeapRoots>()
-            .expect("snapshot shell owns its heap roots")
-            .visit(visitor);
+        heap_roots.visit_snapshot(visitor);
     }
 
     /// Frozen code directory with empty feedback for an isolate snapshot.
@@ -711,7 +712,11 @@ impl Interpreter {
     #[must_use]
     pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::ImageOffset> {
         let mut capture = CaptureRoots(Vec::new());
-        self.visit_snapshot_roots(&mut capture);
+        let mut heap_roots = *self
+            .gc_heap
+            .isolate_roots::<crate::gc_trace::HeapRoots>()
+            .expect("snapshot shell owns its heap roots");
+        self.visit_snapshot_roots(&mut heap_roots, &mut capture);
         capture.0
     }
 

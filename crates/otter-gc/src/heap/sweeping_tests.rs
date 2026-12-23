@@ -31,18 +31,23 @@ impl SafeTraceable for Cell {
 }
 
 #[derive(Default)]
-struct Chains([std::cell::Cell<Gc<Cell>>; 2]);
+struct Chains([Gc<Cell>; 2]);
 
-impl crate::IsolateRoots for Chains {
-    fn trace_roots(&self, pass: &mut crate::RootTrace<'_>) {
+impl crate::RootStorage for Chains {
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge)) {
         for head in &self.0 {
-            pass.handle(head);
+            head.mark(visit);
+        }
+    }
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>) {
+        for head in &mut self.0 {
+            head.relocate_root(pass);
         }
     }
 }
 
 fn push(heap: &mut GcHeap, root: usize, marker: u64) {
-    let next = heap.isolate_roots_mut::<Chains>().0[root].get();
+    let next = heap.isolate_roots_mut::<Chains>().0[root];
     let cell = heap
         .alloc_old(Cell {
             next,
@@ -50,13 +55,13 @@ fn push(heap: &mut GcHeap, root: usize, marker: u64) {
             _witness: None,
         })
         .expect("old cell");
-    heap.isolate_roots_mut::<Chains>().0[root].set(cell);
+    heap.isolate_roots_mut::<Chains>().0[root] = cell;
 }
 
 /// The markers of the chain at `root`, newest first.
 fn chain(heap: &GcHeap, root: usize) -> Vec<u64> {
     let mut markers = Vec::new();
-    let mut cell = heap.isolate_roots::<Chains>().unwrap().0[root].get();
+    let mut cell = heap.isolate_roots::<Chains>().unwrap().0[root];
     while !cell.is_null() {
         cell = heap.read_payload(cell, |body| {
             markers.push(body.marker);

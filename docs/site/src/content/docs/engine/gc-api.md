@@ -232,16 +232,19 @@ root scanning and sweeping, not just marking.
 
 ## Internal Only
 
-The collector visits handle-stack locals and the heap's typed
-`IsolateRoots`. The VM uses one field walk for the null-prototype shape
-chain and the unit-string slab during marking, relocation, snapshot capture
-and restore. Snapshot walks include null fields to preserve position.
-Marking receives target copies. Only relocation updates moved cells.
+The collector visits handle-stack locals and the heap's typed roots.
+`RootStorage::mark` reports copies of strong edges from a shared borrow.
+`RootStorage::relocate` requires an exclusive borrow. A `RootArena` applies
+each pass to its dense live records, leaving stable keys and free slots intact.
+
+The VM stores the null-prototype shape chain and unit-string slab as plain
+typed handles. Snapshot capture visits a copy in fixed field order, including
+null handles. Restore installs the decoded fields after validating the walk.
 Weak observations resolve after the ephemeron fixpoint.
 
 An activation publishes its owned `FrameRoots` queue for the duration of a
 turn. Detached allocation publishes the same queue. The collector borrows
-`FrameInputs` immutably for marking and exclusively for relocation. Neither
+the queue immutably for marking and exclusively for relocation. Neither
 phase follows a pointer to the activation stack. Minor collections forward
 queued inputs before runtime roots. Full marking visits them last.
 Runtime sources implement `ExtraRootSource` and also receive weak and

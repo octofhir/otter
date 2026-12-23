@@ -1,6 +1,7 @@
 //! Dense storage for independently released collector roots.
 //!
 //! # Contents
+//! - [RootStorage] separates read-only marking from exclusive evacuation.
 //! - [RootArena] owns live records and stable slot metadata.
 //! - [RootKey] names one occupancy in one [RootArenaId].
 //!
@@ -17,6 +18,43 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Strong roots owned by a heap or a published frame queue. Both passes
+/// enumerate the same live edges without allocating or reentering the heap.
+pub trait RootStorage: std::any::Any {
+    /// Report every non-null edge by value.
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge));
+    /// Rewrite the corresponding slots during nursery evacuation.
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>);
+}
+
+impl<T: ?Sized + 'static> RootStorage for crate::Gc<T> {
+    #[inline]
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge)) {
+        if let Some(edge) = crate::GcEdge::from_gc(*self) {
+            visit(edge);
+        }
+    }
+
+    #[inline]
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>) {
+        self.relocate_root(pass);
+    }
+}
+
+impl<T: RootStorage> RootStorage for RootArena<T> {
+    fn mark(&self, visit: &mut dyn FnMut(crate::GcEdge)) {
+        for record in &self.records {
+            record.value.mark(visit);
+        }
+    }
+
+    fn relocate(&mut self, pass: &mut crate::RootRelocator<'_>) {
+        for record in &mut self.records {
+            record.value.relocate(pass);
+        }
+    }
+}
 
 /// Process-local identity. A restored isolate has its own root arena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

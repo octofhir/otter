@@ -443,9 +443,7 @@ impl Interpreter {
             ),
         };
         let callee = read_register(activation.frame(), callee_reg)?;
-        activation.stage_call(callee, dst, operands, argc as usize)?;
-        activation.frame_mut().advance_pc()?;
-        Ok(())
+        activation.stage_call(callee, None, dst, operands, argc as usize)
     }
 
     /// §15.10.3 PrepareForTailCall — `Op::TailCall`. The staged request

@@ -451,15 +451,15 @@ impl Interpreter {
         context: &ExecutionContext,
         dst: u16,
     ) -> Option<Result<(), CommittedValueError>> {
-        let top_idx = stack.len() - 1;
-        let pc = stack[top_idx].pc;
+        let caller = stack.last_mut()?;
+        let pc = caller.pc;
         let state = self
-            .frame_cold(&stack[top_idx])
+            .frame_cold(caller)
             .as_deref()
             .and_then(|c| c.pending_bind_function.as_ref())
             .filter(|state| state.pc == pc && state.dst == dst)
             .cloned()?;
-        let produced = match read_register(&stack[top_idx], dst) {
+        let produced = match read_register(caller, dst) {
             Ok(value) => value,
             Err(err) => return Some(Err(CommittedValueError::Fatal(err))),
         };
@@ -478,7 +478,7 @@ impl Interpreter {
                     Some(value) => value,
                     None => return Some(Err(CommittedValueError::Fatal(VmError::InvalidOperand))),
                 };
-                if let Some(cold) = self.frame_cold_mut(&mut stack[top_idx]) {
+                if let Some(cold) = self.frame_cold_mut(caller) {
                     cold.pending_bind_function = None;
                 }
                 let mut target = state.target;

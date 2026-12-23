@@ -367,11 +367,15 @@ impl Interpreter {
             roots: snapshot.fixed_roots.iter(),
             error: None,
         };
-        interp.visit_snapshot_roots(&mut restore);
+        let mut heap_roots = crate::gc_trace::HeapRoots::default();
+        interp.visit_snapshot_roots(&mut heap_roots, &mut restore);
         if let Some(error) = restore.error {
             return Err(error);
         }
         assert_eq!(restore.roots.len(), 0, "restore walk shorter than capture");
+        *interp
+            .gc_heap
+            .isolate_roots_mut::<crate::gc_trace::HeapRoots>() = heap_roots;
         interp
             .well_known_symbols
             .refresh_from_bodies(&interp.gc_heap);

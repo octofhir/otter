@@ -12,6 +12,7 @@
 //! - [`crate::extra_roots`].
 
 use super::{GcHeap, PendingRoots};
+use crate::RootStorage;
 use crate::extra_roots::RootTrace;
 use crate::handle::HandleStack;
 use crate::marking::MarkingState;
@@ -63,7 +64,7 @@ impl GcHeap {
 
     /// Borrow the installed root set if its concrete type matches.
     #[inline]
-    pub fn isolate_roots<T: crate::IsolateRoots>(&self) -> Option<&T> {
+    pub fn isolate_roots<T: crate::RootStorage>(&self) -> Option<&T> {
         (self.isolate_roots.as_deref()? as &dyn std::any::Any).downcast_ref()
     }
 
@@ -72,7 +73,7 @@ impl GcHeap {
     /// # Panics
     /// A different root layout was already installed on this heap.
     #[inline]
-    pub fn isolate_roots_mut<T: crate::IsolateRoots + Default>(&mut self) -> &mut T {
+    pub fn isolate_roots_mut<T: crate::RootStorage + Default>(&mut self) -> &mut T {
         let roots = self
             .isolate_roots
             .get_or_insert_with(|| Box::<T>::default());
@@ -168,9 +169,9 @@ impl GcHeap {
         // SAFETY: during this pause every source supplies a live target or
         // null. The marker receives a copy, never a writable root address.
         let mut mark = |target| unsafe { marking.shade_target(target) };
-        self.handle_stack.mark(&mut mark);
+        self.handle_stack.mark(&mut |edge| mark(edge.raw()));
         if let Some(roots) = &self.isolate_roots {
-            roots.trace_roots(&mut RootTrace::Mark(&mut |edge| mark(edge.raw())));
+            roots.mark(&mut |edge| mark(edge.raw()));
         }
         if let Some(data) = &self.isolate_data {
             data.visit_old_roots(&mut mark);
@@ -191,7 +192,7 @@ mod tests {
     struct Owner(GcHeap);
     #[derive(Default)]
     struct Frames(usize);
-    impl crate::FrameInputs for Frames {
+    impl crate::RootStorage for Frames {
         fn mark(&self, _: &mut dyn FnMut(crate::GcEdge)) {}
         fn relocate(&mut self, _: &mut crate::RootRelocator<'_>) {
             self.0 += 1;

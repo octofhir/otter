@@ -31,7 +31,7 @@ use crate::{
     native_abi::{Frame, JitCtx},
     runtime_cx::RuntimeTurn,
 };
-use otter_gc::{FrameInputs, FrameRoots};
+use otter_gc::{FrameRoots, RootStorage};
 use otter_gc::{GcEdge, GcStore, RootRelocator};
 
 /// First frame at or below `frame` that is a JavaScript activation. Host
@@ -97,19 +97,32 @@ impl<'a> DispatchFrame<'a> {
     pub(crate) fn stage_call(
         &mut self,
         callee: crate::Value,
+        receiver: Option<crate::Value>,
         dst: u16,
         operands: crate::argument_window::ArgumentOperands<'_>,
         argc: usize,
     ) -> Result<(), crate::VmError> {
-        // SAFETY: staging never accesses the caller; the window cannot escape.
+        let next = self
+            .frame()
+            .pc
+            .checked_add(1)
+            .ok_or(crate::VmError::InvalidOperand)?;
+        // SAFETY: staging only writes the independent input queue. The
+        // argument window cannot survive the copy or enter the collector.
         let caller = unsafe { self.record.as_ref() };
+        let first_arg = if receiver.is_some() { 4 } else { 3 };
         let window = crate::argument_window::BytecodeArgumentWindow::from_operands(
-            caller, operands, 3, argc,
+            caller, operands, first_arg, argc,
         );
-        self.stack
-            .stage_call_with(callee, crate::Value::undefined(), None, Some(dst), |out| {
-                window.copy_into(out)
-            })
+        self.stack.stage_call_with(
+            callee,
+            receiver.unwrap_or_else(crate::Value::undefined),
+            None,
+            Some(dst),
+            |out| window.copy_into(out),
+        )?;
+        self.frame_mut().pc = next;
+        Ok(())
     }
 
     /// Re-enter a freshly compiled body with the current, relocated inputs.
@@ -570,7 +583,7 @@ impl ActivationStack {
     }
 }
 
-impl FrameInputs for QueuedInputs {
+impl RootStorage for QueuedInputs {
     fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
         let inputs = self;
         if let Some(call) = inputs.pending.as_ref() {

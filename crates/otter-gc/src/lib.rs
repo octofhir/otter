@@ -125,7 +125,7 @@ pub use compressed::{CageStats, Gc, cage_base, cage_size, cage_stats, init_cage_
 pub use external::{ExternalMemory, SharedExternalMemory};
 pub use external_refs::{ExternalRefTable, NO_EXTERNAL_REF};
 pub use extra_roots::{ExtraRootSource, RootSet, RootTrace};
-pub use frame_queue::{FrameInputs, FramePublication, FrameRoots};
+pub use frame_queue::{FramePublication, FrameRoots};
 pub use frame_roots::RootRelocator;
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};
@@ -134,7 +134,7 @@ pub use heap::{
     PostMarkProcessor, SitePlacement, read_payload,
 };
 pub use heap_image::{HeapImage, ImageError, ImageOffset, Relocation};
-pub use isolate_data::{IsolateData, IsolateRoots};
+pub use isolate_data::IsolateData;
 pub use lab::{LAB_BIRTH_MASK_OFFSET, LAB_LIMIT_OFFSET, LAB_TOP_OFFSET, LinearAllocationArea};
 pub use observation::{
     GcPauseCapture, GcPauseCaptureError, GcPauseKind, GcPauseOutcome, GcPauseRecord,
@@ -142,6 +142,7 @@ pub use observation::{
 };
 pub use oom::OutOfMemory;
 pub use page::{CARD_SIZE, PAGE_SIZE, Page, SpaceKind};
+pub use root_arena::RootStorage;
 pub use self_contained::{EscapeRow, SelfContainmentAudit};
 pub use snapshot::{HeapSnapshot, SnapshotObject};
 pub use stats::{GcStats, TYPE_TAG_COUNT, TypeStats};

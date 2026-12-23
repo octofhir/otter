@@ -35,24 +35,29 @@ impl HandlePass for RootTrace<'_> {
     }
 }
 
-/// Roots needed by operations that have only a heap. Both fields are
-/// present even in an empty snapshot shell. The walk defines image order.
-#[derive(Default)]
+/// Heap-only roots. Snapshots visit both fields even for an empty shell.
+#[derive(Default, Clone, Copy)]
 pub(crate) struct HeapRoots {
-    pub(crate) null_shape: std::cell::Cell<Gc<crate::object::ShapeBody>>,
-    pub(crate) unit_strings: std::cell::Cell<Gc<crate::value_slab::ValueSlabBody>>,
+    pub(crate) null_shape: Gc<crate::object::ShapeBody>,
+    pub(crate) unit_strings: Gc<crate::value_slab::ValueSlabBody>,
 }
 
 impl HeapRoots {
-    pub(crate) fn visit(&self, pass: &mut impl HandlePass) {
-        pass.handle(&self.null_shape);
-        pass.handle(&self.unit_strings);
+    pub(crate) fn visit_snapshot(&mut self, pass: &mut impl HandlePass) {
+        pass.handle(std::cell::Cell::from_mut(&mut self.null_shape));
+        pass.handle(std::cell::Cell::from_mut(&mut self.unit_strings));
     }
 }
 
-impl otter_gc::IsolateRoots for HeapRoots {
-    fn trace_roots(&self, trace: &mut RootTrace<'_>) {
-        self.visit(trace);
+impl otter_gc::RootStorage for HeapRoots {
+    fn mark(&self, visit: &mut dyn FnMut(otter_gc::GcEdge)) {
+        self.null_shape.mark(visit);
+        self.unit_strings.mark(visit);
+    }
+
+    fn relocate(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
+        self.null_shape.relocate_root(pass);
+        self.unit_strings.relocate_root(pass);
     }
 }
 

@@ -314,14 +314,7 @@ impl JsString {
             _ => return None,
         };
         let slab = Self::unit_strings(heap)?;
-        let value = heap.read_payload(slab, |body| {
-            if index >= body.len() {
-                return None;
-            }
-            // SAFETY: the published prefix is initialized. This read ends
-            // before the heap can move any string or replace the slab.
-            Some(unsafe { *body.values_ptr().add(index) })
-        })?;
+        let value = heap.read_payload(slab, |body| body.get(index))?;
         value.as_string(heap)
     }
 
@@ -341,7 +334,7 @@ impl JsString {
             if body.len() <= EMPTY_STRING_INDEX {
                 return std::ptr::null();
             }
-            body.values_ptr().cast_const()
+            body.values_ptr()
         })
     }
 
@@ -372,13 +365,7 @@ impl JsString {
             }
             let slab = Self::unit_strings(heap).expect("installed unit string slab");
             let value = crate::Value::string(string);
-            heap.with_payload(slab, |body| {
-                // SAFETY: the fresh slab reserves every unit plus the empty
-                // string. Publish the length only after writing the word.
-                unsafe { body.values_ptr().add(index).write(value) };
-                body.set_len(index + 1);
-            });
-            heap.record_write(slab, &value);
+            crate::value_slab::append(heap, slab, index, value);
         }
         Ok(())
     }

@@ -268,7 +268,7 @@ pub mod timers;
 pub mod uint8_base64;
 pub mod upvalue;
 pub mod value;
-pub mod value_slab;
+mod value_slab;
 pub mod value_window;
 pub mod weak_refs;
 pub mod work_budget;

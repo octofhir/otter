@@ -27,6 +27,8 @@
 //! - <https://tc39.es/ecma262/#sec-bound-function-exotic-objects>
 //! - <https://tc39.es/ecma262/#sec-function.prototype.bind>
 
+#![forbid(unsafe_code)]
+
 use otter_gc::raw::RawGc;
 use smallvec::SmallVec;
 
@@ -175,15 +177,11 @@ impl BoundFunction {
     #[must_use]
     pub fn parts(&self, heap: &otter_gc::GcHeap) -> (Value, Value, SmallVec<[Value; 4]>) {
         heap.read_payload(self.inner, |body| {
-            let args =
-                crate::value_slab::body_of(body.bound_args).map_or_else(SmallVec::new, |slab| {
-                    // SAFETY: the bound function retains this slab, and the
-                    // immutable initialized prefix stays live for this read.
-                    let slab = unsafe { &*slab };
-                    SmallVec::from_slice(unsafe {
-                        std::slice::from_raw_parts(slab.values_ptr(), slab.len())
-                    })
-                });
+            let args = if body.bound_args.is_null() {
+                SmallVec::new()
+            } else {
+                heap.read_payload(body.bound_args, |slab| slab.values().collect())
+            };
             (body.target, body.bound_this, args)
         })
     }

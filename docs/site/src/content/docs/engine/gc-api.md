@@ -380,6 +380,21 @@ Use `RawGc::offset` for diagnostics. Integer offsets cannot construct a
 cell words. Keep live handles rooted across allocations and reload them
 after collection.
 
+Bound argument prefixes, native captures and shared unit strings use a
+private value slab. Initialize its words through an exclusive payload
+borrow and publish the new length after the copy. The owner records
+each outgoing edge before returning. Readers get copies. A native call
+can borrow a window of cells while the callee keeps the slab alive.
+Collection can rewrite those cells, so reload each argument after a
+safepoint.
+
+`GcHeap::with_always_allocate` suppresses allocation-triggered collections
+for the callback and restores the previous state on unwind. Explicit
+collections still require live roots. A layout-changing mutation holds the
+old object's layout lock during marking. If the callback unwinds, the
+collector schedules a final visit to a changed black object before
+releasing the lock. The caller still owns the generational write barrier.
+
 For engine allocation code, `PendingRoots` borrows a `BodyTracer` for each
 collection. Lend the pending handle with `trace.handle(&mut owner)`.
 When the initializer also needs the handle, use `Cell::from_mut` and

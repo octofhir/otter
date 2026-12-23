@@ -345,10 +345,10 @@ impl NativeFunctionBody {
             kind,
             static_addr,
             native_ref: self.call_header.native_ref,
-            // SAFETY: `self` is a live payload borrow, which keeps the
-            // slab it names reachable.
-            capture_count: unsafe {
-                crate::value_slab::with_live_window(self.captures, |window| window.len())
+            capture_count: if self.captures.is_null() {
+                0
+            } else {
+                otter_gc::read_payload(self.captures, crate::value_slab::ValueSlabBody::len)
             },
         }
     }

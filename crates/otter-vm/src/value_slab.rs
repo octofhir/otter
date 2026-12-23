@@ -1,42 +1,21 @@
-//! Flat `Value` storage allocated inside the GC heap.
-//!
-//! A backing store of JS values was a `Vec<Value>` or a `SmallVec`:
-//! malloc memory the collector does not own. That made its owner
-//! unrestorable — a page image could not carry the buffer, a restored
-//! copy would alias the original, and the tracer handed the collector
-//! slot addresses outside the heap.
-//!
-//! So the values live in a GC body with the payload in trailing storage
-//! in the same cell, reached from the owner by handle. Owners include
-//! arrays, native captures and bound-call prefixes.
+//! Collector-owned value prefixes for bound arguments, native captures
+//! and the shared table of unit strings.
 //!
 //! # Contents
-//!
-//! - [`ValueSlabBody`] — capacity header followed by its values.
-//! - [`ValueSlabHandle`] — handle type stored by an array body.
-//! - [`alloc_value_slab`] — allocate one, with the caller's roots live
-//!   across the allocation.
+//! - [ValueSlabBody] stores capacity and initialized length.
+//! - [slab_from_values] roots pending words and publishes them together.
+//! - [with_live_window] lends rooted capture cells to a native call.
 //!
 //! # Invariants
-//!
-//! - The trailing array is 8-byte aligned and can hold `capacity`
-//!   values, of which the first `len` are initialised. Only that prefix
-//!   is traced: capacity a swept-and-reused cell handed over is not
-//!   guaranteed to be zero, so tracing it would hand the collector
-//!   whatever the previous tenant left behind.
-//! - A slab never resizes itself: growth allocates a larger slab and
-//!   copies, so a live `elements_ptr` into the old slab is invalidated by
-//!   exactly one event the array controls.
-//! - Values are traced in place, so the collector rewrites the live
-//!   element rather than a copy.
-//! - Old space: a backing store lives as long as the array that owns it,
-//!   so a semispace copy of one is pure overhead — and old-space bodies
-//!   do not move, which is what keeps the cached `elements_ptr` valid
-//!   across a scavenge.
+//! - Only the allocator constructs headers. The aligned trailing array is
+//!   part of the same allocation. Pending stack headers have no array.
+//! - Only an exclusive borrow can extend the initialized prefix. Writes
+//!   precede publication and the owner records all incoming values.
+//! - Old-space addresses remain stable while the owner stays rooted.
+//!   Moving collection can rewrite individual cells through a live window.
 //!
 //! # See also
-//!
-//! - [`crate::object::slot_slab`] — the same shape for property storage.
+//! - [crate::bound_function] and [crate::native_function].
 
 use std::cell::Cell;
 
@@ -47,10 +26,10 @@ use crate::Value;
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`ValueSlabBody`].
 pub const VALUE_SLAB_BODY_TYPE_TAG: u8 = 0x33;
 
-/// Handle to an array's dense element storage.
+/// Handle to a published or partially initialized prefix.
 pub type ValueSlabHandle = otter_gc::Gc<ValueSlabBody>;
 
-/// Capacity header for dense element storage. The values follow it in
+/// Capacity header for the trailing words. The values follow it in
 /// the same cell.
 ///
 /// Aligned to 8 so the trailing array of [`Value`] starts on an 8-byte
@@ -61,9 +40,7 @@ pub type ValueSlabHandle = otter_gc::Gc<ValueSlabBody>;
 pub struct ValueSlabBody {
     /// Values the trailing array can hold.
     capacity: u32,
-    /// Values actually initialised, and therefore traced. The array body
-    /// mirrors this in its `dense_len` cache for compiled bounds checks;
-    /// every mutation writes both.
+    /// Only these leading values may be read or traced.
     len: u32,
 }
 
@@ -75,13 +52,13 @@ pub const VALUE_SLAB_VALUES_OFFSET: usize = std::mem::size_of::<ValueSlabBody>()
 impl ValueSlabBody {
     /// Trailing bytes a slab of `capacity` values needs.
     #[must_use]
-    pub fn trailing_bytes(capacity: usize) -> usize {
+    fn trailing_bytes(capacity: usize) -> usize {
         capacity * std::mem::size_of::<Value>()
     }
 
     /// Header for an empty slab that can hold `capacity` values.
     #[must_use]
-    pub fn new(capacity: usize) -> Self {
+    fn new(capacity: usize) -> Self {
         Self {
             capacity: u32::try_from(capacity).expect("array element capacity exceeds u32"),
             len: 0,
@@ -94,53 +71,48 @@ impl ValueSlabBody {
         self.len as usize
     }
 
-    /// `true` when no value has been initialised yet.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Set how many leading values are initialised.
-    pub fn set_len(&mut self, len: usize) {
-        debug_assert!(len <= self.capacity());
-        self.len = u32::try_from(len).expect("array dense length exceeds u32");
-    }
-
-    /// Values this slab can hold.
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        self.capacity as usize
-    }
-
-    /// Base of the trailing value array.
-    ///
-    /// The array body caches this as its `elements_ptr` so an element
-    /// read is one indexed load for compiled code and for the runtime
-    /// alike.
-    #[must_use]
-    pub fn values_ptr(&self) -> *mut Value {
-        // SAFETY: the allocation reserved `trailing_bytes(capacity)`
-        // immediately after this header, so the array starts one `Self`
-        // past `self` and runs for `capacity` values.
+    /// Append to the initialized prefix of an installed slab. The caller
+    /// owns the write barrier for every copied value.
+    fn extend(&mut self, values: &[Value]) {
+        let start = self.len();
+        let end = start
+            .checked_add(values.len())
+            .expect("slab length overflow");
+        assert!(end <= self.capacity as usize, "slab capacity exceeded");
+        // SAFETY: only installed slabs reach this private method. The
+        // exclusive destination is disjoint from the input and has room
+        // for the entire copy. No callback can see a partial prefix.
         unsafe {
-            (self as *const Self as *mut u8)
-                .add(std::mem::size_of::<Self>())
-                .cast()
+            let dst = std::ptr::from_mut(self).add(1).cast::<Value>().add(start);
+            std::ptr::copy_nonoverlapping(values.as_ptr(), dst, values.len());
         }
+        self.len = end as u32;
     }
 
-    /// The caller must borrow a live heap slab, not a pending header.
-    /// No operation may resize or release it during the borrow.
-    unsafe fn initialized_cells(&self) -> &[Cell<Value>] {
-        // SAFETY: the heap allocation includes the initialized trailing prefix.
-        // Cell preserves the layout of a tagged word and allows relocation.
+    /// Read-only address of the trailing words in an installed slab.
+    pub(crate) fn values_ptr(&self) -> *const Value {
+        std::ptr::from_ref(self).wrapping_add(1).cast()
+    }
+
+    /// The private constructor creates an empty prefix. Only installed
+    /// bodies can publish additional cells through `extend`.
+    fn initialized_cells(&self) -> &[Cell<Value>] {
+        // SAFETY: the initialized prefix fits in trailing storage. Cell
+        // preserves the word layout while allowing collector relocation.
         unsafe { std::slice::from_raw_parts(self.values_ptr().cast(), self.len()) }
     }
 
+    pub(crate) fn get(&self, index: usize) -> Option<Value> {
+        self.initialized_cells().get(index).map(Cell::get)
+    }
+
+    pub(crate) fn values(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
+        self.initialized_cells().iter().map(Cell::get)
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        // SAFETY: code liveness walks installed heap objects.
-        for cell in unsafe { self.initialized_cells() } {
-            crate::code_liveness::visit_value(&cell.get(), visitor);
+        for value in self.values() {
+            crate::code_liveness::visit_value(&value, visitor);
         }
     }
 }
@@ -155,8 +127,7 @@ impl otter_gc::SafeTraceable for ValueSlabBody {
     const TYPE_TAG: u8 = VALUE_SLAB_BODY_TYPE_TAG;
 
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
-        // SAFETY: pending headers have a separate no-op trace below.
-        for cell in unsafe { self.initialized_cells() } {
+        for cell in self.initialized_cells() {
             Value::trace_body_cell(cell, visitor);
         }
     }
@@ -167,48 +138,18 @@ impl otter_gc::SafeTraceable for ValueSlabBody {
     fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
-/// Process address of `slab`'s first value, or null for a null handle.
-///
-/// This is what an array body caches as `elements_ptr`, and the one
-/// place that decodes a slab handle without going through the heap — the
-/// array's tracer needs it while it already holds the body.
-#[must_use]
-pub fn values_base(slab: ValueSlabHandle) -> *mut Value {
-    if slab.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: `body_of` returns a pointer to a live slab payload, and
-    // `values_ptr` only does address arithmetic on it.
-    body_of(slab).map_or(std::ptr::null_mut(), |body| unsafe { (*body).values_ptr() })
-}
-
-/// Values `slab` can hold, or zero for a null handle.
-#[must_use]
-pub fn capacity_of(slab: ValueSlabHandle) -> usize {
-    body_of(slab).map_or(0, |body| {
-        // SAFETY: `body_of` returns a pointer to a live slab payload.
-        unsafe { (*body).capacity() }
-    })
-}
-
-/// The slab payload behind `slab`, or `None` for a null handle.
-///
-/// The array body reaches its slab this way while holding a payload
-/// borrow, where there is no heap to ask.
-#[must_use]
-pub fn body_of(slab: ValueSlabHandle) -> Option<*mut ValueSlabBody> {
-    if slab.is_null() {
-        return None;
-    }
-    let header = slab.as_header_ptr();
-    // SAFETY: a non-null handle names a live cell whose payload is an
-    // `ValueSlabBody` one header past the start.
-    Some(unsafe {
-        header
-            .cast::<u8>()
-            .add(std::mem::size_of::<otter_gc::GcHeader>())
-            .cast::<ValueSlabBody>()
-    })
+/// Publish one shared string after its allocation and relocation.
+pub(crate) fn append(
+    heap: &mut otter_gc::GcHeap,
+    slab: ValueSlabHandle,
+    index: usize,
+    value: Value,
+) {
+    heap.with_payload(slab, |body| {
+        assert_eq!(index, body.len());
+        body.extend(std::slice::from_ref(&value));
+    });
+    heap.record_write(slab, &value);
 }
 
 /// Allocate an empty slab that can hold `capacity` values.
@@ -239,9 +180,8 @@ pub fn alloc_value_slab(
 ///
 /// The pending values are rooted across the allocation — they are
 /// ordinary `Value`s on the caller's stack, and a collection here would
-/// otherwise leave the copies naming pre-move objects. The copy happens
-/// behind the mutator's back, so every old→young edge it creates is
-/// remembered against the slab before this returns.
+/// otherwise leave the copies naming pre-move objects. Record each edge
+/// against the slab before returning the initialized handle.
 ///
 /// # Errors
 /// Propagates [`otter_gc::OutOfMemory`].
@@ -260,12 +200,7 @@ pub fn slab_from_values(
             value.trace_body(visitor);
         }
     })?;
-    // SAFETY: the freshly allocated slab owns count disjoint trailing words.
-    // Publish the initialized prefix only after the copy completes.
-    unsafe {
-        std::ptr::copy_nonoverlapping(values.as_ptr(), values_base(slab), count);
-        (*body_of(slab).expect("fresh slab")).set_len(count);
-    }
+    heap.with_payload(slab, |body| body.extend(values));
     for value in values.iter() {
         heap.record_write(slab, value);
     }
@@ -281,17 +216,19 @@ pub(crate) unsafe fn with_live_window<R>(
     slab: ValueSlabHandle,
     use_window: impl for<'call> FnOnce(crate::ValueWindow<'call>) -> R,
 ) -> R {
-    let Some(body) = body_of(slab) else {
+    if slab.is_null() {
         return use_window(crate::ValueWindow::EMPTY);
-    };
-    // SAFETY: the owner keeps the old-space slab live. Its initialized
-    // words are Cell-compatible and the callback cannot return a borrow.
-    let cells = unsafe { (*body).initialized_cells() };
+    }
+    // SAFETY: the owner roots the old-space slab throughout the callback.
+    // Only borrow the prefix across the call, never the header itself.
+    let cells =
+        unsafe { (&*slab.as_header_ptr().add(1).cast::<ValueSlabBody>()).initialized_cells() };
     use_window(crate::ValueWindow::from_cells(cells))
 }
 
 #[cfg(test)]
 mod tests {
+    #![forbid(unsafe_code)]
     use super::*;
     use crate::Interpreter;
 
@@ -299,7 +236,7 @@ mod tests {
     fn a_fresh_slab_is_empty_and_sized() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let slab = alloc_value_slab(interp.gc_heap_mut(), 8, &mut |_| {}).expect("slab");
-        assert_eq!(capacity_of(slab), 8);
+        assert_eq!(interp.gc_heap().read_payload(slab, |body| body.capacity), 8);
         assert_eq!(interp.gc_heap().read_payload(slab, ValueSlabBody::len), 0);
     }
 
@@ -307,19 +244,22 @@ mod tests {
     fn values_round_trip_through_the_trailing_array() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let slab = alloc_value_slab(interp.gc_heap_mut(), 4, &mut |_| {}).expect("slab");
-        let base = values_base(slab);
-        // SAFETY: the slab is live and has room for four values.
-        unsafe { (*body_of(slab).expect("slab body")).set_len(4) };
-        for index in 0..4usize {
-            // SAFETY: index is within the slab's capacity.
-            unsafe {
-                *base.add(index) = Value::number(crate::number::NumberValue::Double(index as f64))
-            };
+        for index in 0..4 {
+            let value = Value::number(crate::number::NumberValue::Double(index as f64));
+            append(interp.gc_heap_mut(), slab, index, value);
+            interp.gc_heap().read_payload(slab, |body| {
+                assert_eq!(body.len(), index + 1);
+                assert_eq!(
+                    body.get(index).unwrap().as_number().unwrap().as_f64(),
+                    index as f64
+                );
+                assert!(body.get(index + 1).is_none());
+            });
         }
-        for index in 0..4usize {
-            // SAFETY: index is within the slab's capacity.
-            let value = unsafe { *base.add(index) };
-            assert_eq!(value.as_number().map(|n| n.as_f64()), Some(index as f64));
-        }
+        let overflow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            append(interp.gc_heap_mut(), slab, 4, Value::UNDEFINED);
+        }));
+        assert!(overflow.is_err());
+        assert_eq!(interp.gc_heap().read_payload(slab, ValueSlabBody::len), 4);
     }
 }

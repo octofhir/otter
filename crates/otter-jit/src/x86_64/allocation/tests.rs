@@ -308,7 +308,7 @@ fn execute(
                     } else if bits == VALUE_HOLE {
                         0
                     } else {
-                        Value::from_bits(bits)
+                        Value::from_immediate_bits(bits)
                             .as_number()
                             .unwrap()
                             .as_f64()

@@ -88,9 +88,12 @@ fn bigint_fill_moves_receiver_and_pending_payload_in_both_bound_coercions() {
                         };
                         let result = scope.call(method, view, &args)?;
                         assert_eq!(scope.raw(result), scope.raw(view));
-                        assert_ne!(scope.raw(view).as_raw_gc().unwrap().0, before_view.offset());
                         assert_ne!(
-                            scope.raw(payload).as_raw_gc().unwrap().0,
+                            scope.raw(view).as_raw_gc().unwrap().offset(),
+                            before_view.offset()
+                        );
+                        assert_ne!(
+                            scope.raw(payload).as_raw_gc().unwrap().offset(),
                             before_payload.offset()
                         );
                         assert!(scope.context().heap().gc_cycle_counts().1 > cycles.1);

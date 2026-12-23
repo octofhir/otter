@@ -196,7 +196,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
     assert!(hook.published.load(Ordering::Acquire));
     let moved_value = root.held();
     assert_ne!(
-        moved_value.as_raw_gc().expect("published marker").0,
+        moved_value.as_raw_gc().expect("published marker").offset(),
         before,
         "the newly published pending root must be rewritten before the pause finishes"
     );
@@ -282,7 +282,7 @@ fn stack_rooted_allocation_traces_actuals_outside_an_unrelated_runtime_turn() {
         // stationary until this scope ends. Read the slot before its payload.
         let moved_value = unsafe { *argument };
         assert_ne!(
-            moved_value.as_raw_gc().expect("staged marker").0,
+            moved_value.as_raw_gc().expect("staged marker").offset(),
             before,
             "an unrelated runtime turn must not hide staged actual roots"
         );

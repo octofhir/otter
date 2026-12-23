@@ -37,8 +37,9 @@
 
 #![forbid(unsafe_code)]
 
+use otter_gc::raw::AtomicWeakSlot;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::object::{ShapeHandle, prototype_validity::PrototypeValidity};
 use otter_gc::raw::RawGc;
@@ -116,7 +117,7 @@ impl CalleeIdentityCell {
 
     /// The value a strong cell holds, as the collector last rewrote it.
     pub(crate) fn held(&self) -> crate::Value {
-        crate::Value::from_bits(self.value.load(Ordering::Relaxed))
+        crate::Value::from_abi_bits(self.value.load(Ordering::Relaxed))
     }
 
     pub(crate) fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
@@ -152,7 +153,8 @@ fn rewritten_weak_bits(bits: u64, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc
     if !crate::value::tag::is_cell_bits(bits) {
         return Some(bits);
     }
-    visitor(RawGc(bits as u32)).map(|raw| (bits & !u64::from(u32::MAX)) | u64::from(raw.0))
+    visitor(crate::Value::from_abi_bits(bits).as_raw_gc()?)
+        .map(|raw| (bits & !u64::from(u32::MAX)) | u64::from(raw.offset()))
 }
 
 /// The last `instanceof` target one generated site proved to answer through
@@ -167,7 +169,7 @@ fn rewritten_weak_bits(bits: u64, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc
 pub(crate) struct InstanceofCell {
     target: AtomicU64,
     prototype: AtomicU64,
-    receiver_shape: AtomicU32,
+    receiver_shape: AtomicWeakSlot,
 }
 
 const _: () = assert!(
@@ -188,7 +190,7 @@ impl InstanceofCell {
         Self {
             target: AtomicU64::new(CalleeIdentityCell::EMPTY),
             prototype: AtomicU64::new(CalleeIdentityCell::EMPTY),
-            receiver_shape: AtomicU32::new(0),
+            receiver_shape: AtomicWeakSlot::default(),
         }
     }
 
@@ -203,7 +205,7 @@ impl InstanceofCell {
             .store(CalleeIdentityCell::EMPTY, Ordering::Relaxed);
         self.prototype
             .store(CalleeIdentityCell::EMPTY, Ordering::Relaxed);
-        self.receiver_shape.store(0, Ordering::Relaxed);
+        self.receiver_shape.store(RawGc::NULL);
     }
 
     fn process_weak(&self, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc>) {
@@ -212,10 +214,10 @@ impl InstanceofCell {
         if let (Some(target), Some(prototype)) = (target, prototype) {
             self.target.store(target, Ordering::Relaxed);
             self.prototype.store(prototype, Ordering::Relaxed);
-            let shape = RawGc(self.receiver_shape.load(Ordering::Relaxed));
+            let shape = self.receiver_shape.load();
             if !shape.is_null() {
                 self.receiver_shape
-                    .store(visitor(shape).map_or(0, |live| live.0), Ordering::Relaxed);
+                    .store(visitor(shape).unwrap_or(RawGc::NULL));
             }
         } else {
             self.clear();
@@ -460,7 +462,7 @@ mod tests {
                     cache.value.load(Ordering::Relaxed),
                     CalleeIdentityCell::EMPTY
                 );
-                let held_value = crate::Value::from_bits(held.value.load(Ordering::Relaxed));
+                let held_value = crate::Value::from_abi_bits(held.value.load(Ordering::Relaxed));
                 assert_eq!(
                     heap.raw_type_tag(held_value.as_raw_gc().expect("constant")),
                     Some(crate::context::CONTEXT_BODY_TYPE_TAG)
@@ -478,8 +480,7 @@ mod tests {
         let pair = Arc::new(InstanceofCell::new());
         pair.target.store(target.to_bits(), Ordering::Relaxed);
         pair.prototype.store(prototype.to_bits(), Ordering::Relaxed);
-        pair.receiver_shape
-            .store(orphan.as_raw_gc().unwrap().0, Ordering::Relaxed);
+        pair.receiver_shape.store(orphan.as_raw_gc().unwrap());
         let owners = Owners {
             roots: vec![CompilationRoot::Instanceof(Arc::clone(&pair))],
             live: Cell::new([target, prototype]),
@@ -501,11 +502,9 @@ mod tests {
                     pair.prototype.load(Ordering::Relaxed),
                     owners.live.get()[1].to_bits()
                 );
-                assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
-                pair.receiver_shape.store(
-                    owners.live.get()[0].as_raw_gc().unwrap().0,
-                    Ordering::Relaxed,
-                );
+                assert_eq!(pair.receiver_shape.load(), RawGc::NULL);
+                pair.receiver_shape
+                    .store(owners.live.get()[0].as_raw_gc().unwrap());
                 owners
                     .live
                     .set([owners.live.get()[0], crate::Value::undefined()]);
@@ -519,7 +518,7 @@ mod tests {
                     pair.prototype.load(Ordering::Relaxed),
                     CalleeIdentityCell::EMPTY
                 );
-                assert_eq!(pair.receiver_shape.load(Ordering::Relaxed), 0);
+                assert_eq!(pair.receiver_shape.load(), RawGc::NULL);
             },
         );
     }

@@ -150,7 +150,7 @@ fn known_typeof(graph: &Graph, id: NodeId) -> Option<TypeOfKind> {
         Kind::ConstTagged(bits) if bits == tag::VALUE_NULL => TypeOfKind::Object,
         Kind::ConstTagged(bits) if bits == tag::VALUE_UNDEFINED => TypeOfKind::Undefined,
         Kind::ConstTagged(tag::VALUE_TRUE | tag::VALUE_FALSE) => TypeOfKind::Boolean,
-        Kind::ConstTagged(bits) if otter_vm::Value::from_bits(bits).is_number() => {
+        Kind::ConstTagged(bits) if otter_vm::Value::from_immediate_bits(bits).is_number() => {
             TypeOfKind::Number
         }
         ref kind if kind.produces_boolean() => TypeOfKind::Boolean,

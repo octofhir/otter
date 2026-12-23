@@ -197,7 +197,7 @@ fn context<'a>(
 }
 
 fn owned_frame(registers: &mut [Value]) -> abi::Frame {
-    let mut frame = abi::Frame::new(
+    let frame = abi::Frame::new(
         abi::VmFrameHeader::interpreter(9, registers.len() as u16),
         registers.as_mut_ptr() as u64,
         Value::function(9),

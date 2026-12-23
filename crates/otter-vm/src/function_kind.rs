@@ -35,7 +35,7 @@ use crate::{
     js_surface::JsSurfaceError, native_function::NativeFunction, object, symbol::WellKnown,
 };
 use otter_gc::HandleScope;
-use otter_gc::raw::RawGc;
+use otter_gc::ImageOffset;
 
 pub(crate) struct FunctionKindPrototypes {
     generator_constructor: RootCell<JsObject>,
@@ -73,8 +73,8 @@ impl FunctionKindPrototypes {
         ]
     }
 
-    pub(crate) fn snapshot_roots(&self) -> [RawGc; Self::SNAPSHOT_ROOT_COUNT] {
-        self.slots().map(|slot| slot.get().raw())
+    pub(crate) fn snapshot_roots(&self) -> [ImageOffset; Self::SNAPSHOT_ROOT_COUNT] {
+        self.slots().map(|slot| slot.get().raw().into())
     }
 
     pub(crate) fn from_snapshot_roots(

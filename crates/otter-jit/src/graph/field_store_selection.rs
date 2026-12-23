@@ -28,7 +28,7 @@ fn numeric_word(graph: &Graph, value: NodeId) -> Option<StoreValueBound> {
     let data = graph.node(value);
     let integer = match data.kind {
         Kind::ConstTagged(bits) => {
-            let value = otter_vm::Value::from_bits(bits);
+            let value = otter_vm::Value::from_immediate_bits(bits);
             if !value.is_number() {
                 return None;
             }

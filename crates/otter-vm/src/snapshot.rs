@@ -68,7 +68,7 @@ mod bodies;
 pub mod data;
 pub(crate) use bodies::ShapeChildren;
 
-use otter_gc::raw::RawGc;
+use otter_gc::ImageOffset;
 use std::sync::Arc;
 
 pub(crate) const ITERATOR_PROTOTYPE_ROOT_COUNT: usize =
@@ -137,12 +137,12 @@ pub(crate) struct SnapshotData {
     /// captured closures retain their function IDs within that directory.
     pub(crate) code_space: crate::code_space::snapshot::CodeSpaceSnapshot,
     /// Heap handles from the fixed-shape root walk, in walk order.
-    pub(crate) fixed_roots: Vec<RawGc>,
+    pub(crate) fixed_roots: Vec<ImageOffset>,
     /// Active and default-realm iterator prototype handles, in field order.
-    pub(crate) iterator_prototype_roots: [RawGc; ITERATOR_PROTOTYPE_ROOT_COUNT],
+    pub(crate) iterator_prototype_roots: [ImageOffset; ITERATOR_PROTOTYPE_ROOT_COUNT],
     /// Function-kind constructor/prototype handles, in field order.
     pub(crate) function_kind_prototype_roots:
-        [RawGc; crate::function_kind::FunctionKindPrototypes::SNAPSHOT_ROOT_COUNT],
+        [ImageOffset; crate::function_kind::FunctionKindPrototypes::SNAPSHOT_ROOT_COUNT],
     /// Shared static entry addresses and their dense reverse index.
     pub(crate) external_refs: otter_gc::ExternalRefTable,
     /// The property-name atom table, in id order.
@@ -150,16 +150,16 @@ pub(crate) struct SnapshotData {
     /// Symbol atoms the image's symbols already hold.
     pub(crate) symbol_atoms: u32,
     /// Global lexical bindings: name, cell handle, `is_const`.
-    pub(crate) global_lexicals: Vec<(Box<str>, RawGc, bool)>,
+    pub(crate) global_lexicals: Vec<(Box<str>, ImageOffset, bool)>,
     /// The global symbol registry: key and symbol handle, in registration
     /// order.
-    pub(crate) registered_symbols: Vec<(Box<str>, RawGc)>,
+    pub(crate) registered_symbols: Vec<(Box<str>, ImageOffset)>,
     /// Cold matchers sharing immutable programs and text with the donor.
     /// Startup images encode UTF-16 and flags and compile once at decode.
-    pub(crate) regexp_payloads: Vec<(RawGc, crate::regexp::RegExpPattern)>,
+    pub(crate) regexp_payloads: Vec<(ImageOffset, crate::regexp::RegExpPattern)>,
     /// Per-body indexed Array descriptor records, by sidecar handle.
     /// Managed named-property bags remain in the relocated page image.
-    pub(crate) array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)>,
+    pub(crate) array_indexed_records: Vec<(ImageOffset, crate::array::ArrayIndexedSnapshot)>,
     /// The source isolate's next shape id. A restoring isolate bumps
     /// the process counter past this so freshly minted shape ids never
     /// collide with the image's — shape ids key the property caches.
@@ -298,7 +298,7 @@ impl crate::Interpreter {
         let code_space = self.snapshot_code_space()?;
         let dynamic_natives = crate::native_function::snapshot_dynamic_natives(self.gc_heap());
         let fixed_roots = self.capture_snapshot_roots();
-        let mut iterator_prototype_roots = [RawGc::NULL; ITERATOR_PROTOTYPE_ROOT_COUNT];
+        let mut iterator_prototype_roots = [ImageOffset::NULL; ITERATOR_PROTOTYPE_ROOT_COUNT];
         let (active, default) =
             iterator_prototype_roots.split_at_mut(crate::iterator_state::IteratorPrototypes::COUNT);
         active.copy_from_slice(&self.iterator_prototypes.snapshot());
@@ -307,12 +307,12 @@ impl crate::Interpreter {
         let external_refs = self.gc_heap().external_refs().clone();
         let mut regexp_payloads = Vec::new();
         let mut array_sidecar_with_content = false;
-        let mut array_indexed_records: Vec<(RawGc, crate::array::ArrayIndexedSnapshot)> =
+        let mut array_indexed_records: Vec<(ImageOffset, crate::array::ArrayIndexedSnapshot)> =
             Vec::new();
         self.gc_heap().for_each_live_body(|_space, body| {
             bodies.record(body, self.gc_heap(), &mut children);
             if let Some(cell) = body.downcast::<crate::regexp::RegExpPatternBody>() {
-                regexp_payloads.push((body.raw(), cell.pattern.as_ref().clone()));
+                regexp_payloads.push((body.raw().into(), cell.pattern.as_ref().clone()));
             } else if let Some(sidecar) = body.downcast::<crate::array::ArrayExoticSlots>() {
                 if !sidecar.is_empty_for_snapshot() {
                     array_sidecar_with_content = true;
@@ -321,7 +321,7 @@ impl crate::Interpreter {
                         sidecar.snapshot_content_summary()
                     );
                 }
-                array_indexed_records.push((body.raw(), sidecar.indexed_snapshot()));
+                array_indexed_records.push((body.raw().into(), sidecar.indexed_snapshot()));
             }
         });
         debug_assert_eq!(image.byte_len() as u64 + bodies.bytes(), bytes);
@@ -339,10 +339,10 @@ impl crate::Interpreter {
             .map(crate::ExecutionContext::function_base);
         let atom_names = crate::isolate_names::names(&self.gc_heap).snapshot();
         let symbol_atoms = crate::isolate_names::names(&self.gc_heap).symbol_atom_count();
-        let mut global_lexicals: Vec<(Box<str>, RawGc, bool)> = self
+        let mut global_lexicals: Vec<(Box<str>, ImageOffset, bool)> = self
             .snapshot_global_lexicals()
             .into_iter()
-            .map(|(name, cell, is_const)| (name, RawGc(cell.offset()), is_const))
+            .map(|(name, cell, is_const)| (name, ImageOffset(cell.offset()), is_const))
             .collect();
         global_lexicals.sort_by(|a, b| a.0.cmp(&b.0));
         let registered_symbols = self.symbol_registry().snapshot_entries();
@@ -418,7 +418,7 @@ impl IsolateSnapshot {
             out.str(&native.name);
             out.u8(u8::from(native.local));
         }
-        let raw_list = |out: &mut otter_gc::image_codec::ImageWriter, raws: &[RawGc]| {
+        let raw_list = |out: &mut otter_gc::image_codec::ImageWriter, raws: &[ImageOffset]| {
             out.len(raws.len());
             for raw in raws {
                 out.u32(raw.0);
@@ -515,7 +515,7 @@ impl IsolateSnapshot {
         let raw_list = |input: &mut otter_gc::image_codec::ImageReader<'static>| {
             let len = input.record_count(4)?;
             (0..len)
-                .map(|_| input.u32().map(RawGc))
+                .map(|_| input.u32().map(ImageOffset))
                 .collect::<Option<Vec<_>>>()
         };
         let count = input.record_count(16)?;
@@ -554,19 +554,19 @@ impl IsolateSnapshot {
         for _ in 0..len {
             global_lexicals.push((
                 Box::<str>::from(input.str()?),
-                RawGc(input.u32()?),
+                ImageOffset(input.u32()?),
                 input.boolean()?,
             ));
         }
         let len = input.record_count(8)?;
         let mut registered_symbols = Vec::with_capacity(len);
         for _ in 0..len {
-            registered_symbols.push((Box::<str>::from(input.str()?), RawGc(input.u32()?)));
+            registered_symbols.push((Box::<str>::from(input.str()?), ImageOffset(input.u32()?)));
         }
         let len = input.record_count(9)?;
         let mut regexp_payloads = Vec::with_capacity(len);
         for _ in 0..len {
-            let cell = RawGc(input.u32()?);
+            let cell = ImageOffset(input.u32()?);
             let units = input.units()?;
             let flags = crate::regexp::engine_flags_from_bits(input.u8()?);
             let regex = otter_regex::Regex::compile_utf16(&units, flags).ok()?;
@@ -575,7 +575,7 @@ impl IsolateSnapshot {
         let len = input.record_count(9)?;
         let mut array_indexed_records = Vec::with_capacity(len);
         for _ in 0..len {
-            let sidecar = RawGc(input.u32()?);
+            let sidecar = ImageOffset(input.u32()?);
             let length_writable = input.boolean()?;
             let flags = input.record_count(5)?;
             let mut property_flags = Vec::with_capacity(flags);

@@ -118,10 +118,10 @@ fn observe(
     });
     Ok(AppendObservation {
         after_push,
-        owner: owner.0,
-        child: child.0,
-        slab: slab.0,
-        sibling_slab: sibling_slab.0,
+        owner: owner.offset(),
+        child: child.offset(),
+        slab: slab.offset(),
+        sibling_slab: sibling_slab.offset(),
         owner_space,
         child_space,
         slab_space,

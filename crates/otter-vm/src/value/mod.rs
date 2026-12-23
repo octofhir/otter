@@ -279,12 +279,16 @@ impl Value {
     // surface).
     // -----------------------------------------------------------------------
 
-    /// Construct from raw bits. **Caller** must uphold the encoding
-    /// contract in [`tag`].
+    /// Decode a non-cell constant from compiler metadata. Live heap values
+    /// must arrive through typed operands or traced constant cells.
+    ///
+    /// # Panics
+    /// A cell word would turn untrusted numeric data into a GC reference.
     #[doc(hidden)]
-    #[inline(always)]
-    pub const fn from_bits(bits: u64) -> Self {
-        Self(bits, _NOT_SEND)
+    #[inline]
+    pub const fn from_immediate_bits(bits: u64) -> Self {
+        assert!(!is_cell_bits(bits), "cell in immediate constant");
+        Self::from_abi_bits(bits)
     }
 
     /// Raw bit pattern. Diagnostic only.
@@ -419,7 +423,7 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn from_object_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.0)
+        Self::from_cell_offset(raw.offset())
     }
 
     /// Build a string-family value. Recovered later through
@@ -427,21 +431,21 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn from_string_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.0)
+        Self::from_cell_offset(raw.offset())
     }
 
     /// Build a callable-family value.
     #[inline]
     #[must_use]
     pub fn from_function_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.0)
+        Self::from_cell_offset(raw.offset())
     }
 
     /// Build a "other primitive" value — symbols, bigints.
     #[inline]
     #[must_use]
     pub fn from_other_gc(raw: otter_gc::raw::RawGc) -> Self {
-        Self::from_cell_offset(raw.0)
+        Self::from_cell_offset(raw.offset())
     }
 
     /// Build a closure value. Packs the [`JsClosure`] handle under
@@ -1153,7 +1157,9 @@ impl Value {
     #[must_use]
     pub fn as_raw_gc(self) -> Option<otter_gc::raw::RawGc> {
         if is_cell_bits(self.0) {
-            Some(otter_gc::raw::RawGc(cell_offset(self.0)))
+            // SAFETY: only VM cell constructors and the private ABI decoder
+            // publish cell words. Erasure makes no payload type claim.
+            Some(unsafe { otter_gc::Gc::<()>::from_offset(cell_offset(self.0)) }.raw())
         } else {
             None
         }
@@ -1998,7 +2004,11 @@ impl Value {
         let bits = unsafe { AtomicU64::from_ptr(slot.cast_mut().cast()) }.load(Ordering::Relaxed);
         if is_cell_bits(bits) {
             debug_assert_eq!(bits >> 32, (otter_gc::cage_base() as u64) >> 32);
-            visit(otter_gc::raw::RawGc(bits as u32));
+            visit(
+                Self::from_abi_bits(bits)
+                    .as_raw_gc()
+                    .expect("classified cell"),
+            );
         }
     }
 
@@ -2029,9 +2039,9 @@ impl Value {
         visit: &mut dyn FnMut(&mut otter_gc::raw::RawGc),
     ) {
         if self.prepare_cell_trace() {
-            let mut offset = otter_gc::raw::RawGc(self.0 as u32);
+            let mut offset = self.as_raw_gc().expect("classified cell");
             visit(&mut offset);
-            self.0 = (self.0 & !u64::from(u32::MAX)) | u64::from(offset.0);
+            self.0 = (self.0 & !u64::from(u32::MAX)) | u64::from(offset.offset());
         }
     }
 
@@ -2123,6 +2133,12 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "cell in immediate constant")]
+    fn immediate_decoder_rejects_cell_words() {
+        let _ = Value::from_immediate_bits(0x1000);
+    }
+
+    #[test]
     fn concurrent_tagged_slot_never_visits_a_replacement_immediate() {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -2144,11 +2160,11 @@ mod tests {
             });
             let raw = slot.as_ptr().cast::<Value>();
             let mut check = |edge: otter_gc::raw::RawGc| {
-                assert_eq!(edge.0, object.offset());
+                assert_eq!(edge.offset(), object.offset());
                 // The callback can run after the slot changed. Its value
                 // still comes from the same observation as the tag.
                 slot.store(integer, Ordering::Relaxed);
-                assert_eq!(edge.0, object.offset());
+                assert_eq!(edge.offset(), object.offset());
             };
             start.wait();
             for _ in 0..50_000 {
@@ -2162,7 +2178,7 @@ mod tests {
         // SAFETY: the same aligned, initialized slot after the writer joined.
         unsafe {
             Value::trace_concurrent_slot(slot.as_ptr().cast(), &mut |edge| {
-                assert_eq!(edge.0, object.offset());
+                assert_eq!(edge.offset(), object.offset());
                 visited += 1;
             });
         };
@@ -2335,12 +2351,12 @@ mod tests {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = |_v: &mut otter_gc::BodyTracer<'_>| {};
         let obj = alloc_object_with_roots(&mut heap, &mut roots).expect("alloc");
-        let offset = obj.raw().0;
+        let offset = obj.raw().offset();
         let v = Value::object(obj);
         // A cell value carries the full cage_base + offset address with the
         // compressed offset verbatim in its low 32 bits.
         assert!(v.is_cell());
-        assert_eq!(v.as_raw_gc().unwrap().0, offset);
+        assert_eq!(v.as_raw_gc().unwrap().offset(), offset);
         assert!(v.is_object_like());
         // Immediates and numbers are never cells.
         assert!(!Value::undefined().is_cell());

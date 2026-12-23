@@ -108,7 +108,7 @@ pub struct JsString {
 fn no_extra_roots(_v: &mut otter_gc::BodyTracer<'_>) {}
 
 /// Heap embedder root slot holding the shared unit strings.
-const UNIT_STRINGS_SLOT: usize = 1;
+pub(crate) const UNIT_STRINGS_SLOT: usize = 1;
 /// Slab index of the empty string, after the 256 Latin-1 code units.
 /// Index of the shared empty string in the JIT's Latin-1 value table.
 pub const EMPTY_STRING_INDEX: usize = 256;
@@ -313,54 +313,40 @@ impl JsString {
             (1, Some(unit)) if unit <= u16::from(u8::MAX) => usize::from(unit),
             _ => return None,
         };
-        let raw = heap.embedder_root(UNIT_STRINGS_SLOT);
-        if raw.is_null() {
-            return None;
-        }
-        // SAFETY: only `install_unit_strings` fills this slot, with a value
-        // slab whose first `len()` entries are published strings.
-        let body = crate::value_slab::body_of(unsafe { raw.cast() })?;
-        // SAFETY: `body_of` names the live slab payload.
-        let value = unsafe {
-            if index >= (*body).len() {
+        let slab = Self::unit_strings(heap)?;
+        let value = heap.read_payload(slab, |body| {
+            if index >= body.len() {
                 return None;
             }
-            *(*body).values_ptr().add(index)
-        };
+            // SAFETY: the published prefix is initialized. This read ends
+            // before the heap can move any string or replace the slab.
+            Some(unsafe { *body.values_ptr().add(index) })
+        })?;
         value.as_string(heap)
     }
 
-    /// Allocate the heap's shared empty and one-unit Latin-1 strings, once,
-    /// each with its content's atom unless it is a digit. Each string is
-    /// published into the rooted slab before the next allocation, so a
-    /// collection meanwhile keeps every one.
-    ///
-    /// # Errors
-    /// Surfaces [`OutOfMemory`] verbatim.
-    /// The shared one-unit Latin-1 strings as `Value` words indexed by
-    /// unit, once all are installed; null before. Their slab lives in old
-    /// space, which never moves a body, and the collector rewrites its
-    /// entries in place, so generated code may keep this address.
-    #[must_use]
-    pub(crate) fn unit_strings_addr(heap: &GcHeap) -> *const crate::Value {
-        let raw = heap.embedder_root(UNIT_STRINGS_SLOT);
-        if raw.is_null() {
-            return std::ptr::null();
-        }
-        // SAFETY: only `install_unit_strings` fills this slot, with a value
-        // slab of every unit string plus the empty one.
-        let Some(body) = crate::value_slab::body_of(unsafe { raw.cast() }) else {
-            return std::ptr::null();
-        };
-        // SAFETY: `body_of` names the live slab payload.
-        unsafe {
-            if (*body).len() <= EMPTY_STRING_INDEX {
-                return std::ptr::null();
-            }
-            (*body).values_ptr()
-        }
+    #[inline]
+    fn unit_strings(heap: &GcHeap) -> Option<crate::value_slab::ValueSlabHandle> {
+        heap.cast_raw_if_type(heap.embedder_root(UNIT_STRINGS_SLOT))
     }
 
+    /// Generated code reads the complete published table in pinned old space.
+    /// Before installation completes there is no address to cache.
+    #[must_use]
+    pub(crate) fn unit_strings_addr(heap: &GcHeap) -> *const crate::Value {
+        let Some(slab) = Self::unit_strings(heap) else {
+            return std::ptr::null();
+        };
+        heap.read_payload(slab, |body| {
+            if body.len() <= EMPTY_STRING_INDEX {
+                return std::ptr::null();
+            }
+            body.values_ptr().cast_const()
+        })
+    }
+
+    /// Root the slab before constructing any shared string. Every allocation
+    /// reloads its owner before publishing the next initialized value.
     pub(crate) fn install_unit_strings(heap: &mut GcHeap) -> Result<(), OutOfMemory> {
         if !heap.embedder_root(UNIT_STRINGS_SLOT).is_null() {
             return Ok(());
@@ -384,18 +370,14 @@ impl JsString {
                 let atom = crate::isolate_names::names_mut(heap).intern(&text);
                 heap.with_payload(string.handle(), |body| body.set_cached_atom(atom));
             }
-            // SAFETY: the slot holds the slab installed above, rewritten by
-            // any collection the allocation ran.
-            let slab: crate::value_slab::ValueSlabHandle =
-                unsafe { heap.embedder_root(UNIT_STRINGS_SLOT).cast() };
-            let body = crate::value_slab::body_of(slab).expect("installed slab");
+            let slab = Self::unit_strings(heap).expect("installed unit string slab");
             let value = crate::Value::string(string);
-            // SAFETY: `index` is below the slab's capacity, and the entry is
-            // written before the length publishes it.
-            unsafe {
-                *(*body).values_ptr().add(index) = value;
-                (*body).set_len(index + 1);
-            }
+            heap.with_payload(slab, |body| {
+                // SAFETY: the fresh slab reserves every unit plus the empty
+                // string. Publish the length only after writing the word.
+                unsafe { body.values_ptr().add(index).write(value) };
+                body.set_len(index + 1);
+            });
             heap.record_write(slab, &value);
         }
         Ok(())

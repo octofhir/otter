@@ -1,7 +1,11 @@
 //! Incremental old-gen marking with the Dijkstra insertion
 //! barrier.
 //!
-//! Covers the two correctness properties task 86 must preserve:
+//! # Contents
+//!
+//! Insertion barriers, bounded marking steps and interrupted relayout.
+//!
+//! # Invariants
 //!
 //! 1. A pointer the mutator publishes between
 //!    [`GcHeap::start_incremental_mark_phase`] and
@@ -13,7 +17,11 @@
 //!    `budget` so a long mark cycle can be split across many
 //!    safepoints.
 //!
-//! Spec: <https://dl.acm.org/doi/10.1145/359642.359655> (Dijkstra,
+//! 3. An interrupted relayout schedules a final visit even if unwinding
+//!    bypasses the caller’s insertion barrier.
+//!
+//! # See also
+//! <https://dl.acm.org/doi/10.1145/359642.359655> (Dijkstra,
 //! Lamport, Martin, Scholten, Steffens — "On-the-fly garbage
 //! collection: an exercise in cooperation").
 
@@ -28,6 +36,7 @@ struct Cell {
 
 impl SafeTraceable for Cell {
     const TYPE_TAG: u8 = 0xB1;
+    const LAYOUT_LOCKED: bool = true;
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
         visitor.handle(&mut self.next);
     }
@@ -146,4 +155,29 @@ fn convenience_mark_phase_matches_split_path() {
     assert!(heap.is_marked(a.raw()));
     heap.sweep_phase();
     assert!(!heap.marking().is_marking());
+}
+
+#[test]
+fn interrupted_relayout_revisits_the_black_parent() {
+    let mut heap = GcHeap::new().unwrap();
+    heap.register_traceable::<Cell>();
+    let scope = HandleScope::new(heap.handle_stack());
+    let parent = scope.local(heap.alloc_old(Cell { next: Gc::null() }).unwrap());
+    let child = heap.alloc_old(Cell { next: Gc::null() }).unwrap();
+    heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
+    heap.incremental_mark_step(64);
+    assert!(heap.is_marked(parent.get().raw()));
+    assert!(!heap.is_marked(child.raw()));
+
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        heap.with_payload_relayout(parent.get(), |body| {
+            body.next = child;
+            panic!("before record_write");
+        });
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!(heap.read_payload(parent.get(), |body| body.next), child);
+    heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
+    assert!(heap.is_marked(child.raw()));
+    heap.sweep_phase();
 }

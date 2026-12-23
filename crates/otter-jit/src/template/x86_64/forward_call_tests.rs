@@ -314,22 +314,23 @@ fn intrinsic_forward_copies_actuals_refreshes_mappings_and_releases_every_comple
                 .map(|i| Value::number_i32(i as i32))
                 .collect::<Vec<_>>();
             // One poison word is outside the initialized actual span.
-            actuals.push(Value::from_bits(SLACK));
+            actuals.push(Value::from_immediate_bits(SLACK));
             let original = actuals.clone();
             let mut parameter_context = vec![0u64; slot_index + 1].into_boxed_slice();
             parameter_context[slot_index] = Value::number_i32(912).to_bits();
-            let mut window = [Value::undefined(); 8];
-            window[METHOD] = Value::from_bits(cell.as_ptr() as u64);
-            window[CALLEE] = Value::function(19);
-            window[RECEIVER] = Value::null();
-            window[REGISTER_BINDING] = Value::number_i32(901);
+            // Synthetic addresses belong only to the machine-word fixture.
+            let mut window = [Value::undefined().to_bits(); 8];
+            window[METHOD] = cell.as_ptr() as u64;
+            window[CALLEE] = Value::function(19).to_bits();
+            window[RECEIVER] = Value::null().to_bits();
+            window[REGISTER_BINDING] = Value::number_i32(901).to_bits();
             window[CONTEXT] = if count >= 2 {
-                Value::from_bits(parameter_context.as_ptr() as u64)
+                parameter_context.as_ptr() as u64
             } else {
                 // No actual at index 1 means its context must not be read.
-                Value::number_i32(-777)
+                Value::number_i32(-777).to_bits()
             };
-            window[ABSENT_BINDING] = Value::number_i32(955);
+            window[ABSENT_BINDING] = Value::number_i32(955).to_bits();
             let source_window = window;
             let mut frame = Frame::new(
                 VmFrameHeader::interpreter(7, 8),
@@ -363,8 +364,8 @@ fn intrinsic_forward_copies_actuals_refreshes_mappings_and_releases_every_comple
             assert_eq!(observed.argument_count, count as u64);
             assert_eq!(observed.entry_alignment, 8);
             assert_eq!(observed.stack_restored, 1);
-            assert_eq!(observed.callee, window[CALLEE].to_bits());
-            assert_eq!(observed.receiver, window[RECEIVER].to_bits());
+            assert_eq!(observed.callee, window[CALLEE]);
+            assert_eq!(observed.receiver, window[RECEIVER]);
             assert_eq!(observed.new_target, Value::undefined().to_bits());
             assert_eq!(observed.payload, Value::number_i32(NATIVE_RESULT).to_bits());
             assert_eq!(observed.status, status as u64);
@@ -386,9 +387,9 @@ fn intrinsic_forward_copies_actuals_refreshes_mappings_and_releases_every_comple
             assert_eq!(
                 window[DESTINATION],
                 if status == NativeResultStatus::Success {
-                    Value::number_i32(NATIVE_RESULT)
+                    Value::number_i32(NATIVE_RESULT).to_bits()
                 } else {
-                    Value::undefined()
+                    Value::undefined().to_bits()
                 }
             );
             assert!(error.is_none());
@@ -450,17 +451,18 @@ fn failed_intrinsic_and_span_proofs_stage_one_exact_packet_without_native_effect
             Value::number_i32(2),
             Value::number_i32(3),
         ];
-        let mut window = [Value::undefined(); 8];
+        // Synthetic addresses belong only to the machine-word fixture.
+        let mut window = [Value::undefined().to_bits(); 8];
         window[METHOD] = match miss {
-            Miss::Primitive => Value::number_i32(42),
-            Miss::Null => Value::from_bits(0),
-            _ => Value::from_bits(cell.as_ptr() as u64),
+            Miss::Primitive => Value::number_i32(42).to_bits(),
+            Miss::Null => 0,
+            _ => cell.as_ptr() as u64,
         };
-        window[CALLEE] = Value::function(19);
-        window[RECEIVER] = Value::null();
-        window[REGISTER_BINDING] = Value::number_i32(901);
-        window[CONTEXT] = Value::number_i32(-777); // Staging transports, never dereferences, this word.
-        window[ABSENT_BINDING] = Value::number_i32(955);
+        window[CALLEE] = Value::function(19).to_bits();
+        window[RECEIVER] = Value::null().to_bits();
+        window[REGISTER_BINDING] = Value::number_i32(901).to_bits();
+        window[CONTEXT] = Value::number_i32(-777).to_bits(); // Staging transports, never dereferences, this word.
+        window[ABSENT_BINDING] = Value::number_i32(955).to_bits();
         let original_window = window;
         let original_actuals = actuals;
         let mut frame = Frame::new(
@@ -512,12 +514,12 @@ fn failed_intrinsic_and_span_proofs_stage_one_exact_packet_without_native_effect
         assert_eq!(
             &observed.packet[..6],
             &[
-                window[METHOD].to_bits(),
-                window[CALLEE].to_bits(),
-                window[RECEIVER].to_bits(),
-                window[REGISTER_BINDING].to_bits(),
-                window[ABSENT_BINDING].to_bits(),
-                window[CONTEXT].to_bits()
+                window[METHOD],
+                window[CALLEE],
+                window[RECEIVER],
+                window[REGISTER_BINDING],
+                window[ABSENT_BINDING],
+                window[CONTEXT]
             ],
             "{miss:?}"
         );

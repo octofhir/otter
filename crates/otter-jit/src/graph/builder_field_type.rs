@@ -503,7 +503,7 @@ impl Builder<'_> {
         });
         let mut owners: SmallVec<[(u32, FieldStoreOwner); 4]> = SmallVec::new();
         let boolean = match self.graph.node(value).kind {
-            Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_boolean(),
+            Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits).as_boolean(),
             _ => None,
         };
         let mut uses_bound = false;
@@ -582,7 +582,7 @@ impl Builder<'_> {
         if self.graph.node(value).repr == Repr::Int32
             || matches!(self.graph.node(value).kind, Kind::Int32ToTagged)
             || matches!(self.graph.node(value).kind, Kind::ConstTagged(bits)
-                if otter_vm::Value::from_bits(bits).as_i32().is_some())
+                if otter_vm::Value::from_immediate_bits(bits).as_i32().is_some())
         {
             return Some(StoreValueBound {
                 shapes: SmallVec::new(),
@@ -608,7 +608,7 @@ impl Builder<'_> {
             });
         }
         if matches!(self.graph.node(value).kind, Kind::ConstTagged(bits)
-            if otter_vm::Value::from_bits(bits).is_number())
+            if otter_vm::Value::from_immediate_bits(bits).is_number())
         {
             return Some(StoreValueBound {
                 shapes: SmallVec::new(),
@@ -676,7 +676,7 @@ impl Builder<'_> {
         let node = self.graph.node(value);
         match node.kind {
             Kind::ConstInt32(value) => Some(value),
-            Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_i32(),
+            Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits).as_i32(),
             Kind::Int32ToTagged => self.int32_constant(node.inputs[0]),
             _ => None,
         }

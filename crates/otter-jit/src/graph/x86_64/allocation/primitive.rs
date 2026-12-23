@@ -176,7 +176,7 @@ impl Codegen<'_> {
                 continue;
             }
             if let AllocationValue::Constant(bits) = value {
-                let value = otter_vm::Value::from_bits(bits);
+                let value = otter_vm::Value::from_immediate_bits(bits);
                 if let Some(integer) = value.as_i32() {
                     self.load_immediate(register, i64::from(integer) as u64);
                     continue;

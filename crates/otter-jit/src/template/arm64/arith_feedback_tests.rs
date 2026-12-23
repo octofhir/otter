@@ -172,7 +172,7 @@ fn template_arithmetic_feedback_uses_numeric_domain_instead_of_boxing() {
                 unsafe { std::mem::transmute(code.entry_ptr()) };
             let original = [Value::double(lhs).to_bits(), Value::double(rhs).to_bits()];
             let mut window = [original[0], original[1], Value::undefined().to_bits()];
-            let result = Value::from_bits(run(window.as_mut_ptr()));
+            let result = Value::from_immediate_bits(run(window.as_mut_ptr()));
             assert_eq!(&window[..2], &original, "operand words survive feedback");
             if let Some(number) = expected.as_f64() {
                 assert_eq!(result.as_f64().unwrap().to_bits(), number.to_bits());

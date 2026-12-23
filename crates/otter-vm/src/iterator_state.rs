@@ -230,8 +230,8 @@ impl IteratorPrototypes {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> [otter_gc::raw::RawGc; Self::COUNT] {
-        self.0.each_ref().map(|slot| slot.get().raw())
+    pub(crate) fn snapshot(&self) -> [otter_gc::ImageOffset; Self::COUNT] {
+        self.0.each_ref().map(|slot| slot.get().raw().into())
     }
 }
 

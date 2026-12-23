@@ -151,7 +151,7 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
         }
     };
     macro_rules! committed_value2_binding {
-        ($descriptor:expr, $entry:path) => {{
+        ($descriptor:expr, $entry:path, $first:ty, $second:ty) => {{
             const _: () = assert!(matches!(
                 $descriptor.signature,
                 abi::RuntimeStubSignature::CommittedValue2
@@ -159,8 +159,8 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
             const _: () = assert!($descriptor.argument_count == 2);
             let typed: extern "C" fn(
                 *mut JitCtx,
-                u64,
-                u64,
+                $first,
+                $second,
             ) -> otter_vm::native_abi::NativeResultPair = $entry;
             binding($descriptor, typed as *const () as usize)
         }};
@@ -345,9 +345,24 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
             abi::STUB_JIT_BIND_FUNCTION,
             jit_bind_function_stub as *const () as usize,
         ),
-        committed_value2_binding!(abi::STUB_JIT_BINDING_VALUE, jit_binding_value_stub),
-        committed_value2_binding!(abi::STUB_JIT_REGEXP_EXEC, jit_regexp_exec_stub),
-        committed_value2_binding!(abi::STUB_JIT_REGEXP_TEST, jit_regexp_test_stub),
+        committed_value2_binding!(
+            abi::STUB_JIT_BINDING_VALUE,
+            jit_binding_value_stub,
+            otter_vm::Value,
+            otter_vm::Value
+        ),
+        committed_value2_binding!(
+            abi::STUB_JIT_REGEXP_EXEC,
+            jit_regexp_exec_stub,
+            otter_vm::Value,
+            otter_vm::Value
+        ),
+        committed_value2_binding!(
+            abi::STUB_JIT_REGEXP_TEST,
+            jit_regexp_test_stub,
+            otter_vm::Value,
+            otter_vm::Value
+        ),
         {
             const _: () = assert!(matches!(
                 abi::STUB_JIT_ARRAY_SPLICE_DISCARD.signature,
@@ -375,10 +390,17 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
             ) -> abi::NativeResultPair = jit_array_push_many_stub;
             binding(abi::STUB_JIT_ARRAY_PUSH_MANY, entry as *const () as usize)
         },
-        committed_value2_binding!(abi::STUB_JIT_REGEXP_LITERAL, jit_regexp_literal_stub),
+        committed_value2_binding!(
+            abi::STUB_JIT_REGEXP_LITERAL,
+            jit_regexp_literal_stub,
+            u64,
+            u64
+        ),
         committed_value2_binding!(
             abi::STUB_JIT_GLOBAL_DECLARATION_VALUE,
-            jit_global_declaration_value_stub
+            jit_global_declaration_value_stub,
+            otter_vm::Value,
+            u64
         ),
         {
             const _: () = assert!(abi::STUB_JIT_STRING_METHOD.argument_count == 4);
@@ -386,8 +408,13 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
                 abi::STUB_JIT_STRING_METHOD.signature,
                 abi::RuntimeStubSignature::ContextWords
             ));
-            let entry: extern "C" fn(*mut JitCtx, u64, u64, u64, u64) -> abi::NativeResultPair =
-                jit_string_method_stub;
+            let entry: extern "C" fn(
+                *mut JitCtx,
+                otter_vm::Value,
+                otter_vm::Value,
+                otter_vm::Value,
+                u64,
+            ) -> abi::NativeResultPair = jit_string_method_stub;
             binding(abi::STUB_JIT_STRING_METHOD, entry as *const () as usize)
         },
         {
@@ -396,8 +423,12 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
                 abi::STUB_JIT_OBJECT_PROTOCOL_VALUE.signature,
                 abi::RuntimeStubSignature::ContextWords
             ));
-            let entry: extern "C" fn(*mut JitCtx, u64, u64, u64) -> abi::NativeResultPair =
-                jit_object_protocol_value_stub;
+            let entry: extern "C" fn(
+                *mut JitCtx,
+                otter_vm::Value,
+                otter_vm::Value,
+                u64,
+            ) -> abi::NativeResultPair = jit_object_protocol_value_stub;
             binding(
                 abi::STUB_JIT_OBJECT_PROTOCOL_VALUE,
                 entry as *const () as usize,

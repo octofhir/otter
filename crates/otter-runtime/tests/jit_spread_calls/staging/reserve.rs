@@ -372,7 +372,7 @@ fn native_spread_reserve_moves_source_and_child_without_replay() {
                                 let mut matches = [0; 2];
                                 ctx.heap().for_each_live_body(|space, body| {
                                     for (index, offset) in offsets.iter().enumerate() {
-                                        if body.raw().0 == *offset {
+                                        if body.raw().offset() == *offset {
                                             spaces[index] = Some(space);
                                             matches[index] += 1;
                                         }

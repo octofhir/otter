@@ -77,7 +77,10 @@ fn reverse_bands_preserve_every_byte_and_odd_middle_after_entry_collection() {
                         let cycles = scope.context().heap().gc_cycle_counts();
                         let result = scope.call(method, view, &[])?;
                         assert_eq!(scope.raw(result), scope.raw(view));
-                        assert_ne!(scope.raw(view).as_raw_gc().unwrap().0, before_view.offset());
+                        assert_ne!(
+                            scope.raw(view).as_raw_gc().unwrap().offset(),
+                            before_view.offset()
+                        );
                         assert!(scope.context().heap().gc_cycle_counts().1 > cycles.1);
                         assert_eq!(scope.array_buffer_bytes(buffer).unwrap(), expected);
                         assert_eq!(

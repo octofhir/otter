@@ -14,7 +14,6 @@
 //! - `array::append_plain_dense` owns the rooted operation.
 
 use crate::{Value, array};
-use otter_gc::raw::RawGc;
 use otter_gc::{EmptyRoots, GcHeap, HandleScope, SafeTraceable, SitePlacement};
 
 struct Child {
@@ -61,7 +60,7 @@ fn values(count: usize, kind: usize) -> Vec<Value> {
             0 => Value::number_i32(index as i32 - 17),
             1 => match index % 6 {
                 0 => Value::number_f64(-0.0),
-                1 => Value::from_bits(crate::value::tag::box_double(0x7ff8_0000_0000_0317)),
+                1 => Value::from_abi_bits(crate::value::tag::box_double(0x7ff8_0000_0000_0317)),
                 2 => Value::number_f64(f64::INFINITY),
                 3 => Value::number_f64(f64::NEG_INFINITY),
                 4 => Value::number_f64(f64::from_bits(1)),
@@ -339,7 +338,7 @@ fn dense_append_reused_old_tagged_slab_remembers_only_owned_young_child() {
     }
     heap.collect_minor(EmptyRoots).unwrap();
     let first = array::get(dst.get(), &heap, 8);
-    assert_ne!(first.as_raw_gc().unwrap().0, child_before);
+    assert_ne!(first.as_raw_gc().unwrap().offset(), child_before);
     assert_eq!(marker(&heap, first), 419);
     heap.collect_minor(EmptyRoots).unwrap();
     assert_eq!(marker(&heap, array::get(dst.get(), &heap, 8)), 419);
@@ -367,7 +366,7 @@ fn dense_append_fresh_tagged_copy_shades_white_old_children_before_finish_mark()
                 .collect();
             let offsets: Vec<_> = child_handles
                 .iter()
-                .map(|child| child.get().offset())
+                .map(|child| child.get().raw())
                 .collect();
             let values = child_handles
                 .iter()
@@ -388,10 +387,7 @@ fn dense_append_fresh_tagged_copy_shades_white_old_children_before_finish_mark()
         assert!(!heap.marking().is_concurrent());
         assert!(!heap.is_marked(source_slab.raw()));
         for offset in &child_offsets {
-            assert!(
-                !heap.is_marked(RawGc(*offset)),
-                "source-only child begins white"
-            );
+            assert!(!heap.is_marked(*offset), "source-only child begins white");
         }
         let full_cycles = heap.gc_stats().gc_cycles;
         // Exercise both existing placement paths. Tenuring selects old storage;
@@ -424,7 +420,7 @@ fn dense_append_fresh_tagged_copy_shades_white_old_children_before_finish_mark()
         // barrier must shade every child now, before finish-mark rescans roots.
         for (index, offset) in child_offsets.iter().enumerate() {
             assert!(
-                heap.is_marked(RawGc(*offset)),
+                heap.is_marked(*offset),
                 "copied child is shaded immediately"
             );
             assert_eq!(

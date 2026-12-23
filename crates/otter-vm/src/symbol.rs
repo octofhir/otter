@@ -714,11 +714,11 @@ impl SymbolRegistry {
 
     /// Every registration as its key and the symbol's body handle, in
     /// registration order, for an isolate snapshot.
-    pub(crate) fn snapshot_entries(&self) -> Vec<(Box<str>, otter_gc::raw::RawGc)> {
+    pub(crate) fn snapshot_entries(&self) -> Vec<(Box<str>, otter_gc::ImageOffset)> {
         self.entries
             .borrow()
             .iter()
-            .map(|(key, sym)| (Box::from(key.as_str()), sym.handle().raw()))
+            .map(|(key, sym)| (Box::from(key.as_str()), sym.handle().raw().into()))
             .collect()
     }
 

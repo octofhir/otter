@@ -448,13 +448,13 @@ fn page_state(offset: u32) -> (u32, usize, usize) {
     let page = unsafe { &*page_base_from_offset(offset).cast::<PageHeader>() };
     (page.cage_offset, page.bump_remaining(), page.age_mark)
 }
-fn fill_page(vm: &mut Interpreter, offset: u32, leave: usize) -> u32 {
+fn fill_page(heap: &mut otter_gc::GcHeap, offset: u32, leave: usize) -> u32 {
     let page = page_state(offset).0;
     let cell = otter_gc::header::HEADER_SIZE + std::mem::size_of::<PressureCell>();
     loop {
         // Publish the real LAB cursor before observing the owning page. A
         // native bump does not otherwise update PageHeader until retirement.
-        let _ = vm.gc_heap().stats();
+        let _ = heap.stats();
         let remaining = page_state(offset).1;
         assert!(remaining >= leave);
         if remaining == leave {
@@ -467,8 +467,7 @@ fn fill_page(vm: &mut Interpreter, offset: u32, leave: usize) -> u32 {
             chunk -= cell;
         }
         assert!(chunk >= cell && chunk.is_multiple_of(CELL_SIZE));
-        let filler = vm
-            .gc_heap_mut()
+        let filler = heap
             .alloc_trailing_with_roots(PressureCell { word: 0xf111 }, chunk - cell, &mut |_| {})
             .expect("actual noncollecting nursery filler");
         assert_eq!(
@@ -477,7 +476,7 @@ fn fill_page(vm: &mut Interpreter, offset: u32, leave: usize) -> u32 {
             "fill never advances prematurely"
         );
     }
-    let _ = vm.gc_heap().stats();
+    let _ = heap.stats();
     assert_eq!(page_state(offset).1, leave);
     page
 }
@@ -707,11 +706,10 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     assert!(!large.is_empty());
     // A multi-page LOS request can fail with 1..3 pages still free. Consume
     // those pages with actual one-page large cells before requiring zero.
-    let mut fill_residual_pages = |vm: &mut Interpreter| {
+    let mut fill_residual_pages = |heap: &mut otter_gc::GcHeap| {
         let cell = otter_gc::header::HEADER_SIZE + std::mem::size_of::<PressureCell>();
         while otter_gc::cage_stats().unwrap().free_pages != 0 {
-            let value = vm
-                .gc_heap_mut()
+            let value = heap
                 .alloc_trailing_with_roots(
                     PressureCell { word: 0x105 },
                     LARGE_OBJECT_THRESHOLD + CELL_SIZE - cell,
@@ -721,7 +719,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
             large.push(pressure_scope.local(value));
         }
     };
-    fill_residual_pages(&mut vm);
+    fill_residual_pages(vm.gc_heap_mut());
     assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
     // LOS exhaustion may run real collections. Prepare the young survivor only
     // after that phase so its nursery identity remains live until the probe.
@@ -740,35 +738,35 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     assert_ne!(child.get().offset(), young);
     let aged = child.get().offset();
     assert!(page_state(aged).2 > otter_gc::page::PAGE_HEADER_SIZE);
-    let no_gc = vm.gc_heap_mut().always_allocate_scope();
-    // The survival collection can return an empty nursery page to the cage.
-    // Retain that page as LOS pressure before arranging the exact LAB tail.
-    fill_residual_pages(&mut vm);
-    assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
-    assert_eq!(
-        child.get().offset(),
-        aged,
-        "pressure setup must preserve the survivor"
-    );
-    // Empty from/to pairs can be released during the preceding collections.
-    // With the cage exhausted, only the still-resident nursery pages can fit.
-    let resident_pages = vm.gc_heap().census().young.page_count;
-    assert!(resident_pages > 0);
-    let tail = plan.cell_bytes as usize;
-    let mut last_page = fill_page(&mut vm, aged, if resident_pages == 1 { tail } else { 0 });
-    let mut tail_offset = aged;
-    for index in 1..resident_pages {
-        let first = vm
-            .gc_heap_mut()
-            .alloc(PressureCell { word: index as u64 })
-            .expect("next existing nursery page");
-        let page = page_state(first.offset()).0;
-        assert_ne!(page, last_page);
-        let leave = if index + 1 == resident_pages { tail } else { 0 };
-        last_page = fill_page(&mut vm, first.offset(), leave);
-        tail_offset = first.offset();
-    }
-    drop(no_gc);
+    let (last_page, tail_offset) = vm.gc_heap_mut().with_always_allocate(|heap| {
+        // The survival collection can return an empty nursery page to the cage.
+        // Retain that page as LOS pressure before arranging the exact LAB tail.
+        fill_residual_pages(heap);
+        assert_eq!(otter_gc::cage_stats().unwrap().free_pages, 0);
+        assert_eq!(
+            child.get().offset(),
+            aged,
+            "pressure setup must preserve the survivor"
+        );
+        // Empty from/to pairs can be released during the preceding collections.
+        // With the cage exhausted, only the still-resident nursery pages can fit.
+        let resident_pages = heap.census().young.page_count;
+        assert!(resident_pages > 0);
+        let tail = plan.cell_bytes as usize;
+        let mut last_page = fill_page(heap, aged, if resident_pages == 1 { tail } else { 0 });
+        let mut tail_offset = aged;
+        for index in 1..resident_pages {
+            let first = heap
+                .alloc(PressureCell { word: index as u64 })
+                .expect("next existing nursery page");
+            let page = page_state(first.offset()).0;
+            assert_ne!(page, last_page);
+            let leave = if index + 1 == resident_pages { tail } else { 0 };
+            last_page = fill_page(heap, first.offset(), leave);
+            tail_offset = first.offset();
+        }
+        (last_page, tail_offset)
+    });
     assert_eq!(
         page_state(tail_offset).1,
         plan.cell_bytes as usize,

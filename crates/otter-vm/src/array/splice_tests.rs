@@ -80,7 +80,7 @@ fn splice_moves_young_children_in_both_directions_inside_a_remembered_old_slab()
         heap.collect_minor(EmptyRoots).unwrap();
         let moved = get(array.get(), &heap, to);
         assert_ne!(
-            moved.as_raw_gc().unwrap().0,
+            moved.as_raw_gc().unwrap().offset(),
             before,
             "the child really moved"
         );

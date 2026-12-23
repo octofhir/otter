@@ -1936,7 +1936,7 @@ fn trim_dense_head(arr: JsArray, heap: &mut otter_gc::GcHeap) -> Option<Value> {
     // below; the slab's header and fixed body precede its tagged words.
     let moved = unsafe { heap.trim_cell_start(slab.raw(), fixed, std::mem::size_of::<Value>())? };
     // SAFETY: the collector returned the moved cell's offset.
-    let slab = unsafe { elements::ElementSlabHandle::from_offset(moved.0) };
+    let slab = unsafe { elements::ElementSlabHandle::from_offset(moved.offset()) };
     // SAFETY: the moved header names the same live slab body.
     unsafe { (*elements::body_of(slab)?).drop_trimmed_head(1) };
     heap.with_payload(arr, |body| {

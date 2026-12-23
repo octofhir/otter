@@ -22,11 +22,7 @@ impl GcHeap {
     #[doc(hidden)]
     #[must_use]
     pub fn raw_type_tag(&self, raw: RawGc) -> Option<u8> {
-        if raw.is_null() {
-            return None;
-        }
-        // SAFETY: caller supplies a heap-issued raw handle.
-        Some(unsafe { (*raw.as_header_ptr()).type_tag() })
+        raw.header_type_tag()
     }
 
     /// Check the registered Rust type as well as the tag. A different

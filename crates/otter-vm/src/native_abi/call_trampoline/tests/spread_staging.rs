@@ -46,7 +46,8 @@ fn spread_staging_preserves_dense_representation_bits_and_capacity() {
                             // numeric storage. Its ordinary read must purify
                             // it exactly like the borrowed-slice oracle.
                             const NAN_BITS: u64 = 0x7ff8_0000_0000_0317;
-                            let value = Value::from_bits(crate::value::tag::box_double(NAN_BITS));
+                            let value =
+                                Value::from_abi_bits(crate::value::tag::box_double(NAN_BITS));
                             assert_eq!(value.as_f64().unwrap().to_bits(), NAN_BITS);
                             value
                         }
@@ -195,7 +196,7 @@ fn spread_staging_actual_roots_are_rewritten_before_entry() {
                 );
                 assert!(vm.gc_heap_mut().gc_stats().minor_gc_cycles > cycles);
                 for (index, bits) in after.into_iter().enumerate() {
-                    let child = Value::from_bits(bits).as_object().unwrap();
+                    let child = Value::from_abi_bits(bits).as_object().unwrap();
                     assert_eq!(
                         crate::object::get(child, vm.gc_heap(), "marker"),
                         Some(Value::number_i32(index as i32 + 731))

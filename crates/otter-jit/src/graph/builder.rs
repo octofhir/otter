@@ -1485,7 +1485,11 @@ impl<'a> Builder<'a> {
             return Some(true);
         }
         match self.graph.node(value).kind {
-            Kind::ConstTagged(bits) => Some(otter_vm::Value::from_bits(bits).as_object().is_some()),
+            Kind::ConstTagged(bits) => Some(
+                otter_vm::Value::from_immediate_bits(bits)
+                    .as_object()
+                    .is_some(),
+            ),
             _ if self.graph.node(value).repr != Repr::Tagged => Some(false),
             _ => None,
         }
@@ -1835,7 +1839,7 @@ impl<'a> Builder<'a> {
         let Kind::ConstTagged(bits) = self.graph.node(value).kind else {
             return None;
         };
-        let constant = otter_vm::Value::from_bits(bits);
+        let constant = otter_vm::Value::from_immediate_bits(bits);
         if op == Op::JumpIfNullish {
             return Some(constant.is_nullish());
         }
@@ -2160,7 +2164,7 @@ impl<'a> Builder<'a> {
         match (&node.kind, node.repr) {
             (_, Repr::Int32) => return value,
             (Kind::ConstTagged(bits), _) => {
-                if let Some(int) = otter_vm::Value::from_bits(*bits)
+                if let Some(int) = otter_vm::Value::from_immediate_bits(*bits)
                     .as_number()
                     .and_then(|number| number.as_exact_i32())
                 {
@@ -2195,7 +2199,7 @@ impl<'a> Builder<'a> {
                 return self.constant_float64(f64::from(int));
             }
             (Kind::ConstTagged(bits), _) if bits & tag::NUMBER_TAG != 0 => {
-                let value = otter_vm::Value::from_bits(*bits);
+                let value = otter_vm::Value::from_immediate_bits(*bits);
                 if let Some(number) = value.as_number() {
                     return self.constant_float64(number.as_f64());
                 }
@@ -3892,7 +3896,7 @@ impl<'a> Builder<'a> {
                 let node = self.graph.node(source_value);
                 let numeric = node.repr == Repr::Float64
                     || matches!(node.kind, Kind::ConstTagged(bits)
-                        if otter_vm::Value::from_bits(bits).is_number() && !otter_vm::Value::from_bits(bits).is_int32())
+                        if otter_vm::Value::from_immediate_bits(bits).is_number() && !otter_vm::Value::from_immediate_bits(bits).is_int32())
                     || self
                         .known
                         .get(source_value)
@@ -5180,7 +5184,7 @@ impl<'a> Builder<'a> {
                 let byte_constant = |id: NodeId| {
                     let value = match self.graph.node(id).kind {
                         Kind::ConstInt32(value) => Some(value),
-                        Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits)
+                        Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits)
                             .as_number()
                             .and_then(|number| number.as_exact_i32()),
                         _ => None,
@@ -5273,7 +5277,7 @@ impl<'a> Builder<'a> {
                 .get(node)
                 .is_some_and(|info| info.int32.is_some())
             || matches!(self.graph.node(node).kind, Kind::ConstTagged(bits)
-                if otter_vm::Value::from_bits(bits)
+                if otter_vm::Value::from_immediate_bits(bits)
                     .as_number()
                     .is_some_and(|number| number.as_exact_i32().is_some()))
     }
@@ -5289,14 +5293,12 @@ impl<'a> Builder<'a> {
         let a = self.tagged(a);
         let b = self.tagged(b);
         let strict = |graph: &Graph, node: NodeId| match graph.node(node).kind {
-            Kind::ConstTagged(bits) => {
-                otter_vm::Value::from_bits(bits)
-                    .as_number()
-                    .is_none_or(|number| {
-                        let value = number.as_f64();
-                        value != 0.0 && !value.is_nan()
-                    })
-            }
+            Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits)
+                .as_number()
+                .is_none_or(|number| {
+                    let value = number.as_f64();
+                    value != 0.0 && !value.is_nan()
+                }),
             _ => false,
         };
         let same_value = !strict(&self.graph, a) && !strict(&self.graph, b);
@@ -5919,7 +5921,7 @@ impl<'a> Builder<'a> {
         if self.known.pristine_arrays.contains(&array)
             && let Some(index) = match self.graph.node(key).kind {
                 Kind::ConstInt32(index) => Some(index),
-                Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_i32(),
+                Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits).as_i32(),
                 _ => None,
             }
             && let Ok(index) = usize::try_from(index)
@@ -6257,7 +6259,7 @@ impl<'a> Builder<'a> {
             (_, Repr::Int32) => return true,
             (_, Repr::Float64) => return false,
             (Kind::ConstTagged(bits), _) => {
-                return otter_vm::Value::from_bits(*bits)
+                return otter_vm::Value::from_immediate_bits(*bits)
                     .as_number()
                     .and_then(|number| number.as_exact_i32())
                     .is_some();
@@ -6328,7 +6330,7 @@ impl<'a> Builder<'a> {
             otter_vm::jit::JitConstantValue::Bits(bits) => {
                 let value = self.constant_tagged(bits);
                 self.known.entry(value).heap_object =
-                    otter_vm::Value::from_bits(bits).is_object_type();
+                    otter_vm::Value::from_immediate_bits(bits).is_object_type();
                 value
             }
             otter_vm::jit::JitConstantValue::Cell {

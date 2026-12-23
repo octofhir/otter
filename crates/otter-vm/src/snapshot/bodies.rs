@@ -14,13 +14,15 @@
 //! # See also
 //! - [`super`] owns capture and the startup image codec.
 
+#![forbid(unsafe_code)]
+
 use crate::array::ArrayBody;
 use crate::collections::{WeakMapBody, WeakSetBody};
 use crate::constructor_layout::{ConstructorFamilies, ConstructorLayoutBody};
 use crate::native_function::NativeFunctionBody;
 use crate::object::{ShapeBody, ShapeId, shape_interner::ShapeInterner};
 use crate::weak_refs::{FinalizationRegistryBody, WeakRefBody};
-use otter_gc::{Gc, GcHeap, ImageError, Relocation, SafeTraceable, raw::RawGc};
+use otter_gc::{GcHeap, ImageError, ImageOffset, Relocation, SafeTraceable};
 
 // Also the startup image list order. In-process restores skip the entire
 // native list because their executable addresses have not moved.
@@ -102,7 +104,7 @@ impl Counts {
     }
 
     pub(super) fn bytes(&self) -> u64 {
-        (self.counts.iter().sum::<usize>() * size_of::<RawGc>()) as u64
+        (self.counts.iter().sum::<usize>() * size_of::<ImageOffset>()) as u64
     }
 
     pub(super) fn allocate(self) -> BodyIndex {
@@ -115,7 +117,7 @@ impl Counts {
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct BodyIndex {
-    pub(super) offsets: [Vec<RawGc>; TAGS.len()],
+    pub(super) offsets: [Vec<ImageOffset>; TAGS.len()],
 }
 
 impl BodyIndex {
@@ -126,7 +128,7 @@ impl BodyIndex {
         children: &mut ShapeChildren,
     ) {
         if let Some(i) = index_of(body) {
-            self.offsets[i].push(body.raw());
+            self.offsets[i].push(ImageOffset::from(body.raw()));
             if let Some(shape) = body.downcast::<ShapeBody>()
                 && !shape.is_root()
             {
@@ -143,7 +145,7 @@ impl BodyIndex {
             .sum()
     }
 
-    fn offsets<T: SafeTraceable>(&self) -> &[RawGc] {
+    fn offsets<T: SafeTraceable>(&self) -> &[ImageOffset] {
         &self.offsets[TAGS
             .iter()
             .position(|&tag| tag == T::TYPE_TAG)
@@ -157,50 +159,40 @@ impl BodyIndex {
         slide: isize,
         children: &std::sync::Arc<ShapeChildren>,
     ) -> Result<ConstructorFamilies, ImageError> {
-        fn handle<T: SafeTraceable>(
-            heap: &GcHeap,
-            relocation: &Relocation,
-            raw: RawGc,
-        ) -> Result<Gc<T>, ImageError> {
-            relocation
-                .relocate_raw(raw)
-                .and_then(|r| heap.cast_raw_if_type(r))
-                .ok_or(ImageError::DanglingSlot { offset: raw.0 })
-        }
         for &raw in self.offsets::<ArrayBody>() {
-            let array = handle::<ArrayBody>(heap, relocation, raw)?;
+            let array = relocation.handle::<ArrayBody>(heap, raw)?;
             heap.read_payload(array, ArrayBody::refresh_dense_own_guard);
         }
         for &raw in self.offsets::<WeakMapBody>() {
-            heap.register_ephemeron_table(handle::<WeakMapBody>(heap, relocation, raw)?);
+            heap.register_ephemeron_table(relocation.handle::<WeakMapBody>(heap, raw)?);
         }
         for &raw in self.offsets::<WeakSetBody>() {
-            heap.register_ephemeron_table(handle::<WeakSetBody>(heap, relocation, raw)?);
+            heap.register_ephemeron_table(relocation.handle::<WeakSetBody>(heap, raw)?);
         }
         for &raw in self.offsets::<WeakRefBody>() {
-            let weak_ref = handle::<WeakRefBody>(heap, relocation, raw)?;
+            let weak_ref = relocation.handle::<WeakRefBody>(heap, raw)?;
             heap.register_ephemeron_table(weak_ref);
             heap.register_weak_ref(weak_ref);
         }
         for &raw in self.offsets::<FinalizationRegistryBody>() {
-            let registry = handle::<FinalizationRegistryBody>(heap, relocation, raw)?;
+            let registry = relocation.handle::<FinalizationRegistryBody>(heap, raw)?;
             heap.register_ephemeron_table(registry);
             heap.register_finalization_registry(registry);
         }
         if slide != 0 {
             for &raw in self.offsets::<NativeFunctionBody>() {
-                let native = handle::<NativeFunctionBody>(heap, relocation, raw)?;
+                let native = relocation.handle::<NativeFunctionBody>(heap, raw)?;
                 heap.with_payload(native, |body| body.slide_restored_entry(slide));
             }
         }
         let mut shapes = Vec::with_capacity(self.offsets::<ShapeBody>().len());
         for &raw in self.offsets::<ShapeBody>() {
-            shapes.push(handle(heap, relocation, raw)?);
+            shapes.push(relocation.handle(heap, raw)?);
         }
         ShapeInterner::rebuild_restored(heap, shapes, children);
         let mut layouts = Vec::with_capacity(self.offsets::<ConstructorLayoutBody>().len());
         for &raw in self.offsets::<ConstructorLayoutBody>() {
-            layouts.push(handle(heap, relocation, raw)?);
+            layouts.push(relocation.handle(heap, raw)?);
         }
         Ok(ConstructorFamilies::restored(heap, layouts))
     }
@@ -243,7 +235,7 @@ mod tests {
                         }
                         transitions += usize::from(!shape.is_root());
                     }
-                    expected.push(body.raw());
+                    expected.push(ImageOffset::from(body.raw()));
                 });
                 assert_eq!(*offsets, expected);
             }

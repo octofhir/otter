@@ -74,7 +74,7 @@ pub(crate) unsafe extern "C" fn native_exit_entry(
     };
     // SAFETY: as above; the admitted context outlives the entry.
     let admitted = unsafe { activation.context.as_ref() };
-    let (callee, receiver) = (Value::from_bits(callee), Value::from_bits(receiver));
+    let (callee, receiver) = (Value::from_abi_bits(callee), Value::from_abi_bits(receiver));
     let Some(native) = callee.as_native_function() else {
         return NativeResultPair::fatal_internal();
     };

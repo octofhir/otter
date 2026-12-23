@@ -583,13 +583,13 @@ fn virtual_load(
         }
         (Repr::Int32, Repr::Tagged, Kind::Int32ToTagged) => return Some(stored.inputs[0]),
         (Repr::Float64, Repr::Tagged, Kind::ConstTagged(bits)) => {
-            let number = otter_vm::Value::from_bits(*bits).as_f64()?;
+            let number = otter_vm::Value::from_immediate_bits(*bits).as_f64()?;
             // This walk can roll back the node arena. Do not publish a
             // provisional constant into Graph's permanent interning table.
             return Some(graph.add_node(Kind::ConstFloat64(number.to_bits()), &[], Repr::Float64));
         }
         (Repr::Int32, Repr::Tagged, Kind::ConstTagged(bits)) => {
-            let number = otter_vm::Value::from_bits(*bits).as_i32()?;
+            let number = otter_vm::Value::from_immediate_bits(*bits).as_i32()?;
             return Some(graph.add_node(Kind::ConstInt32(number), &[], Repr::Int32));
         }
         _ => return None,

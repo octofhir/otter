@@ -2551,13 +2551,13 @@ impl otter_gc::SafeTraceable for ObjectBody {
             visit(load_concurrent_slot((&raw const (*this).slab).cast()));
             let exotic = load_concurrent_slot((&raw const (*this).exotic).cast());
             visit(exotic);
-            if shape.0 == 0 {
+            if shape.is_null() {
                 return false;
             }
-            let shape = ShapeHandle::from_offset(shape.0);
+            let shape = shape.cast::<ShapeBody>();
             let live = if shape_body::state_of(shape).is_dictionary() {
                 use std::sync::atomic::{AtomicU32, Ordering};
-                let Some(exotic) = exotic_body_of(ExoticHandle::from_offset(exotic.0)) else {
+                let Some(exotic) = exotic_body_of(exotic.cast()) else {
                     return false;
                 };
                 AtomicU32::from_ptr(&raw mut (*exotic).dictionary_slot_count)

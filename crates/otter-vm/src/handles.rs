@@ -1607,7 +1607,7 @@ mod tests {
                             let initial = scope.slot(object, index).expect("initialized slot");
                             assert!(scope.is_undefined(initial));
                         }
-                        let before = scope.raw(object).as_raw_gc().unwrap().0;
+                        let before = scope.raw(object).as_raw_gc().unwrap().offset();
                         let mut child_offsets = Vec::new();
                         for index in (0..count).filter(|&index| index == 0 || index + 1 == count) {
                             // The receiver's fields are the only remaining
@@ -1621,7 +1621,7 @@ mod tests {
                                 child_scope
                                     .set_slot(object, index, child)
                                     .expect("banked child");
-                                child_scope.raw(child).as_raw_gc().unwrap().0
+                                child_scope.raw(child).as_raw_gc().unwrap().offset()
                             });
                             child_offsets.push((index, offset));
                         }
@@ -1629,7 +1629,11 @@ mod tests {
                             interp.collect_minor_tracing_runtime_roots();
                         });
                         let raw = scope.raw(object);
-                        assert_ne!(raw.as_raw_gc().unwrap().0, before, "actual receiver move");
+                        assert_ne!(
+                            raw.as_raw_gc().unwrap().offset(),
+                            before,
+                            "actual receiver move"
+                        );
                         scope.with_turn_parts(|interp, _| {
                             let object = raw.as_object().unwrap();
                             assert_eq!(
@@ -1648,7 +1652,7 @@ mod tests {
                         for (index, offset) in &child_offsets {
                             let child = scope.slot(object, *index).expect("rewritten child");
                             assert_ne!(
-                                scope.raw(child).as_raw_gc().unwrap().0,
+                                scope.raw(child).as_raw_gc().unwrap().offset(),
                                 *offset,
                                 "actual field child move"
                             );
@@ -1753,7 +1757,7 @@ mod tests {
                 .escape_scoped(obj)
                 .as_raw_gc()
                 .expect("object is a heap cell")
-                .0;
+                .offset();
 
             // Force minor collections until the survivor is evacuated to the
             // other semispace (its offset changes), proving the arena slot was
@@ -1770,7 +1774,7 @@ mod tests {
                     .escape_scoped(obj)
                     .as_raw_gc()
                     .expect("object still a heap cell after gc")
-                    .0;
+                    .offset();
                 if after != before {
                     moved = true;
                     break;
@@ -1956,7 +1960,7 @@ mod tests {
                 .escape_scoped(sibling)
                 .as_raw_gc()
                 .expect("sibling is a heap cell")
-                .0;
+                .offset();
 
             // Force a minor collection that explicitly roots only the receiver.
             // The sibling survives through the scope-registered runtime-root
@@ -1971,7 +1975,7 @@ mod tests {
                     .escape_scoped(sibling)
                     .as_raw_gc()
                     .expect("sibling still a heap cell after gc")
-                    .0;
+                    .offset();
                 if after != before {
                     moved = true;
                     break;

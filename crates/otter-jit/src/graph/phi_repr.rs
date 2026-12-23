@@ -83,13 +83,13 @@ impl Target {
     /// Whether `node` is a constant or a box this target unboxes for free.
     fn source(self, graph: &Graph, node: NodeId) -> bool {
         match (self, &graph.node(node).kind) {
-            (Self::Int32, Kind::ConstTagged(bits)) => otter_vm::Value::from_bits(*bits)
+            (Self::Int32, Kind::ConstTagged(bits)) => otter_vm::Value::from_immediate_bits(*bits)
                 .as_number()
                 .and_then(|number| number.as_exact_i32())
                 .is_some(),
-            (Self::Float64, Kind::ConstTagged(bits)) => {
-                otter_vm::Value::from_bits(*bits).as_number().is_some()
-            }
+            (Self::Float64, Kind::ConstTagged(bits)) => otter_vm::Value::from_immediate_bits(*bits)
+                .as_number()
+                .is_some(),
             (_, Kind::Int32ToTagged) | (Self::Float64, Kind::Float64ToTagged) => true,
             _ => false,
         }
@@ -100,14 +100,14 @@ impl Target {
         let data = graph.node(input);
         match (self, data.kind.clone()) {
             (Self::Int32, Kind::ConstTagged(bits)) => {
-                let integer = otter_vm::Value::from_bits(bits)
+                let integer = otter_vm::Value::from_immediate_bits(bits)
                     .as_number()
                     .and_then(|number| number.as_exact_i32())
                     .expect("an exact int32 Number constant");
                 graph.constant(Kind::ConstInt32(integer))
             }
             (Self::Float64, Kind::ConstTagged(bits)) => {
-                let number = otter_vm::Value::from_bits(bits)
+                let number = otter_vm::Value::from_immediate_bits(bits)
                     .as_number()
                     .expect("a number constant");
                 graph.constant(Kind::ConstFloat64(number.as_f64().to_bits()))

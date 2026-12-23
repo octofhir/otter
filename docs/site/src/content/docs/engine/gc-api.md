@@ -366,8 +366,19 @@ Runtime and realm roots use `RootTrace`. Marking visits copied edges.
 Relocation updates typed cells, including cached symbol descriptions and
 compiled constants. Pinned shapes and constructor families participate
 only in marking. Snapshot capture and restore walk the fixed typed
-positions in the same order, including empty cells. Restore checks the
-relocated body type before installing each populated handle.
+positions in the same order, including empty cells.
+
+Snapshot roots and side records carry inert `ImageOffset` coordinates.
+During page adoption the collector records live object starts in a bitmap.
+`Relocation::handle` checks the destination heap, exact object start and
+registered Rust type before publishing each populated handle. The map
+expires before a sweep or a destructive cell trim can invalidate it.
+Page bytes and internal body fixups still require a trusted image.
+
+Use `RawGc::offset` for diagnostics. Integer offsets cannot construct a
+`RawGc` through the public safe API. `Value::from_immediate_bits` rejects
+cell words. Keep live handles rooted across allocations and reload them
+after collection.
 
 For engine allocation code, `PendingRoots` borrows a `BodyTracer` for each
 collection. Lend the pending handle with `trace.handle(&mut owner)`.

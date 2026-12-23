@@ -51,7 +51,7 @@ fn property_ic_site(slot: u64) -> Result<(u32, u32), CommittedValueError> {
 /// Fatal; this boundary never requests replay or exact deoptimization.
 pub(crate) extern "C" fn jit_load_property_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
+    receiver: Value,
     slot: u64,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
@@ -59,7 +59,7 @@ pub(crate) extern "C" fn jit_load_property_stub(
     let result = (|| {
         let (function_id, pc) = property_ic_site(slot)?;
         let mut call = ctx.runtime_call().map_err(CommittedValueError::Fatal)?;
-        call.load_property_value(function_id, pc, Value::from_bits(receiver_bits))
+        call.load_property_value(function_id, pc, receiver)
     })();
     committed_value_result(ctx, result)
 }
@@ -71,8 +71,8 @@ pub(crate) extern "C" fn jit_load_property_stub(
 /// exception is returned as a pure exception value without replay.
 pub(crate) extern "C" fn jit_store_property_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    value_bits: u64,
+    receiver: Value,
+    value: Value,
     slot: u64,
 ) -> NativeResultPair {
     // SAFETY: as `jit_load_property_stub`.
@@ -80,13 +80,8 @@ pub(crate) extern "C" fn jit_store_property_stub(
     let result = (|| {
         let (function_id, pc) = property_ic_site(slot)?;
         let mut call = ctx.runtime_call().map_err(CommittedValueError::Fatal)?;
-        call.store_property_value(
-            function_id,
-            pc,
-            Value::from_bits(receiver_bits),
-            Value::from_bits(value_bits),
-        )
-        .map(|()| Value::undefined())
+        call.store_property_value(function_id, pc, receiver, value)
+            .map(|()| Value::undefined())
     })();
     committed_value_result(ctx, result)
 }
@@ -121,11 +116,11 @@ pub(crate) extern "C" fn jit_resolve_method_stub(
 }
 
 /// Stage a dense spread array's elements as the pending request's actuals.
-pub(crate) extern "C" fn jit_stage_spread_stub(ctx: *mut JitCtx, array: u64) -> NativeResultPair {
+pub(crate) extern "C" fn jit_stage_spread_stub(ctx: *mut JitCtx, array: Value) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
-        .stage_spread_arguments(Value::from_bits(array))
+        .stage_spread_arguments(array)
         .map(|()| Value::undefined());
     committed_vm_result(ctx, result)
 }
@@ -164,17 +159,15 @@ pub(crate) extern "C" fn jit_stage_tail_call_stub(
 /// replay or deopt.
 pub(crate) extern "C" fn jit_load_element_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    key_bits: u64,
+    receiver: Value,
+    key: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| {
-            runtime.load_element_value(Value::from_bits(receiver_bits), Value::from_bits(key_bits))
-        });
+        .and_then(|mut runtime| runtime.load_element_value(receiver, key));
     committed_value_result(ctx, result)
 }
 
@@ -203,17 +196,13 @@ pub(crate) extern "C" fn jit_collect_arguments_stub(ctx: *mut JitCtx, dst: u64) 
 pub(crate) extern "C" fn jit_record_call_target_stub(
     ctx: *mut JitCtx,
     executions: u64,
-    callee_bits: u64,
-    receiver_bits: u64,
+    callee: Value,
+    receiver: Value,
 ) -> u64 {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     if let Ok(mut runtime) = ctx.runtime_call() {
-        runtime.record_baseline_call_target(
-            executions,
-            Value::from_bits(callee_bits),
-            Value::from_bits(receiver_bits),
-        );
+        runtime.record_baseline_call_target(executions, callee, receiver);
     }
     NativeResultStatus::Success as u64
 }
@@ -247,9 +236,9 @@ pub(crate) extern "C" fn jit_load_regexp_stub(ctx: *mut JitCtx, dst: u64, idx: u
 /// or converted into a deopt miss.
 pub(crate) extern "C" fn jit_store_element_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    key_bits: u64,
-    value_bits: u64,
+    receiver: Value,
+    key: Value,
+    value: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
@@ -258,11 +247,7 @@ pub(crate) extern "C" fn jit_store_element_stub(
         .map_err(CommittedValueError::Fatal)
         .and_then(|mut runtime| {
             runtime
-                .store_element_value(
-                    Value::from_bits(receiver_bits),
-                    Value::from_bits(key_bits),
-                    Value::from_bits(value_bits),
-                )
+                .store_element_value(receiver, key, value)
                 .map(|()| Value::undefined())
         });
     committed_value_result(ctx, result)
@@ -280,9 +265,9 @@ mod tests {
 
     #[test]
     fn named_property_entries_use_fixed_committed_pair_abi() {
-        let _load_abi: extern "C" fn(*mut JitCtx, u64, u64) -> NativeResultPair =
+        let _load_abi: extern "C" fn(*mut JitCtx, Value, u64) -> NativeResultPair =
             jit_load_property_stub;
-        let _store_abi: extern "C" fn(*mut JitCtx, u64, u64, u64) -> NativeResultPair =
+        let _store_abi: extern "C" fn(*mut JitCtx, Value, Value, u64) -> NativeResultPair =
             jit_store_property_stub;
 
         let mut registers = [Value::undefined()];
@@ -317,7 +302,7 @@ mod tests {
             runtime_stats: std::ptr::null_mut(),
         };
         unsafe { (*ctx.thread).frame_cell = std::ptr::addr_of_mut!(ctx.native_frame) as u64 };
-        let loaded = jit_load_property_stub(&mut ctx, Value::undefined().to_bits(), 0);
+        let loaded = jit_load_property_stub(&mut ctx, Value::undefined(), 0);
         assert_eq!(
             loaded.validate(NativeResultDomain::Committed),
             Some(NativeResultStatus::Fatal)
@@ -325,12 +310,8 @@ mod tests {
         assert!(matches!(error, Some(VmError::InvalidOperand)));
 
         error = None;
-        let stored = jit_store_property_stub(
-            &mut ctx,
-            Value::undefined().to_bits(),
-            Value::number_i32(33).to_bits(),
-            0,
-        );
+        let stored =
+            jit_store_property_stub(&mut ctx, Value::undefined(), Value::number_i32(33), 0);
         assert_eq!(
             stored.validate(NativeResultDomain::Committed),
             Some(NativeResultStatus::Fatal)

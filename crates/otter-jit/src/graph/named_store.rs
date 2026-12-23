@@ -29,7 +29,7 @@ fn numeric_input(graph: &mut Graph, value: NodeId) -> Option<NodeId> {
         (_, Repr::Float64) => Some(value),
         (Kind::Float64ToTagged, Repr::Tagged) => Some(data.inputs[0]),
         (Kind::ConstTagged(bits), Repr::Tagged) => {
-            let value = otter_vm::Value::from_bits(*bits);
+            let value = otter_vm::Value::from_immediate_bits(*bits);
             if value.is_int32() {
                 return None;
             }

@@ -4021,7 +4021,10 @@ mod tests {
         let receiver = with_default_ctx(&mut interp, |ctx| {
             Value::object(ctx.alloc_object().expect("native receiver allocation"))
         });
-        let before = receiver.as_raw_gc().expect("receiver is a heap cell").0;
+        let before = receiver
+            .as_raw_gc()
+            .expect("receiver is a heap cell")
+            .offset();
 
         let (this_value, new_target) = with_ctx(
             &mut interp,
@@ -4036,7 +4039,7 @@ mod tests {
                         .get()
                         .as_raw_gc()
                         .expect("rooted receiver remains a heap cell")
-                        .0;
+                        .offset();
                     if current != before {
                         moved = true;
                         break;
@@ -4056,7 +4059,7 @@ mod tests {
         assert_eq!(this_value, new_target);
         assert!(this_value.as_object().is_some());
         assert_ne!(
-            this_value.as_raw_gc().expect("forwarded receiver").0,
+            this_value.as_raw_gc().expect("forwarded receiver").offset(),
             before
         );
     }
@@ -4406,7 +4409,7 @@ mod tests {
                 let obj = scope.object().unwrap();
             let value = scope.string("payload").unwrap();
             scope.set(obj, "k", value).unwrap();
-            let before = scope.raw(obj).as_raw_gc().expect("object is a heap cell").0;
+            let before = scope.raw(obj).as_raw_gc().expect("object is a heap cell").offset();
 
             // Churn young space and scavenge until the survivor is evacuated to
             // the other semispace (its offset changes), proving the arena slot
@@ -4424,7 +4427,7 @@ mod tests {
                     .raw(obj)
                     .as_raw_gc()
                     .expect("object still a heap cell after gc")
-                    .0;
+                    .offset();
                 if after != before {
                     moved = true;
                     break;

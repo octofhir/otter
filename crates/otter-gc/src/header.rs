@@ -396,10 +396,16 @@ impl GcHeader {
     }
 
     /// Take the layout lock of an old or large cell, waiting while another
-    /// thread holds it. Pairs with [`Self::unlock_layout`]; the acquire
-    /// ordering makes the previous holder's rewrite visible.
+    /// thread holds it. Acquire the previous rewrite and publish all
+    /// changes on scope exit, including unwinding from a callback.
     #[inline]
-    pub fn lock_layout(&self) {
+    pub(crate) fn with_layout_lock<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Unlock<'a>(&'a AtomicU8);
+        impl Drop for Unlock<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_and(!FLAG_LAYOUT_LOCKED, Ordering::Release);
+            }
+        }
         debug_assert!(!self.is_young());
         loop {
             let current = self.flags.load(Ordering::Relaxed);
@@ -414,17 +420,11 @@ impl GcHeader {
                     )
                     .is_ok()
             {
-                return;
+                let _unlock = Unlock(&self.flags);
+                return f();
             }
             std::hint::spin_loop();
         }
-    }
-
-    /// Release the layout lock [`Self::lock_layout`] took, publishing every
-    /// write made under it.
-    #[inline]
-    pub fn unlock_layout(&self) {
-        self.flags.fetch_and(!FLAG_LAYOUT_LOCKED, Ordering::Release);
     }
 
     /// Returns true iff the mark color is gray or black.
@@ -736,4 +736,17 @@ mod tests {
             0xCAFE_BABE
         );
     }
+}
+
+#[test]
+fn layout_lock_releases_on_unwind() {
+    let header = GcHeader::new(1, 16);
+    let result = std::panic::catch_unwind(|| {
+        header.with_layout_lock(|| {
+            assert_ne!(header.flags.load(Ordering::Relaxed) & FLAG_LAYOUT_LOCKED, 0);
+            panic!("abort layout visit");
+        });
+    });
+    assert!(result.is_err());
+    assert_eq!(header.flags.load(Ordering::Relaxed) & FLAG_LAYOUT_LOCKED, 0);
 }

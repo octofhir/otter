@@ -19,21 +19,10 @@ use crate::store::GcStore;
 use crate::trace::SafeTraceable;
 
 impl GcHeap {
-    /// Read-only access to the payload of a heap-allocated
-    /// value. The closure receives `&T`; never holds the
-    /// reference past return.
-    ///
-    /// # Panics
-    ///
-    /// Panics in debug builds if `handle.is_null()`.
     /// Diagnostic: read the header type tag behind a handle without
     /// touching the payload. `None` for null handles.
     pub fn debug_header_tag<T: SafeTraceable>(&self, handle: Gc<T>) -> Option<u8> {
-        if handle.is_null() {
-            return None;
-        }
-        // SAFETY: header read only; single mutator.
-        unsafe { Some((*handle.as_header_ptr()).type_tag()) }
+        handle.raw().header_type_tag()
     }
 
     /// Immutable access to the payload of a heap-allocated value.
@@ -51,29 +40,35 @@ impl GcHeap {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds if `handle.is_null()`.
+    /// Panics if `handle.is_null()`.
     #[inline]
     pub fn with_payload<T: SafeTraceable, R>(
         &mut self,
         handle: Gc<T>,
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
-        debug_assert!(!handle.is_null(), "with_payload on null handle");
+        assert!(!handle.is_null(), "with_payload on null handle");
         debug_assert_handle_live::<T>(handle, "with_payload");
-        // SAFETY: same contract as [`Self::read_payload`]; the
-        // exclusive `&mut self` upholds payload uniqueness.
-        let result = unsafe {
-            let payload =
-                (handle.as_header_ptr() as *mut u8).add(std::mem::size_of::<GcHeader>()) as *mut T;
-            f(&mut *payload)
-        };
-        // A change made here may store a pointer no barrier saw: a cell the
-        // concurrent marker already visited is visited again at the end.
-        if self.marking.mutator_phase() {
-            // SAFETY: the handle names a live cell.
-            unsafe { self.marking.regray_changed(handle.as_header_ptr()) };
+        // A partial mutation can install an edge even when the callback
+        // unwinds. Schedule the final visit before releasing any layout lock.
+        struct Changed<'a, T>(&'a mut crate::marking::MarkingState, Gc<T>);
+        impl<T> Drop for Changed<'_, T> {
+            #[inline]
+            fn drop(&mut self) {
+                if self.0.mutator_phase() {
+                    // SAFETY: the payload borrow has ended and the heap
+                    // remains exclusively borrowed throughout the callback.
+                    unsafe { self.0.regray_changed(self.1.as_header_ptr()) };
+                }
+            }
         }
-        result
+        let _changed = Changed(&mut self.marking, handle);
+        // SAFETY: same contract as [`Self::read_payload`]; the
+        // exclusive mutator owns the live payload for this callback.
+        unsafe {
+            let payload = handle.as_header_ptr().add(1).cast::<T>();
+            f(&mut *payload)
+        }
     }
 
     /// [`Self::with_payload`] for a change that rewrites which words of the
@@ -87,19 +82,17 @@ impl GcHeap {
         f: impl FnOnce(&mut T) -> R,
     ) -> R {
         const { assert!(T::LAYOUT_LOCKED, "relayout is for layout-locked types") };
-        let header = handle.as_header_ptr();
-        // SAFETY: the handle names a live cell.
-        let lock = self.marking.is_marking() && unsafe { !(*header).is_young() };
-        if lock {
-            // SAFETY: as above; an old cell is never forwarded.
-            unsafe { (*header).lock_layout() };
+        if self.marking.is_marking() {
+            assert!(!handle.is_null(), "with_payload_relayout on null handle");
+            debug_assert_handle_live::<T>(handle, "with_payload_relayout");
+            // SAFETY: the live header is disjoint from the payload and
+            // cannot move during the exclusive mutator callback.
+            let header = unsafe { &*handle.as_header_ptr() };
+            if !header.is_young() {
+                return header.with_layout_lock(|| self.with_payload(handle, f));
+            }
         }
-        let result = self.with_payload(handle, f);
-        if lock {
-            // SAFETY: as above; this thread holds the lock.
-            unsafe { (*header).unlock_layout() };
-        }
-        result
+        self.with_payload(handle, f)
     }
 
     /// Drop `bytes` from the front of a cell's trailing storage in place: its
@@ -143,6 +136,9 @@ impl GcHeap {
             let size = (*header).size_bytes() as usize;
             if fixed + bytes > size {
                 return None;
+            }
+            if space == crate::page::SpaceKind::Old {
+                self.image_owner = None;
             }
             let moved = header.cast::<u8>().add(bytes);
             std::ptr::copy(header.cast::<u8>(), moved, fixed);

@@ -122,7 +122,7 @@ impl Interpreter {
                     // SAFETY: the stack-owned callee window is live and
                     // initialized for `register_count` tagged slots until the
                     // deoptimizer consumes it.
-                    crate::Value::from_bits(unsafe {
+                    crate::Value::from_abi_bits(unsafe {
                         std::ptr::read((callee.register_base() as *const u64).add(index))
                     })
                 })

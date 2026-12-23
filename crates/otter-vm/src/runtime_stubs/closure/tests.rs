@@ -198,7 +198,7 @@ fn typed_closure_allocation_updates_every_explicit_lexical_input_at_strides_1_to
     for stride in 1..=16 {
         fixture(|vm, _, _, packet, slots| {
             let before_offsets = (0..3)
-                .map(|index| slots.get(index).as_raw_gc().unwrap().0)
+                .map(|index| slots.get(index).as_raw_gc().unwrap().offset())
                 .collect::<Vec<_>>();
             vm.gc_heap.set_gc_stress(stride, false);
             let before = vm.gc_heap.gc_stats().clone();
@@ -243,7 +243,7 @@ fn typed_closure_allocation_updates_every_explicit_lexical_input_at_strides_1_to
             assert!(after.minor_slot_updates >= before.minor_slot_updates + 3);
             for (index, old) in before_offsets.iter().enumerate() {
                 assert_ne!(
-                    slots.get(index).as_raw_gc().unwrap().0,
+                    slots.get(index).as_raw_gc().unwrap().offset(),
                     *old,
                     "stride {stride} input {index} moved inside the typed stub"
                 );
@@ -398,7 +398,7 @@ fn typed_closure_oom_preserves_collector_updated_inputs_before_canonical_resume(
             "no setup collection may age or relocate the fresh inputs"
         );
         let original: Vec<_> = (0..3)
-            .map(|index| slots.get(index).as_raw_gc().unwrap().0)
+            .map(|index| slots.get(index).as_raw_gc().unwrap().offset())
             .collect();
         vm.gc_heap.set_gc_stress(1, false);
         // Retire/refund any LAB before the only measured allocating call.
@@ -448,7 +448,7 @@ fn typed_closure_oom_preserves_collector_updated_inputs_before_canonical_resume(
         );
         for (index, old) in original.iter().enumerate() {
             assert_ne!(
-                slots.get(index).as_raw_gc().unwrap().0,
+                slots.get(index).as_raw_gc().unwrap().offset(),
                 *old,
                 "OOM must leave caller home {index} rewritten before resume"
             );

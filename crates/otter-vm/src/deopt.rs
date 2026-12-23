@@ -217,7 +217,7 @@ impl DeoptRepr {
     #[must_use]
     pub fn reconstitute(self, raw: u64) -> Value {
         match self {
-            DeoptRepr::Tagged => Value::from_bits(raw),
+            DeoptRepr::Tagged => Value::from_abi_bits(raw),
             DeoptRepr::Int32 => Value::number_i32(raw as u32 as i32),
             DeoptRepr::Boolean => Value::boolean(raw != 0),
             // Unboxed numbers return in the canonical Number encoding: an

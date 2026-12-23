@@ -25,8 +25,8 @@
 //! - [`GcHeap::restore_old_space`] — put one back, relocated.
 //! - [`HeapImage::encode`] / [`HeapImage::decode`] — the bytes of an image
 //!   carried as its executable's startup image.
-//! - [`Relocation`] — the offset mapping a restore produced, so callers
-//!   can rewrite the root handles they held outside the heap.
+//! - [`ImageOffset`] and [`Relocation`] separate inert coordinates from
+//!   typed roots in a particular restored heap.
 //! - [`ImageError`] — why a restore refused.
 //!
 //! # Invariants
@@ -71,6 +71,8 @@
 
 #[cfg(all(target_os = "macos", not(miri)))]
 mod darwin;
+mod roots;
+pub use roots::ImageOffset;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -387,6 +389,7 @@ pub struct Relocation {
     /// page number or MISSING. Only region starts can own object headers.
     first: u32,
     destinations: Vec<u16>,
+    starts: roots::ObjectStarts,
 }
 
 impl Relocation {
@@ -400,6 +403,7 @@ impl Relocation {
             return Self {
                 first: 0,
                 destinations: Vec::new(),
+                starts: roots::ObjectStarts::new(&[]),
             };
         };
         let (last, _) = pages.clone().next_back().unwrap();
@@ -409,6 +413,7 @@ impl Relocation {
         }
         Self {
             first,
+            starts: roots::ObjectStarts::new(&destinations),
             destinations,
         }
     }
@@ -442,34 +447,6 @@ impl Relocation {
         (to != Self::MISSING).then_some(
             (u32::from(to) << PAGE_SIZE.trailing_zeros()) | (offset & (PAGE_SIZE as u32 - 1)),
         )
-    }
-
-    /// Rewrite a captured handle in place, reporting whether it named a
-    /// page the image carried.
-    #[must_use]
-    pub fn relocate_raw(&self, raw: RawGc) -> Option<RawGc> {
-        if raw.is_null() {
-            return Some(raw);
-        }
-        self.relocate(raw.0).map(RawGc)
-    }
-
-    /// Rewrite a typed handle to where its object now lives.
-    ///
-    /// Safe: the offset stays inside the same object the caller already
-    /// held, so the payload type behind it is unchanged.
-    #[must_use]
-    pub fn relocate_gc<T: ?Sized>(
-        &self,
-        handle: crate::compressed::Gc<T>,
-    ) -> Option<crate::compressed::Gc<T>> {
-        if handle.is_null() {
-            return Some(handle);
-        }
-        // SAFETY: the relocated offset names the same object at its new
-        // page, so it still precedes a `T` payload.
-        self.relocate(handle.offset())
-            .map(|offset| unsafe { crate::compressed::Gc::from_offset(offset) })
     }
 }
 
@@ -645,7 +622,7 @@ impl GcHeap {
             debug_assert_eq!(header.span_pages, entry.span_pages);
             placed.push((entry.cage_offset, page));
         }
-        let relocation = Relocation::new(
+        let mut relocation = Relocation::new(
             placed
                 .iter()
                 .map(|(from, page)| (*from, page.cage_offset())),
@@ -708,7 +685,11 @@ impl GcHeap {
         // Pages stay pinned and unpublished until the entire queue is drained.
         let mut retrace = Vec::new();
         let mut restored = vec![(0usize, 0usize); 256];
-        for (_, page) in &placed {
+        for (from, page) in &placed {
+            let page_index = (*from - relocation.first) as usize / PAGE_SIZE;
+            // The tracer needs the page map for forward references. Accumulate
+            // starts separately until that immutable borrow has ended.
+            let mut starts = [0u64; PAGE_SIZE / crate::page::CELL_SIZE / 64];
             // SAFETY: the copied bytes are a faithful page prefix, so every
             // header up to `bump_cursor` is one this heap's trace table can
             // describe.
@@ -720,6 +701,12 @@ impl GcHeap {
                     let tag = (*header).type_tag();
                     if tag == FREE_TAG {
                         return;
+                    }
+                    if !(*header).is_swept() && !(*header).is_forwarded() {
+                        roots::ObjectStarts::record(
+                            &mut starts,
+                            header.addr() - page.base_ptr().addr(),
+                        );
                     }
                     let row = &mut restored[tag as usize];
                     row.0 += 1;
@@ -741,6 +728,7 @@ impl GcHeap {
                     }
                 });
             }
+            relocation.starts.row(page_index).copy_from_slice(&starts);
         }
         if let Some(err) = failure {
             return Err(err);
@@ -777,6 +765,7 @@ impl GcHeap {
             // so equal counts prove coverage. Large pages are walked separately.
             unsafe { self.index_restored_disposal(disposal) };
         }
+        relocation.starts.bind(self);
         Ok(relocation)
     }
 }
@@ -957,25 +946,32 @@ mod tests {
         // registered test body layouts.
         let relocation = unsafe { target.restore_old_space(&image) }.expect("restore");
 
-        let restored: Gc<OpaquePair> = unsafe {
-            Gc::from_offset(
-                relocation
-                    .relocate_raw(pair.raw())
-                    .expect("pair was captured")
-                    .0,
-            )
-        };
+        let key = ImageOffset(pair.offset());
+        let restored: Gc<OpaquePair> = relocation.handle(&target, key).unwrap();
+        assert!(relocation.handle::<OpaqueLeaf>(&target, key).is_err());
+        assert!(relocation.resolve(&source, key).is_err());
+        for offset in [
+            0,
+            pair.offset() + 1,
+            pair.offset() + crate::header::HEADER_SIZE as u32,
+            u32::MAX,
+        ] {
+            assert!(relocation.resolve(&target, ImageOffset(offset)).is_err());
+        }
         let (first, second) = target.read_payload(restored, |p| (p.first, p.second));
         // Both edges must now name the restored copies, not the source
         // heap's offsets.
-        let first_leaf: Gc<OpaqueLeaf> = unsafe { Gc::from_offset(first.0) };
-        let second_leaf: Gc<OpaqueLeaf> = unsafe { Gc::from_offset(second.0) };
+        let first_leaf: Gc<OpaqueLeaf> = target.cast_raw_if_type(first).unwrap();
+        let second_leaf: Gc<OpaqueLeaf> = target.cast_raw_if_type(second).unwrap();
         assert_eq!(target.read_payload(first_leaf, |l| l.payload), 7);
         assert_eq!(target.read_payload(second_leaf, |l| l.payload), 9);
         // And the source heap is untouched.
-        let source_first: Gc<OpaqueLeaf> =
-            unsafe { Gc::from_offset(source.read_payload(pair, |p| p.first).0) };
+        let source_first: Gc<OpaqueLeaf> = source
+            .cast_raw_if_type(source.read_payload(pair, |p| p.first))
+            .unwrap();
         assert_eq!(source.read_payload(source_first, |l| l.payload), 7);
+        target.collect_full(&mut |_| {}).unwrap();
+        assert!(relocation.resolve(&target, key).is_err());
     }
 
     #[test]
@@ -1024,13 +1020,21 @@ mod tests {
             let map = unsafe { target.restore_old_space(snapshot) }.unwrap();
             for handle in [owned, other] {
                 assert_eq!(
-                    target.read_payload(map.relocate_gc(handle).unwrap(), |v| v.0),
+                    target.read_payload(
+                        map.handle::<Owned>(&target, ImageOffset(handle.offset()))
+                            .unwrap(),
+                        |v| v.0
+                    ),
                     0
                 );
                 assert_eq!(source.read_payload(handle, |v| v.0), 99);
             }
             assert_eq!(
-                target.read_payload(map.relocate_gc(leaf).unwrap(), |v| v.payload),
+                target.read_payload(
+                    map.handle::<OpaqueLeaf>(&target, ImageOffset(leaf.offset()))
+                        .unwrap(),
+                    |v| v.payload
+                ),
                 19
             );
         }
@@ -1096,12 +1100,19 @@ mod tests {
         target.register_traceable::<Derived>();
         // SAFETY: both heaps use the same three self-contained body layouts.
         let map = unsafe { target.restore_old_space(&image) }.unwrap();
-        let direct = map.relocate_gc(direct).unwrap();
-        let derived = map.relocate_gc(derived).unwrap();
+        let direct = map
+            .handle::<Direct>(&target, ImageOffset(direct.offset()))
+            .unwrap();
+        let derived = map
+            .handle::<Derived>(&target, ImageOffset(derived.offset()))
+            .unwrap();
         target.read_payload(direct, |body| {
             assert_eq!(body.visits, before);
             assert_eq!(body.image_visits, 1);
-            assert_eq!(body.edge.raw(), map.relocate_raw(leaf.raw()).unwrap());
+            assert_eq!(
+                body.edge.raw(),
+                map.resolve(&target, leaf.raw().into()).unwrap()
+            );
         });
         target.read_payload(derived, |body| {
             assert_eq!(body.edge.raw(), direct.raw());
@@ -1204,12 +1215,14 @@ mod self_contained_tests {
             target.census().large.live_bytes,
             source.census().large.live_bytes
         );
-        let restored = relocation.relocate_gc(vector).expect("vector was captured");
+        let restored = relocation
+            .handle::<OpaqueVector>(&target, ImageOffset(vector.offset()))
+            .expect("vector was captured");
         assert_eq!(target.read_payload(restored, OpaqueVector::len), LEN);
         for (index, source_leaf) in leaves.iter().enumerate() {
             let element = target.read_payload(restored, |v| v.get(index));
             let leaf: Gc<OpaqueLeaf> = relocation
-                .relocate_gc(*source_leaf)
+                .handle::<OpaqueLeaf>(&target, ImageOffset(source_leaf.offset()))
                 .expect("leaf was captured");
             assert_eq!(element, leaf.raw(), "element {index} must be relocated");
             assert_eq!(

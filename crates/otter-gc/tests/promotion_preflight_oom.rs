@@ -12,7 +12,7 @@
 //! - `space::OldSpace::reserve_promotion_pages` for the existing-tail capacity proof.
 
 use otter_gc::header::HEADER_SIZE;
-use otter_gc::raw::{RawGc, TraceTable};
+use otter_gc::raw::TraceTable;
 use otter_gc::scavenger::scavenge;
 use otter_gc::space::{NewSpace, OldSpace, align_alloc_size};
 use otter_gc::{
@@ -61,15 +61,20 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
     let young_offset = new_space.alloc(aligned, 0).expect("young cell");
     let old_size = otter_gc::page::PAGE_PAYLOAD_SIZE;
     let old_offset = old_space.alloc(old_size).expect("old parent");
-    unsafe {
+    // SAFETY: both fresh slots receive initialized Cell bodies before publication.
+    let (young, old) = unsafe {
         initialize_cell(young_offset, true, aligned);
         initialize_cell(old_offset, false, old_size);
-    }
+        (
+            otter_gc::Gc::<Cell>::from_offset(young_offset).raw(),
+            otter_gc::Gc::<Cell>::from_offset(old_offset).raw(),
+        )
+    };
 
     let free_before = cage_stats().expect("cage stats").free_pages;
     let old_pages_before = old_space.page_count();
-    let root = std::cell::Cell::new(RawGc(young_offset));
-    let mut remembered = vec![RawGc(old_offset)];
+    let root = std::cell::Cell::new(young);
+    let mut remembered = vec![old];
 
     let result = unsafe {
         scavenge(
@@ -90,7 +95,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
     };
 
     assert_eq!(result, Err(OutOfMemory::CageExhausted));
-    assert_eq!(root.get(), RawGc(young_offset));
+    assert_eq!(root.get(), young);
     let young_header = unsafe { cage_base().add(young_offset as usize).cast::<GcHeader>() };
     assert!(!unsafe { (*young_header).is_forwarded() });
     assert_eq!(old_space.page_count(), old_pages_before);

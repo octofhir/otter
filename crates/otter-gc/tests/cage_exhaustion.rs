@@ -33,19 +33,24 @@ fn cage_exhaustion_surfaces_out_of_memory() {
     let mut heap = GcHeap::new().expect("heap");
     // Old large placement: unrooted young large cells would be released by
     // the scavenges their nursery accounting triggers.
-    let _tenured = heap.always_allocate_scope();
-    let mut allocations = 0;
-    loop {
-        match heap.alloc_trailing_with_roots(Big { _length: 0 }, BIG_TRAILING_BYTES, &mut |_| {}) {
-            Ok(_) => allocations += 1,
-            Err(e) => {
-                assert!(matches!(e, OutOfMemory::CageExhausted));
-                break;
+    heap.with_always_allocate(|heap| {
+        let mut allocations = 0;
+        loop {
+            match heap.alloc_trailing_with_roots(
+                Big { _length: 0 },
+                BIG_TRAILING_BYTES,
+                &mut |_| {},
+            ) {
+                Ok(_) => allocations += 1,
+                Err(e) => {
+                    assert!(matches!(e, OutOfMemory::CageExhausted));
+                    break;
+                }
+            }
+            if allocations > 10_000 {
+                panic!("cage failed to exhaust after {allocations} allocations");
             }
         }
-        if allocations > 10_000 {
-            panic!("cage failed to exhaust after {allocations} allocations");
-        }
-    }
-    assert!(allocations > 0, "exhausted with no successful allocations");
+        assert!(allocations > 0, "exhausted with no successful allocations");
+    });
 }

@@ -213,7 +213,7 @@ fn execute(
             let storage = otter_vm::jit::JitArrayStorage::current();
             let integers = values
                 .iter()
-                .all(|&bits| bits == VALUE_HOLE || Value::from_bits(bits).is_int32());
+                .all(|&bits| bits == VALUE_HOLE || otter_vm::value::tag::is_int32_bits(bits));
             let kind = u32::from(if !numeric {
                 storage.tagged_kind
             } else if integers && holes == 0 {
@@ -261,7 +261,7 @@ fn execute(
                 } else if integers {
                     u64::from(bits as u32)
                 } else {
-                    Value::from_bits(bits)
+                    Value::from_immediate_bits(bits)
                         .as_number()
                         .unwrap()
                         .as_f64()

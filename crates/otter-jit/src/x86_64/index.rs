@@ -191,8 +191,10 @@ mod tests {
             (Value::undefined(), u64::MAX),
             (Value::null(), u64::MAX),
             (Value::boolean(true), u64::MAX),
-            (Value::from_bits(0x1000), u64::MAX),
         ]);
+        // Exercise the cell encoding as raw machine input without constructing a handle.
+        assert_eq!(run(0x1000, 0x1234_5678_9abc_def0), u64::MAX);
+        assert_eq!(run_alias(0x1000), 0x1000);
         for (value, expected) in cases {
             assert_eq!(run(value.to_bits(), 0x1234_5678_9abc_def0), expected);
             assert_eq!(
@@ -245,8 +247,9 @@ mod tests {
             (Value::undefined(), u64::MAX),
             (Value::null(), u64::MAX),
             (Value::boolean(true), u64::MAX),
-            (Value::from_bits(0x1000), u64::MAX),
         ]);
+        // Exercise the cell encoding as raw machine input without constructing a handle.
+        assert_eq!(run(0x1000, 0x1234_5678_9abc_def0), u64::MAX);
         for (value, expected) in cases {
             assert_eq!(run(value.to_bits(), 0x1234_5678_9abc_def0), expected);
         }

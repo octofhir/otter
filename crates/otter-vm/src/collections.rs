@@ -1193,7 +1193,7 @@ impl WeakCollectionKey {
         match self {
             Self::Object(raw) => {
                 0u8.hash(&mut hasher);
-                raw.0.hash(&mut hasher);
+                raw.offset().hash(&mut hasher);
             }
             Self::Symbol(symbol) => {
                 1u8.hash(&mut hasher);

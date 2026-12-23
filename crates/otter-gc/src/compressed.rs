@@ -313,17 +313,7 @@ impl<T: ?Sized> Gc<T> {
     /// so provenance flows through Stacked / Tree Borrows.
     #[inline]
     pub fn as_header_ptr(self) -> *mut crate::header::GcHeader {
-        if self.offset == 0 {
-            return core::ptr::null_mut();
-        }
-        let base = cage_base();
-        debug_assert!(
-            !base.is_null(),
-            "decompressing Gc<T> before the cage has been initialised"
-        );
-        // SAFETY: offset comes from a successful `Cage::alloc_page`
-        // path; it is in-cage by construction.
-        unsafe { base.add(self.offset as usize) as *mut crate::header::GcHeader }
+        self.raw().as_header_ptr()
     }
 }
 
@@ -381,9 +371,16 @@ impl<T: ?Sized> std::hash::Hash for Gc<T> {
 #[doc(hidden)]
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct RawGc(pub u32);
+pub struct RawGc(pub(crate) u32);
 
 impl RawGc {
+    /// Numeric offset for encoding and diagnostics. An integer alone cannot
+    /// establish a live handle.
+    #[inline]
+    pub const fn offset(self) -> u32 {
+        self.0
+    }
+
     /// The null offset.
     pub const NULL: Self = Self(0);
 
@@ -403,9 +400,7 @@ impl RawGc {
         }
         let base = cage_base();
         debug_assert!(!base.is_null());
-        // SAFETY: offset was issued by `Cage::alloc_page`; it is
-        // in-cage by construction.
-        unsafe { base.add(self.0 as usize) as *mut crate::header::GcHeader }
+        base.wrapping_add(self.0 as usize).cast()
     }
 
     /// Reinterprets `self` as `Gc<T>`.
@@ -421,10 +416,8 @@ impl RawGc {
 
     /// Read the underlying object's [`crate::header::GcHeader::type_tag`].
     ///
-    /// Returns `None` for the null offset. Safe in callers because
-    /// every non-null `RawGc` was issued by a successful
-    /// `Cage::alloc_page` and the cage stays mapped for the lifetime
-    /// of the runtime, so the header read is sound by construction.
+    /// Returns `None` for null. The VM must reload a rooted word after
+    /// collection. An erased offset alone does not retain its object.
     #[inline]
     #[must_use]
     pub fn header_type_tag(self) -> Option<u8> {
@@ -432,10 +425,8 @@ impl RawGc {
             return None;
         }
         let header = self.as_header_ptr();
-        // SAFETY: `self` originates from a successful GC allocation;
-        // the cage remains live for the runtime's lifetime, so
-        // `header` points at an initialised `GcHeader`. Reading the
-        // `type_tag` byte is a plain load with no aliasing concerns.
+        // SAFETY: VM readers supply a current heap-issued word. The
+        // immutable type tag is initialized before publication.
         Some(unsafe { (*header).type_tag() })
     }
 
@@ -449,21 +440,32 @@ impl RawGc {
     #[inline]
     #[must_use]
     pub fn checked_cast<T: crate::trace::SafeTraceable>(self) -> Option<Gc<T>> {
-        if self.0 == 0 {
-            return None;
-        }
-        let header = self.as_header_ptr();
-        // SAFETY: `self` originates from a successful GC allocation
-        // (see `header_type_tag`). The tag check below gates the
-        // `from_offset` reinterpret on byte-for-byte compatibility
-        // with `T`.
-        let tag = unsafe { (*header).type_tag() };
+        let tag = self.header_type_tag()?;
         if tag != <T as crate::trace::SafeTraceable>::TYPE_TAG {
             return None;
         }
         // SAFETY: type-tag matches the trait's reserved value, so
         // this cell holds a `T` payload.
         Some(unsafe { Gc::from_offset(self.0) })
+    }
+}
+
+/// One compressed weak observation shared with generated code. Generated
+/// writers must publish a heap-issued offset or zero. The owner must resolve
+/// or clear it before the collector can recycle its target.
+#[repr(transparent)]
+#[derive(Default, Debug)]
+pub struct AtomicWeakSlot(std::sync::atomic::AtomicU32);
+
+impl AtomicWeakSlot {
+    /// Read the current observation during stopped weak processing.
+    pub fn load(&self) -> RawGc {
+        RawGc(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Publish a resolved target or null.
+    pub fn store(&self, raw: RawGc) {
+        self.0.store(raw.offset(), Ordering::Relaxed);
     }
 }
 

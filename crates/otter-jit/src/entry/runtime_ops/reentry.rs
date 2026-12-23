@@ -148,11 +148,10 @@ fn route_throw_value(ctx: &mut JitCtx, exception: Value) -> NativeResultPair {
 /// value as the canonical uncaught throw.
 pub(crate) extern "C" fn jit_route_throw_stub(
     ctx: *mut JitCtx,
-    exception_bits: u64,
+    exception: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
-    let exception = Value::from_bits(exception_bits);
     route_throw_value(ctx, exception)
 }
 
@@ -671,17 +670,15 @@ pub(crate) extern "C" fn jit_super_op_stub(
 /// register index, materialized frame, miss, or replay state crosses this ABI.
 pub(crate) extern "C" fn jit_scalar_value_stub(
     ctx: *mut JitCtx,
-    value0_bits: u64,
-    value1_bits: u64,
+    value0: Value,
+    value1: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| {
-            runtime.scalar_values(Value::from_bits(value0_bits), Value::from_bits(value1_bits))
-        });
+        .and_then(|mut runtime| runtime.scalar_values(value0, value1));
     committed_value_result(ctx, result)
 }
 
@@ -690,17 +687,15 @@ pub(crate) extern "C" fn jit_scalar_value_stub(
 /// name/index/flag operands; this boundary never returns a replay request.
 pub(crate) extern "C" fn jit_binding_value_stub(
     ctx: *mut JitCtx,
-    value0_bits: u64,
-    value1_bits: u64,
+    value0: Value,
+    value1: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| {
-            runtime.binding_values(Value::from_bits(value0_bits), Value::from_bits(value1_bits))
-        });
+        .and_then(|mut runtime| runtime.binding_values(value0, value1));
     committed_value_result(ctx, result)
 }
 
@@ -709,7 +704,7 @@ pub(crate) extern "C" fn jit_binding_value_stub(
 /// semantic family even though they share the committed physical ABI.
 pub(crate) extern "C" fn jit_global_declaration_value_stub(
     ctx: *mut JitCtx,
-    value0_bits: u64,
+    value0: Value,
     _value1_bits: u64,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
@@ -717,7 +712,7 @@ pub(crate) extern "C" fn jit_global_declaration_value_stub(
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| runtime.global_declaration_values(Value::from_bits(value0_bits)));
+        .and_then(|mut runtime| runtime.global_declaration_values(value0));
     committed_value_result(ctx, result)
 }
 
@@ -726,16 +721,12 @@ pub(crate) extern "C" fn jit_global_declaration_value_stub(
 /// call frame.
 pub(crate) extern "C" fn jit_regexp_exec_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    argument_bits: u64,
+    receiver: Value,
+    argument: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
-    let result = ctx.regexp_method(
-        Value::from_bits(receiver_bits),
-        Value::from_bits(argument_bits),
-        false,
-    );
+    let result = ctx.regexp_method(receiver, argument, false);
     committed_value_result(ctx, result)
 }
 
@@ -756,16 +747,12 @@ pub(crate) extern "C" fn jit_regexp_literal_stub(
 /// `receiver.test(argument)` counterpart of [`jit_regexp_exec_stub`].
 pub(crate) extern "C" fn jit_regexp_test_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    argument_bits: u64,
+    receiver: Value,
+    argument: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
-    let result = ctx.regexp_method(
-        Value::from_bits(receiver_bits),
-        Value::from_bits(argument_bits),
-        true,
-    );
+    let result = ctx.regexp_method(receiver, argument, true);
     committed_value_result(ctx, result)
 }
 
@@ -773,21 +760,14 @@ pub(crate) extern "C" fn jit_regexp_test_stub(
 /// `String.prototype` method the intrinsic kind payload names.
 pub(crate) extern "C" fn jit_string_method_stub(
     ctx: *mut JitCtx,
-    receiver_bits: u64,
-    argument0_bits: u64,
-    argument1_bits: u64,
+    receiver: Value,
+    argument0: Value,
+    argument1: Value,
     kind: u64,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
-    let result = ctx.string_method(
-        kind,
-        Value::from_bits(receiver_bits),
-        [
-            Value::from_bits(argument0_bits),
-            Value::from_bits(argument1_bits),
-        ],
-    );
+    let result = ctx.string_method(kind, receiver, [argument0, argument1]);
     committed_value_result(ctx, result)
 }
 
@@ -817,8 +797,8 @@ pub(crate) extern "C" fn jit_delete_op_stub(
 /// one rooted JavaScript exception; no materialized fallback can replay them.
 pub(crate) extern "C" fn jit_object_protocol_value_stub(
     ctx: *mut JitCtx,
-    value0_bits: u64,
-    value1_bits: u64,
+    value0: Value,
+    value1: Value,
     operation_word: u64,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
@@ -827,11 +807,7 @@ pub(crate) extern "C" fn jit_object_protocol_value_stub(
         .map_err(CommittedValueError::Fatal)
         .and_then(|operation| {
             let mut runtime = ctx.runtime_call().map_err(CommittedValueError::Fatal)?;
-            runtime.object_protocol_values(
-                operation,
-                Value::from_bits(value0_bits),
-                Value::from_bits(value1_bits),
-            )
+            runtime.object_protocol_values(operation, value0, value1)
         });
     committed_value_result(ctx, result)
 }
@@ -870,10 +846,7 @@ pub(crate) extern "C" fn jit_bind_function_stub(
 }
 
 /// Read the live superclass from an exact class wrapper; hole means guard miss.
-pub(crate) extern "C" fn jit_class_super_constructor_stub(
-    ctx: *mut JitCtx,
-    value_bits: u64,
-) -> u64 {
+pub(crate) extern "C" fn jit_class_super_constructor_stub(ctx: *mut JitCtx, value: Value) -> u64 {
     // SAFETY: the leaf receives the current generated activation.
     if let Some(activation) = unsafe { &mut *ctx }.checked_activation() {
         let vm = unsafe { &mut *activation.vm_ptr() };
@@ -885,8 +858,7 @@ pub(crate) extern "C" fn jit_class_super_constructor_stub(
         return otter_vm::Value::hole().to_bits();
     };
     let vm = unsafe { &*activation.vm_ptr() };
-    vm.jit_class_super_constructor(otter_vm::Value::from_bits(value_bits))
-        .to_bits()
+    vm.jit_class_super_constructor(value).to_bits()
 }
 
 /// Complete one full loose-equality opcode in the VM. Returns `Success`,
@@ -1288,11 +1260,7 @@ mod tests {
     #[test]
     fn invalid_committed_activation_is_fatal_not_javascript_throw() {
         with_frameless_ctx(|ctx| {
-            let result = jit_scalar_value_stub(
-                ctx,
-                Value::undefined().to_bits(),
-                Value::undefined().to_bits(),
-            );
+            let result = jit_scalar_value_stub(ctx, Value::undefined(), Value::undefined());
             assert_eq!(
                 result.validate(NativeResultDomain::Committed),
                 Some(otter_vm::native_abi::NativeResultStatus::Fatal)
@@ -1302,8 +1270,8 @@ mod tests {
         with_frameless_ctx(|ctx| {
             let result = jit_object_protocol_value_stub(
                 ctx,
-                Value::undefined().to_bits(),
-                Value::undefined().to_bits(),
+                Value::undefined(),
+                Value::undefined(),
                 ObjectProtocolValueOp::LooseEqual.encode_abi(),
             );
             assert_eq!(
@@ -1321,8 +1289,8 @@ mod tests {
                 let original = unsafe { *((*ctx.native_frame).register_base() as *const Value) };
                 let result = jit_object_protocol_value_stub(
                     ctx,
-                    Value::number_i32(1).to_bits(),
-                    Value::number_i32(1).to_bits(),
+                    Value::number_i32(1),
+                    Value::number_i32(1),
                     word,
                 );
                 assert_eq!(

@@ -383,6 +383,8 @@ pub struct GcHeap {
     reserved_bytes: u64,
     new_space: NewSpace,
     old_space: OldSpace,
+    /// Identity of the unswept image whose external roots may still resolve.
+    pub(crate) image_owner: Option<Arc<()>>,
     /// Closed prefix of restored old pages and its terminal hooks, in page
     /// order. The first sweep invalidates this before any ranges can be reused.
     restored_disposal: Option<RestoredDisposal>,
@@ -513,7 +515,7 @@ pub struct GcHeap {
     /// the same rooting contract; delaying stress would hide initialization
     /// roots that are just as load-bearing as runtime roots.
     gc_stress_armed: bool,
-    /// Open [`AlwaysAllocateScope`]s. While non-zero, allocation never starts
+    /// Nested [`GcHeap::with_always_allocate`] calls. While non-zero, allocation never starts
     /// a collection: a full nursery overflows into old space, due major and
     /// stress collections wait, and the byte cap is checked without an
     /// emergency collection.
@@ -529,22 +531,6 @@ pub struct GcHeap {
     /// the alloc is **never** materialised on a cap miss
     /// (architecture plan §2.1 caveat).
     oom_flag: Arc<AtomicBool>,
-}
-
-/// RAII guard returned by [`GcHeap::always_allocate_scope`].
-#[must_use = "dropping the scope immediately re-enables collection"]
-pub struct AlwaysAllocateScope {
-    heap: *mut GcHeap,
-}
-
-impl Drop for AlwaysAllocateScope {
-    fn drop(&mut self) {
-        // SAFETY: the heap outlives every scope opened on it; scopes nest.
-        unsafe {
-            (*self.heap).always_allocate_depth =
-                (*self.heap).always_allocate_depth.saturating_sub(1);
-        }
-    }
 }
 
 impl GcHeap {
@@ -614,6 +600,7 @@ impl GcHeap {
             new_space,
             tenure_all: false,
             old_space: OldSpace::new(),
+            image_owner: None,
             restored_disposal: None,
             large_space: LargeObjectSpace::new(),
             young_large_space: LargeObjectSpace::new_young(),
@@ -679,9 +666,17 @@ impl GcHeap {
     /// generated loop's back-edge poll whose live registers are not rooted.
     /// Allocations still fail with an ordinary [`OutOfMemory`] when the cage
     /// or the byte cap cannot satisfy them.
-    pub fn always_allocate_scope(&mut self) -> AlwaysAllocateScope {
-        self.always_allocate_depth = self.always_allocate_depth.saturating_add(1);
-        AlwaysAllocateScope { heap: self }
+    pub fn with_always_allocate<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        struct Restore<'a>(&'a mut GcHeap, u32);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.always_allocate_depth = self.1;
+            }
+        }
+        let depth = self.always_allocate_depth;
+        self.always_allocate_depth = depth.saturating_add(1);
+        let scope = Restore(self, depth);
+        f(scope.0)
     }
 
     /// Whether GC-stress mode is configured (env-enabled), regardless of
@@ -708,7 +703,7 @@ impl GcHeap {
 /// runs reads what the heap would.
 #[inline]
 pub fn read_payload<T: SafeTraceable, R>(handle: Gc<T>, f: impl FnOnce(&T) -> R) -> R {
-    debug_assert!(!handle.is_null(), "read_payload on null handle");
+    assert!(!handle.is_null(), "read_payload on null handle");
     debug_assert_handle_live::<T>(handle, "read_payload");
     // SAFETY: handle was issued by `alloc` / `alloc_old`; the payload lives
     // immediately after the header at the same allocation.
@@ -942,14 +937,40 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "read_payload on null handle")]
+    fn null_payload_read_is_rejected() {
+        super::read_payload(crate::Gc::<OpaqueLeaf>::null(), |_| ());
+    }
+
+    #[test]
+    #[should_panic(expected = "with_payload on null handle")]
+    fn null_payload_write_is_rejected() {
+        GcHeap::new()
+            .unwrap()
+            .with_payload(crate::Gc::<OpaqueLeaf>::null(), |_| ());
+    }
+
+    #[test]
+    fn always_allocate_restores_nested_state_on_unwind() {
+        let mut heap = GcHeap::new().unwrap();
+        heap.with_always_allocate(|heap| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                heap.with_always_allocate(|_| panic!("abort allocation"));
+            }));
+            assert!(result.is_err());
+            assert_eq!(heap.always_allocate_depth, 1);
+        });
+        assert_eq!(heap.always_allocate_depth, 0);
+    }
+
+    #[test]
     fn always_allocate_scope_never_collects() {
         let mut heap = GcHeap::new().expect("heap");
         heap.gc_stress_stride = 1;
         heap.gc_stress_armed = true;
         let before = (heap.gc_stats().minor_gc_cycles, heap.gc_stats().gc_cycles);
         let mut noop = |_visitor: &mut crate::BodyTracer<'_>| {};
-        {
-            let _scope = heap.always_allocate_scope();
+        heap.with_always_allocate(|heap| {
             // Stride 1 would collect on every allocation, and this many
             // leaves overflow the default nursery; neither may collect here.
             for payload in 0..300_000 {
@@ -960,7 +981,7 @@ mod tests {
                 (heap.gc_stats().minor_gc_cycles, heap.gc_stats().gc_cycles),
                 before
             );
-        }
+        });
         heap.alloc_with_roots(OpaqueLeaf { payload: 0 }, &mut noop)
             .expect("allocation after the scope");
         assert!(heap.gc_stats().minor_gc_cycles > before.0);

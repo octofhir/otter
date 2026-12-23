@@ -175,7 +175,7 @@ fn remembered_slot_keeps_child_already_evacuated_by_root() {
     // from the first remembered trace is necessary to survive this move.
     heap.collect_minor(EmptyRoots).expect("second relocation");
     let value = array::get(array.get(), &heap, 0);
-    assert_ne!(value.as_raw_gc().expect("child").0, copied_offset);
+    assert_ne!(value.as_raw_gc().expect("child").offset(), copied_offset);
     assert_marker(&heap, value, 79);
 }
 

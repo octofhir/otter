@@ -553,10 +553,7 @@ unsafe fn visit_concurrent(
             }
         };
         let visited = if locked {
-            h.lock_layout();
-            let visited = trace(header, &mut visitor);
-            h.unlock_layout();
-            visited
+            h.with_layout_lock(|| trace(header, &mut visitor))
         } else {
             trace(header, &mut visitor)
         };

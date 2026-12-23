@@ -1811,7 +1811,7 @@ impl Interpreter {
     ) -> Result<(), CommittedValueError> {
         let recv =
             read_register(&stack[frame_index], recv_reg).map_err(CommittedValueError::Fatal)?;
-        let value = Value::from_bits(value_bits);
+        let value = Value::from_abi_bits(value_bits);
         let result = self.dispatch_array_builtin_rooted(
             stack,
             context,

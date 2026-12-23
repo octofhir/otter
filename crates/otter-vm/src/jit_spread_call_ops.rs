@@ -993,7 +993,7 @@ mod tests {
                             .scoped_set(children, child, "marker", marker)
                             .expect("argument marker");
                         let value = interp.escape_scoped(child);
-                        offsets.push(value.as_raw_gc().unwrap().0);
+                        offsets.push(value.as_raw_gc().unwrap().offset());
                         elements.push(value);
                     }
                     (elements, offsets)
@@ -1011,7 +1011,7 @@ mod tests {
                     .expect("arguments exact-capacity allocation");
                 let arguments = interp.scoped_value(scope, value);
                 let object = value.as_object().unwrap();
-                let receiver_offset = value.as_raw_gc().unwrap().0;
+                let receiver_offset = value.as_raw_gc().unwrap().offset();
                 assert_eq!(
                     interp
                         .gc_heap()
@@ -1028,7 +1028,11 @@ mod tests {
                 );
                 interp.collect_minor_tracing_runtime_roots();
                 assert_ne!(
-                    interp.escape_scoped(arguments).as_raw_gc().unwrap().0,
+                    interp
+                        .escape_scoped(arguments)
+                        .as_raw_gc()
+                        .unwrap()
+                        .offset(),
                     receiver_offset,
                     "actual arguments receiver move",
                 );
@@ -1038,7 +1042,7 @@ mod tests {
                         .expect("moved argument");
                     let value = interp.escape_scoped(child);
                     assert_ne!(
-                        value.as_raw_gc().unwrap().0,
+                        value.as_raw_gc().unwrap().offset(),
                         offset,
                         "actual argument-child move"
                     );

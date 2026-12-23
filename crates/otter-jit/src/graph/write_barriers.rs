@@ -27,7 +27,9 @@ pub(super) fn is_immediate(graph: &Graph, value: NodeId) -> bool {
 pub(super) fn is_boxed_int32(graph: &Graph, value: NodeId) -> bool {
     match graph.node(value).kind {
         Kind::Int32ToTagged => true,
-        Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_i32().is_some(),
+        Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits)
+            .as_i32()
+            .is_some(),
         _ => false,
     }
 }

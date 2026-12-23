@@ -600,7 +600,7 @@ pub(crate) fn finish_slack_tracking(
 }
 
 /// One heap root slot owns the complete null-prototype layout cache chain.
-const NULL_ROOT_SLOT: usize = 0;
+pub(crate) const NULL_ROOT_SLOT: usize = 0;
 
 /// Head of the cached null-prototype capacity/state root chain.
 /// Allocation readers use [`null_root`] instead: the latest cached semantic

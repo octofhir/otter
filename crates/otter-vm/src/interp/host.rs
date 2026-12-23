@@ -67,13 +67,13 @@ fn thread_stack_floor() -> Option<usize> {
     None
 }
 
-struct CaptureRoots(Vec<otter_gc::raw::RawGc>);
+struct CaptureRoots(Vec<otter_gc::ImageOffset>);
 
 impl crate::gc_trace::HandlePass for CaptureRoots {
     const INCLUDE_EMPTY: bool = true;
 
     fn handle<T: otter_gc::SafeTraceable>(&mut self, cell: &std::cell::Cell<otter_gc::Gc<T>>) {
-        self.0.push(cell.get().raw());
+        self.0.push(cell.get().raw().into());
     }
 }
 
@@ -705,12 +705,13 @@ impl Interpreter {
 
     /// Collect the snapshot root slots in walk order.
     #[must_use]
-    pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::raw::RawGc> {
+    pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::ImageOffset> {
         let mut capture = CaptureRoots(Vec::new());
         self.visit_snapshot_roots(&mut capture);
-        capture
-            .0
-            .extend((0..self.gc_heap.embedder_root_count()).map(|i| self.gc_heap.embedder_root(i)));
+        capture.0.extend(
+            (0..self.gc_heap.embedder_root_count())
+                .map(|i| otter_gc::ImageOffset::from(self.gc_heap.embedder_root(i))),
+        );
         capture.0
     }
 

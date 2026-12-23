@@ -116,12 +116,12 @@ fn overlap_batches_preserve_every_byte_after_each_bound_moves_the_receiver() {
                             let result = scope.call(method, view, &args)?;
                             assert_eq!(scope.raw(result), scope.raw(view));
                             assert_ne!(
-                                scope.raw(view).as_raw_gc().unwrap().0,
+                                scope.raw(view).as_raw_gc().unwrap().offset(),
                                 before_view.offset()
                             );
                             // ArrayBuffer bodies are allocated old by their owner.
                             assert_eq!(
-                                scope.raw(buffer).as_raw_gc().unwrap().0,
+                                scope.raw(buffer).as_raw_gc().unwrap().offset(),
                                 before_buffer.offset()
                             );
                             for (arg, before) in args.iter().zip(before_args) {

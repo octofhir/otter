@@ -367,7 +367,9 @@ fn int32(graph: &Graph, id: NodeId) -> Option<NodeId> {
 fn constant(graph: &Graph, id: NodeId) -> Option<i32> {
     match graph.node(id).kind {
         Kind::ConstInt32(value) => Some(value),
-        Kind::ConstTagged(bits) => otter_vm::Value::from_bits(bits).as_number()?.as_exact_i32(),
+        Kind::ConstTagged(bits) => otter_vm::Value::from_immediate_bits(bits)
+            .as_number()?
+            .as_exact_i32(),
         _ => None,
     }
 }

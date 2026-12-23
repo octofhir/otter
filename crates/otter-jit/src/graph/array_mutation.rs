@@ -44,7 +44,7 @@ pub(super) fn specialize(graph: &mut Graph, layout: &[BlockId]) {
             let Kind::ConstTagged(count) = graph.node(data.inputs[2]).kind else {
                 continue;
             };
-            let Some(delete) = Value::from_bits(count)
+            let Some(delete) = Value::from_immediate_bits(count)
                 .as_i32()
                 .filter(|count| (1..=i32::from(argc - 2)).contains(count))
             else {
@@ -54,7 +54,7 @@ pub(super) fn specialize(graph: &mut Graph, layout: &[BlockId]) {
                 .iter()
                 .any(|&input| match graph.node(input).kind {
                     Kind::Int32ToTagged => false,
-                    Kind::ConstTagged(bits) => Value::from_bits(bits).as_i32().is_none(),
+                    Kind::ConstTagged(bits) => Value::from_immediate_bits(bits).as_i32().is_none(),
                     _ => true,
                 })
             {

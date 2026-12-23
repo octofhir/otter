@@ -6,6 +6,7 @@
 //! - capturing `Local<'gc, T>` in `tokio::spawn`;
 //! - holding a `RuntimeTurn<'_>` / `NativeCtx<'_>` across `.await`;
 //! - returning an internal `Value` from a `Send + 'static` future.
+//! - constructing live cell handles from arbitrary integers or image offsets.
 //! - mutating the opaque isolate snapshot's raw heap image.
 //!
 //! Each fixture under `tests/compile_fail/` is a `.rs` snippet
@@ -65,6 +66,12 @@ fn compile_fail_branded_gc_session_invariants() {
     t.compile_fail("tests/compile_fail/raw_write_barrier_rejected.rs");
     t.compile_fail("tests/compile_fail/root_raw_gc_import_rejected.rs");
     t.compile_fail("tests/compile_fail/root_trace_table_import_rejected.rs");
+}
+
+#[test]
+fn compile_fail_gc_word_construction() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/compile_fail/gc_word_construction.rs");
 }
 
 #[test]

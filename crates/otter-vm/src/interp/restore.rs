@@ -50,27 +50,14 @@
 
 use crate::snapshot::IsolateSnapshot;
 use crate::{Interpreter, object, symbol::SymbolRegistry};
-use otter_gc::raw::RawGc;
-
-/// Check the relocated body type before publishing a restored
-/// root. A valid relocation alone does not establish the type of the slot.
-fn relocate_root<T: otter_gc::SafeTraceable>(
-    heap: &otter_gc::GcHeap,
-    relocation: &otter_gc::Relocation,
-    captured: RawGc,
-) -> Result<otter_gc::Gc<T>, otter_gc::ImageError> {
-    relocation
-        .relocate_raw(captured)
-        .and_then(|raw| heap.cast_raw_if_type(raw))
-        .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })
-}
+use otter_gc::ImageOffset;
 
 /// Consume the same typed positions as capture. Stop installing handles on
 /// the first invalid body and discard the incomplete isolate.
 struct RestoreRoots<'a> {
     heap: &'a otter_gc::GcHeap,
     relocation: &'a otter_gc::Relocation,
-    roots: std::slice::Iter<'a, RawGc>,
+    roots: std::slice::Iter<'a, ImageOffset>,
     error: Option<otter_gc::ImageError>,
 }
 
@@ -85,7 +72,7 @@ impl crate::gc_trace::HandlePass for RestoreRoots<'_> {
         if captured.is_null() {
             cell.set(otter_gc::Gc::null());
         } else {
-            match relocate_root(self.heap, self.relocation, captured) {
+            match self.relocation.handle(self.heap, captured) {
                 Ok(handle) => cell.set(handle),
                 Err(error) => self.error = Some(error),
             }
@@ -96,14 +83,14 @@ impl crate::gc_trace::HandlePass for RestoreRoots<'_> {
 fn relocate_object_roots<const N: usize>(
     heap: &otter_gc::GcHeap,
     relocation: &otter_gc::Relocation,
-    captured_roots: &[RawGc; N],
+    captured_roots: &[ImageOffset; N],
 ) -> Result<[Option<object::JsObject>; N], otter_gc::ImageError> {
     let mut restored = [None; N];
     for (slot, captured) in restored.iter_mut().zip(captured_roots.iter().copied()) {
         if captured.is_null() {
             continue;
         }
-        *slot = Some(relocate_root(heap, relocation, captured)?);
+        *slot = Some(relocation.handle(heap, captured)?);
     }
     Ok(restored)
 }
@@ -162,8 +149,7 @@ impl Interpreter {
         // any fallible root repair could drop the heap.
         for (raw, pattern) in &snapshot.regexp_payloads {
             let cell = relocation
-                .relocate_raw(*raw)
-                .and_then(|raw| gc_heap.cast_raw_if_type::<crate::regexp::RegExpPatternBody>(raw))
+                .handle::<crate::regexp::RegExpPatternBody>(&gc_heap, *raw)
                 .expect("captured regexp pattern cell");
             gc_heap.with_payload(cell, |cell| cell.rebuild_after_restore(pattern));
         }
@@ -391,11 +377,17 @@ impl Interpreter {
                 .next()
                 .expect("restore walk longer than capture");
             let restored = if captured.is_null() {
-                RawGc::NULL
+                otter_gc::raw::RawGc::NULL
             } else {
-                relocation
-                    .relocate_raw(captured)
-                    .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })?
+                match index {
+                    crate::object::shape_body::NULL_ROOT_SLOT => relocation
+                        .handle::<crate::object::ShapeBody>(&interp.gc_heap, captured)?
+                        .raw(),
+                    crate::string::UNIT_STRINGS_SLOT => relocation
+                        .handle::<crate::value_slab::ValueSlabBody>(&interp.gc_heap, captured)?
+                        .raw(),
+                    _ => return Err(otter_gc::ImageError::DanglingSlot { offset: captured.0 }),
+                }
             };
             interp.gc_heap.set_embedder_root(index, restored);
         }
@@ -407,14 +399,14 @@ impl Interpreter {
         // Keyed state: global lexicals, registered symbols and dynamic-native
         // closures.
         for (name, cell, is_const) in &snapshot.global_lexicals {
-            let cell = relocate_root(&interp.gc_heap, &relocation, *cell)?;
+            let cell = relocation.handle(&interp.gc_heap, *cell)?;
             interp.global_lexicals_mut().insert(
                 name.clone(),
                 (crate::gc_trace::RootCell::new(cell), *is_const),
             );
         }
         for (key, symbol) in &snapshot.registered_symbols {
-            let handle = relocate_root(&interp.gc_heap, &relocation, *symbol)?;
+            let handle = relocation.handle(&interp.gc_heap, *symbol)?;
             interp
                 .symbol_registry
                 .restore_entry(key, crate::JsSymbol::from_handle(&interp.gc_heap, handle));
@@ -426,7 +418,7 @@ impl Interpreter {
             let heap = &mut interp.gc_heap;
             for (sidecar, record) in &snapshot.array_indexed_records {
                 let sidecar =
-                    relocate_root::<crate::array::ArrayExoticSlots>(heap, &relocation, *sidecar)?;
+                    relocation.handle::<crate::array::ArrayExoticSlots>(heap, *sidecar)?;
                 heap.with_payload(sidecar, |sidecar| sidecar.restore_indexed_snapshot(record));
             }
         }
@@ -521,11 +513,11 @@ mod tests {
             .data
             .regexp_payloads
             .iter()
-            .find(|(cell, _)| *cell == pattern.raw())
+            .find(|(cell, _)| *cell == pattern.raw().into())
             .unwrap();
         assert_eq!(&*decoded_pattern.pattern_utf16, &units);
         assert!(decoded_pattern.regex.flags().ignore_case);
-        let restored = Interpreter::from_isolate_snapshot(&decoded, &account).expect("restore");
+        let mut restored = Interpreter::from_isolate_snapshot(&decoded, &account).expect("restore");
         let recaptured = restored.capture_isolate_snapshot().unwrap();
         assert!(
             recaptured
@@ -553,16 +545,9 @@ mod tests {
         let registered = restored.symbol_registry().snapshot_entries();
         assert_eq!(registered.len(), 1);
         assert_eq!(&*registered[0].0, "otter.image.registered");
+        let symbol = restored.symbol_for_key("otter.image.registered").unwrap();
         assert_eq!(
-            restored
-                .symbol_registry()
-                .key_for(crate::JsSymbol::from_handle(
-                    &restored.gc_heap,
-                    restored
-                        .gc_heap
-                        .cast_raw_if_type(registered[0].1)
-                        .expect("registered symbol"),
-                )),
+            restored.symbol_registry().key_for(symbol),
             Some("otter.image.registered".to_owned())
         );
     }
@@ -585,6 +570,36 @@ mod tests {
         assert!(
             matches!(result, Err(otter_gc::ImageError::DanglingSlot { offset }) if offset == symbol.0)
         );
+    }
+
+    #[test]
+    fn rejects_swapped_embedder_roots_and_interior_addresses() {
+        let source = Interpreter::new().unwrap();
+        let mut snapshot = source.capture_isolate_snapshot().unwrap();
+        let n = snapshot.data.fixed_roots.len();
+        let slab = n - source.gc_heap.embedder_root_count() + crate::string::UNIT_STRINGS_SLOT;
+        let shape =
+            n - source.gc_heap.embedder_root_count() + crate::object::shape_body::NULL_ROOT_SLOT;
+        let original = snapshot.data.fixed_roots[slab];
+        let other = snapshot.data.fixed_roots[shape];
+        assert!(!original.is_null() && !other.is_null());
+        drop(source);
+        for invalid in [
+            other,
+            super::ImageOffset(original.0 + 8),
+            super::ImageOffset(original.0 + 1),
+        ] {
+            std::sync::Arc::get_mut(&mut snapshot.data)
+                .unwrap()
+                .fixed_roots[slab] = invalid;
+            let result = Interpreter::from_isolate_snapshot(
+                &snapshot,
+                &otter_resource::ResourceAccount::default(),
+            );
+            assert!(
+                matches!(result, Err(otter_gc::ImageError::DanglingSlot {offset}) if offset == invalid.0)
+            );
+        }
     }
 
     #[test]

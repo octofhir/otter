@@ -58,11 +58,14 @@ fn snapshot_walks_cycle_and_attributes_retained_size() {
     assert_eq!(snap.objects.len(), 3, "expected three live nodes");
     assert_eq!(snap.edges.len(), 3, "expected three edges in cycle");
 
-    let edge_set: std::collections::HashSet<(u32, u32)> =
-        snap.edges.iter().map(|(p, c)| (p.0, c.0)).collect();
-    assert!(edge_set.contains(&(a.raw().0, b.raw().0)));
-    assert!(edge_set.contains(&(b.raw().0, c.raw().0)));
-    assert!(edge_set.contains(&(c.raw().0, a.raw().0)));
+    let edge_set: std::collections::HashSet<(u32, u32)> = snap
+        .edges
+        .iter()
+        .map(|(p, c)| (p.offset(), c.offset()))
+        .collect();
+    assert!(edge_set.contains(&(a.raw().offset(), b.raw().offset())));
+    assert!(edge_set.contains(&(b.raw().offset(), c.raw().offset())));
+    assert!(edge_set.contains(&(c.raw().offset(), a.raw().offset())));
 
     let total_self_size: usize = snap.objects.iter().map(|o| o.self_size).sum();
     let retained = snap.retained_size(a.raw());

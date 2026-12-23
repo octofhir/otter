@@ -127,10 +127,10 @@ pub use frame_roots::RootRelocator;
 pub use handle::{EscapableHandleScope, HandleScope, HandleStack, Local};
 pub use header::{GcHeader, MarkColor};
 pub use heap::{
-    AlwaysAllocateScope, CellCarve, EmptyRoots, GcHeap, HeapStats, MachineAllocationWindow,
-    OLD_LAB_BYTES, PostMarkProcessor, SitePlacement, read_payload,
+    CellCarve, EmptyRoots, GcHeap, HeapStats, MachineAllocationWindow, OLD_LAB_BYTES,
+    PostMarkProcessor, SitePlacement, read_payload,
 };
-pub use heap_image::{HeapImage, ImageError, Relocation};
+pub use heap_image::{HeapImage, ImageError, ImageOffset, Relocation};
 pub use isolate_data::IsolateData;
 pub use lab::{LAB_BIRTH_MASK_OFFSET, LAB_LIMIT_OFFSET, LAB_TOP_OFFSET, LinearAllocationArea};
 pub use observation::{
@@ -152,7 +152,7 @@ pub use trace::{BodyTracer, SafeFinalize, SafeTraceable};
 /// context methods such as `NativeCtx::record_write` instead.
 #[doc(hidden)]
 pub mod raw {
-    pub use crate::compressed::RawGc;
+    pub use crate::compressed::{AtomicWeakSlot, RawGc};
     pub use crate::heap::PendingRoots;
     pub use crate::image_cage::rebase_image_address;
     pub use crate::trace::{ConcurrentSlotVisitor, TraceTable, load_concurrent_slot};

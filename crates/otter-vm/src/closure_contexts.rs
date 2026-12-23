@@ -44,7 +44,7 @@ impl ContextFact {
     fn single(&self) -> Option<Value> {
         let bits = self.context.load(Ordering::Relaxed);
         (bits != Self::UNSEEN && bits != Value::undefined().to_bits())
-            .then(|| Value::from_bits(bits))
+            .then(|| Value::from_abi_bits(bits))
     }
 
     fn observe(&mut self, context: Value) {
@@ -78,7 +78,7 @@ impl ContextFact {
         let raw = value.as_raw_gc().expect("single context is a GC value");
         if let Some(moved) = visitor(raw) {
             self.context.store(
-                (value.to_bits() & !u64::from(u32::MAX)) | u64::from(moved.0),
+                (value.to_bits() & !u64::from(u32::MAX)) | u64::from(moved.offset()),
                 Ordering::Relaxed,
             );
         } else {
@@ -261,7 +261,7 @@ pub(crate) fn single_of_cell(cell: usize) -> Option<Value> {
     // keeps for its whole life.
     let bits = unsafe { &*(cell as *const AtomicU64) }.load(Ordering::Relaxed);
     (bits != ContextFact::UNSEEN && bits != Value::undefined().to_bits())
-        .then(|| Value::from_bits(bits))
+        .then(|| Value::from_abi_bits(bits))
 }
 
 /// What [`ClosureContexts::classified`] answers of a published fact cell.

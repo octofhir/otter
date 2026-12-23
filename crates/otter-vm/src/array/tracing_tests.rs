@@ -83,7 +83,7 @@ fn unreferenced_old_array_trace_does_not_read_its_stale_slab() {
         |trace| body.trace_slots_safe(trace),
         |edge| {
             visits += 1;
-            assert_eq!(edge.0, before);
+            assert_eq!(edge.offset(), before);
         },
     );
     assert_eq!(visits, 1);

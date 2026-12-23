@@ -143,7 +143,9 @@ mod tests {
         target.register_traceable::<OpaqueVector>();
         // SAFETY: captured above with the identical registered vector layout.
         let map = unsafe { target.restore_old_space(&image) }.unwrap();
-        let restored = map.relocate_gc(vector).unwrap();
+        let restored = map
+            .handle::<OpaqueVector>(&target, vector.raw().into())
+            .unwrap();
         assert!(
             target
                 .read_payload(restored, |body| body.get(len / 2))

@@ -67,8 +67,11 @@ fn exercise_metadata_slot<const NEW_TARGET: bool>() {
         assert_eq!(ctx.heap_mut().gc_stats().gc_cycles, full_before);
         let moved = metadata_value::<NEW_TARGET>(ctx);
         assert_ne!(
-            moved.as_raw_gc().expect("rewritten metadata marker").0,
-            before.0,
+            moved
+                .as_raw_gc()
+                .expect("rewritten metadata marker")
+                .offset(),
+            before.offset(),
             "native call metadata must be reloaded after the allocating minor"
         );
         let moved = moved.as_array().expect("relocated metadata marker array");

@@ -565,6 +565,9 @@ impl GcHeap {
         self.prune_weak_finalization_registry_to_marked();
         self.weak_cleanup_due |= self.weak_finalization.has_finalization_registries();
 
+        // Revoke external image coordinates before any large or ordinary cell can die.
+        self.image_owner = None;
+
         // White large cells are reclaimed and wholly dead large pages reaped
         // here; old pages are swept by an [`sweep::OldSweep`] cycle, in this
         // pause or behind it. The finishing scavenge has already copied

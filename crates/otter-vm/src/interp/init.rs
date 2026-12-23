@@ -544,7 +544,7 @@ impl Interpreter {
             let Some(raw) = value.as_raw_gc() else {
                 continue;
             };
-            if !seen.insert(raw.0) {
+            if !seen.insert(raw.offset()) {
                 continue;
             }
             if let Some(native) = value.as_native_function() {

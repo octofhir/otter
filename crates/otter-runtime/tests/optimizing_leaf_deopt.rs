@@ -330,6 +330,9 @@ fn run(selection: JitSelection) -> RunResult {
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture");
+    // Template may fuse the identity chain and box the exact integer as
+    // Double. Check the Number during warmup; the optimized result and
+    // reconstructed exit below still have to match the oracle bit for bit.
     for _ in 0..4010 {
         assert_eq!(
             call_add(
@@ -338,8 +341,8 @@ fn run(selection: JitSelection) -> RunResult {
                 Value::number_i32(20),
                 Value::number_i32(22),
             )
-            .as_i32(),
-            Some(42)
+            .as_f64(),
+            Some(42.0)
         );
         assert_eq!(
             call_max(
@@ -348,14 +351,14 @@ fn run(selection: JitSelection) -> RunResult {
                 Value::number_i32(31),
                 Value::number_i32(12),
             )
-            .as_i32(),
-            Some(31)
+            .as_f64(),
+            Some(31.0)
         );
         assert_eq!(
             call_int(&mut interp, &context, 3, 10)
                 .expect("sum call")
-                .as_i32(),
-            Some(45)
+                .as_f64(),
+            Some(45.0)
         );
     }
     let warmed = [1, 2, 3].map(|fid| optimizing_entry_installed(&interp, fid));

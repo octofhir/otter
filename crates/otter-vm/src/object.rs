@@ -2607,7 +2607,7 @@ pub type JsObject = otter_gc::Gc<ObjectBody>;
 /// Keep the receiver live without publishing a pointer to the caller's slot.
 /// Even an allocation that returns OOM may have moved the receiver.
 #[inline]
-fn with_rooted_receiver<R>(
+pub(crate) fn with_rooted_receiver<R>(
     object: &mut JsObject,
     heap: &mut GcHeap,
     allocate: impl FnOnce(&mut GcHeap, &otter_gc::Local<'_, ObjectBody>) -> R,

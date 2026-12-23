@@ -1,6 +1,18 @@
 //! `Temporal` namespace bootstrap driver.
 
+//!
+//! # Contents
+//! - Namespace, class and well-known symbol installation.
+//!
+//! # Invariants
+//! - Typed locals keep the global, namespace and shared prototype live
+//!   across nested installers.
+//!
+//! # See also
+//! - [`crate::js_surface::NamespaceBuilder`]
+
 #![allow(missing_docs)]
+#![forbid(unsafe_code)]
 
 use crate::ValueWindow;
 use crate::bootstrap::BootstrapFeatures;
@@ -10,7 +22,6 @@ use crate::js_surface::{
 };
 use crate::native_function::NativeCall;
 use crate::object::{self, JsObject};
-use crate::rooting::RootScopeExt;
 use crate::{NativeCtx, NativeError, Value};
 
 pub struct Intrinsic;
@@ -20,35 +31,27 @@ impl BuiltinIntrinsic for Intrinsic {
     const FEATURE: BootstrapFeatures = BootstrapFeatures::CORE;
 
     fn install(heap: &mut otter_gc::GcHeap, global: JsObject) -> Result<(), JsSurfaceError> {
-        let global_root = Value::object(global);
-        let temporal =
-            NamespaceBuilder::from_spec_with_value_roots(heap, &TEMPORAL_SPEC, vec![global_root])?
-                .build()?;
-        let mut temporal_value = Value::object(temporal);
-        let mut temporal_scope = otter_gc::RootScope::new(heap);
-        // SAFETY: `temporal_value` is declared before the scope and remains the
-        // single canonical handle while the nested class installers allocate.
-        unsafe { temporal_scope.add_value(&mut temporal_value) };
-        crate::bootstrap::define_global_value(global, heap, Self::NAME, temporal_value)?;
-
-        crate::temporal::instant::InstantIntrinsic::install(heap, global)?;
-        crate::temporal::duration::DurationIntrinsic::install(heap, global)?;
-        crate::temporal::plain_date::PlainDateIntrinsic::install(heap, global)?;
-        crate::temporal::plain_time::PlainTimeIntrinsic::install(heap, global)?;
-        crate::temporal::plain_date_time::PlainDateTimeIntrinsic::install(heap, global)?;
-        crate::temporal::plain_year_month::PlainYearMonthIntrinsic::install(heap, global)?;
-        crate::temporal::plain_month_day::PlainMonthDayIntrinsic::install(heap, global)?;
-        crate::temporal::zoned_date_time::ZonedDateTimeIntrinsic::install(heap, global)?;
-
-        let now = NamespaceBuilder::from_spec_with_value_roots(
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let global = scope.local(global);
+        let temporal = scope.local(NamespaceBuilder::from_spec(heap, &TEMPORAL_SPEC)?.build()?);
+        crate::bootstrap::define_global_value(
+            global.get(),
             heap,
-            &NOW_SPEC,
-            vec![global_root, temporal_value],
-        )?
-        .build()?;
-        let temporal = temporal_value
-            .as_object()
-            .expect("Temporal namespace stays rooted during bootstrap");
+            Self::NAME,
+            Value::object(temporal.get()),
+        )?;
+
+        crate::temporal::instant::InstantIntrinsic::install(heap, global.get())?;
+        crate::temporal::duration::DurationIntrinsic::install(heap, global.get())?;
+        crate::temporal::plain_date::PlainDateIntrinsic::install(heap, global.get())?;
+        crate::temporal::plain_time::PlainTimeIntrinsic::install(heap, global.get())?;
+        crate::temporal::plain_date_time::PlainDateTimeIntrinsic::install(heap, global.get())?;
+        crate::temporal::plain_year_month::PlainYearMonthIntrinsic::install(heap, global.get())?;
+        crate::temporal::plain_month_day::PlainMonthDayIntrinsic::install(heap, global.get())?;
+        crate::temporal::zoned_date_time::ZonedDateTimeIntrinsic::install(heap, global.get())?;
+
+        let now = NamespaceBuilder::from_spec(heap, &NOW_SPEC)?.build()?;
+        let temporal = temporal.get();
         // §Temporal.Now is an ordinary object; the `Now` property is
         // {writable, non-enumerable, configurable}. Its
         // %Object.prototype% link installs in `install_well_knowns`,
@@ -87,12 +90,14 @@ fn install_temporal_well_knowns(
 ) -> Result<(), JsSurfaceError> {
     use crate::intrinsic_install::BuiltinIntrinsic;
 
-    let Some(mut temporal) =
-        object::get(global, heap, "Temporal").and_then(|value| value.as_object())
+    let Some(temporal) = object::get(global, heap, "Temporal").and_then(|value| value.as_object())
     else {
         return Ok(());
     };
-    let mut prototype = match object::get(global, heap, "Object")
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let temporal = scope.local(temporal);
+    let prototype = match object::get(global.get(), heap, "Object")
         .and_then(|constructor| constructor.as_native_function())
     {
         Some(constructor) => constructor
@@ -104,38 +109,23 @@ fn install_temporal_well_knowns(
             .unwrap_or_else(Value::null),
         None => Value::null(),
     };
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: these actual slots precede the scope and all allocating owners
-    // reload them after collection. The per-realm well-known table is rooted
-    // by the bootstrap caller.
-    unsafe {
-        roots.add_object(&mut temporal);
-        roots.add_value(&mut prototype);
-    }
-    let mut builder = ObjectBuilder::from_object_with_value_roots(
-        heap,
-        temporal,
-        vec![Value::object(global), prototype],
-    );
+    let prototype = prototype.as_object().map(|object| scope.local(object));
+    let mut builder = ObjectBuilder::from_object(heap, temporal.get());
     builder.to_string_tag(well_known, "Temporal")?;
-    temporal = builder.build();
-    if let Some(prototype) = prototype.as_object()
-        && !object::set_prototype(&mut temporal, heap, Some(prototype))?
+    let mut temporal = builder.build();
+    if let Some(prototype) = &prototype
+        && !object::set_prototype(&mut temporal, heap, Some(prototype.get()))?
     {
         return Err(JsSurfaceError::DefinePropertyFailed(
             "Temporal.[[Prototype]]",
         ));
     }
     if let Some(mut now) = object::get(temporal, heap, "Now").and_then(|value| value.as_object()) {
-        let mut builder = ObjectBuilder::from_object_with_value_roots(
-            heap,
-            now,
-            vec![Value::object(global), Value::object(temporal), prototype],
-        );
+        let mut builder = ObjectBuilder::from_object(heap, now);
         builder.to_string_tag(well_known, "Temporal.Now")?;
         now = builder.build();
-        if let Some(prototype) = prototype.as_object()
-            && !object::set_prototype(&mut now, heap, Some(prototype))?
+        if let Some(prototype) = &prototype
+            && !object::set_prototype(&mut now, heap, Some(prototype.get()))?
         {
             return Err(JsSurfaceError::DefinePropertyFailed(
                 "Temporal.Now.[[Prototype]]",
@@ -143,21 +133,45 @@ fn install_temporal_well_knowns(
         }
     }
 
-    crate::temporal::instant::InstantIntrinsic::install_well_knowns(heap, global, well_known)?;
-    crate::temporal::duration::DurationIntrinsic::install_well_knowns(heap, global, well_known)?;
-    crate::temporal::plain_date::PlainDateIntrinsic::install_well_knowns(heap, global, well_known)?;
-    crate::temporal::plain_time::PlainTimeIntrinsic::install_well_knowns(heap, global, well_known)?;
+    crate::temporal::instant::InstantIntrinsic::install_well_knowns(
+        heap,
+        global.get(),
+        well_known,
+    )?;
+    crate::temporal::duration::DurationIntrinsic::install_well_knowns(
+        heap,
+        global.get(),
+        well_known,
+    )?;
+    crate::temporal::plain_date::PlainDateIntrinsic::install_well_knowns(
+        heap,
+        global.get(),
+        well_known,
+    )?;
+    crate::temporal::plain_time::PlainTimeIntrinsic::install_well_knowns(
+        heap,
+        global.get(),
+        well_known,
+    )?;
     crate::temporal::plain_date_time::PlainDateTimeIntrinsic::install_well_knowns(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
     crate::temporal::plain_year_month::PlainYearMonthIntrinsic::install_well_knowns(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
     crate::temporal::plain_month_day::PlainMonthDayIntrinsic::install_well_knowns(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
     crate::temporal::zoned_date_time::ZonedDateTimeIntrinsic::install_well_knowns(
-        heap, global, well_known,
+        heap,
+        global.get(),
+        well_known,
     )?;
     Ok(())
 }

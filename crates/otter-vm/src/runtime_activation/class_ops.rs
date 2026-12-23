@@ -15,8 +15,6 @@
 //! # See also
 //! - [`crate::class_ops`]
 
-use crate::rooting::RootScopeExt;
-
 use crate::{ClassConstructor, Value, VmError, abstract_ops, object};
 
 use super::RuntimeCall;
@@ -85,20 +83,10 @@ impl RuntimeCall<'_> {
                 // SAFETY: the activation keeps its stack alive and stationary during allocation.
                 let stack = unsafe { self.stack.as_ref() };
                 let class = vm.with_allocation_roots(stack, |vm| {
-                    ClassConstructor::new_with_roots(
-                        &mut vm.gc_heap,
-                        ctor,
-                        prototype_object,
-                        statics_object,
-                        &mut |_| {},
-                    )
+                    ClassConstructor::new(&mut vm.gc_heap, ctor, prototype_object, statics_object)
                 })?;
-                let mut class_root = Value::class_constructor(class);
-                let mut pending_roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-                // SAFETY: the new class slot remains stationary through state-root
-                // preparation. Its constructor/prototype/statics children are traced
-                // even before the VM destination is published.
-                unsafe { pending_roots.add_value(&mut class_root) };
+                let scope = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
+                let class_root = scope.local(class.handle());
                 let ctor = self.read(constructor)?;
                 let statics_object = self
                     .read(statics)?
@@ -135,9 +123,7 @@ impl RuntimeCall<'_> {
                         return Err(VmError::TypeError);
                     }
                 }
-                let class = class_root
-                    .as_class_constructor()
-                    .ok_or(VmError::TypeMismatch)?;
+                let class = ClassConstructor::from_gc(class_root.get());
                 self.write(destination, Value::class_constructor(class))?;
                 let constructor_descriptor = object::PartialPropertyDescriptor {
                     value: Some(Value::class_constructor(class)),

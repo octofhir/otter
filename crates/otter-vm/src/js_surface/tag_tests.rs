@@ -28,11 +28,7 @@ fn string_tag_builder_keeps_receiver_current_at_strides_1_to_16() {
             let object = vm
                 .alloc_runtime_rooted_object_with_roots(&mut [], &mut [])
                 .unwrap();
-            let mut receiver = Value::object(object);
-            let original = receiver.as_raw_gc().unwrap().0;
-            let mut roots = otter_gc::RootScope::new(&mut vm.gc_heap);
-            // SAFETY: the receiver slot precedes this guard and stays stationary.
-            unsafe { roots.add_value(&mut receiver) };
+            let original = object.offset();
             vm.gc_heap.set_gc_stress(stride, false);
             let before = vm.gc_heap.gc_stats().clone();
             for _ in 1..stride {
@@ -42,16 +38,15 @@ fn string_tag_builder_keeps_receiver_current_at_strides_1_to_16() {
                 vm.gc_heap.gc_stats().minor_gc_cycles,
                 before.minor_gc_cycles
             );
-            let mut builder =
-                ObjectBuilder::from_object(&mut vm.gc_heap, receiver.as_object().unwrap());
+            let mut builder = ObjectBuilder::from_object(&mut vm.gc_heap, object);
             builder
                 .to_string_tag(&vm.well_known_symbols, "MovingNamespace")
                 .unwrap();
-            receiver = Value::object(builder.build());
+            let receiver = builder.build();
             assert!(vm.gc_heap.gc_stats().minor_gc_cycles > before.minor_gc_cycles);
-            assert_ne!(receiver.as_raw_gc().unwrap().0, original, "stride {stride}");
+            assert_ne!(receiver.offset(), original, "stride {stride}");
             let descriptor = object::get_own_symbol_descriptor(
-                receiver.as_object().unwrap(),
+                receiver,
                 &vm.gc_heap,
                 vm.well_known_symbols
                     .get(crate::symbol::WellKnown::ToStringTag),

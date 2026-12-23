@@ -90,41 +90,13 @@
 //!   raw constructor spec (metadata + inline static methods +
 //!   inline prototype methods).
 //! - `pub struct <INTRINSIC>;` + `impl BuiltinIntrinsic for
-//!   <INTRINSIC>` whose `install` body:
-//!   1. allocates the constructor via
-//!      `bootstrap::native_constructor_static_with_value_roots`
-//!      (or `native_static_with_value_roots` when
-//!      `callable_only = true`),
-//!   2. pins each `statics` row + `static_method_specs` slice +
-//!      `static_constants` row as own properties on the ctor,
-//!      3. if the prototype block has any content, allocates the
-//!      prototype, links it to `%Object.prototype%`, installs the
-//!      prototype methods (inline + slice) + accessors through the
-//!      `bootstrap::*_with_value_roots` allocators (which thread the
-//!      prototype + ctor as rooted values by reference, so no raw
-//!      handle is read across an allocation), attaches it on the
-//!      ctor's `prototype` slot (non-writable / non-enumerable /
-//!      non-configurable), and pins the `prototype.constructor = ctor`
-//!      back-pointer (writable / non-enumerable / configurable),
-//!   4. binds the ctor on `globalThis` through
-//!      `bootstrap::define_global_value`,
-//!   5. calls `post_install(heap, global, ctor)?` when supplied.
+//!   <INTRINSIC>` whose installer passes a static `BuiltinSpec` to the VM.
 //!
 //! # Invariants
 //! - Engine types resolve through the one hidden macro-support contract.
-//! - Constructor, prototype and global roots remain live across allocation.
-//!
-//! # Out of scope
-//!
-//! Cross-class fixups that depend on the per-realm
-//! `WellKnownSymbols` table (`@@toStringTag`, `@@iterator`, species
-//! accessors) do **not** ride `couch!`; they stay in dedicated
-//! `install_<class>_well_knowns_post_bootstrap` hooks that
-//! bootstrap calls after the symbol table is materialised. The
-//! shared abstract-prototype shape used by TypedArrays (one
-//! abstract `%TypedArray%.prototype` with 11 per-kind prototypes
-//! chained to it) is also out of scope; that surface uses a
-//! hand-written installer.
+//! - Rooting, allocation, descriptor order and publication belong to the VM.
+//! - Parent resolvers, nested bindings and post-install hooks are typed
+//!   function pointers. No generated code holds an address across allocation.
 //!
 //! # See also
 //! - [`crate::holt`](super::holt) — namespace intrinsic generator
@@ -149,18 +121,9 @@ pub(crate) struct ConstructorSpecArgs {
     pub(crate) length: u8,
     pub(crate) call: Path,
     pub(crate) is_abstract: bool,
-    /// When `true`, the ctor lacks a `[[Construct]]` slot — the
-    /// install body allocates the function through
-    /// `bootstrap::native_static_with_value_roots` instead of
-    /// `bootstrap::native_constructor_static_with_value_roots`.
-    /// Matches the §21.1.1 (`Number`) / §21.2.1 (`BigInt`) /
-    /// §22.1.1 (`String`) / §20.4.1 (`Symbol`) / §20.3.1
-    /// (`Boolean`) shape where `new Foo(x)` throws "is not a
-    /// constructor" via §10.1.10.
+    /// A callable-only builtin has no `[[Construct]]` slot.
     pub(crate) callable_only: bool,
-    /// When `true`, `[[Construct]]` creates the ordinary receiver the
-    /// body fills in; the install body allocates the function through
-    /// `bootstrap::native_receiver_constructor_static_with_value_roots`.
+    /// `[[Construct]]` creates the receiver before entering the native body.
     pub(crate) ordinary_receiver: bool,
 }
 
@@ -777,172 +740,23 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let _ = constructor.is_abstract;
     // Callable-only ctors lose their [[Construct]] slot, so `new
     // BigInt(x)` throws via §10.1.10 instead of via the body.
-    let ctor_alloc_path = if constructor.callable_only {
-        quote! { ::otter_vm::__macro_support::bootstrap::native_static_with_value_roots }
+    let kind = if constructor.callable_only {
+        quote! { Callable }
     } else if constructor.ordinary_receiver {
-        quote! { ::otter_vm::__macro_support::bootstrap::native_receiver_constructor_static_with_value_roots }
+        quote! { OrdinaryReceiver }
     } else {
-        quote! { ::otter_vm::__macro_support::bootstrap::native_constructor_static_with_value_roots }
+        quote! { Constructor }
     };
-
-    let static_method_spec_iters = static_method_specs.iter().map(|path| {
-        quote! {
-            for method_spec in #path.iter() {
-                let call_target = match method_spec.call {
-                    ::otter_vm::__macro_support::NativeCall::Static(f) => f,
-                    ::otter_vm::__macro_support::NativeCall::VmIntrinsic(_)
-                    | ::otter_vm::__macro_support::NativeCall::Dynamic(_) => {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                        );
-                    }
-                };
-                let fn_obj = ::otter_vm::__macro_support::bootstrap::native_static_with_value_roots(
-                    heap,
-                    method_spec.name,
-                    method_spec.length,
-                    call_target,
-                    &mut [&mut global_root, &mut ctor_value],
-                )
-                .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                    ::otter_vm::__macro_support::Value::native_function(fn_obj),
-                    method_spec.attrs.writable,
-                    method_spec.attrs.enumerable,
-                    method_spec.attrs.configurable,
-                );
-                let ctor = ctor_value
-                    .as_native_function()
-                    .expect("couch!: constructor stays a native function across allocation");
-                if !ctor.define_own_property(heap, method_spec.name, desc)? {
-                    return ::core::result::Result::Err(
-                        ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                    );
-                }
-            }
-        }
-    });
-    // Prototype method-spec slices install by reference, mirroring the inline
-    // prototype-method loop: every allocation threads the rooted `_value` copies,
-    // so `prototype_value` stays current and no raw handle is read across an
-    // allocation. `native_from_call_with_value_roots` accepts every `NativeCall`
-    // variant, including the `VmIntrinsic` fast-path targets.
-    let extra_method_spec_iters = prototype.method_specs.iter().map(|path| {
-        quote! {
-            for method_spec in #path.iter() {
-                let fn_obj = ::otter_vm::__macro_support::bootstrap::native_from_call_with_value_roots(
-                    heap,
-                    method_spec.name,
-                    method_spec.length,
-                    method_spec.call.clone(),
-                    &mut [&mut global_root, &mut ctor_value, &mut prototype_value],
-                )
-                .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                    ::otter_vm::__macro_support::Value::native_function(fn_obj),
-                    method_spec.attrs.writable,
-                    method_spec.attrs.enumerable,
-                    method_spec.attrs.configurable,
-                );
-                let prototype = prototype_value
-                    .as_object()
-                    .expect("couch!: prototype stays an object across allocation");
-                if !::otter_vm::__macro_support::object::define_own_property(
-                    prototype,
-                    heap,
-                    method_spec.name,
-                    desc,
-                )? {
-                    return ::core::result::Result::Err(
-                        ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                    );
-                }
-            }
-        }
-    });
-    // Nearly every builtin constructor exposes a `.prototype` data
-    // property; `%Proxy%` is the named exception (§28.2.1).
-    let prototype_block_needed = !no_prototype;
-
-    let post_install_call = match post_install {
-        Some(path) => quote! {
-            // Resolve the constructor through its rooted `Value`: the install
-            // allocations may have relocated it, and only `ctor_value` was kept
-            // current.
-            let ctor = ctor_value
-                .as_native_function()
-                .expect("couch!: constructor stays a native function across allocation");
-            #path(heap, global_root.as_object().expect("couch!: global for post install"), ctor)?;
-        },
-        None => quote! {},
+    let optional = |path: &Option<Path>| match path {
+        Some(path) => quote! { ::core::option::Option::Some(#path) },
+        None => quote! { ::core::option::Option::None },
     };
-
-    let prototype_parent_link = match &prototype.parent {
-        Some(path) => quote! {
-            // Custom prototype parent — caller provides a resolver
-            // that returns the JsObject to link `[[Prototype]]` to.
-            let parent_proto = #path(global, heap);
-            if !::otter_vm::__macro_support::object::set_prototype(
-                &mut prototype,
-                heap,
-                ::core::option::Option::Some(parent_proto),
-            )? {
-                return ::core::result::Result::Err(
-                    ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("[[Prototype]]"),
-                );
-            }
-        },
-        None => quote! {
-            // Default — link to `%Object.prototype%` per §19.4 when
-            // Object is already installed.
-            if let ::core::option::Option::Some(object_ctor) =
-                ::otter_vm::__macro_support::object::get(global, heap, "Object")
-                    .and_then(|v| v.as_object())
-                && let ::core::option::Option::Some(object_proto) =
-                    ::otter_vm::__macro_support::object::get(object_ctor, heap, "prototype")
-                        .and_then(|v| v.as_object())
-            {
-                if !::otter_vm::__macro_support::object::set_prototype(
-                    &mut prototype,
-                    heap,
-                    ::core::option::Option::Some(object_proto),
-                )? {
-                    return ::core::result::Result::Err(
-                        ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("[[Prototype]]"),
-                    );
-                }
-            } else if let ::core::option::Option::Some(object_ctor_value) =
-                ::otter_vm::__macro_support::object::get(global, heap, "Object")
-                && let ::core::option::Option::Some(object_ctor_native) =
-                    object_ctor_value.as_native_function()
-                && let ::core::result::Result::Ok(::core::option::Option::Some(desc)) =
-                    object_ctor_native.own_property_descriptor(heap, "prototype")
-                && let ::otter_vm::__macro_support::object::DescriptorKind::Data { value } = desc.kind
-                && let ::core::option::Option::Some(object_proto) = value.as_object()
-            {
-                if !::otter_vm::__macro_support::object::set_prototype(
-                    &mut prototype,
-                    heap,
-                    ::core::option::Option::Some(object_proto),
-                )? {
-                    return ::core::result::Result::Err(
-                        ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("[[Prototype]]"),
-                    );
-                }
-            }
-        },
-    };
-
-    let ctor_parent_link = match ctor_parent {
-        Some(path) => quote! {
-            // Custom constructor `[[Prototype]]` override — used by
-            // concrete TypedArray ctors that inherit from
-            // `%TypedArray%` per §23.2.6.1.
-            let parent_ctor = #path(global, heap);
-            ctor.set_prototype_override(heap, ::core::option::Option::Some(parent_ctor));
-        },
-        None => quote! {},
-    };
+    let prototype_parent = optional(&prototype.parent);
+    let constructor_parent = optional(&ctor_parent);
+    let host = optional(&install_on);
+    let post = optional(&post_install);
+    let prototype_method_specs = &prototype.method_specs;
+    let has_prototype = !no_prototype;
 
     // `string_tag = "..."` — install `prototype[@@toStringTag]` at
     // construction time (no post-bootstrap fixup). Resolves the
@@ -961,77 +775,13 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                     well_known: &::otter_vm::__macro_support::symbol::WellKnownSymbols,
                 ) -> ::core::result::Result<(), ::otter_vm::__macro_support::JsSurfaceError> {
                     let host = #host_expr;
-                    let ::core::option::Option::Some(ctor) =
-                        ::otter_vm::__macro_support::object::get(host, heap, #name)
-                    else {
-                        return ::core::result::Result::Ok(());
-                    };
-                    let prototype = if let ::core::option::Option::Some(nf) =
-                        ctor.as_native_function()
-                    {
-                        nf.own_property_descriptor(heap, "prototype")
-                            .ok()
-                            .flatten()
-                            .and_then(|d| match d.kind {
-                                ::otter_vm::__macro_support::object::DescriptorKind::Data { value } => {
-                                    value.as_object()
-                                }
-                                _ => ::core::option::Option::None,
-                            })
-                    } else if let ::core::option::Option::Some(obj) = ctor.as_object() {
-                        ::otter_vm::__macro_support::object::get(obj, heap, "prototype")
-                            .and_then(|v| v.as_object())
-                    } else {
-                        ::core::option::Option::None
-                    };
-                    let ::core::option::Option::Some(prototype) = prototype else {
-                        return ::core::result::Result::Ok(());
-                    };
-                    let mut builder = ::otter_vm::__macro_support::ObjectBuilder::from_object(heap, prototype);
-                    builder.to_string_tag(well_known, #tag)?;
-                    let _ = builder.build();
-                    ::core::result::Result::Ok(())
+                    ::otter_vm::__macro_support::ObjectBuilder::tag_prototype(
+                        heap, host, #name, well_known, #tag,
+                    )
                 }
             }
         }
         None => quote! {},
-    };
-
-    let bind_call = match install_on {
-        Some(path) => quote! {
-            // §<chapter> — nested constructor lives on a host
-            // namespace object. The host resolver returns the
-            // parent object; bind the constructor as an own data
-            // property (writable / non-enumerable / configurable,
-            // matching the conventional builtin shape).
-            let host = #path(global_root.as_object().expect("couch!: global for nested binding"), heap);
-            let bind_desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                ctor_value,
-                true,
-                false,
-                true,
-            );
-            if !::otter_vm::__macro_support::object::define_own_property(
-                host,
-                heap,
-                <Self as ::otter_vm::__macro_support::intrinsic_install::BuiltinIntrinsic>::NAME,
-                bind_desc,
-            )? {
-                return ::core::result::Result::Err(
-                    ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(
-                        <Self as ::otter_vm::__macro_support::intrinsic_install::BuiltinIntrinsic>::NAME,
-                    ),
-                );
-            }
-        },
-        None => quote! {
-            ::otter_vm::__macro_support::bootstrap::define_global_value(
-                global_root.as_object().expect("couch!: global for binding"),
-                heap,
-                <Self as ::otter_vm::__macro_support::intrinsic_install::BuiltinIntrinsic>::NAME,
-                ctor_value,
-            )?;
-        },
     };
 
     quote! {
@@ -1083,327 +833,21 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                 heap: &mut ::otter_vm::__macro_support::GcHeap,
                 global: ::otter_vm::__macro_support::JsObject,
             ) -> ::core::result::Result<(), ::otter_vm::__macro_support::JsSurfaceError> {
-                let mut global_root = ::otter_vm::__macro_support::Value::object(global);
-                let mut global_scope = ::otter_vm::__macro_support::RootScope::new(heap);
-                // SAFETY: `global_root` was declared before the scope and both
-                // remain live until the generated installer returns.
-                unsafe {
-                    ::otter_vm::__macro_support::rooting::RootScopeExt::add_value(
-                        &mut global_scope,
-                        &mut global_root,
-                    );
-                }
-
-                // Generated specs only ever carry `NativeCall::Static`;
-                // every other variant is unreachable inside macro
-                // expansion. Pattern out explicitly to keep
-                // `cargo clippy --deny warnings` happy.
-                let ctor_call = match #spec_ident.call {
-                    ::otter_vm::__macro_support::NativeCall::Static(f) => f,
-                    ::otter_vm::__macro_support::NativeCall::VmIntrinsic(_)
-                    | ::otter_vm::__macro_support::NativeCall::Dynamic(_) => {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(
-                                "couch!: non-Static NativeCall in constructor spec",
-                            ),
-                        );
-                    }
+                static BUILTIN: ::otter_vm::__macro_support::BuiltinSpec = ::otter_vm::__macro_support::BuiltinSpec {
+                    constructor: &#spec_ident,
+                    kind: ::otter_vm::__macro_support::ConstructorKind::#kind,
+                    static_methods: &[#(#static_method_specs),*],
+                    static_constants: #static_constants_ident,
+                    prototype_methods: &[#(#prototype_method_specs),*],
+                    prototype_accessors: #prototype_accessors_ident,
+                    prototype_constants: #prototype_constants_ident,
+                    has_prototype: #has_prototype,
+                    prototype_parent: #prototype_parent,
+                    constructor_parent: #constructor_parent,
+                    install_on: #host,
+                    post_install: #post,
                 };
-                let ctor = #ctor_alloc_path(
-                    heap,
-                    #spec_ident.name,
-                    #spec_ident.length,
-                    ctor_call,
-                    &mut [&mut global_root],
-                )
-                .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                // `ctor_value` is the single source of truth for the (possibly
-                // relocated) constructor: it is threaded into every allocation
-                // below, so the collector keeps it current, and each raw-handle
-                // use re-resolves through it rather than reading a stale offset.
-                let mut ctor_value = ::otter_vm::__macro_support::Value::native_function(ctor);
-                let mut ctor_scope = ::otter_vm::__macro_support::RootScope::new(heap);
-                // SAFETY: `ctor_value` was declared before the scope. This is
-                // the canonical constructor slot for the complete install;
-                // hidden allocations inside property definitions rewrite it.
-                unsafe {
-                    ::otter_vm::__macro_support::rooting::RootScopeExt::add_value(
-                        &mut ctor_scope,
-                        &mut ctor_value,
-                    );
-                }
-                #ctor_parent_link
-
-                for method_spec in #spec_ident.static_methods.iter() {
-                    let call_target = match method_spec.call {
-                        ::otter_vm::__macro_support::NativeCall::Static(f) => f,
-                        ::otter_vm::__macro_support::NativeCall::VmIntrinsic(_)
-                        | ::otter_vm::__macro_support::NativeCall::Dynamic(_) => {
-                            return ::core::result::Result::Err(
-                                ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                            );
-                        }
-                    };
-                    let fn_obj = ::otter_vm::__macro_support::bootstrap::native_static_with_value_roots(
-                        heap,
-                        method_spec.name,
-                        method_spec.length,
-                        call_target,
-                        &mut [&mut global_root, &mut ctor_value],
-                    )
-                    .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                    let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                        ::otter_vm::__macro_support::Value::native_function(fn_obj),
-                        method_spec.attrs.writable,
-                        method_spec.attrs.enumerable,
-                        method_spec.attrs.configurable,
-                    );
-                    let ctor = ctor_value
-                        .as_native_function()
-                        .expect("couch!: constructor stays a native function across allocation");
-                    if !ctor.define_own_property(heap, method_spec.name, desc)? {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                        );
-                    }
-                }
-
-                // Extra `static_method_specs = [path, ...]` paths —
-                // iterate each pre-built `&[MethodSpec]` slice and
-                // pin on the constructor as own data properties.
-                // Mirrors the prototype.method_specs path so multi-row
-                // surfaces (e.g. STRING_STATIC_METHODS) stay
-                // declarative.
-                #(#static_method_spec_iters)*
-
-                // Static constants (e.g. `Number.NaN`, `Number.MAX_VALUE`).
-                // Pinned as own data properties on the constructor
-                // using the attrs supplied per row (defaults to
-                // `Attr::read_only()` — non-writable / non-enumerable
-                // / non-configurable, matching §21.1.2 etc.).
-                for const_spec in #static_constants_ident.iter() {
-                    let value = match const_spec.value {
-                        ::otter_vm::__macro_support::ConstValue::Undefined => ::otter_vm::__macro_support::Value::undefined(),
-                        ::otter_vm::__macro_support::ConstValue::Null => ::otter_vm::__macro_support::Value::null(),
-                        ::otter_vm::__macro_support::ConstValue::Boolean(b) => ::otter_vm::__macro_support::Value::boolean(b),
-                        ::otter_vm::__macro_support::ConstValue::Number(n) => ::otter_vm::__macro_support::Value::number_f64(n),
-                    };
-                    let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                        value,
-                        const_spec.attrs.writable,
-                        const_spec.attrs.enumerable,
-                        const_spec.attrs.configurable,
-                    );
-                    let ctor = ctor_value
-                        .as_native_function()
-                        .expect("couch!: constructor stays a native function across allocation");
-                    if !ctor.define_own_property(heap, const_spec.name, desc)? {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(const_spec.name),
-                        );
-                    }
-                }
-
-                // §19.4 prototype object (only when the spec lists prototype
-                // methods or accessors). Alloc empty prototype + link to
-                // %Object.prototype% + pin each entry, then attach the
-                // prototype back on the constructor as a non-writable /
-                // non-enumerable / non-configurable own data property (matches
-                // the canonical builtin prototype descriptor). Every install
-                // allocation threads the rooted `global_root` / `ctor_value` /
-                // `prototype_value` copies by reference, so the collector keeps
-                // them current and no raw handle is read across an allocation.
-                if #prototype_block_needed {
-                    let mut prototype = ::otter_vm::__macro_support::bootstrap::alloc_object_with_value_roots_pub(
-                        heap,
-                        &mut [&mut global_root, &mut ctor_value],
-                    )
-                    .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                    let global = global_root.as_object().expect("couch!: global for prototype parent");
-                    #prototype_parent_link
-                    let mut prototype_value = ::otter_vm::__macro_support::Value::object(prototype);
-                    let mut prototype_scope = ::otter_vm::__macro_support::RootScope::new(heap);
-                    // SAFETY: `prototype_value` was declared before the scope
-                    // and stays live through every generated prototype write.
-                    unsafe {
-                        ::otter_vm::__macro_support::rooting::RootScopeExt::add_value(
-                            &mut prototype_scope,
-                            &mut prototype_value,
-                        );
-                    }
-
-                    for method_spec in #spec_ident.prototype_methods.iter() {
-                        let fn_obj = ::otter_vm::__macro_support::bootstrap::native_from_call_with_value_roots(
-                            heap,
-                            method_spec.name,
-                            method_spec.length,
-                            method_spec.call.clone(),
-                            &mut [&mut global_root, &mut ctor_value, &mut prototype_value],
-                        )
-                        .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?;
-                        let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                            ::otter_vm::__macro_support::Value::native_function(fn_obj),
-                            method_spec.attrs.writable,
-                            method_spec.attrs.enumerable,
-                            method_spec.attrs.configurable,
-                        );
-                        let prototype = prototype_value
-                            .as_object()
-                            .expect("couch!: prototype stays an object across allocation");
-                        if !::otter_vm::__macro_support::object::define_own_property(
-                            prototype,
-                            heap,
-                            method_spec.name,
-                            desc,
-                        )? {
-                            return ::core::result::Result::Err(
-                                ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(method_spec.name),
-                            );
-                        }
-                    }
-
-                    for accessor_spec in #prototype_accessors_ident.iter() {
-                        let getter = match &accessor_spec.get {
-                            ::core::option::Option::Some(call) => {
-                                ::core::option::Option::Some(::otter_vm::__macro_support::Value::native_function(
-                                    ::otter_vm::__macro_support::bootstrap::native_from_call_with_value_roots(
-                                        heap,
-                                        accessor_spec.get_name,
-                                        0,
-                                        call.clone(),
-                                        &mut [&mut global_root, &mut ctor_value, &mut prototype_value],
-                                    )
-                                    .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?,
-                                ))
-                            }
-                            ::core::option::Option::None => ::core::option::Option::None,
-                        };
-                        // The getter is live across the setter allocation; thread
-                        // it as an extra root so `getter_root` tracks any move.
-                        let mut getter_root = getter.unwrap_or_else(::otter_vm::__macro_support::Value::undefined);
-                        let setter = match &accessor_spec.set {
-                            ::core::option::Option::Some(call) => {
-                                ::core::option::Option::Some(::otter_vm::__macro_support::Value::native_function(
-                                    ::otter_vm::__macro_support::bootstrap::native_from_call_with_value_roots(
-                                        heap,
-                                        accessor_spec.set_name,
-                                        1,
-                                        call.clone(),
-                                        &mut [
-                                            &mut global_root,
-                                            &mut ctor_value,
-                                            &mut prototype_value,
-                                            &mut getter_root,
-                                        ],
-                                    )
-                                    .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?,
-                                ))
-                            }
-                            ::core::option::Option::None => ::core::option::Option::None,
-                        };
-                        let getter = getter.map(|_| getter_root);
-                        let descriptor = ::otter_vm::__macro_support::object::PropertyDescriptor::accessor(
-                            getter,
-                            setter,
-                            accessor_spec.attrs.enumerable,
-                            accessor_spec.attrs.configurable,
-                        );
-                        let prototype = prototype_value
-                            .as_object()
-                            .expect("couch!: prototype stays an object across allocation");
-                        if !::otter_vm::__macro_support::object::define_own_property(
-                            prototype,
-                            heap,
-                            accessor_spec.name,
-                            descriptor,
-                        )? {
-                            return ::core::result::Result::Err(
-                                ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(
-                                    accessor_spec.name,
-                                ),
-                            );
-                        }
-                    }
-
-                    // Extra `method_specs = [path, ...]` paths — install each
-                    // pre-built `&[MethodSpec]` slice through the same
-                    // by-reference loop. Used by builtins (e.g. `Date`) whose
-                    // prototype method list is generated by a separate
-                    // declarative macro that produces a static slice.
-                    #(#extra_method_spec_iters)*
-
-                    // Prototype constants (e.g. per-kind
-                    // `TypedArray.prototype.BYTES_PER_ELEMENT`).
-                    for const_spec in #prototype_constants_ident.iter() {
-                        let value = match const_spec.value {
-                            ::otter_vm::__macro_support::ConstValue::Undefined => ::otter_vm::__macro_support::Value::undefined(),
-                            ::otter_vm::__macro_support::ConstValue::Null => ::otter_vm::__macro_support::Value::null(),
-                            ::otter_vm::__macro_support::ConstValue::Boolean(b) => ::otter_vm::__macro_support::Value::boolean(b),
-                            ::otter_vm::__macro_support::ConstValue::Number(n) => ::otter_vm::__macro_support::Value::number_f64(n),
-                        };
-                        let desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                            value,
-                            const_spec.attrs.writable,
-                            const_spec.attrs.enumerable,
-                            const_spec.attrs.configurable,
-                        );
-                        let prototype = prototype_value
-                            .as_object()
-                            .expect("couch!: prototype stays an object across allocation");
-                        if !::otter_vm::__macro_support::object::define_own_property(
-                            prototype,
-                            heap,
-                            const_spec.name,
-                            desc,
-                        )? {
-                            return ::core::result::Result::Err(
-                                ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed(const_spec.name),
-                            );
-                        }
-                    }
-                    let proto_desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                        prototype_value,
-                        false,
-                        false,
-                        false,
-                    );
-                    let ctor = ctor_value
-                        .as_native_function()
-                        .expect("couch!: constructor stays a native function across allocation");
-                    if !ctor.define_own_property(heap, "prototype", proto_desc)? {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("prototype"),
-                        );
-                    }
-                    // §19.4 — every builtin constructor whose
-                    // prototype carries methods/accessors gets a
-                    // `prototype.constructor = ctor` back-pointer
-                    // (writable / non-enumerable / configurable per
-                    // spec).
-                    let ctor_back_desc = ::otter_vm::__macro_support::object::PropertyDescriptor::data(
-                        ctor_value,
-                        true,
-                        false,
-                        true,
-                    );
-                    let prototype = prototype_value
-                        .as_object()
-                        .expect("couch!: prototype stays an object across allocation");
-                    if !::otter_vm::__macro_support::object::define_own_property(
-                        prototype,
-                        heap,
-                        "constructor",
-                        ctor_back_desc,
-                    )? {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("constructor"),
-                        );
-                    }
-                }
-
-                #bind_call
-                #post_install_call
-                ::core::result::Result::Ok(())
+                BUILTIN.install(heap, global)
             }
 
             #install_well_knowns_fn

@@ -694,12 +694,11 @@ mod tests {
                 vm.with_runtime_roots(|vm| {
                     let prototype_object = vm.escape_scoped(prototype).as_object().unwrap();
                     let statics_object = vm.escape_scoped(statics).as_object().unwrap();
-                    let class = ClassConstructor::new_with_roots(
+                    let class = ClassConstructor::new(
                         &mut vm.gc_heap,
                         Value::function(0),
                         prototype_object,
                         statics_object,
-                        &mut |_| {},
                     )
                     .unwrap();
                     let class = vm.scoped_value(scope, Value::class_constructor(class));

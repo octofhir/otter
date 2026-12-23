@@ -52,8 +52,7 @@ pub fn install_namespace_well_knowns(
     let Some(intl) = object::get(global, heap, "Intl").and_then(|value| value.as_object()) else {
         return Ok(());
     };
-    let mut builder =
-        ObjectBuilder::from_object_with_value_roots(heap, intl, vec![Value::object(global)]);
+    let mut builder = ObjectBuilder::from_object(heap, intl);
     builder.to_string_tag(well_known, "Intl")?;
     let _current = builder.build();
     Ok(())

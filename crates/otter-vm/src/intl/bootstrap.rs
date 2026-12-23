@@ -29,7 +29,6 @@ use crate::ValueWindow;
 use crate::intl::payload::IntlKind;
 use crate::js_surface::{Attr, JsSurfaceError, NamespaceBuilder, NamespaceSpec};
 use crate::object::{self, JsObject};
-use crate::rooting::RootScopeExt;
 use crate::{NativeCtx, NativeError, Value};
 
 /// `install_on` resolver for the per-kind constructors: returns the
@@ -45,16 +44,11 @@ pub fn intl_host(global: JsObject, heap: &mut otter_gc::GcHeap) -> JsObject {
 pub fn install(heap: &mut otter_gc::GcHeap, global: JsObject) -> Result<(), JsSurfaceError> {
     use crate::intrinsic_install::BuiltinIntrinsic;
 
-    let global_root = Value::object(global);
-    let mut intl =
-        NamespaceBuilder::from_spec_with_value_roots(heap, &INTL_SPEC, vec![global_root])?
-            .build()?;
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the namespace slot stays stationary through root preparation and
-    // global descriptor publication; the global is a registered realm root.
-    unsafe { roots.add_object(&mut intl) };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let intl = scope.local(NamespaceBuilder::from_spec(heap, &INTL_SPEC)?.build()?);
     // §8.1 — the namespace inherits the canonical realm Object prototype.
-    let object_prototype = match object::get(global, heap, "Object")
+    let object_prototype = match object::get(global.get(), heap, "Object")
         .and_then(|constructor| constructor.as_native_function())
     {
         Some(constructor) => constructor
@@ -65,23 +59,24 @@ pub fn install(heap: &mut otter_gc::GcHeap, global: JsObject) -> Result<(), JsSu
             }),
         None => None,
     };
+    let mut intl = intl.get();
     if let Some(prototype) = object_prototype
         && !object::set_prototype(&mut intl, heap, Some(prototype))?
     {
         return Err(JsSurfaceError::DefinePropertyFailed("Intl.[[Prototype]]"));
     }
-    crate::bootstrap::define_global_value(global, heap, "Intl", Value::object(intl))?;
+    crate::bootstrap::define_global_value(global.get(), heap, "Intl", Value::object(intl))?;
 
-    CollatorIntrinsic::install(heap, global)?;
-    NumberFormatIntrinsic::install(heap, global)?;
-    DateTimeFormatIntrinsic::install(heap, global)?;
-    PluralRulesIntrinsic::install(heap, global)?;
-    RelativeTimeFormatIntrinsic::install(heap, global)?;
-    ListFormatIntrinsic::install(heap, global)?;
-    DisplayNamesIntrinsic::install(heap, global)?;
-    SegmenterIntrinsic::install(heap, global)?;
-    LocaleIntrinsic::install(heap, global)?;
-    DurationFormatIntrinsic::install(heap, global)?;
+    CollatorIntrinsic::install(heap, global.get())?;
+    NumberFormatIntrinsic::install(heap, global.get())?;
+    DateTimeFormatIntrinsic::install(heap, global.get())?;
+    PluralRulesIntrinsic::install(heap, global.get())?;
+    RelativeTimeFormatIntrinsic::install(heap, global.get())?;
+    ListFormatIntrinsic::install(heap, global.get())?;
+    DisplayNamesIntrinsic::install(heap, global.get())?;
+    SegmenterIntrinsic::install(heap, global.get())?;
+    LocaleIntrinsic::install(heap, global.get())?;
+    DurationFormatIntrinsic::install(heap, global.get())?;
     Ok(())
 }
 

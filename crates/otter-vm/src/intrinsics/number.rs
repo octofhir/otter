@@ -82,7 +82,6 @@ fn pin_number_data_and_globals(
         crate::number::NumberValue::from_i32(0),
     )?;
 
-    let global_root = Value::object(global);
     let global_methods: &[(&'static str, u8, crate::native_function::NativeFastFn)] = &[
         ("parseInt", 2, number_parse_int_native),
         ("parseFloat", 1, number_parse_float_native),
@@ -97,8 +96,7 @@ fn pin_number_data_and_globals(
         ("eval", 1, global_eval),
     ];
     {
-        let mut global_builder =
-            ObjectBuilder::from_object_with_value_roots(heap, global, vec![global_root]);
+        let mut global_builder = ObjectBuilder::from_object(heap, global);
         for (name, length, call) in global_methods {
             global_builder.method(
                 name,

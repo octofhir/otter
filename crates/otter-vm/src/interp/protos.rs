@@ -901,14 +901,7 @@ impl Interpreter {
     /// global mutation happen during one mutator turn.
     pub fn install_global_class(&mut self, spec: &'static ClassSpec) -> Result<(), JsSurfaceError> {
         self.with_runtime_roots(|vm| {
-            let global_root = Value::object(vm.global_this);
-            let value = ClassBuilder::from_spec_with_raw_and_value_roots(
-                &mut vm.gc_heap,
-                spec,
-                Vec::new(),
-                vec![global_root],
-            )
-            .build()?;
+            let value = ClassBuilder::from_spec(&mut vm.gc_heap, spec).build()?;
             let descriptor = crate::object::PropertyDescriptor::data(
                 value,
                 spec.constructor.attrs.writable,

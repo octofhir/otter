@@ -18,14 +18,16 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-symbol-constructor>
 
+#![forbid(unsafe_code)]
+
 use crate::Value;
 use crate::ValueWindow;
 use crate::bootstrap::{
     install_iterator_well_knowns_post_bootstrap, native_static_with_value_roots,
 };
 use crate::js_surface::{JsSurfaceError, ObjectBuilder};
+use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject, PropertyDescriptor};
-use crate::rooting::RootScopeExt;
 use crate::{NativeCtx, NativeError};
 
 otter_macros::couch! {
@@ -250,30 +252,18 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     let proto_desc = symbol_ctor
         .own_property_descriptor(heap, "prototype")
         .map_err(JsSurfaceError::from)?;
-    let mut prototype = match proto_desc.and_then(|d| match d.kind {
+    let prototype = match proto_desc.and_then(|d| match d.kind {
         crate::object::DescriptorKind::Data { value } => value.as_object(),
         _ => None,
     }) {
         Some(p) => p,
         None => return Ok(()),
     };
-    let mut symbol_ctor_root = Value::native_function(symbol_ctor);
-    let mut prototype_root = Value::object(prototype);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the canonical prototype slot stays stationary until the entire
-    // allocating post-bootstrap wiring pass returns.
-    unsafe { roots.add_value(&mut prototype_root) };
-    let to_prim_fn = native_static_with_value_roots(
-        heap,
-        "[Symbol.toPrimitive]",
-        1,
-        symbol_proto_to_primitive,
-        &mut [&mut symbol_ctor_root, &mut prototype_root],
-    )
-    .map_err(JsSurfaceError::from)?;
-    prototype = prototype_root
-        .as_object()
-        .expect("Symbol prototype stays rooted");
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let prototype_root = scope.local(prototype);
+    let to_prim_fn =
+        NativeFunction::new_static(heap, "[Symbol.toPrimitive]", 1, symbol_proto_to_primitive)?;
+    let prototype = prototype_root.get();
     let to_primitive_sym = well_known.get(WellKnown::ToPrimitive);
     let to_prim_desc =
         PropertyDescriptor::data(Value::native_function(to_prim_fn), false, false, true);
@@ -290,7 +280,7 @@ pub fn install_symbol_well_knowns_post_bootstrap(
     // §25.5.1 / §28.1 so inherited reads (`Math.hasOwnProperty`,
     // `Object.prototype.value` shadowing during `ToPropertyDescriptor`)
     // resolve correctly.
-    let mut object_proto = match object::get(global, heap, "Object") {
+    let object_proto = match object::get(global, heap, "Object") {
         Some(constructor) if constructor.as_native_function().is_some() => constructor
             .as_native_function()
             .unwrap()
@@ -306,39 +296,22 @@ pub fn install_symbol_well_knowns_post_bootstrap(
         }
         _ => Value::null(),
     };
-    let mut namespace_roots = otter_gc::RootScope::new(heap);
-    // SAFETY: this prototype slot precedes the guard and survives every
-    // namespace state transition and to-string-tag allocation.
-    unsafe { namespace_roots.add_value(&mut object_proto) };
+    let object_proto = object_proto.as_object().map(|object| scope.local(object));
     for name in ["Math", "JSON", "Reflect", "Atomics"] {
         if let Some(mut namespace) =
             object::get(global, heap, name).and_then(|value| value.as_object())
         {
-            if let Some(prototype) = object_proto.as_object()
-                && !object::set_prototype(&mut namespace, heap, Some(prototype))?
+            if let Some(prototype) = &object_proto
+                && !object::set_prototype(&mut namespace, heap, Some(prototype.get()))?
             {
                 return Err(JsSurfaceError::DefinePropertyFailed(name));
             }
-            let mut builder = ObjectBuilder::from_object_with_value_roots(
-                heap,
-                namespace,
-                vec![Value::object(global), object_proto, prototype_root],
-            );
+            let mut builder = ObjectBuilder::from_object(heap, namespace);
             builder.to_string_tag(well_known, name)?;
             let _current = builder.build();
         }
     }
-    prototype = prototype_root
-        .as_object()
-        .expect("Symbol prototype stays rooted");
-    let mut builder = ObjectBuilder::from_object_with_value_roots(
-        heap,
-        prototype,
-        vec![Value::object(global), symbol_ctor_root],
-    );
-    builder.to_string_tag(well_known, "Symbol")?;
-    prototype_root = Value::object(builder.build());
-    debug_assert!(prototype_root.is_object());
+    ObjectBuilder::from_object(heap, prototype_root.get()).to_string_tag(well_known, "Symbol")?;
     crate::bootstrap_collections::install_collection_well_knowns_post_bootstrap(
         heap, global, well_known,
     )?;
@@ -409,7 +382,7 @@ fn install_constructor_species_accessor(
     )
     .map_err(JsSurfaceError::from)?;
     let species_sym = well_known.get(WellKnown::Species);
-    let installed = if let Some(f) = ctor_value.as_native_function() {
+    let installed = if let Some(f) = ctor_root.as_native_function() {
         f.define_own_symbol_property(
             heap,
             species_sym,
@@ -420,7 +393,7 @@ fn install_constructor_species_accessor(
                 ..Default::default()
             },
         )?
-    } else if let Some(mut obj) = ctor_value.as_object() {
+    } else if let Some(mut obj) = ctor_root.as_object() {
         crate::object::define_own_symbol_property_partial(
             &mut obj,
             heap,

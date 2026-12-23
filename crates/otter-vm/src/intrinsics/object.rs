@@ -6,18 +6,19 @@
 //! - Rooted installation of the `__proto__` getter/setter pair.
 //!
 //! # Invariants
-//! - The constructor, global, prototype, getter, and setter occupy canonical
-//!   root-scope slots until the `__proto__` accessor cell is installed.
+//! - The ordinary accessor builder retains the receiver and getter while
+//!   allocating the setter, then publishes one complete descriptor.
 //! - Primitive boxing and active-constructor identity use traced realm
 //!   intrinsics, independently of mutable global constructor bindings.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-object-constructor>
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::js_surface::JsSurfaceError;
-use crate::object::{self, JsObject, PropertyDescriptor};
-use crate::rooting::RootScopeExt;
+use crate::object::JsObject;
 use crate::{NativeCtx, NativeError, Value, object_statics};
 
 otter_macros::couch! {
@@ -31,74 +32,35 @@ otter_macros::couch! {
     post_install = install_proto_proto_accessor,
 }
 
-/// §B.2.2.1 `Object.prototype.__proto__` — accessor pair. Pinned in
-/// post_install because the getter / setter need the prototype value
-/// passed through `value_roots` so the closure metadata keeps the
-/// prototype alive across allocator GCs.
-///
-/// <https://tc39.es/ecma262/#sec-object.prototype.__proto__>
+/// Install the Annex B accessor after the ordinary prototype methods.
 fn install_proto_proto_accessor(
     heap: &mut otter_gc::GcHeap,
-    global: JsObject,
+    _global: JsObject,
     ctor: crate::native_function::NativeFunction,
 ) -> Result<(), JsSurfaceError> {
-    let mut ctor_root = Value::native_function(ctor);
-    let mut global_root = Value::object(global);
-    let mut proto_root = Value::undefined();
-    let mut getter_root = Value::undefined();
-    let mut setter_root = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: every canonical slot precedes the scope and remains live through
-    // the complete accessor-pair installation.
-    unsafe {
-        roots.add_value(&mut ctor_root);
-        roots.add_value(&mut global_root);
-        roots.add_value(&mut proto_root);
-        roots.add_value(&mut getter_root);
-        roots.add_value(&mut setter_root);
-    }
-    let ctor = ctor_root
-        .as_native_function()
-        .expect("Object constructor remains rooted");
-    let descriptor = ctor
-        .own_property_descriptor(heap, "prototype")
-        .map_err(JsSurfaceError::from)?;
-    proto_root = match descriptor.and_then(|d| match d.kind {
-        crate::object::DescriptorKind::Data { value } => Some(value),
-        _ => None,
-    }) {
-        Some(value) if value.as_object().is_some() => value,
-        None => return Ok(()),
-        Some(_) => return Ok(()),
+    let Some(crate::object::DescriptorKind::Data { value }) = ctor
+        .own_property_descriptor(heap, "prototype")?
+        .map(|d| d.kind)
+    else {
+        return Ok(());
     };
-
-    getter_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
-            "get __proto__",
-            0,
-            object_statics::native_prototype_proto_get,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    setter_root = Value::native_function(
-        crate::bootstrap::native_static_with_value_roots(
-            heap,
-            "set __proto__",
-            1,
-            object_statics::native_prototype_proto_set,
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)?,
-    );
-    let desc = PropertyDescriptor::accessor(Some(getter_root), Some(setter_root), false, true);
-    let prototype = proto_root
-        .as_object()
-        .expect("Object.prototype remains rooted");
-    if !object::define_own_property(prototype, heap, "__proto__", desc)? {
-        return Err(JsSurfaceError::DefinePropertyFailed("__proto__"));
-    }
+    let Some(prototype) = value.as_object() else {
+        return Ok(());
+    };
+    crate::ObjectBuilder::from_object(heap, prototype).accessor_from_spec(
+        &crate::AccessorSpec {
+            name: "__proto__",
+            get_name: "get __proto__",
+            set_name: "set __proto__",
+            get: Some(crate::NativeCall::Static(
+                object_statics::native_prototype_proto_get,
+            )),
+            set: Some(crate::NativeCall::Static(
+                object_statics::native_prototype_proto_set,
+            )),
+            attrs: crate::Attr::builtin_function(),
+        },
+    )?;
     Ok(())
 }
 

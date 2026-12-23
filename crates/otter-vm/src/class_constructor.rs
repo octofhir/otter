@@ -15,6 +15,10 @@
 //! - [`CLASS_CONSTRUCTOR_BODY_TYPE_TAG`] — type-tag byte stored in the
 //!   GC header for runtime discrimination.
 //!
+//! # Invariants
+//! - The pending body traces its own inputs during allocation. Callers keep
+//!   the resulting class in a typed local until a traced owner takes over.
+//!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-class-definitions>
 //! - <https://tc39.es/ecma262/#sec-runtime-semantics-classdefinitionevaluation>
@@ -111,36 +115,26 @@ impl ClassConstructor {
         heap.record_write(self.inner, &layouts);
     }
 
-    /// Allocate a class constructor while exposing caller-owned roots
-    /// across the body allocation.
-    pub(crate) fn new_with_roots(
+    /// Allocate a class with all three initial edges in the pending body.
+    pub(crate) fn new(
         heap: &mut otter_gc::GcHeap,
         ctor: Value,
         prototype: JsObject,
         statics: JsObject,
-        external_visit: &mut otter_gc::heap::RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let prototype_root = Value::object(prototype);
-        let statics_root = Value::object(statics);
-        let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-            external_visit(visitor);
-            ctor.trace_value_slots(visitor);
-            prototype_root.trace_value_slots(visitor);
-            statics_root.trace_value_slots(visitor);
-        };
-        Ok(Self {
-            inner: heap.alloc_with_roots(
-                ClassConstructorBody {
-                    map: otter_gc::cell_map::TypeMap::NEW,
-                    ctor,
-                    prototype,
-                    statics,
-                    ctor_proto: Value::undefined(),
-                    constructor_layouts: crate::constructor_layout::ConstructorLayout::null(),
-                },
-                &mut visit,
-            )?,
-        })
+        let inner = heap.alloc(ClassConstructorBody {
+            map: otter_gc::cell_map::TypeMap::NEW,
+            ctor,
+            prototype,
+            statics,
+            ctor_proto: Value::undefined(),
+            constructor_layouts: crate::constructor_layout::ConstructorLayout::null(),
+        })?;
+        Ok(Self { inner })
+    }
+
+    pub(crate) fn handle(self) -> otter_gc::Gc<ClassConstructorBody> {
+        self.inner
     }
 
     /// Read the constructor's own [[Prototype]] identity slot.

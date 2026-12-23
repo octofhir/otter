@@ -89,8 +89,7 @@ Expansion:
   accessors, constants, and `Attr::global_binding()`.
 - `pub struct MathIntrinsic;` implementing `BuiltinIntrinsic` with
   the matching `NAME` / `FEATURE` constants. `install` body calls
-  `NamespaceBuilder::from_spec_with_value_roots(...).build()` and
-  `bootstrap::define_global_value(...)`.
+  `NamespaceBuilder::install_global(...)` to build and publish the namespace.
 - Generated installer goes into `BOOTSTRAP_ENTRIES` via
   `bootstrap_entry!(crate::intrinsics::math::MathIntrinsic)`.
 - The Rust functions (`native_abs`, …) are referenced by path; the
@@ -130,12 +129,10 @@ that throws `TypeError("not constructible directly")`; the call
 target is still required so the abstract ctor can produce
 diagnostics with the right name.
 
-Expansion mirrors `intrinsics/proxy.rs::install`: allocate the
-`NativeFunction` constructor via
-`native_constructor_static_with_value_roots`, define each static
-as an own data property on the constructor, install on `global`
-via `define_global`. Prototype methods get attached to the
-`prototype` slot of the constructor through the same builder path.
+The macro supplies a static `BuiltinSpec` to the VM. The installer selects
+the constructor kind, installs static and prototype descriptors, links
+`prototype.constructor`, then publishes the binding and runs the optional
+post-install hook. Only the installer manages temporary handles.
 
 ### `raft!` — grouped method spec
 

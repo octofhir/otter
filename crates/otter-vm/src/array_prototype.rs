@@ -595,26 +595,23 @@ pub(crate) fn install_array_well_knowns_post_bootstrap(
     let object::DescriptorKind::Data { value } = descriptor.kind else {
         return Ok(());
     };
-    let Some(mut prototype) = value.as_object() else {
+    let Some(prototype) = value.as_object() else {
         return Ok(());
     };
-    let mut global_root = Value::object(global);
-    let mut prototype_root = Value::object(prototype);
-    let values_fn = crate::bootstrap::native_static_with_value_roots(
-        heap,
-        "values",
-        0,
-        native_values_iter,
-        &mut [&mut global_root, &mut prototype_root],
-    )
-    .map_err(JsSurfaceError::from)?;
-    let values_value = Value::native_function(values_fn);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let prototype = scope.local(prototype);
+    let values_fn =
+        crate::native_function::NativeFunction::new_static(heap, "values", 0, native_values_iter)?;
+    let values = scope.local(values_fn.handle());
+    let mut prototype = prototype.get();
     if !object::define_own_property_partial(
         &mut prototype,
         heap,
         "values",
         PartialPropertyDescriptor {
-            value: Some(values_value),
+            value: Some(Value::native_function(
+                crate::native_function::NativeFunction::from_gc(values.get()),
+            )),
             writable: Some(true),
             enumerable: Some(false),
             configurable: Some(true),
@@ -628,7 +625,9 @@ pub(crate) fn install_array_well_knowns_post_bootstrap(
         heap,
         well_known.get(WellKnown::Iterator),
         PartialPropertyDescriptor {
-            value: Some(values_value),
+            value: Some(Value::native_function(
+                crate::native_function::NativeFunction::from_gc(values.get()),
+            )),
             writable: Some(true),
             enumerable: Some(false),
             configurable: Some(true),
@@ -649,7 +648,7 @@ pub(crate) fn install_array_well_knowns_post_bootstrap(
 /// configurable.
 fn install_array_unscopables(
     heap: &mut otter_gc::GcHeap,
-    mut prototype: object::JsObject,
+    prototype: object::JsObject,
     well_known: &WellKnownSymbols,
 ) -> Result<(), JsSurfaceError> {
     const UNSCOPABLES: &[&str] = &[
@@ -670,12 +669,9 @@ fn install_array_unscopables(
         "toSpliced",
         "values",
     ];
-    let mut prototype_root = Value::object(prototype);
-    let mut list = crate::intrinsics::shared::alloc_object_with_value_roots_pub(
-        heap,
-        &mut [&mut prototype_root],
-    )
-    .map_err(JsSurfaceError::from)?;
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let prototype = scope.local(prototype);
+    let mut list = crate::ObjectBuilder::new(heap)?.build();
     if !object::set_prototype(&mut list, heap, None)? {
         return Err(JsSurfaceError::DefinePropertyFailed(
             "@@unscopables.[[Prototype]]",
@@ -697,6 +693,7 @@ fn install_array_unscopables(
             return Err(JsSurfaceError::DefinePropertyFailed("[[BuiltinProperty]]"));
         };
     }
+    let mut prototype = prototype.get();
     if !object::define_own_symbol_property_partial(
         &mut prototype,
         heap,

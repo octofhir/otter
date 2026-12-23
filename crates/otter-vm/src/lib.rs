@@ -41,8 +41,8 @@ extern crate self as otter_vm;
 /// the downstream crate. It is not a stable embedding API.
 #[doc(hidden)]
 pub mod __macro_support {
-    // Installer signatures and root scopes are engine plumbing, not extension APIs.
-    pub use otter_gc::{GcHeap, RootScope};
+    pub use crate::js_surface::builtin::{BuiltinSpec, ConstructorKind};
+    pub use otter_gc::GcHeap;
 
     pub use crate::bootstrap::BootstrapFeatures;
     pub use crate::intrinsic_install::BuiltinIntrinsic;
@@ -52,7 +52,7 @@ pub mod __macro_support {
         MethodSpec, NamespaceBuilder, NamespaceSpec, NativeCall, NativeCtx, NativeError,
         ObjectBuilder, Value, ValueWindow, VmIntrinsicFunction,
     };
-    pub use crate::{bootstrap, groom, intrinsic_install, marshal, object, pelt, rooting, string};
+    pub use crate::{bootstrap, groom, intrinsic_install, marshal, object, pelt, string};
 }
 
 pub(crate) mod abstract_ops;

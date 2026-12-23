@@ -21,7 +21,8 @@
 //! - Builders are lifetime-bound to a mutable heap borrow and carry
 //!   a raw-pointer marker so they remain `!Send + !Sync`.
 //! - Native-context builders remain inside the context's registered runtime
-//!   turn; they retain owned pending values, never runtime root-slot snapshots.
+//!   turn. Each allocating operation protects the receiver and reloads it
+//!   even on failure. Sibling objects live in typed locals until publication.
 //! - Every object store goes through [`crate::object`] descriptor
 //!   APIs so write barriers fire; allocation failures remain typed.
 //! - Realm string tags root their receiver, symbol and string through the
@@ -32,14 +33,18 @@
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-property-attributes>
 //! - <https://tc39.es/ecma262/#sec-ecmascript-function-objects>
-//! - [JS surface builders](../../../docs/book/src/extensions/js-surface-builders.md)
+//! - [JS surface builders](../../../docs/site/src/content/docs/extensions/js-surface-builders.md)
+
+#![forbid(unsafe_code)]
+
+use otter_gc::{GcHeap, HandleScope};
+pub(crate) mod builtin;
 
 use std::marker::PhantomData;
 
 use crate::native_function::{NativeCall, NativeFunction};
 use crate::number::NumberValue;
 use crate::object::{self, JsObject, PropertyDescriptor, PropertyFlags};
-use crate::rooting::RootScopeExt;
 use crate::{ClassConstructor, NativeCtx, Value};
 
 /// Explicit JavaScript property attributes.
@@ -209,241 +214,51 @@ pub struct NamespaceSpec {
     pub attrs: Attr,
 }
 
-fn visit_value_roots(
-    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) {
-    for value in value_roots.iter_mut() {
-        value.trace_value_slot_mut(visitor);
-    }
-    for slice in slice_roots.iter_mut() {
-        for value in slice.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    }
-}
-
-fn visit_raw_and_value_roots(
-    visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    raw_roots: &[*mut otter_gc::raw::RawGc],
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) {
-    for &slot in raw_roots {
-        visitor(slot);
-    }
-    visit_value_roots(visitor, value_roots, slice_roots);
-}
-
-fn alloc_object_with_roots(
-    heap: &mut otter_gc::GcHeap,
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visit_value_roots(visitor, value_roots, slice_roots);
-    };
-    object::alloc_dictionary_object_with_roots(heap, &mut external_visit)
-}
-
-fn alloc_object_with_raw_roots(
-    heap: &mut otter_gc::GcHeap,
-    raw_roots: &[*mut otter_gc::raw::RawGc],
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visit_raw_and_value_roots(visitor, raw_roots, value_roots, slice_roots);
-    };
-    object::alloc_dictionary_object_with_roots(heap, &mut external_visit)
-}
-
-fn native_from_call_with_raw_roots(
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: NativeCall,
-    raw_roots: &[*mut otter_gc::raw::RawGc],
-    value_roots: &mut [&mut Value],
-    slice_roots: &mut [&mut [Value]],
-) -> Result<NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visit_raw_and_value_roots(visitor, raw_roots, value_roots, slice_roots);
-    };
-    NativeFunction::from_call_with_roots(heap, name, length, call, &mut external_visit)
-}
-
-/// A GC-rooted object handle the builder threads into every allocating call it
-/// makes.
-///
-/// The builder reaches its object *only* through this slot. Each native /
-/// object allocation the builder drives is handed [`Self::root`] in its
-/// external root set, so the collector rewrites the parked `Value` in place on a
-/// move; a later read through [`Self::get`] resolves the object's current
-/// location and can never dereference a vacated cell, no matter how the
-/// builder's allocations are ordered. There is no bare `JsObject` field to
-/// desync — this is the internally-enforced form of the post-alloc "refresh the
-/// receiver handle" pattern the builder methods used to bolt on by hand.
-struct RootedObject {
-    /// The object as a rooted `Value`; kept current by every allocation that
-    /// threads [`Self::root`].
-    slot: Value,
-}
-
-impl RootedObject {
-    fn new(object: JsObject) -> Self {
-        Self {
-            slot: Value::object(object),
-        }
-    }
-
-    /// The object's current location, resolved through the collector-tracked
-    /// slot.
-    fn get(&self) -> JsObject {
-        self.slot
-            .as_object()
-            .expect("builder object handle stays an object across allocations")
-    }
-
-    /// Re-park the handle an in-place define refreshed. A define roots only its
-    /// own receiver (not this slot), so its relocation is reflected back here.
-    fn store(&mut self, object: JsObject) {
-        self.slot = Value::object(object);
-    }
-}
-
-/// Mutator-bound builder for an ordinary object.
-///
-/// The builder object lives in a [`RootedObject`] slot that every allocating
-/// method threads into its root set, so the object is always resolved through a
-/// collector-tracked slot and no builder method can dereference a stale handle
-/// even if a future edit reorders the allocations.
-///
-/// Sibling values the *caller* holds in raw `Value` locals across builder calls
-/// are a different matter: the builder keeps them alive (they are traced as
-/// `value_roots`) but cannot rewrite the caller's copies. Native code that
-/// assembles a value out of several allocations should prefer
-/// [`crate::NativeCtx::scope`] and its `scoped_*` methods, where every
-/// intermediate handle is parked in the collector-traced handle arena.
+/// Ordinary object under construction. The exclusive heap borrow prevents
+/// collection between operations; allocating methods update the receiver.
 pub struct ObjectBuilder<'rt> {
-    heap: &'rt mut otter_gc::GcHeap,
-    object: RootedObject,
-    raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-    value_roots: Vec<Value>,
+    heap: &'rt mut GcHeap,
+    object: JsObject,
     _not_send_sync: PhantomData<*mut ()>,
 }
 
 impl<'rt> ObjectBuilder<'rt> {
-    /// Allocate a fresh object and bind the builder to `heap`.
-    pub fn new(heap: &'rt mut otter_gc::GcHeap) -> Result<Self, otter_gc::OutOfMemory> {
-        let object = alloc_object_with_roots(heap, &mut [], &mut [])?;
-        Ok(Self {
-            heap,
-            object: RootedObject::new(object),
-            raw_roots: Vec::new(),
-            value_roots: Vec::new(),
-            _not_send_sync: PhantomData,
-        })
+    /// Allocate a fresh dictionary object.
+    pub fn new(heap: &'rt mut GcHeap) -> Result<Self, otter_gc::OutOfMemory> {
+        let object = object::alloc_dictionary_object_with_roots(heap, &mut |_| {})?;
+        Ok(Self::from_object(heap, object))
     }
 
-    /// Allocate a fresh object through a native context.
-    pub fn new_in_ctx<'a>(
-        ctx: &'a mut NativeCtx<'_>,
-    ) -> Result<ObjectBuilder<'a>, otter_gc::OutOfMemory> {
+    /// Allocate in the native call's registered turn.
+    pub fn new_in_ctx(ctx: &'rt mut NativeCtx<'_>) -> Result<Self, otter_gc::OutOfMemory> {
         let object = ctx.alloc_object()?;
-        let mut value_roots = vec![*ctx.this_value()];
-        if let Some(new_target) = ctx.new_target() {
-            value_roots.push(*new_target);
-        }
-        Ok(ObjectBuilder::<'a>::from_object_with_value_roots(
-            ctx.heap_mut(),
+        Ok(Self::from_object_in_ctx(ctx, object))
+    }
+
+    /// Bind an existing receiver in the native call's registered turn.
+    pub fn from_object_in_ctx(ctx: &'rt mut NativeCtx<'_>, object: JsObject) -> Self {
+        Self::from_object(ctx.heap_mut(), object)
+    }
+
+    /// Bind an existing receiver without allocating.
+    pub fn from_object(heap: &'rt mut GcHeap, object: JsObject) -> Self {
+        Self {
+            heap,
             object,
-            value_roots,
-        ))
-    }
-
-    /// Bind a builder to an existing object through a native context,
-    /// preserving the native root set for later method/accessor allocation.
-    #[must_use]
-    pub fn from_object_in_ctx<'a>(
-        ctx: &'a mut NativeCtx<'_>,
-        object: JsObject,
-    ) -> ObjectBuilder<'a> {
-        let mut value_roots = vec![*ctx.this_value()];
-        if let Some(new_target) = ctx.new_target() {
-            value_roots.push(*new_target);
-        }
-        ObjectBuilder::<'a>::from_object_with_value_roots(ctx.heap_mut(), object, value_roots)
-    }
-
-    /// Bind a builder to an existing object.
-    #[must_use]
-    pub fn from_object(heap: &'rt mut otter_gc::GcHeap, object: JsObject) -> Self {
-        Self {
-            heap,
-            object: RootedObject::new(object),
-            raw_roots: Vec::new(),
-            value_roots: Vec::new(),
             _not_send_sync: PhantomData,
         }
     }
 
-    /// Bind a builder to an existing object while carrying additional
-    /// bootstrap/runtime roots across method allocation.
-    #[must_use]
-    pub fn from_object_with_value_roots(
-        heap: &'rt mut otter_gc::GcHeap,
-        object: JsObject,
-        value_roots: Vec<Value>,
-    ) -> Self {
-        Self {
-            heap,
-            object: RootedObject::new(object),
-            raw_roots: Vec::new(),
-            value_roots,
-            _not_send_sync: PhantomData,
-        }
-    }
-
-    /// Bind a builder to an existing object while carrying raw runtime root
-    /// slots and owned value roots across method/accessor allocation.
-    #[must_use]
-    pub fn from_object_with_raw_and_value_roots(
-        heap: &'rt mut otter_gc::GcHeap,
-        object: JsObject,
-        raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-        value_roots: Vec<Value>,
-    ) -> Self {
-        Self {
-            heap,
-            object: RootedObject::new(object),
-            raw_roots,
-            value_roots,
-            _not_send_sync: PhantomData,
-        }
-    }
-
-    /// Allocate a static builtin native function. The caller owns one
-    /// [`otter_gc::RootScope`] spanning the allocation and the subsequent
-    /// property definition, so this helper only has to publish audited raw
-    /// runtime slots that cannot be represented as `Value`s.
-    fn alloc_native(
+    fn define(
         &mut self,
         name: &'static str,
-        length: u8,
-        call: NativeCall,
-    ) -> Result<NativeFunction, JsSurfaceError> {
-        native_from_call_with_raw_roots(
-            self.heap,
-            name,
-            length,
-            call,
-            self.raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )
-        .map_err(JsSurfaceError::from)
+        descriptor: PropertyDescriptor,
+    ) -> Result<&mut Self, JsSurfaceError> {
+        if object::define_own_property_in_place(&mut self.object, self.heap, name, descriptor)? {
+            Ok(self)
+        } else {
+            Err(JsSurfaceError::DefinePropertyFailed(name))
+        }
     }
 
     /// Define a data property.
@@ -453,66 +268,46 @@ impl<'rt> ObjectBuilder<'rt> {
         value: Value,
         attrs: Attr,
     ) -> Result<&mut Self, JsSurfaceError> {
-        let mut value = value;
-        let mut roots = otter_gc::RootScope::new(self.heap);
-        // SAFETY: every registered field/local remains stationary until the
-        // property definition completes and the guard is dropped.
-        unsafe {
-            roots.add_value(&mut self.object.slot);
-            roots.add_value_vec(&mut self.value_roots);
-            for &slot in &self.raw_roots {
-                roots.add_raw_slot(slot);
-            }
-            roots.add_value(&mut value);
-        }
-        let mut object = self.object.get();
-        define_data_in_place(&mut object, self.heap, name, value, attrs)?;
-        self.object.store(object);
-        Ok(self)
+        self.define(
+            name,
+            PropertyDescriptor {
+                kind: object::DescriptorKind::Data { value },
+                flags: attrs.to_flags(),
+            },
+        )
     }
 
-    /// Install the realm's `@@toStringTag` with standard namespace attributes.
-    ///
-    /// The receiver, symbol and string remain rooted through allocation and
-    /// descriptor installation. Allocation failure is distinct from a rejected
-    /// property definition.
+    /// Attach a tag to a builtin's prototype after well-known symbols exist.
+    pub fn tag_prototype(
+        heap: &mut GcHeap,
+        host: JsObject,
+        name: &str,
+        well_known: &crate::symbol::WellKnownSymbols,
+        tag: &str,
+    ) -> Result<(), JsSurfaceError> {
+        if let Some(prototype) = builtin::constructor_prototype(heap, host, name)? {
+            ObjectBuilder::from_object(heap, prototype).to_string_tag(well_known, tag)?;
+        }
+        Ok(())
+    }
+
+    /// Install the realm's standard namespace tag.
     pub fn to_string_tag(
         &mut self,
         well_known: &crate::symbol::WellKnownSymbols,
         tag: &str,
     ) -> Result<&mut Self, JsSurfaceError> {
-        let mut symbol_root = Value::symbol(well_known.get(crate::symbol::WellKnown::ToStringTag));
-        let mut value_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(self.heap);
-        // SAFETY: the builder fields, locals and audited runtime slots remain
-        // stationary for this whole allocating operation and its descriptor write.
-        unsafe {
-            roots.add_value(&mut self.object.slot);
-            roots.add_value_vec(&mut self.value_roots);
-            roots.add_value(&mut symbol_root);
-            roots.add_value(&mut value_root);
-            for &slot in &self.raw_roots {
-                roots.add_raw_slot(slot);
-            }
-        }
-        value_root = Value::string(crate::JsString::from_str(tag, self.heap)?);
-        let symbol = symbol_root
-            .as_symbol(self.heap)
-            .expect("rooted well-known symbol");
-        let mut object = self.object.get();
+        let value = object::with_rooted_receiver(&mut self.object, self.heap, |heap, _| {
+            crate::JsString::from_str(tag, heap)
+        })?;
+        let symbol = well_known.get(crate::symbol::WellKnown::ToStringTag);
+        let descriptor = PropertyDescriptor::data(Value::string(value), false, false, true);
         let accepted = object::define_own_symbol_property_partial(
-            &mut object,
+            &mut self.object,
             self.heap,
             symbol,
-            object::PartialPropertyDescriptor {
-                value: Some(value_root),
-                writable: Some(false),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            },
+            object::PartialPropertyDescriptor::from_full(&descriptor),
         )?;
-        self.object.store(object);
         if accepted {
             Ok(self)
         } else {
@@ -533,23 +328,10 @@ impl<'rt> ObjectBuilder<'rt> {
         call: NativeCall,
         attrs: Attr,
     ) -> Result<&mut Self, JsSurfaceError> {
-        let mut native_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(self.heap);
-        // SAFETY: the builder fields and local root precede this guard and are
-        // not moved until both allocation and definition finish.
-        unsafe {
-            roots.add_value(&mut self.object.slot);
-            roots.add_value_vec(&mut self.value_roots);
-            for &slot in &self.raw_roots {
-                roots.add_raw_slot(slot);
-            }
-            roots.add_value(&mut native_root);
-        }
-        native_root = Value::native_function(self.alloc_native(name, length, call)?);
-        let mut object = self.object.get();
-        define_data_in_place(&mut object, self.heap, name, native_root, attrs)?;
-        self.object.store(object);
-        Ok(self)
+        let native = object::with_rooted_receiver(&mut self.object, self.heap, |heap, _| {
+            NativeFunction::from_call(heap, name, length, call)
+        })?;
+        self.property(name, Value::native_function(native), attrs)
     }
 
     /// Define a method from a static spec.
@@ -557,52 +339,45 @@ impl<'rt> ObjectBuilder<'rt> {
         self.method(spec.name, spec.length, spec.call.clone(), spec.attrs)
     }
 
-    /// Define an accessor property.
+    /// Install both halves as one descriptor. The getter may move while
+    /// allocating the setter; the descriptor owns both from then on.
     pub fn accessor_from_spec(&mut self, spec: &AccessorSpec) -> Result<&mut Self, JsSurfaceError> {
-        let mut getter_root = Value::undefined();
-        let mut setter_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(self.heap);
-        // SAFETY: builder fields and both locals precede the guard and remain
-        // stationary across getter allocation, setter allocation, and the
-        // potentially allocating descriptor installation.
-        unsafe {
-            roots.add_value(&mut self.object.slot);
-            roots.add_value_vec(&mut self.value_roots);
-            for &slot in &self.raw_roots {
-                roots.add_raw_slot(slot);
-            }
-            roots.add_value(&mut getter_root);
-            roots.add_value(&mut setter_root);
-        }
-        if let Some(call) = &spec.get {
-            getter_root =
-                Value::native_function(self.alloc_native(spec.get_name, 0, call.clone())?);
-        }
-        if let Some(call) = &spec.set {
-            setter_root =
-                Value::native_function(self.alloc_native(spec.set_name, 1, call.clone())?);
-        }
-        let getter = spec.get.as_ref().map(|_| getter_root);
-        let setter = spec.set.as_ref().map(|_| setter_root);
-        let descriptor = PropertyDescriptor::accessor(
-            getter,
-            setter,
-            spec.attrs.enumerable,
-            spec.attrs.configurable,
-        );
-        let mut object = self.object.get();
-        if object::define_own_property_in_place(&mut object, self.heap, spec.name, descriptor)? {
-            self.object.store(object);
-            Ok(self)
-        } else {
-            Err(JsSurfaceError::DefinePropertyFailed(spec.name))
-        }
+        let descriptor = object::with_rooted_receiver(&mut self.object, self.heap, |heap, _| {
+            let scope = HandleScope::new(heap.handle_stack());
+            let get = spec
+                .get
+                .clone()
+                .map(|call| NativeFunction::from_call(heap, spec.get_name, 0, call))
+                .transpose()?
+                .map(|f| scope.local(f.handle()));
+            let set = spec
+                .set
+                .clone()
+                .map(|call| NativeFunction::from_call(heap, spec.set_name, 1, call))
+                .transpose()?
+                .map(Value::native_function);
+            let get = get.map(|f| Value::native_function(NativeFunction::from_gc(f.get())));
+            Ok::<_, otter_gc::OutOfMemory>(PropertyDescriptor::accessor(
+                get,
+                set,
+                spec.attrs.enumerable,
+                spec.attrs.configurable,
+            ))
+        })?;
+        self.define(spec.name, descriptor)
     }
 
-    /// Finish object construction.
+    fn methods(&mut self, methods: &[MethodSpec]) -> Result<(), JsSurfaceError> {
+        for method in methods {
+            self.method_from_spec(method)?;
+        }
+        Ok(())
+    }
+
+    /// Finish object construction at the current location.
     #[must_use]
     pub fn build(self) -> JsObject {
-        self.object.get()
+        self.object
     }
 }
 
@@ -623,365 +398,158 @@ impl crate::Interpreter {
 
 /// Mutator-bound builder for constructor-shaped objects.
 pub struct ConstructorBuilder<'rt> {
-    heap: &'rt mut otter_gc::GcHeap,
+    heap: &'rt mut GcHeap,
     spec: &'static ConstructorSpec,
-    raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-    value_roots: Vec<Value>,
     _not_send_sync: PhantomData<*mut ()>,
 }
 
 impl<'rt> ConstructorBuilder<'rt> {
     /// Start from a static constructor spec.
-    #[must_use]
-    pub fn from_spec(heap: &'rt mut otter_gc::GcHeap, spec: &'static ConstructorSpec) -> Self {
+    pub fn from_spec(heap: &'rt mut GcHeap, spec: &'static ConstructorSpec) -> Self {
         Self {
             heap,
             spec,
-            raw_roots: Vec::new(),
-            value_roots: Vec::new(),
             _not_send_sync: PhantomData,
         }
     }
 
-    /// Start from a static constructor spec while carrying roots through
-    /// object/native-function allocation.
-    #[must_use]
-    pub fn from_spec_with_raw_and_value_roots(
-        heap: &'rt mut otter_gc::GcHeap,
-        spec: &'static ConstructorSpec,
-        raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-        value_roots: Vec<Value>,
-    ) -> Self {
-        Self {
-            heap,
-            spec,
-            raw_roots,
-            value_roots,
-            _not_send_sync: PhantomData,
-        }
-    }
-
-    /// Build a constructor object with `.prototype` and method bags.
+    /// Install the callable and both method bags.
     pub fn build(self) -> Result<JsObject, JsSurfaceError> {
-        let Self {
-            heap,
-            spec,
-            raw_roots,
-            mut value_roots,
-            _not_send_sync: _,
-        } = self;
-        let mut ctor_root = Value::undefined();
-        let mut proto_root = Value::undefined();
-        let mut function_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the owned root vector and canonical build slots all precede
-        // the guard and remain stationary until the constructor is complete.
-        unsafe {
-            roots.add_value_vec(&mut value_roots);
-            roots.add_value(&mut ctor_root);
-            roots.add_value(&mut proto_root);
-            roots.add_value(&mut function_root);
-        }
-        ctor_root = Value::object(alloc_object_with_raw_roots(
-            heap,
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-        proto_root = Value::object(alloc_object_with_raw_roots(
-            heap,
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-        function_root = Value::native_function(native_from_call_with_raw_roots(
-            heap,
-            spec.name,
-            spec.length,
-            spec.call.clone(),
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-        define_data(
-            ctor_root
-                .as_object()
-                .expect("constructor object stays rooted"),
-            heap,
+        let Self { heap, spec, .. } = self;
+        let scope = HandleScope::new(heap.handle_stack());
+        let mut prototype = ObjectBuilder::new(heap)?;
+        prototype.methods(spec.prototype_methods)?;
+        let prototype = scope.local(prototype.build());
+        let mut ctor = ObjectBuilder::new(heap)?;
+        let callable = object::with_rooted_receiver(&mut ctor.object, ctor.heap, |heap, _| {
+            NativeFunction::from_call(heap, spec.name, spec.length, spec.call.clone())
+        })?;
+        ctor.property(
             "call",
-            function_root,
+            Value::native_function(callable),
             Attr::builtin_function(),
         )?;
-        define_data(
-            ctor_root
-                .as_object()
-                .expect("constructor object stays rooted"),
-            heap,
-            "prototype",
-            proto_root,
-            Attr::data(),
-        )?;
-
-        let mut ctor_builder = ObjectBuilder::from_object_with_raw_and_value_roots(
-            heap,
-            ctor_root
-                .as_object()
-                .expect("constructor object stays rooted"),
-            raw_roots.clone(),
-            Vec::new(),
-        );
-        for method in spec.static_methods {
-            ctor_builder.method_from_spec(method)?;
-        }
-        ctor_root = Value::object(ctor_builder.build());
-
-        let mut proto_builder = ObjectBuilder::from_object_with_raw_and_value_roots(
-            heap,
-            proto_root
-                .as_object()
-                .expect("constructor prototype stays rooted"),
-            raw_roots,
-            Vec::new(),
-        );
-        for method in spec.prototype_methods {
-            proto_builder.method_from_spec(method)?;
-        }
-        let _ = proto_builder.build();
-        Ok(ctor_root
-            .as_object()
-            .expect("constructor object stays rooted through build"))
+        ctor.property("prototype", Value::object(prototype.get()), Attr::data())?;
+        ctor.methods(spec.static_methods)?;
+        Ok(ctor.build())
     }
 }
 
-/// Mutator-bound builder for class-shaped specs.
+/// Mutator-bound builder for a class constructor.
 pub struct ClassBuilder<'rt> {
-    heap: &'rt mut otter_gc::GcHeap,
+    heap: &'rt mut GcHeap,
     spec: &'static ClassSpec,
-    raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-    value_roots: Vec<Value>,
     _not_send_sync: PhantomData<*mut ()>,
 }
 
 impl<'rt> ClassBuilder<'rt> {
     /// Start from a static class spec.
-    #[must_use]
-    pub fn from_spec(heap: &'rt mut otter_gc::GcHeap, spec: &'static ClassSpec) -> Self {
+    pub fn from_spec(heap: &'rt mut GcHeap, spec: &'static ClassSpec) -> Self {
         Self {
             heap,
             spec,
-            raw_roots: Vec::new(),
-            value_roots: Vec::new(),
             _not_send_sync: PhantomData,
         }
     }
 
-    /// Start from a static class spec while carrying roots through
-    /// constructor/prototype/static method allocation.
-    #[must_use]
-    pub fn from_spec_with_raw_and_value_roots(
-        heap: &'rt mut otter_gc::GcHeap,
-        spec: &'static ClassSpec,
-        raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-        value_roots: Vec<Value>,
-    ) -> Self {
-        Self {
-            heap,
-            spec,
-            raw_roots,
-            value_roots,
-            _not_send_sync: PhantomData,
-        }
-    }
-
-    /// Build the class constructor value.
+    /// Publish the constructor backlink only after both method bags are ready.
     pub fn build(self) -> Result<Value, JsSurfaceError> {
-        let Self {
-            heap,
-            spec,
-            raw_roots,
-            mut value_roots,
-            _not_send_sync: _,
-        } = self;
-        let mut prototype_root = Value::undefined();
-        let mut statics_root = Value::undefined();
-        let mut constructor_root = Value::undefined();
-        let mut class_root = Value::undefined();
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the owned roots and all canonical build slots precede the
-        // guard and remain stationary until the class graph is complete.
-        unsafe {
-            roots.add_value_vec(&mut value_roots);
-            roots.add_value(&mut prototype_root);
-            roots.add_value(&mut statics_root);
-            roots.add_value(&mut constructor_root);
-            roots.add_value(&mut class_root);
+        let Self { heap, spec, .. } = self;
+        let scope = HandleScope::new(heap.handle_stack());
+        let ctor = &spec.constructor;
+        let mut statics = ObjectBuilder::new(heap)?;
+        statics.methods(ctor.static_methods)?;
+        let statics = scope.local(statics.build());
+        let mut prototype = ObjectBuilder::new(heap)?;
+        prototype.methods(ctor.prototype_methods)?;
+        for accessor in spec.prototype_accessors {
+            prototype.accessor_from_spec(accessor)?;
         }
-        prototype_root = Value::object(alloc_object_with_raw_roots(
+        let prototype = scope.local(prototype.build());
+        let callable = NativeFunction::from_call(heap, ctor.name, ctor.length, ctor.call.clone())?;
+        let class = ClassConstructor::new(
             heap,
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-        statics_root = Value::object(alloc_object_with_raw_roots(
-            heap,
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-        constructor_root = Value::native_function(native_from_call_with_raw_roots(
-            heap,
-            spec.constructor.name,
-            spec.constructor.length,
-            spec.constructor.call.clone(),
-            raw_roots.as_slice(),
-            &mut [],
-            &mut [],
-        )?);
-
-        {
-            let mut static_builder = ObjectBuilder::from_object_with_raw_and_value_roots(
-                heap,
-                statics_root.as_object().expect("class statics stay rooted"),
-                raw_roots.clone(),
-                Vec::new(),
-            );
-            for method in spec.constructor.static_methods {
-                static_builder.method_from_spec(method)?;
-            }
-            statics_root = Value::object(static_builder.build());
-        }
-
-        {
-            let mut prototype_builder = ObjectBuilder::from_object_with_raw_and_value_roots(
-                heap,
-                prototype_root
-                    .as_object()
-                    .expect("class prototype stays rooted"),
-                raw_roots.clone(),
-                Vec::new(),
-            );
-            for method in spec.constructor.prototype_methods {
-                prototype_builder.method_from_spec(method)?;
-            }
-            for accessor in spec.prototype_accessors {
-                prototype_builder.accessor_from_spec(accessor)?;
-            }
-            prototype_root = Value::object(prototype_builder.build());
-        }
-
-        let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            for &slot in &raw_roots {
-                visitor(slot);
-            }
-        };
-        class_root = Value::class_constructor(ClassConstructor::new_with_roots(
-            heap,
-            constructor_root,
-            prototype_root
-                .as_object()
-                .expect("class prototype stays rooted"),
-            statics_root.as_object().expect("class statics stay rooted"),
-            &mut external_visit,
-        )?);
-        define_data(
-            prototype_root
-                .as_object()
-                .expect("class prototype stays rooted"),
-            heap,
+            Value::native_function(callable),
+            prototype.get(),
+            statics.get(),
+        )?;
+        let class = scope.local(class.handle());
+        ObjectBuilder::from_object(heap, prototype.get()).property(
             "constructor",
-            class_root,
+            Value::class_constructor(ClassConstructor::from_gc(class.get())),
             Attr::builtin_function(),
         )?;
-        Ok(class_root)
+        Ok(Value::class_constructor(ClassConstructor::from_gc(
+            class.get(),
+        )))
     }
 }
 
-/// Mutator-bound builder for a namespace object.
+/// A namespace uses the ordinary object builder for every descriptor.
 pub struct NamespaceBuilder<'rt> {
-    heap: &'rt mut otter_gc::GcHeap,
+    object: ObjectBuilder<'rt>,
     spec: &'static NamespaceSpec,
-    object: JsObject,
-    raw_roots: Vec<*mut otter_gc::raw::RawGc>,
-    value_roots: Vec<Value>,
-    _not_send_sync: PhantomData<*mut ()>,
 }
 
 impl<'rt> NamespaceBuilder<'rt> {
-    /// Allocate a namespace object from a static spec.
+    /// Allocate a namespace from a static spec.
     pub fn from_spec(
-        heap: &'rt mut otter_gc::GcHeap,
+        heap: &'rt mut GcHeap,
         spec: &'static NamespaceSpec,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let object = alloc_object_with_roots(heap, &mut [], &mut [])?;
         Ok(Self {
-            heap,
+            object: ObjectBuilder::new(heap)?,
             spec,
-            object,
-            raw_roots: Vec::new(),
-            value_roots: Vec::new(),
-            _not_send_sync: PhantomData,
         })
     }
 
-    /// Allocate a namespace object from a static spec while carrying
-    /// bootstrap/runtime roots across method/accessor allocation.
-    pub fn from_spec_with_value_roots(
-        heap: &'rt mut otter_gc::GcHeap,
+    /// Allocate a namespace through a native context.
+    pub fn from_spec_in_ctx(
+        ctx: &'rt mut NativeCtx<'_>,
         spec: &'static NamespaceSpec,
-        mut value_roots: Vec<Value>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
-        let object = alloc_object_with_roots(heap, &mut [], &mut [value_roots.as_mut_slice()])?;
         Ok(Self {
-            heap,
+            object: ObjectBuilder::new_in_ctx(ctx)?,
             spec,
-            object,
-            raw_roots: Vec::new(),
-            value_roots,
-            _not_send_sync: PhantomData,
         })
     }
 
-    /// Allocate a namespace object through a native context.
-    pub fn from_spec_in_ctx<'a>(
-        ctx: &'a mut NativeCtx<'_>,
-        spec: &'static NamespaceSpec,
-    ) -> Result<NamespaceBuilder<'a>, otter_gc::OutOfMemory> {
-        let object = ctx.alloc_object()?;
-        let mut value_roots = vec![*ctx.this_value()];
-        if let Some(new_target) = ctx.new_target() {
-            value_roots.push(*new_target);
-        }
-        Ok(NamespaceBuilder {
-            heap: ctx.heap_mut(),
-            spec,
-            object,
-            raw_roots: Vec::new(),
-            value_roots,
-            _not_send_sync: PhantomData,
-        })
-    }
-
-    /// Install all constants, methods, and accessors on the object.
-    pub fn build(self) -> Result<JsObject, JsSurfaceError> {
-        let mut object = ObjectBuilder::from_object_with_raw_and_value_roots(
-            self.heap,
-            self.object,
-            self.raw_roots,
-            self.value_roots,
-        );
+    /// Install constants, methods and accessors in specification order.
+    pub fn build(mut self) -> Result<JsObject, JsSurfaceError> {
         for property in self.spec.constants {
-            object.property_from_spec(property)?;
+            self.object.property_from_spec(property)?;
         }
-        for method in self.spec.methods {
-            object.method_from_spec(method)?;
-        }
+        self.object.methods(self.spec.methods)?;
         for accessor in self.spec.accessors {
-            object.accessor_from_spec(accessor)?;
+            self.object.accessor_from_spec(accessor)?;
         }
-        // Return the builder's refreshed handle, not `self.object`: the
-        // installs above can relocate the namespace object, and the inner
-        // builder tracked the move while `self.object` stayed at the old offset.
-        Ok(object.build())
+        Ok(self.object.build())
+    }
+
+    /// Install a generated namespace while retaining the actual realm global.
+    pub fn install_global(
+        heap: &'rt mut GcHeap,
+        global: JsObject,
+        spec: &'static NamespaceSpec,
+        link_object_prototype: bool,
+    ) -> Result<(), JsSurfaceError> {
+        let scope = HandleScope::new(heap.handle_stack());
+        let global = scope.local(global);
+        let mut namespace = NamespaceBuilder::from_spec(heap, spec)?.build()?;
+        if link_object_prototype
+            && let Some(ctor) =
+                object::get(global.get(), heap, "Object").and_then(|v| v.as_object())
+            && let Some(proto) = object::get(ctor, heap, "prototype").and_then(|v| v.as_object())
+            && !object::set_prototype(&mut namespace, heap, Some(proto))?
+        {
+            return Err(JsSurfaceError::DefinePropertyFailed("[[Prototype]]"));
+        }
+        crate::bootstrap::define_global_value(
+            global.get(),
+            heap,
+            spec.name,
+            Value::object(namespace),
+        )
     }
 }
 
@@ -1000,38 +568,6 @@ pub enum JsSurfaceError {
 impl From<otter_gc::OutOfMemory> for JsSurfaceError {
     fn from(error: otter_gc::OutOfMemory) -> Self {
         Self::OutOfMemory(error)
-    }
-}
-
-fn define_data(
-    object: JsObject,
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    value: Value,
-    attrs: Attr,
-) -> Result<(), JsSurfaceError> {
-    let mut object = object;
-    define_data_in_place(&mut object, heap, name, value, attrs)
-}
-
-/// [`define_data`] that reflects any relocation the write drove back into
-/// `object`, so a builder chaining several properties never writes through a
-/// stale handle when an intermediate allocation moves the receiver.
-fn define_data_in_place(
-    object: &mut JsObject,
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    value: Value,
-    attrs: Attr,
-) -> Result<(), JsSurfaceError> {
-    let descriptor = PropertyDescriptor {
-        kind: crate::object::DescriptorKind::Data { value },
-        flags: attrs.to_flags(),
-    };
-    if object::define_own_property_in_place(object, heap, name, descriptor)? {
-        Ok(())
-    } else {
-        Err(JsSurfaceError::DefinePropertyFailed(name))
     }
 }
 
@@ -1089,7 +625,7 @@ mod tests {
         get_name: "get answer",
         set_name: "set answer",
         get: Some(NativeCall::Static(one)),
-        set: None,
+        set: Some(NativeCall::Static(construct)),
         attrs: Attr::new(false, false, true),
     }];
 
@@ -1132,6 +668,58 @@ mod tests {
             native.call_target(&heap),
             NativeCallTarget::Static(_)
         ));
+    }
+
+    #[test]
+    fn class_and_constructor_survive_moving_installs_at_every_stride() {
+        for stride in 1..=16 {
+            let mut heap = object::fixture_heap();
+            heap.set_gc_stress(stride, false);
+            let before = heap.gc_stats().minor_slot_updates;
+            let class = ClassBuilder::from_spec(&mut heap, &CLASS_SPEC)
+                .build()
+                .unwrap();
+            let proto = class.as_class_constructor().unwrap().prototype(&heap);
+            assert_eq!(object::get(proto, &heap, "constructor"), Some(class));
+            let accessor = object::get_own_descriptor(proto, &heap, "answer").unwrap();
+            let object::DescriptorKind::Accessor {
+                getter: Some(get),
+                setter: Some(set),
+            } = accessor.kind
+            else {
+                panic!("missing accessor pair at stride {stride}");
+            };
+            assert_eq!(
+                get.as_native_function().unwrap().name_string(&heap),
+                "get answer"
+            );
+            assert_eq!(
+                set.as_native_function().unwrap().name_string(&heap),
+                "set answer"
+            );
+            let ctor = ConstructorBuilder::from_spec(&mut heap, &CLASS_SPEC.constructor)
+                .build()
+                .unwrap();
+            let call = object::get(ctor, &heap, "call")
+                .unwrap()
+                .as_native_function()
+                .unwrap();
+            assert_eq!(call.name_string(&heap), "Widget");
+            let proto = object::get(ctor, &heap, "prototype")
+                .unwrap()
+                .as_object()
+                .unwrap();
+            assert!(
+                object::get(proto, &heap, "valueOf")
+                    .unwrap()
+                    .as_native_function()
+                    .is_some()
+            );
+            assert!(
+                heap.gc_stats().minor_slot_updates > before,
+                "stride {stride}"
+            );
+        }
     }
 
     #[test]

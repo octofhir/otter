@@ -22,93 +22,13 @@
 //! - [`crate::runtime_cx::NativeScope`]
 //! - [`crate::js_surface`]
 
-use crate::js_surface::{Attr, JsSurfaceError};
+#![forbid(unsafe_code)]
+
+use crate::js_surface::{Attr, JsSurfaceError, ObjectBuilder};
 use crate::object::{self, JsObject, PropertyDescriptor};
-use crate::rooting::RootScopeExt;
 use crate::{NativeCtx, NativeError, Value, VmGetOutcome, VmPropertyKey, descriptor_value};
 
-/// `pub` re-export of [`alloc_object_with_value_roots`] for use by
-/// the macro-generated `install` bodies in `crates/otter-macros`
-/// (the `couch!` macro allocates an empty prototype object before
-/// pinning methods on it). Hand-written installers continue to use
-/// the `pub(crate)` form directly.
-pub fn alloc_object_with_value_roots_pub(
-    heap: &mut otter_gc::GcHeap,
-    value_roots: &mut [&mut Value],
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    alloc_object_with_value_roots(heap, value_roots)
-}
-
-/// Allocate an empty object while keeping the supplied `value_roots`
-/// alive across the allocation.
-pub(crate) fn alloc_object_with_value_roots(
-    heap: &mut otter_gc::GcHeap,
-    value_roots: &mut [&mut Value],
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    object::alloc_dictionary_object_with_roots(heap, &mut external_visit)
-}
-
-/// Allocate a static native constructor with `value_roots` kept live.
-///
-/// `pub` because the `couch!` macro expands generated `install`
-/// bodies to call this helper from outside `otter-vm`. Hand-written
-/// installers inside the crate continue to use the
-/// `bootstrap::native_constructor_static_with_value_roots` re-export.
-pub fn native_constructor_static_with_value_roots(
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeFastFn,
-    value_roots: &mut [&mut Value],
-) -> Result<crate::native_function::NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    crate::native_function::NativeFunction::new_constructor_static_with_roots(
-        heap,
-        name,
-        length,
-        call,
-        &mut external_visit,
-    )
-}
-
-/// [`native_constructor_static_with_value_roots`] for a constructor whose
-/// body fills in the ordinary receiver `[[Construct]]` creates from
-/// `new.target`; `couch!` emits it for `ordinary_receiver = true`.
-pub fn native_receiver_constructor_static_with_value_roots(
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeFastFn,
-    value_roots: &mut [&mut Value],
-) -> Result<crate::native_function::NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    crate::native_function::NativeFunction::new_receiver_constructor_static_with_roots(
-        heap,
-        name,
-        length,
-        call,
-        &mut external_visit,
-    )
-}
-
-/// Allocate a static native non-constructor with `value_roots` kept live.
-///
-/// `pub` for the same reason as
-/// [`native_constructor_static_with_value_roots`]: the `couch!` /
-/// `lodge!` macros call it from their generated `install` bodies.
+/// Allocate a static function with borrowed pending values.
 pub fn native_static_with_value_roots(
     heap: &mut otter_gc::GcHeap,
     name: &'static str,
@@ -122,37 +42,6 @@ pub fn native_static_with_value_roots(
         }
     };
     crate::native_function::NativeFunction::new_static_with_roots(
-        heap,
-        name,
-        length,
-        call,
-        &mut external_visit,
-    )
-}
-
-/// Allocate a native function from a full [`crate::NativeCall`] target with
-/// `value_roots` kept live.
-///
-/// `pub` for the `couch!` macro's generated `install` body: unlike
-/// [`native_static_with_value_roots`] (which only takes the `NativeFastFn` of a
-/// `NativeCall::Static`), this accepts every `NativeCall` variant — including
-/// the `VmIntrinsic` fast-path targets many builtin prototype methods use — so
-/// the prototype install loop can build methods by reference without dropping to
-/// the `ObjectBuilder`. Mirrors the allocation `crate::ObjectBuilder::method`
-/// performs.
-pub fn native_from_call_with_value_roots(
-    heap: &mut otter_gc::GcHeap,
-    name: &'static str,
-    length: u8,
-    call: crate::native_function::NativeCall,
-    value_roots: &mut [&mut Value],
-) -> Result<crate::native_function::NativeFunction, otter_gc::OutOfMemory> {
-    let mut external_visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for value in value_roots.iter_mut() {
-            value.trace_value_slot_mut(visitor);
-        }
-    };
-    crate::native_function::NativeFunction::from_call_with_roots(
         heap,
         name,
         length,
@@ -243,50 +132,19 @@ pub(crate) fn native_new_target_prototype(
     })
 }
 
-/// Install an empty `<name>` global with a fresh prototype slot.
-/// Used by `Intl` / `Temporal` / `AggregateError` until each ships a
-/// real implementation.
+/// Install an empty global with a fresh prototype slot.
 pub(crate) fn install_placeholder(
     name: &'static str,
     heap: &mut otter_gc::GcHeap,
     global: JsObject,
 ) -> Result<(), JsSurfaceError> {
-    let mut global_root = Value::object(global);
-    let mut placeholder_root = Value::undefined();
-    let mut proto_root = Value::undefined();
-    let mut scope = otter_gc::RootScope::new(heap);
-    // SAFETY: all three canonical slots precede the guard and remain live
-    // until the placeholder has been attached to the current global object.
-    unsafe {
-        scope.add_value(&mut global_root);
-        scope.add_value(&mut placeholder_root);
-        scope.add_value(&mut proto_root);
-    }
-    placeholder_root = Value::object(alloc_object_with_value_roots(
-        heap,
-        &mut [&mut global_root],
-    )?);
-    proto_root = Value::object(alloc_object_with_value_roots(
-        heap,
-        &mut [&mut global_root, &mut placeholder_root],
-    )?);
-    let mut placeholder = placeholder_root
-        .as_object()
-        .expect("placeholder stays rooted across prototype allocation");
-    if !object::define_own_property_in_place(
-        &mut placeholder,
-        heap,
-        "prototype",
-        PropertyDescriptor::data(proto_root, true, true, true),
-    )? {
-        return Err(JsSurfaceError::DefinePropertyFailed("prototype"));
-    }
-    placeholder_root = Value::object(placeholder);
-    let global = global_root
-        .as_object()
-        .expect("rooted global remains an object");
-    define_global(global, heap, name, placeholder_root)?;
-    Ok(())
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let global = scope.local(global);
+    let prototype = scope.local(ObjectBuilder::new(heap)?.build());
+    let mut builder = ObjectBuilder::new(heap)?;
+    builder.property("prototype", Value::object(prototype.get()), Attr::data())?;
+    let placeholder = builder.build();
+    define_global(global.get(), heap, name, Value::object(placeholder))
 }
 
 /// Install `name = value` on `global` with the standard

@@ -182,23 +182,21 @@ fn actual_class_owner_proves_split_base_independently_of_static_chain() {
         let statics = vm.scoped_object(scope).unwrap();
         let proto_now = vm.escape_scoped(prototype).as_object().unwrap();
         let statics_now = vm.escape_scoped(statics).as_object().unwrap();
-        let base = crate::class_constructor::ClassConstructor::new_with_roots(
+        let base = crate::class_constructor::ClassConstructor::new(
             &mut vm.gc_heap,
             Value::function(9),
             proto_now,
             statics_now,
-            &mut |_| {},
         )
         .unwrap();
         let base = vm.scoped_value(scope, Value::class_constructor(base));
         let proto_now = vm.escape_scoped(prototype).as_object().unwrap();
         let statics_now = vm.escape_scoped(statics).as_object().unwrap();
-        let child = crate::class_constructor::ClassConstructor::new_with_roots(
+        let child = crate::class_constructor::ClassConstructor::new(
             &mut vm.gc_heap,
             Value::function(10),
             proto_now,
             statics_now,
-            &mut |_| {},
         )
         .unwrap();
         let child = vm.scoped_value(scope, Value::class_constructor(child));

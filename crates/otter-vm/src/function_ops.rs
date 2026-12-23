@@ -240,14 +240,10 @@ impl Interpreter {
             .as_object()
             .ok_or(VmError::TypeMismatch)?;
         let class = self.with_allocation_roots(stack, |vm| {
-            ClassConstructor::new_with_roots(&mut vm.gc_heap, ctor, prototype, statics, &mut |_| {})
+            ClassConstructor::new(&mut vm.gc_heap, ctor, prototype, statics)
         })?;
-        let mut class_root = Value::class_constructor(class);
-        let mut pending_roots = otter_gc::RootScope::new(&mut self.gc_heap);
-        // SAFETY: the new class slot remains stationary through state-root
-        // preparation. Its constructor/prototype/statics children are traced
-        // even before the VM destination is published.
-        unsafe { pending_roots.add_value(&mut class_root) };
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+        let class_root = scope.local(class.handle());
         // §15.7.14 — a static member named `name`/`length` suppresses
         // the constructor's virtual metadata property entirely (the
         // class never receives the implicit own `name`): mark it
@@ -314,9 +310,7 @@ impl Interpreter {
         // shape-advancing `constructor` install below may scavenge while
         // allocating a hidden-class child, and the register slot is GC-rooted
         // (the bare `class` local is not), so it is forwarded across the move.
-        let class = class_root
-            .as_class_constructor()
-            .ok_or(VmError::TypeMismatch)?;
+        let class = ClassConstructor::from_gc(class_root.get());
         write_register(&mut stack[frame_idx], dst, Value::class_constructor(class))?;
         // §15.7.10 ClassDefinitionEvaluation step 24 — install
         // `C.prototype.constructor = C` so reflective probes

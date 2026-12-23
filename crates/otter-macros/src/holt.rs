@@ -606,57 +606,9 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                 heap: &mut ::otter_vm::__macro_support::GcHeap,
                 global: ::otter_vm::__macro_support::JsObject,
             ) -> ::core::result::Result<(), ::otter_vm::__macro_support::JsSurfaceError> {
-                let mut global_root = ::otter_vm::__macro_support::Value::object(global);
-                let mut global_scope = ::otter_vm::__macro_support::RootScope::new(heap);
-                // SAFETY: the actual global slot stays stationary through this install.
-                unsafe {
-                    ::otter_vm::__macro_support::rooting::RootScopeExt::add_value(
-                        &mut global_scope, &mut global_root,
-                    );
-                }
-                let mut namespace = ::otter_vm::__macro_support::NamespaceBuilder::from_spec_with_value_roots(
-                    heap,
-                    &#spec_ident,
-                    ::std::vec![global_root],
+                ::otter_vm::__macro_support::NamespaceBuilder::install_global(
+                    heap, global, &#spec_ident, #link_object_prototype,
                 )
-                .map_err(::otter_vm::__macro_support::JsSurfaceError::from)?
-                .build()?;
-                // §28.1 / §25.4 link to %Object.prototype% when the
-                // caller opts in via `link_object_prototype = true`.
-                // Built-in object spec calls for every ordinary
-                // namespace to inherit from `%Object.prototype%`;
-                // current hand-written installers for Math / JSON /
-                // Console skip it (their JS surface still works
-                // because property lookup falls through to the
-                // empty `[[Prototype]]` chain). Defaulting the
-                // flag to `false` preserves the existing per-port
-                // shape; Reflect and Atomics opt in.
-                let global = global_root.as_object().expect("holt!: global stays rooted");
-                if #link_object_prototype
-                    && let ::core::option::Option::Some(object_ctor) =
-                        ::otter_vm::__macro_support::object::get(global, heap, "Object")
-                            .and_then(|v| v.as_object())
-                    && let ::core::option::Option::Some(object_proto) =
-                        ::otter_vm::__macro_support::object::get(object_ctor, heap, "prototype")
-                            .and_then(|v| v.as_object())
-                {
-                    if !::otter_vm::__macro_support::object::set_prototype(
-                        &mut namespace,
-                        heap,
-                        ::core::option::Option::Some(object_proto),
-                    )? {
-                        return ::core::result::Result::Err(
-                            ::otter_vm::__macro_support::JsSurfaceError::DefinePropertyFailed("[[Prototype]]"),
-                        );
-                    }
-                }
-                ::otter_vm::__macro_support::bootstrap::define_global_value(
-                    global_root.as_object().expect("holt!: global after prototype transition"),
-                    heap,
-                    <Self as ::otter_vm::__macro_support::intrinsic_install::BuiltinIntrinsic>::NAME,
-                    ::otter_vm::__macro_support::Value::object(namespace),
-                )?;
-                ::core::result::Result::Ok(())
             }
         }
     }

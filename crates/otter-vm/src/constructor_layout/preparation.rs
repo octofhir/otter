@@ -179,10 +179,10 @@ mod tests {
                     vm.escape_scoped(receiver),
                 );
                 frame.set_construct();
-                frame.construct_layout = layout;
-                frame.construct_receiver = vm.escape_scoped(receiver);
+                frame.construct_layout.set(layout);
+                frame.construct_receiver.set(vm.escape_scoped(receiver));
                 vm.complete_constructor_layout(&mut frame);
-                assert!(frame.construct_layout.is_null());
+                assert!(frame.construct_layout.get().is_null());
             }
             let finalized = vm
                 .constructor_layout_for_receiver(1, target, vm.escape_scoped(prototype), bound)
@@ -252,8 +252,8 @@ mod tests {
                     vm.escape_scoped(receiver),
                 );
                 frame.set_construct();
-                frame.construct_layout = layout;
-                frame.construct_receiver = vm.escape_scoped(receiver);
+                frame.construct_layout.set(layout);
+                frame.construct_receiver.set(vm.escape_scoped(receiver));
                 vm.complete_constructor_layout(&mut frame);
             }
             vm.constructor_layout_for_receiver(1, target, vm.escape_scoped(prototype), |_, _| {

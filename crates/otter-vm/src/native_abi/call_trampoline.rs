@@ -147,10 +147,7 @@ impl CallRequest {
     /// An active return anchor owns initialized, writable argument and
     /// register spans for the duration of this pause. Only individually
     /// borrowed words may alias another published frame's register cells.
-    pub(crate) unsafe fn trace_return_roots(
-        &mut self,
-        visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc),
-    ) {
+    pub(crate) unsafe fn trace_return_roots(&mut self, visitor: &mut otter_gc::RootTrace<'_>) {
         assert_ne!(self.caller_return_pc, 0);
         assert_ne!(self.caller, 0);
         for value in [
@@ -159,12 +156,12 @@ impl CallRequest {
             &mut self.new_target,
             &mut self.construct_receiver,
         ] {
-            value.trace_value_slot_mut(visitor);
+            crate::frame_state::FrameEdges::value(visitor, value);
         }
-        let mut trace = otter_gc::raw::body_tracer(visitor);
-        trace.handle(&mut self.arguments_object);
-        trace.handle(&mut self.construct_layout);
-        trace.handle(&mut self.derived_this_context);
+        use crate::frame_state::FrameEdges;
+        FrameEdges::handle(visitor, &mut self.arguments_object);
+        FrameEdges::handle(visitor, &mut self.construct_layout);
+        FrameEdges::handle(visitor, &mut self.derived_this_context);
         assert!(self.initial_register_count <= u32::from(self.header.register_count));
         for (pointer, count) in [
             (self.arguments, self.argument_count),
@@ -185,7 +182,7 @@ impl CallRequest {
                 // SAFETY: the active publisher retains writable word storage
                 // until transfer. Do not construct a shared reference to Value.
                 let cell = unsafe { &*pointer.add(index).cast::<std::cell::Cell<Value>>() };
-                Value::trace_root_cell(cell, visitor);
+                crate::gc_trace::trace_value_cell(cell, visitor);
             }
         }
     }
@@ -1396,8 +1393,8 @@ macro_rules! arm64_call_trampoline {
             kind = const std::mem::offset_of!(super::Frame, header) + std::mem::offset_of!(VmFrameHeader, kind),
             code_object_id = const std::mem::offset_of!(super::Frame, code_object_id),
             registers = const std::mem::offset_of!(super::Frame, registers),
-            this = const std::mem::offset_of!(super::Frame, this_value),
-            self_value = const std::mem::offset_of!(super::Frame, self_value),
+            this = const super::frame::NATIVE_FRAME_THIS_OFFSET,
+            self_value = const super::frame::NATIVE_FRAME_SELF_OFFSET,
             actuals = const std::mem::offset_of!(super::Frame, actuals),
             caller = const std::mem::offset_of!(super::Frame, caller),
             caller_return_pc = const super::NATIVE_FRAME_CALLER_RETURN_PC_OFFSET,
@@ -2341,8 +2338,8 @@ pub unsafe extern "C" fn call_trampoline(_ctx: *mut JitCtx) -> NativeResultPair 
         kind = const std::mem::offset_of!(super::Frame, header) + std::mem::offset_of!(VmFrameHeader, kind),
         code_object_id = const std::mem::offset_of!(super::Frame, code_object_id),
         registers = const std::mem::offset_of!(super::Frame, registers),
-        this = const std::mem::offset_of!(super::Frame, this_value),
-        self_value = const std::mem::offset_of!(super::Frame, self_value),
+        this = const super::frame::NATIVE_FRAME_THIS_OFFSET,
+        self_value = const super::frame::NATIVE_FRAME_SELF_OFFSET,
         actuals = const std::mem::offset_of!(super::Frame, actuals),
         caller = const std::mem::offset_of!(super::Frame, caller),
         caller_return_pc = const super::NATIVE_FRAME_CALLER_RETURN_PC_OFFSET,

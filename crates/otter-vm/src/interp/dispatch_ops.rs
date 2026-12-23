@@ -975,7 +975,7 @@ impl Interpreter {
         let owner = self
             .frame_generator_owner(run.activation.frame())
             .ok_or(VmError::TypeMismatch)?;
-        let callee = run.activation.frame().self_value;
+        let callee = run.activation.frame().self_value();
         let frame = run
             .activation
             .stack()

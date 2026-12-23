@@ -1,7 +1,7 @@
 //! Collector access to VM word maps.
 //!
 //! # Contents
-//! - A closed set of engine-owned maps, including detached activations.
+//! - A closed set of engine-owned maps for interpreter and realm state.
 //! - Copy-only marking and synchronous forwarding of compressed words.
 //!
 //! # Invariants
@@ -17,7 +17,6 @@ use otter_gc::{GcEdge, RootSet, RootTrace, raw::RawGc};
 pub(crate) enum RootWords<'a> {
     Interpreter(&'a crate::Interpreter),
     RealmState(&'a crate::RealmState),
-    Detached(&'a crate::ActivationStack),
     #[cfg(test)]
     Registry(&'a crate::jit_registry::JitCodeRegistry),
     #[cfg(test)]
@@ -31,11 +30,6 @@ impl RootWords<'_> {
                 crate::runtime_state::RuntimeState::new(vm).walk_words(set, visit)
             }
             Self::RealmState(realm) => realm.trace_roots(visit),
-            Self::Detached(stack) => {
-                for frame in stack.iter() {
-                    frame.trace_frame_slots(visit);
-                }
-            }
             #[cfg(test)]
             Self::Registry(registry) => registry.trace_retained_roots(visit, set == RootSet::Young),
             #[cfg(test)]

@@ -139,7 +139,7 @@ fn run_body(
         } else {
             crate::ValueWindow::from_raw_parts(record.actuals, count)
         };
-        (record.this_value, window)
+        (record.this_value(), window)
     };
     if vm.active_realm_is_extra || native.realm_global(&vm.gc_heap).is_some() {
         return run_in_realm(vm, stack, &caller, ctx, native, body, receiver, arguments);

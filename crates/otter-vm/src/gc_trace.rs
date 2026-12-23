@@ -88,9 +88,12 @@ pub(crate) fn trace_value_cell(
     match trace {
         RootTrace::Mark(visit) => cell.get().visit_gc_edges(*visit),
         RootTrace::Relocate(pass) => {
-            let mut value = cell.get();
+            let before = cell.get();
+            let mut value = before;
             value.relocate_root(pass);
-            cell.set(value);
+            if value.to_bits() != before.to_bits() {
+                cell.set(value);
+            }
         }
     }
 }

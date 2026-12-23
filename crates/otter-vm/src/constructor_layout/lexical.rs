@@ -35,10 +35,10 @@ pub(super) fn this_is_unbound(
     context: &ExecutionContext,
     frame: &Frame,
 ) -> Result<bool, VmError> {
-    if frame.derived_this_context.is_null() {
-        return Ok(frame.this_value.is_hole());
+    if frame.derived_this_context.get().is_null() {
+        return Ok(frame.this_value().is_hole());
     }
-    let handle = frame.derived_this_context;
+    let handle = frame.derived_this_context.get();
     let (fid, _) = crate::context::scope_identity(&vm.gc_heap, handle);
     if !frame.is_derived_constructor() || fid != frame.header.function_id {
         return Err(VmError::InvalidOperand);
@@ -54,7 +54,7 @@ fn lexical_binding(
     context: &ExecutionContext,
     caller: &Frame,
 ) -> Result<Option<ContextHandle>, VmError> {
-    let Some(closure) = caller.self_value.as_closure(&vm.gc_heap) else {
+    let Some(closure) = caller.self_value().as_closure(&vm.gc_heap) else {
         return Ok(None);
     };
     let mut current = crate::context_ops::context_operand(closure.context(&vm.gc_heap))?;
@@ -90,7 +90,7 @@ pub(super) fn owner(
     let (fid, _) = crate::context::scope_identity(&vm.gc_heap, binding);
     let mut candidate = caller_record.caller_frame();
     while let Some(frame) = unsafe { candidate.as_ref() } {
-        if frame.derived_this_context == binding {
+        if frame.derived_this_context.get() == binding {
             if !frame.is_derived_constructor() || frame.header.function_id != fid {
                 return Err(VmError::InvalidOperand);
             }

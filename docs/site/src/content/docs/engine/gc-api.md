@@ -258,9 +258,18 @@ Full marking reads pinned layout, constructor, array boilerplate, regexp
 and property transition cache edges by value. They are old-space objects,
 so minor collection does not visit these caches for relocation.
 
-The engine still has internal word maps in runtime state and
-detached activations. `root_words` confines their raw access to a closed
-set of owners. The marker never receives their addresses.
+Published frames keep SELF, `this`, `new.target`, the arguments cache and
+construction roots in transparent cells. Only a constructing frame has
+an initialized construction suffix. The interpreter and generated code
+use the same offsets. Detached stacks follow caller links once without
+updating depth caches. Register and argument windows can overlap: borrow
+one cell at a time, never an exclusive slice. The safepoint recipe selects
+initialized spill homes. Marking reads copies. Forwarding writes only
+changed root words, preserving immediate values bit for bit.
+
+Runtime and realm state still have internal word maps. `root_words`
+confines their raw access to a closed set of owners. The marker never
+receives their addresses.
 Do not derive writable slots from shared references. For a pending write,
 lend the actual mutable input to the allocator and use its relocated value
 for both storage and the write barrier. For example, a weak map must reload

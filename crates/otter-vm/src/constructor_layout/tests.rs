@@ -52,8 +52,8 @@ fn ticket(layout: ConstructorLayout, receiver: Value) -> Frame {
         receiver,
     );
     frame.set_construct();
-    frame.construct_layout = layout;
-    frame.construct_receiver = receiver;
+    frame.construct_layout.set(layout);
+    frame.construct_receiver.set(receiver);
     frame
 }
 
@@ -83,8 +83,8 @@ fn seventh_terminal_sample_shrinks_the_lineage_in_place() {
                     .read_payload(layout, ConstructorLayoutBody::samples_remaining),
                 6 - index as u8
             );
-            assert!(frame.construct_layout.is_null());
-            assert!(frame.construct_receiver.is_undefined());
+            assert!(frame.construct_layout.get().is_null());
+            assert!(frame.construct_receiver.get().is_undefined());
             assert!(
                 object::shape_body::state_of(root).is_provisional(),
                 "completion cannot allocate or shrink the lineage"
@@ -248,7 +248,7 @@ fn super_ticket_samples_original_receiver_even_when_this_becomes_replacement() {
         );
         outer.set_derived_constructor();
         vm.transfer_super_constructor_layout(&mut base, &mut outer);
-        outer.this_value = vm.escape_scoped(replacement);
+        outer.set_this_value(vm.escape_scoped(replacement));
         vm.complete_constructor_layout(&mut base);
         assert_eq!(
             vm.gc_heap
@@ -301,7 +301,7 @@ fn abrupt_super_retry_and_second_success_sample_every_allocated_receiver_once() 
                 .read_payload(layout, ConstructorLayoutBody::samples_remaining),
             6
         );
-        assert!(outer.construct_layout.is_null());
+        assert!(outer.construct_layout.get().is_null());
         // Retried successful super transfers exactly one ticket to outer.
         let mut retry = ticket(layout, vm.escape_scoped(receivers[1]));
         vm.transfer_super_constructor_layout(&mut retry, &mut outer);
@@ -311,7 +311,7 @@ fn abrupt_super_retry_and_second_success_sample_every_allocated_receiver_once() 
                 .read_payload(layout, ConstructorLayoutBody::samples_remaining),
             6
         );
-        let original_outer_receiver = outer.construct_receiver;
+        let original_outer_receiver = outer.construct_receiver.get();
         // A second super can allocate successfully before InitializeThisBinding
         // throws. Its own terminal is still one sample; the first receiver
         // stays rooted on outer and later teaches its own terminal once.
@@ -323,8 +323,8 @@ fn abrupt_super_retry_and_second_success_sample_every_allocated_receiver_once() 
                 .read_payload(layout, ConstructorLayoutBody::samples_remaining),
             5
         );
-        assert_eq!(outer.construct_receiver, original_outer_receiver);
-        assert_eq!(outer.construct_layout, layout);
+        assert_eq!(outer.construct_receiver.get(), original_outer_receiver);
+        assert_eq!(outer.construct_layout.get(), layout);
         vm.complete_constructor_layout(&mut outer);
         vm.complete_constructor_layout(&mut outer);
         assert_eq!(
@@ -332,8 +332,8 @@ fn abrupt_super_retry_and_second_success_sample_every_allocated_receiver_once() 
                 .read_payload(layout, ConstructorLayoutBody::samples_remaining),
             4
         );
-        assert!(outer.construct_layout.is_null());
-        assert!(outer.construct_receiver.is_undefined());
+        assert!(outer.construct_layout.get().is_null());
+        assert!(outer.construct_receiver.get().is_undefined());
     });
 }
 
@@ -363,25 +363,28 @@ fn original_receiver_is_rewritten_through_published_frame_ticket() {
         let mut frame = ticket(layout, original);
         // The arena does not own this receiver: only the published Frame's
         // canonical original receiver slot keeps it live across collection.
-        frame.this_value = Value::UNDEFINED;
+        frame.set_this_value(Value::UNDEFINED);
         // SAFETY: initialized local Frame remains at this address through pop.
         unsafe {
             vm.jit_push_native_frame(&mut frame).unwrap();
         }
         vm.collect_minor_tracing_runtime_roots();
         assert_ne!(
-            frame.construct_receiver.to_abi_bits(),
+            frame.construct_receiver.get().to_abi_bits(),
             before,
             "the tested canonical original-receiver root must actually relocate"
         );
         assert_eq!(
-            object::shape(frame.construct_receiver.as_object().unwrap(), &vm.gc_heap),
+            object::shape(
+                frame.construct_receiver.get().as_object().unwrap(),
+                &vm.gc_heap
+            ),
             original_shape,
             "actual relocation preserves the exact provisional own-field lineage"
         );
         assert_eq!(
             vm.gc_heap.read_payload(
-                frame.construct_receiver.as_object().unwrap(),
+                frame.construct_receiver.get().as_object().unwrap(),
                 object::ObjectBody::slot_count
             ),
             3
@@ -393,8 +396,8 @@ fn original_receiver_is_rewritten_through_published_frame_ticket() {
                 .read_payload(layout, ConstructorLayoutBody::samples_remaining),
             6
         );
-        assert!(frame.construct_layout.is_null());
-        assert!(frame.construct_receiver.is_undefined());
+        assert!(frame.construct_layout.get().is_null());
+        assert!(frame.construct_receiver.get().is_undefined());
     });
 }
 
@@ -583,8 +586,11 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         0,
     )
     .expect("actual CreateContext semantic owner");
-    assert_eq!(outer.derived_this_context, slots[0].as_context().unwrap());
-    let before = outer.derived_this_context;
+    assert_eq!(
+        outer.derived_this_context.get(),
+        slots[0].as_context().unwrap()
+    );
+    let before = outer.derived_this_context.get();
     slots[0] = Value::UNDEFINED;
     assert!(
         slots[0].is_undefined(),
@@ -593,17 +599,18 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
     // Only the new canonical field roots this cell at the tested collection.
     vm.collect_minor_tracing_runtime_roots();
     assert_ne!(
-        outer.derived_this_context, before,
+        outer.derived_this_context.get(),
+        before,
         "actual minor relocation, not a root count"
     );
     assert_eq!(
-        crate::context::scope_identity(&vm.gc_heap, outer.derived_this_context),
+        crate::context::scope_identity(&vm.gc_heap, outer.derived_this_context.get()),
         (0, 0)
     );
     assert!(super::lexical::this_is_unbound(&vm, &source, &outer).unwrap());
-    let owned = outer.derived_this_context;
+    let owned = outer.derived_this_context.get();
     outer.enter_compiled(crate::native_abi::NativeFrameKind::Optimizing);
-    assert_eq!(outer.derived_this_context, owned);
+    assert_eq!(outer.derived_this_context.get(), owned);
     assert!(
         outer.enter_interpreter(),
         "same-record deopt/tier transition retains identity"
@@ -633,11 +640,14 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         0,
     )
     .unwrap();
-    assert_ne!(recursive.derived_this_context, outer.derived_this_context);
+    assert_ne!(
+        recursive.derived_this_context.get(),
+        outer.derived_this_context.get()
+    );
     let closure = crate::closure::alloc_closure_with_roots(
         &mut vm.gc_heap,
         1,
-        Value::context(outer.derived_this_context),
+        Value::context(outer.derived_this_context.get()),
         Some(Value::hole()),
         None,
         &mut |_| {},
@@ -661,17 +671,18 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         "same-FID recursive parameter/SELF roots cannot claim the older binding"
     );
     let captured = arrow
-        .self_value
+        .self_value()
         .as_closure(&vm.gc_heap)
         .unwrap()
         .context(&vm.gc_heap)
         .as_context()
         .unwrap();
     assert_eq!(
-        captured, outer.derived_this_context,
+        captured,
+        outer.derived_this_context.get(),
         "collector rewrites both exact identity aliases to the same current cell"
     );
-    assert_ne!(captured, recursive.derived_this_context);
+    assert_ne!(captured, recursive.derived_this_context.get());
     assert_eq!(
         recursive_slots[0].as_context().unwrap(),
         captured,
@@ -684,7 +695,7 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         Value::number_i32(41)
     ));
     assert!(
-        outer.this_value.is_hole(),
+        outer.this_value().is_hole(),
         "Access::Outer does not mirror Frame.this"
     );
     assert!(
@@ -696,7 +707,7 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
     let mut escaped = Frame::new(
         VmFrameHeader::interpreter(1, 0),
         0,
-        arrow.self_value,
+        arrow.self_value(),
         Value::hole(),
     );
     assert!(

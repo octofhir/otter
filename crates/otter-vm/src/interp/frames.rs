@@ -464,7 +464,7 @@ impl Interpreter {
     /// Trace the one published chain and its exact suspended return recipes.
     /// Active semantic helpers retain their own stamped recipe; JS callers use
     /// the actual child/pending anchor even if old PC/call-site words are stale.
-    pub(crate) fn trace_native_jit_activations(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
+    pub(crate) fn trace_native_jit_activations(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         if let Some(context) = self.jit_context {
             // SAFETY: the stopped owner retains the mailbox. Read the anchor
             // before taking exclusive access to a published request.
@@ -484,9 +484,9 @@ impl Interpreter {
         for (native, child) in self.jit_native_frames_with_children() {
             let frame = unsafe { crate::ActiveFrameRef::from_ptr(native) }
                 .expect("published native frame must remain valid");
-            frame.trace_stack_register_slots(visitor);
-            frame.trace_non_register_slots(visitor);
+            frame.trace_windows(visitor);
             let physical = unsafe { &*native };
+            physical.trace_fields(visitor);
             let anchor = self.jit_child_return_pc(physical, child);
             let Some(safepoint) = self
                 .jit_anchored_safepoint(physical, anchor)
@@ -503,7 +503,9 @@ impl Interpreter {
             );
             for slot in safepoint.spill_roots.iter() {
                 let home = (physical.machine_roots as *mut Value).wrapping_add(usize::from(slot));
-                unsafe { (&mut *home).trace_value_slot_mut(visitor) };
+                // SAFETY: the exact safepoint recipe names an initialized tagged home.
+                let cell = unsafe { &*home.cast::<std::cell::Cell<Value>>() };
+                crate::gc_trace::trace_value_cell(cell, visitor);
             }
         }
     }
@@ -719,7 +721,7 @@ impl Interpreter {
         // An ordinary synchronous frame owns no cold record, so the whole
         // construct/derived/async completion vocabulary resolves from one
         // pool probe rather than from a probe per question.
-        let construct_target = popped.is_construct().then_some(popped.this_value);
+        let construct_target = popped.is_construct().then_some(popped.this_value());
         let is_derived_ctor = popped.is_derived_constructor();
         let mut async_state = None;
         if let Some(idx) = popped.cold.take() {
@@ -731,7 +733,7 @@ impl Interpreter {
         }
         // A derived constructor's `this`: the frame-held binding, or the
         // `DerivedThis` context slot `ReturnDerived` read.
-        let derived_this = derived_this.unwrap_or(popped.this_value);
+        let derived_this = derived_this.unwrap_or(popped.this_value());
         // The frame is terminal — return its spilled register window to the
         // pool. Nothing below reads `popped.registers`.
         let resolved = if is_derived_ctor {

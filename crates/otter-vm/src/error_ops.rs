@@ -280,7 +280,7 @@ pub(crate) fn frames_above_callee(stack: &ActivationStack, callee: Value) -> Opt
     stack
         .iter()
         .rev()
-        .position(|frame| frame.self_value == callee)
+        .position(|frame| frame.self_value() == callee)
         .map(|index| index + 1)
 }
 

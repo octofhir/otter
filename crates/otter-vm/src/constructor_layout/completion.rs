@@ -40,14 +40,14 @@ impl Interpreter {
     /// the receiver's source feedback is recorded, drop the ticket so the
     /// construction completes without a terminal call.
     pub(crate) fn release_sampled_construct_ticket(&self, frame: &mut crate::native_abi::Frame) {
-        let layout = frame.construct_layout;
+        let layout = frame.construct_layout.get();
         if !layout.is_null()
             && self
                 .gc_heap
                 .read_payload(layout, super::ConstructorLayoutBody::samples_remaining)
                 == 0
         {
-            frame.construct_layout = ConstructorLayout::null();
+            frame.construct_layout.set(ConstructorLayout::null());
         }
     }
 
@@ -56,8 +56,8 @@ impl Interpreter {
     /// otherwise follows this same operation before frame unlink.
     pub(crate) fn complete_constructor_layout(&mut self, frame: &mut crate::native_abi::Frame) {
         frame.super_origin = 0;
-        let layout = std::mem::replace(&mut frame.construct_layout, ConstructorLayout::null());
-        let receiver = std::mem::replace(&mut frame.construct_receiver, Value::UNDEFINED);
+        let layout = frame.construct_layout.replace(ConstructorLayout::null());
+        let receiver = frame.construct_receiver.replace(Value::UNDEFINED);
         if !layout.is_null() {
             let _ = sample_terminal_receiver(&mut self.gc_heap, layout, receiver);
         }
@@ -70,10 +70,10 @@ impl Interpreter {
         source: &mut crate::native_abi::Frame,
         outer: &mut crate::native_abi::Frame,
     ) {
-        if source.construct_layout.is_null() {
+        if source.construct_layout.get().is_null() {
             return;
         }
-        if !outer.construct_layout.is_null() || !outer.this_value.is_hole() {
+        if !outer.construct_layout.get().is_null() || !outer.this_value().is_hole() {
             // An earlier successful Native/Proxy super can bind this without
             // a bytecode layout ticket. The exact caller Super source proves
             // this edge; the canonical binding slot additionally proves that
@@ -86,10 +86,12 @@ impl Interpreter {
             return;
         }
         // Exact context-slot absence was proved by terminal dispatch for lexical callers.
-        outer.construct_layout =
-            std::mem::replace(&mut source.construct_layout, ConstructorLayout::null());
-        outer.construct_receiver =
-            std::mem::replace(&mut source.construct_receiver, Value::UNDEFINED);
+        outer
+            .construct_layout
+            .set(source.construct_layout.replace(ConstructorLayout::null()));
+        outer
+            .construct_receiver
+            .set(source.construct_receiver.replace(Value::UNDEFINED));
     }
 }
 
@@ -107,7 +109,7 @@ impl Interpreter {
         // The source address exists only during this synchronous construct.
         // Consume it before any terminal path; SideExit never enters this helper.
         let origin = std::mem::replace(&mut frame.super_origin, 0);
-        if frame.construct_layout.is_null() {
+        if frame.construct_layout.get().is_null() {
             return Ok(());
         }
         if successful && origin != 0 {
@@ -223,7 +225,7 @@ pub unsafe extern "C" fn constructor_terminal(
     let Some(frame) = (unsafe { ctx.native_frame.as_mut() }) else {
         return NativeResultPair::fatal_internal();
     };
-    if frame.construct_layout.is_null() {
+    if frame.construct_layout.get().is_null() {
         frame.super_origin = 0;
         return pair;
     }

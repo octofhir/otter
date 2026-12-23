@@ -232,7 +232,7 @@ impl Interpreter {
         let caller_context = *read_register(&stack[top_idx], ctx_reg)?;
         crate::context_ops::context_operand(caller_context)?;
         let self_value = self.main_self_closure(&context, main.id, caller_context)?;
-        let entry_this = stack[top_idx].this_value;
+        let entry_this = stack[top_idx].this_value();
         // §13.3.3 — `new.target` in the eval body reads the caller
         // frame's value (direct eval is contained in function code).
         // Class field initializers observe `undefined` (§15.7.10).

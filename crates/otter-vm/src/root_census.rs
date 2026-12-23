@@ -345,7 +345,7 @@ impl Interpreter {
         );
         push(
             "native_jit_activations",
-            count(|v| self.trace_native_jit_activations(v)),
+            count_edges(|trace| self.trace_native_jit_activations(trace)),
         );
 
         RootCensus { sources }

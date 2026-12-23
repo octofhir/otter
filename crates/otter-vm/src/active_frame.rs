@@ -25,7 +25,7 @@ use crate::{
     Frame, Value, VmError,
     native_abi::{NativeFrameKind, VmFrameHeader},
 };
-use otter_gc::raw::SlotVisitor;
+use otter_gc::RootTrace;
 use std::{fmt, marker::PhantomData, mem, ptr::NonNull};
 
 /// Rejected native-frame pointer or window descriptor.
@@ -281,23 +281,23 @@ impl<'a> ActiveFrameRef<'a> {
         closure_context_of(self.self_value(), heap)
     }
 
-    /// Trace the published register and actual-argument windows exactly once.
-    pub(crate) fn trace_stack_register_slots(&self, visitor: &mut SlotVisitor<'_>) {
+    /// Each published span can alias a caller window. Borrow only a single
+    /// cell, never an exclusive slice of the underlying register storage.
+    pub(crate) fn trace_windows(&self, trace: &mut RootTrace<'_>) {
         for window in [self.registers, self.incoming] {
             for index in 0..window.len {
-                // SAFETY: initialized published slots remain live. Collector
-                // ownership permits a short in-place relocation update.
-                let slot = unsafe { window.base.as_ptr().add(index) };
-                unsafe { (&mut *slot).trace_value_slot_mut(visitor) };
+                // SAFETY: the checked window retains initialized, aligned
+                // Value words throughout the stopped activation walk.
+                let cell = unsafe {
+                    &*window
+                        .base
+                        .as_ptr()
+                        .add(index)
+                        .cast::<std::cell::Cell<Value>>()
+                };
+                crate::gc_trace::trace_value_cell(cell, trace);
             }
         }
-    }
-
-    /// Trace SELF, receiver, new.target, and the cached arguments object.
-    pub(crate) fn trace_non_register_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        // SAFETY: this view names a live published frame, and the collector
-        // owns the short relocation writes during this root walk.
-        unsafe { Frame::trace_fields(self.frame.as_ptr(), visitor) };
     }
 }
 
@@ -667,9 +667,7 @@ mod tests {
             Err(VmError::InvalidOperand)
         ));
         let mut visited = 0;
-        active.trace_stack_register_slots(&mut |_slot| {
-            visited += 1;
-        });
+        active.trace_windows(&mut RootTrace::Mark(&mut |_| visited += 1));
         assert_eq!(visited, 0, "tagged integers carry no heap slot");
     }
 
@@ -708,7 +706,9 @@ mod tests {
     }
 
     #[test]
-    fn native_arguments_cache_is_rewritten_in_place() {
+    fn published_roots_mark_by_value_and_forward_overlapping_windows() {
+        use otter_gc::{ExtraRootSource, GcEdge};
+
         let mut slots = [Value::undefined()];
         let mut native = Frame::new(
             header(1),
@@ -716,21 +716,36 @@ mod tests {
             Value::function(7),
             Value::undefined(),
         );
-        // SAFETY: synthetic offsets are only compared/rewritten, never dereferenced.
-        let before = unsafe { crate::object::JsObject::from_offset(0x1000) };
-        let after = unsafe { crate::object::JsObject::from_offset(0x2000) };
-        native.set_arguments_object(Some(before));
-        // SAFETY: the frame and initialized window remain live throughout tracing.
-        let active = unsafe { ActiveFrameRef::from_ptr(&native) }.unwrap();
-        let mut rewrites = 0;
-        active.trace_non_register_slots(&mut |slot| unsafe {
-            if (*slot).0 == before.offset() {
-                slot.write(after.raw());
-                rewrites += 1;
+        struct Published<'a>(&'a Frame);
+        impl otter_gc::ExtraRootSource for Published<'_> {
+            fn trace_extra_roots(&self, trace: &mut RootTrace<'_>) {
+                self.0.trace_fields(trace);
+                ActiveFrameRef::from_frame(self.0).trace_windows(trace);
             }
-        });
-        assert_eq!(rewrites, 1);
-        assert_eq!(native.arguments_object(), Some(after));
+        }
+
+        let mut vm = crate::Interpreter::new().expect("VM");
+        vm.gc_heap_mut().set_gc_stress(0, false);
+        let before = crate::object::alloc_fixture_object_with_roots(vm.gc_heap_mut(), &mut |_| {})
+            .expect("object");
+        native.set_arguments_object(Some(before));
+        native.set_this_value(Value::object(before));
+        slots[0] = Value::object(before);
+        native.set_incoming_arguments(slots.as_mut_ptr(), 1);
+        let published = Published(&native);
+        let mut edges = Vec::new();
+        published.trace_extra_roots(&mut RootTrace::Mark(&mut |edge| edges.push(edge)));
+        // The same object is in this, the arguments cache, a register and
+        // the overlapping incoming window. Marking must not rewrite them.
+        assert_eq!(edges, [GcEdge::from_gc(before).unwrap(); 4]);
+        assert_eq!(native.arguments_object(), Some(before));
+        assert_eq!(slots[0].as_object(), Some(before));
+
+        vm.with_call_roots(&published, |vm| vm.collect_minor_tracing_runtime_roots());
+        let after = native.arguments_object().expect("arguments");
+        assert_ne!(before, after);
+        assert_eq!(native.this_value().as_object(), Some(after));
+        assert_eq!(slots[0].as_object(), Some(after));
     }
 
     #[test]
@@ -786,7 +801,7 @@ mod tests {
     fn parked_frames_preserve_call_bindings_and_arguments_identity() {
         let mut slots = [Value::number_i32(5)];
         let mut frame = materialized_frame(&mut slots);
-        frame.self_value = Value::function(41);
+        frame.set_self_value(Value::function(41));
         frame.set_new_target(Value::function(42));
         frame.set_derived_constructor();
         // SAFETY: the synthetic handle is compared only, never dereferenced.

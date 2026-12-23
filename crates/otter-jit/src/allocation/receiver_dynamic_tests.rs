@@ -210,7 +210,7 @@ fn dynamic_receiver_writer_initializes_and_publishes_once_or_has_no_effect() {
                 assert_eq!(memory[start_byte / 8 - 1], POISON);
                 assert_eq!(memory[(start_byte + bytes) / 8], POISON);
                 assert_eq!(lab.top, start + bytes);
-                assert_eq!(frame.this_value.to_bits(), start as u64);
+                assert_eq!(frame.this_value().to_bits(), start as u64);
                 let frame_bytes = std::ptr::from_ref(&frame).cast::<u8>();
                 assert_eq!(
                     unsafe {
@@ -245,7 +245,7 @@ fn dynamic_receiver_writer_initializes_and_publishes_once_or_has_no_effect() {
                 assert_eq!(memory, before);
                 assert_eq!(lab.top, start);
                 let frame_bytes = std::ptr::from_ref(&frame).cast::<u8>();
-                assert!(frame.this_value.is_undefined());
+                assert!(frame.this_value().is_undefined());
                 assert_eq!(
                     unsafe {
                         frame_bytes

@@ -734,7 +734,7 @@ impl Interpreter {
             // §13.3.7.1 — `GetThisBinding` then `GetSuperBase`, both
             // before any `ToPropertyKey` coercion on a computed key (a
             // key's `toString` must observe the pre-coercion super base).
-            let actual_this = stack[top_idx].this_value;
+            let actual_this = stack[top_idx].this_value();
             if actual_this.is_hole() {
                 return Err(CommittedValueError::JavaScript(interp.err_this_uninit(
                     "must call super constructor in derived class before accessing 'this' or returning from derived constructor".to_string().into(),
@@ -809,7 +809,7 @@ impl Interpreter {
         // are anchored for the whole store and read back after each.
         let base_anchor = self.push_iteration_anchor(base) - 1;
         let value_anchor = self.push_iteration_anchor(value) - 1;
-        let this_anchor = self.push_iteration_anchor(stack[top_idx].this_value) - 1;
+        let this_anchor = self.push_iteration_anchor(stack[top_idx].this_value()) - 1;
         let result = self.run_store_super_property_anchored(
             context,
             stack,

@@ -132,13 +132,13 @@ impl Interpreter {
         let frame = unsafe { frame.as_mut() }.ok_or(VmError::InvalidOperand)?;
         if frame.header.function_id != function_id
             || !frame.is_construct()
-            || frame.new_target_value != roots.new_target.get()
-            || !frame.construct_layout.is_null()
+            || frame.new_target() != roots.new_target.get()
+            || !frame.construct_layout.get().is_null()
         {
             return Err(VmError::InvalidOperand);
         }
-        frame.construct_layout = roots.construct_layout();
-        frame.construct_receiver = roots.receiver.get();
+        frame.construct_layout.set(roots.construct_layout());
+        frame.construct_receiver.set(roots.receiver.get());
         self.note_published_constructor_receiver(Some(context), frame, roots.receiver.get())?;
         self.release_sampled_construct_ticket(frame);
         Ok(())
@@ -156,15 +156,17 @@ impl Interpreter {
         receiver: Value,
     ) -> Result<(), VmError> {
         if !frame.is_construct()
-            || frame.construct_receiver != receiver
+            || frame.construct_receiver.get() != receiver
             || receiver.as_object().is_none()
         {
             return Err(VmError::InvalidOperand);
         }
-        if !frame.construct_layout.is_null()
-            && self.gc_heap.read_payload(frame.construct_layout, |body| {
-                body.base_function_id() != frame.header.function_id
-            })
+        if !frame.construct_layout.get().is_null()
+            && self
+                .gc_heap
+                .read_payload(frame.construct_layout.get(), |body| {
+                    body.base_function_id() != frame.header.function_id
+                })
         {
             return Err(VmError::InvalidOperand);
         }

@@ -95,6 +95,6 @@ fn derived_context_publication_requires_exact_construct_frame_and_preserves_root
             );
         }
         assert_eq!(frame.header.function_id, frame_fid);
-        assert!(frame.this_value.is_hole());
+        assert!(frame.this_value().is_hole());
     }
 }

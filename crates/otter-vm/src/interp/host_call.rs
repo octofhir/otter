@@ -439,7 +439,7 @@ pub(crate) extern "C" fn host_call_entry(ctx: *mut JitCtx) -> NativeResultPair {
             HostCallKind::Native => {
                 let native = turn
                     .frame()
-                    .self_value
+                    .self_value()
                     .as_native_function()
                     .ok_or(VmError::InvalidOperand)
                     .map_err(CommittedValueError::Fatal)?;
@@ -521,7 +521,7 @@ fn forward_apply(
     turn: &mut HostTurn<'_>,
     ctx: &mut JitCtx,
 ) -> Result<HostStep, CommittedValueError> {
-    if !turn.vm.is_callable_runtime(&turn.frame().this_value) {
+    if !turn.vm.is_callable_runtime(&turn.frame().this_value()) {
         return Err(CommittedValueError::JavaScript(VmError::NotCallable));
     }
     let (arguments, argument_count) = match frame_actual(turn, 1).filter(|list| !list.is_nullish())
@@ -529,7 +529,7 @@ fn forward_apply(
         None => (turn.actuals_ptr(), 0),
         Some(list) => stage_argument_list(turn, list)?,
     };
-    let target = turn.frame().this_value;
+    let target = turn.frame().this_value();
     let receiver = frame_actual(turn, 0).unwrap_or(Value::UNDEFINED);
     request_child(
         ctx,
@@ -588,7 +588,7 @@ fn native_call(
         if intrinsic == VmIntrinsicFunction::FunctionPrototypeCall {
             // §20.2.3.3 — the receiver is the target; its first actual is
             // the target's receiver and the rest are its actuals, in place.
-            let target = turn.frame().this_value;
+            let target = turn.frame().this_value();
             if !turn.vm.is_callable_runtime(&target) {
                 return Err(CommittedValueError::JavaScript(VmError::NotCallable));
             }
@@ -622,7 +622,7 @@ fn native_call(
         if intrinsic == VmIntrinsicFunction::ReflectApply {
             return forward_reflect_apply(turn, ctx);
         }
-        let receiver = turn.frame().this_value;
+        let receiver = turn.frame().this_value();
         let args = turn.actuals();
         let realm_global = turn.vm.native_target_realm_global(&native);
         let caller = CallerContext::new(turn);
@@ -649,7 +649,7 @@ fn native_call(
         .record_runtime_native_call()
         .map_err(CommittedValueError::Fatal)?;
     let realm_global = turn.vm.native_target_realm_global(&native);
-    let receiver = turn.frame().this_value;
+    let receiver = turn.frame().this_value();
     let args = turn.frame_actuals();
     let caller = CallerContext::new(turn);
     let (vm, stack) = (&mut *turn.vm, &mut *turn.stack);
@@ -703,7 +703,7 @@ fn native_construct_with(
     turn.vm
         .record_runtime_construct_call()
         .map_err(CommittedValueError::Fatal)?;
-    let new_target = turn.frame().new_target_value;
+    let new_target = turn.frame().new_target();
     // A built-in constructor specifies its own OrdinaryCreateFromConstructor
     // step (and when it reads `new.target.prototype`), so only a body that
     // declares an ordinary receiver gets one created here.
@@ -733,15 +733,15 @@ fn native_construct_with(
         .vm
         .with_allocation_roots(turn.stack, |vm| vm.alloc_object_with_prototype(proto))
         .map_err(CommittedValueError::JavaScript)?;
-    turn.frame_mut().this_value = Value::object(receiver);
-    let this_value = turn.frame().this_value;
-    let new_target = turn.frame().new_target_value;
+    turn.frame_mut().set_this_value(Value::object(receiver));
+    let this_value = turn.frame().this_value();
+    let new_target = turn.frame().new_target();
     let native = turn
         .frame()
-        .self_value
+        .self_value()
         .as_native_function()
         .or_else(|| {
-            turn.frame().self_value.as_object().and_then(|object| {
+            turn.frame().self_value().as_object().and_then(|object| {
                 crate::object::constructor_native(object, &turn.vm.gc_heap)
                     .and_then(|value| value.as_native_function())
             })
@@ -803,7 +803,7 @@ fn invoke_native_construct(
 /// An object with an internal native `[[Call]]`/`[[Construct]]`, or a value
 /// that has neither.
 fn other_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, CommittedValueError> {
-    let callee = turn.frame().self_value;
+    let callee = turn.frame().self_value();
     let Some(object) = callee.as_object() else {
         return Err(CommittedValueError::JavaScript(VmError::NotCallable));
     };
@@ -825,7 +825,7 @@ fn other_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
         .record_runtime_native_call()
         .map_err(CommittedValueError::Fatal)?;
     let realm_global = turn.vm.native_target_realm_global(&native);
-    let receiver = turn.frame().this_value;
+    let receiver = turn.frame().this_value();
     let args = turn.frame_actuals();
     let caller = CallerContext::new(turn);
     let (vm, stack) = (&mut *turn.vm, &mut *turn.stack);
@@ -860,13 +860,13 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     let construct = turn.is_construct();
     let proxy = turn
         .frame()
-        .self_value
+        .self_value()
         .as_proxy()
         .ok_or(VmError::InvalidOperand)
         .map_err(CommittedValueError::Fatal)?;
     let admitted = if construct {
         crate::abstract_ops::is_constructor(
-            &turn.frame().self_value,
+            &turn.frame().self_value(),
             context
                 .ok_or(VmError::InvalidOperand)
                 .map_err(CommittedValueError::Fatal)?,
@@ -910,9 +910,9 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     if trap.is_nullish() {
         let target = turn.register(PROXY_TARGET_REGISTER);
         let count = turn.frame().argument_count as usize;
-        let receiver = turn.frame().this_value;
+        let receiver = turn.frame().this_value();
         // §10.5.13 step 7: `new.target` is forwarded unchanged.
-        let new_target = construct.then(|| turn.frame().new_target_value);
+        let new_target = construct.then(|| turn.frame().new_target());
         let arguments = turn.actuals_ptr();
         let origin = if construct {
             std::mem::replace(&mut turn.frame_mut().super_origin, 0)
@@ -945,9 +945,9 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
         ));
     }
     // The trap rides the receiver slot of the frame across the allocation.
-    let receiver = turn.frame().this_value;
+    let receiver = turn.frame().this_value();
     turn.set_register(TRAP_ARGUMENTS_REGISTER + 1, receiver);
-    turn.frame_mut().this_value = trap;
+    turn.frame_mut().set_this_value(trap);
     let args = turn.actuals();
     let argv = turn
         .vm
@@ -958,13 +958,13 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
                 .collect::<smallvec::SmallVec<[Value; 8]>>(),
         )
         .map_err(CommittedValueError::JavaScript)?;
-    let trap = turn.frame().this_value;
+    let trap = turn.frame().this_value();
     let receiver = turn.register(TRAP_ARGUMENTS_REGISTER + 1);
-    turn.frame_mut().this_value = receiver;
+    turn.frame_mut().set_this_value(receiver);
     let target = turn.register(PROXY_TARGET_REGISTER);
     let handler = turn.register(PROXY_HANDLER_REGISTER);
     let (second, third) = if construct {
-        (Value::array(argv), turn.frame().new_target_value)
+        (Value::array(argv), turn.frame().new_target())
     } else {
         (receiver, Value::array(argv))
     };
@@ -1007,8 +1007,8 @@ pub extern "C" fn prepare_activation(ctx: *mut JitCtx) -> NativeResultPair {
             turn.vm
                 .record_runtime_construct_call()
                 .map_err(CommittedValueError::Fatal)?;
-            let callee = turn.frame().self_value;
-            let new_target = turn.frame().new_target_value;
+            let callee = turn.frame().self_value();
+            let new_target = turn.frame().new_target();
             let receiver = turn.vm.jit_prepare_base_construct_receiver(
                 turn.stack,
                 &owner,
@@ -1016,7 +1016,7 @@ pub extern "C" fn prepare_activation(ctx: *mut JitCtx) -> NativeResultPair {
                 callee,
                 new_target,
             )?;
-            turn.frame_mut().this_value = receiver;
+            turn.frame_mut().set_this_value(receiver);
             return Ok(HostStep::Complete(NativeResultPair::success(
                 Value::UNDEFINED,
             )));
@@ -1025,12 +1025,12 @@ pub extern "C" fn prepare_activation(ctx: *mut JitCtx) -> NativeResultPair {
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        let receiver = turn.frame().this_value;
+        let receiver = turn.frame().this_value();
         let receiver = turn
             .vm
             .this_for_bytecode_call_stack_rooted(function, turn.stack, receiver)
             .map_err(CommittedValueError::JavaScript)?;
-        turn.frame_mut().this_value = receiver;
+        turn.frame_mut().set_this_value(receiver);
         Ok(HostStep::Complete(NativeResultPair::success(
             Value::UNDEFINED,
         )))
@@ -1077,7 +1077,7 @@ pub unsafe extern "C" fn promote_entered_function(ctx: *mut JitCtx) -> NativeRes
 pub extern "C" fn derived_construct_result(ctx: *mut JitCtx, value: u64) -> NativeResultPair {
     let value = Value::from_abi_bits(value);
     with_turn(ctx, |turn, _| {
-        let this_value = turn.frame().this_value;
+        let this_value = turn.frame().this_value();
         turn.vm
             .jit_derived_construct_result(value, this_value)
             .map(|value| HostStep::Complete(NativeResultPair::success(value)))

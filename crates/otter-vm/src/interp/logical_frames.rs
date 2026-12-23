@@ -77,7 +77,7 @@ impl Interpreter {
             }
             activations.push(LogicalActivation {
                 function_id: frame.header.function_id,
-                callee: frame.self_value,
+                callee: frame.self_value(),
                 frame: address,
                 inlined_arguments: None,
                 inlined: false,

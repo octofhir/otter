@@ -49,10 +49,11 @@
 //! - [crate::frame_ops]
 //! - [crate::executable]
 
+#![forbid(unsafe_code)]
+
 use smallvec::SmallVec;
 
 use otter_bytecode::Function;
-use otter_gc::raw::SlotVisitor;
 
 use crate::{
     JsPromiseHandle, RegisterWindow, Value, VmError, abstract_ops,
@@ -328,14 +329,6 @@ impl Frame {
         frame.set_return_register(return_register);
         frame
     }
-
-    /// Trace the common non-register roots of this published activation.
-    /// Register windows and cold protocol records are visited by their owners.
-    pub(crate) fn trace_frame_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        // SAFETY: activation publication keeps this record initialized and
-        // live. The collector owns all in-place relocation writes.
-        unsafe { Self::trace_fields(std::ptr::from_ref(self).cast_mut(), visitor) };
-    }
 }
 
 impl ParkedFrameState {
@@ -355,16 +348,18 @@ impl ParkedFrameState {
             SmallVec::from_slice(&frame.registers),
             arguments,
             0,
-            frame.self_value,
-            frame.this_value,
+            frame.self_value(),
+            frame.this_value(),
             frame.new_target(),
-            frame.arguments_object,
+            frame
+                .arguments_object()
+                .unwrap_or_else(crate::object::JsObject::null),
             frame.return_register(),
         );
         if frame.is_construct() {
-            parked.construct_layout = frame.construct_layout;
-            parked.derived_this_context = frame.derived_this_context;
-            parked.construct_receiver = frame.construct_receiver;
+            parked.construct_layout = frame.construct_layout.get();
+            parked.derived_this_context = frame.derived_this_context.get();
+            parked.construct_receiver = frame.construct_receiver.get();
         }
         parked
     }

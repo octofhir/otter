@@ -401,6 +401,19 @@ impl ActivationStack {
         }
         skip_host_frames(current)
     }
+    /// A detached allocation needs the initialized logical fields only.
+    /// Follow each caller once, without populating depth caches or borrowing
+    /// any frame exclusively while the stack is shared.
+    pub(crate) fn trace_detached_fields(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        let mut current = self.top_pointer();
+        // SAFETY: the stack's execution extent keeps the published chain live
+        // throughout the pause. The only writable roots here are cells.
+        while let Some(frame) = unsafe { current.as_ref() } {
+            frame.trace_fields(trace);
+            current = skip_host_frames(frame.caller_frame());
+        }
+    }
+
     fn frame_pointer(&self, index: usize) -> *mut Frame {
         let mut frame = self.top_pointer();
         while !frame.is_null() {

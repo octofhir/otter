@@ -414,7 +414,7 @@ fn enter_lazy_body(
     // SAFETY: the trampoline published this frame for the whole entry.
     let record = unsafe { &mut *frame };
     let function_id = record.header.function_id;
-    let callee = record.self_value;
+    let callee = record.self_value();
     let closure_context = callee
         .as_closure(&vm.gc_heap)
         .map_or(Value::undefined(), |closure| closure.context(&vm.gc_heap));
@@ -446,8 +446,8 @@ fn enter_lazy_body(
     };
     stack.stage_call(
         callee,
-        record.this_value,
-        construct.then_some(record.new_target_value),
+        record.this_value(),
+        construct.then_some(record.new_target()),
         arguments,
         None,
     );
@@ -459,8 +459,8 @@ fn enter_lazy_body(
     request.return_destination = record.return_destination;
     request.caller = record.caller;
     request.caller_return_pc = caller_return_pc;
-    request.construct_layout = record.construct_layout;
-    request.construct_receiver = record.construct_receiver;
+    request.construct_layout = record.construct_layout.get();
+    request.construct_receiver = record.construct_receiver.get();
     request.super_origin = record.super_origin;
     let inherited =
         record.header.flags.bits() & crate::native_abi::NativeFrameFlags::DERIVED_CONSTRUCTOR;

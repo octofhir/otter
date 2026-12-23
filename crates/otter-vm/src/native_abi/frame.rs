@@ -41,7 +41,7 @@
 //! - [`super::safepoints`] for precise root maps.
 
 use crate::{RegisterWindow, Value, cold_frame::ColdFrameIdx};
-use otter_gc::raw::{RawGc, SlotVisitor};
+use std::cell::Cell;
 
 /// The value of the live splice species cache when the default is proved.
 pub const ARRAY_DEFAULT_SPECIES: u8 = crate::array_prototype::ArraySpeciesState::Default as u8;
@@ -297,7 +297,9 @@ impl VmFrameHeader {
 ///
 /// Interpreter, baseline, and optimizer dispatch reuse the same register
 /// window. `header.kind` changes execution mode, not activation
-/// ownership. Runtime operations read and mutate this record directly.
+/// ownership. Shared root walks update only the transparent cells. Native
+/// code uses the same offsets and must publish construction fields before
+/// setting the construct flag.
 #[repr(C, align(8))]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -312,17 +314,17 @@ pub struct Frame {
     /// Other live values are in safepoint homes until interpreter recovery.
     pub registers: RegisterWindow,
     /// Boxed `this` value.
-    pub this_value: Value,
+    this_value: Cell<Value>,
     /// Boxed `new.target` value.
-    pub new_target_value: Value,
+    new_target_value: Cell<Value>,
     /// Exact running function object (SELF): the closure whose context
     /// `LoadClosureContext` reads, also `LoadSelf` and `arguments.callee`.
-    pub self_value: Value,
+    self_value: Cell<Value>,
     /// Number of initialized actual arguments at [`Self::actuals`].
     pub argument_count: u32,
     /// Lazily materialized arguments identity. Null means the actual window
     /// remains authoritative.
-    pub(crate) arguments_object: crate::object::JsObject,
+    arguments_object: Cell<crate::object::JsObject>,
     /// First of `argument_count` initialized actual arguments. A generated
     /// caller's outgoing span, read in place; the trampoline's copy for
     /// interpreter and host frames. The window owner keeps it live and this
@@ -363,13 +365,13 @@ pub struct Frame {
     /// are initialized exactly when the header carries
     /// [`NativeFrameFlags::CONSTRUCT`]. A generated entry entered through
     /// `[[Call]]` never writes them, so nothing reads them without the flag.
-    pub(crate) construct_layout: crate::constructor_layout::ConstructorLayout,
+    pub(crate) construct_layout: Cell<crate::constructor_layout::ConstructorLayout>,
     /// Exact own DerivedThis context, published by this activation's CreateContext.
     /// This traced identity root contains no copied binding value. The descriptor's
     /// slot remains authoritative, including lexical arrow/eval super bindings.
-    pub(crate) derived_this_context: crate::context::ContextHandle,
+    pub(crate) derived_this_context: Cell<crate::context::ContextHandle>,
     /// Original allocated receiver, distinct from a derived this replacement.
-    pub(crate) construct_receiver: Value,
+    pub(crate) construct_receiver: Cell<Value>,
     /// Exact published JS frame that issued this synchronous Super call.
     /// The source remains live until this non-suspendable construction returns;
     /// transparent Proxy/Bound forwarding preserves it. It is not a GC address
@@ -379,42 +381,19 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Trace the common frame's tagged fields and nullable arguments root.
-    ///
-    /// # Safety
-    /// `frame` must remain live and initialized throughout this collector
-    /// walk. The stopped mutator grants the visitor ownership of in-place
-    /// relocation writes. Register windows are visited separately.
-    pub(crate) unsafe fn trace_fields(frame: *mut Self, visitor: &mut SlotVisitor<'_>) {
-        // SAFETY: the collector owns each short in-place slot rewrite. No
-        // reference to the enclosing frame is retained across the callback.
-        for slot in unsafe {
-            [
-                std::ptr::addr_of_mut!((*frame).self_value),
-                std::ptr::addr_of_mut!((*frame).this_value),
-                std::ptr::addr_of_mut!((*frame).new_target_value),
-            ]
-        } {
-            unsafe { (&mut *slot).trace_value_slot_mut(visitor) };
+    /// Only constructors initialize the construction suffix. The caller
+    /// traces register and argument windows separately.
+    pub(crate) fn trace_fields(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        use crate::gc_trace::trace_value_cell;
+        trace_value_cell(&self.self_value, trace);
+        trace_value_cell(&self.this_value, trace);
+        trace_value_cell(&self.new_target_value, trace);
+        if self.is_construct() {
+            trace_value_cell(&self.construct_receiver, trace);
+            trace.handle(&self.derived_this_context);
+            trace.handle(&self.construct_layout);
         }
-        // Construction state exists only on a constructing record.
-        if unsafe { (*frame).is_construct() } {
-            unsafe {
-                (*std::ptr::addr_of_mut!((*frame).construct_receiver)).trace_value_slot_mut(visitor)
-            };
-            let binding = unsafe { std::ptr::addr_of_mut!((*frame).derived_this_context) };
-            if !unsafe { (*binding).is_null() } {
-                visitor(binding.cast::<RawGc>());
-            }
-            let layout = unsafe { std::ptr::addr_of_mut!((*frame).construct_layout) };
-            if !unsafe { (*layout).is_null() } {
-                visitor(layout.cast::<RawGc>());
-            }
-        }
-        let arguments = unsafe { std::ptr::addr_of_mut!((*frame).arguments_object) };
-        if !unsafe { (*arguments).is_null() } {
-            visitor(arguments.cast::<RawGc>());
-        }
+        trace.handle(&self.arguments_object);
     }
 
     /// Publish only the initialized own DerivedThis cell. Source identity
@@ -427,7 +406,7 @@ impl Frame {
     ) {
         if self.is_derived_constructor() && self.header.function_id == source_function_id {
             debug_assert!(!context.is_null());
-            self.derived_this_context = context;
+            self.derived_this_context.set(context);
         }
     }
 
@@ -464,11 +443,11 @@ impl Frame {
                 register_base as *mut Value,
                 header.register_count as usize,
             ),
-            this_value,
-            new_target_value: Value::UNDEFINED,
-            self_value,
+            this_value: Cell::new(this_value),
+            new_target_value: Cell::new(Value::UNDEFINED),
+            self_value: Cell::new(self_value),
             argument_count: 0,
-            arguments_object: crate::object::JsObject::null(),
+            arguments_object: Cell::new(crate::object::JsObject::null()),
             actuals: std::ptr::null_mut(),
             caller: 0,
             depth: 0,
@@ -476,9 +455,9 @@ impl Frame {
             machine_roots: 0,
             return_destination: u32::MAX,
             cold: None,
-            construct_layout: crate::constructor_layout::ConstructorLayout::null(),
-            derived_this_context: crate::context::ContextHandle::null(),
-            construct_receiver: Value::UNDEFINED,
+            construct_layout: Cell::new(crate::constructor_layout::ConstructorLayout::null()),
+            derived_this_context: Cell::new(crate::context::ContextHandle::null()),
+            construct_receiver: Cell::new(Value::UNDEFINED),
             super_origin: 0,
             caller_return_pc: NO_CALLER_RETURN_PC,
         }
@@ -486,12 +465,14 @@ impl Frame {
 
     /// The activation's arguments identity after observable materialization.
     pub(crate) fn arguments_object(&self) -> Option<crate::object::JsObject> {
-        (!self.arguments_object.is_null()).then_some(self.arguments_object)
+        let object = self.arguments_object.get();
+        (!object.is_null()).then_some(object)
     }
 
     /// Publish the identity in the collector-traced native frame slot.
     pub(crate) fn set_arguments_object(&mut self, object: Option<crate::object::JsObject>) {
-        self.arguments_object = object.unwrap_or_else(crate::object::JsObject::null);
+        self.arguments_object
+            .set(object.unwrap_or_else(crate::object::JsObject::null));
     }
 
     /// Calling frame's record, or null for the outermost published frame.
@@ -583,34 +564,34 @@ impl Frame {
     /// Exact running function object.
     #[must_use]
     pub const fn self_value(&self) -> Value {
-        self.self_value
+        self.self_value.get()
     }
 
     /// Replace the exact running function object.
     pub fn set_self_value(&mut self, value: Value) {
-        self.self_value = value;
+        self.self_value.set(value);
     }
 
     /// Current `this` binding.
     #[must_use]
     pub const fn this_value(&self) -> Value {
-        self.this_value
+        self.this_value.get()
     }
 
     /// Replace the current `this` binding.
     pub fn set_this_value(&mut self, value: Value) {
-        self.this_value = value;
+        self.this_value.set(value);
     }
 
     /// Current `new.target` binding.
     #[must_use]
     pub const fn new_target(&self) -> Value {
-        self.new_target_value
+        self.new_target_value.get()
     }
 
     /// Replace the current `new.target` binding.
     pub fn set_new_target(&mut self, value: Value) {
-        self.new_target_value = value;
+        self.new_target_value.set(value);
     }
 
     /// Publish `count` initialized actual arguments at `actuals`.

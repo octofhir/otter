@@ -641,7 +641,7 @@ impl Interpreter {
                 elements,
                 function.arguments_object_kind,
                 mapped_entries,
-                frame.self_value,
+                frame.self_value(),
             )
         };
         let value = self.collect_arguments_value(stack, elements, kind, mapped_entries, callee)?;

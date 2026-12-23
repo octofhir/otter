@@ -97,7 +97,7 @@ impl Interpreter {
             // Its actual GC-owned new.target still owns the family normally.
             return Ok(());
         }
-        let layout = child.construct_layout;
+        let layout = child.construct_layout.get();
         function.record_construct_family(pc as usize, || {
             if layout.is_null() {
                 0

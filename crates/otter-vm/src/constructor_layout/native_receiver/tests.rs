@@ -63,8 +63,8 @@ fn finalize(vm: &mut Interpreter, target: Value, prototype: Value, fid: u32) -> 
                 vm.escape_scoped(receiver),
             );
             frame.set_construct();
-            frame.construct_layout = layout;
-            frame.construct_receiver = vm.escape_scoped(receiver);
+            frame.construct_layout.set(layout);
+            frame.construct_receiver.set(vm.escape_scoped(receiver));
             vm.complete_constructor_layout(&mut frame);
         }
         vm.constructor_layout_for_receiver(

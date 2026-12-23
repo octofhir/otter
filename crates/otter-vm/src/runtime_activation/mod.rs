@@ -515,7 +515,7 @@ mod tests {
         let mut physical = vm
             .test_frame_for_function(&function)
             .expect("derived frame");
-        physical.this_value = Value::hole();
+        physical.set_this_value(Value::hole());
         physical.set_derived_constructor();
         let mut stack = crate::test_support::FrameChainFixture::new();
         stack.push(physical);
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(unsafe { (*native).header.pc }, 0);
         assert_eq!(stack[0].pc, 0);
         assert_eq!(unsafe { (*native).this_value() }, bound);
-        assert_eq!(stack[0].this_value, bound);
+        assert_eq!(stack[0].this_value(), bound);
 
         assert!(matches!(
             call.scalar_values(Value::number_i32(42), Value::undefined()),
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(unsafe { (*native).header.pc }, 0);
         assert_eq!(stack[0].pc, 0);
         assert_eq!(unsafe { (*native).this_value() }, bound);
-        assert_eq!(stack[0].this_value, bound);
+        assert_eq!(stack[0].this_value(), bound);
     }
 
     #[test]
@@ -593,12 +593,12 @@ mod tests {
         let mut outer = vm
             .test_frame_for_function(&outer_function)
             .expect("outer derived frame");
-        outer.this_value = Value::hole();
+        outer.set_this_value(Value::hole());
         outer.set_derived_constructor();
         let mut inner = vm
             .test_frame_for_function(&inner_function)
             .expect("nested lexical frame");
-        inner.this_value = Value::hole();
+        inner.set_this_value(Value::hole());
         let mut stack = crate::test_support::FrameChainFixture::new();
         stack.push(outer);
         stack.push(inner);
@@ -623,8 +623,8 @@ mod tests {
             Err(CommittedValueError::JavaScript(VmError::ThisUninitialized))
         ));
         assert_eq!(unsafe { (*native).header.pc }, 0);
-        assert!(stack[0].this_value.is_hole());
-        assert!(stack[1].this_value.is_hole());
+        assert!(stack[0].this_value().is_hole());
+        assert!(stack[1].this_value().is_hole());
         assert!(unsafe { (*native).this_value() }.is_hole());
     }
 

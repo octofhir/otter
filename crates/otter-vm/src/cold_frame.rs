@@ -138,7 +138,7 @@ impl ColdFrame {
 
     /// Trace GC slots reachable through cold protocol state.
     ///
-    /// `crate::Frame::trace_frame_slots` traces hot fields; the
+    /// `crate::Frame::trace_fields` traces hot fields; the
     /// caller must additionally trace this record for any frame whose
     /// `cold` slot is `Some`.
     pub(crate) fn trace_cold_slots(

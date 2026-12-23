@@ -50,10 +50,10 @@ impl Interpreter {
                 ("super called outside a derived constructor".to_string()).into(),
             ));
         }
-        if !frame.this_value.is_hole() {
+        if !frame.this_value().is_hole() {
             return Err(self.err_this_uninit(crate::context_ops::SUPER_CALLED_TWICE.into()));
         }
-        frame.this_value = value;
+        frame.set_this_value(value);
         Ok(value)
     }
 

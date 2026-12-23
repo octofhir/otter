@@ -65,6 +65,7 @@ impl<'a> RuntimeState<'a> {
         vm.microtasks().trace_roots(trace);
         vm.timer_callbacks().trace_roots(trace);
         vm.dynamic_import_registry().trace_roots(trace);
+        vm.trace_native_jit_activations(trace);
         crate::root_words::RootWords::Interpreter(vm).trace(trace);
     }
 
@@ -216,8 +217,5 @@ impl<'a> RuntimeState<'a> {
         // 8c) Promise-rejection tracker: rejected promises awaiting the
         //     unhandled-rejection checkpoint are roots until reported.
         interp.rejection_tracker_for_trace().trace(visitor);
-        // Native activation windows, actuals and frame fields share one
-        // published chain across interpreter and compiled execution.
-        interp.trace_native_jit_activations(visitor);
     }
 }

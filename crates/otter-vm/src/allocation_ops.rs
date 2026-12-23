@@ -56,7 +56,7 @@ impl Interpreter {
         struct Detached<'a>(&'a ActivationStack);
         impl otter_gc::ExtraRootSource for Detached<'_> {
             fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-                crate::root_words::RootWords::Detached(self.0).trace(trace);
+                self.0.trace_detached_fields(trace);
             }
         }
         self.with_runtime_roots(|vm| {

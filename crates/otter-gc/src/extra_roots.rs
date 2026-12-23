@@ -57,8 +57,11 @@ impl RootTrace<'_> {
                 }
             }
             Self::Relocate(pass) => {
+                let before = handle.offset();
                 handle.relocate_root(pass);
-                slot.set(handle);
+                if handle.offset() != before {
+                    slot.set(handle);
+                }
             }
         }
     }

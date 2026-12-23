@@ -30,6 +30,7 @@ impl Interpreter {
         }
         self.handle_arena.visit_function_ids(visitor);
         self.microtasks.visit_function_ids(visitor);
+        self.timer_callbacks.visit_function_ids(visitor);
         for value in self
             .module_records
             .values()

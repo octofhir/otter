@@ -377,9 +377,7 @@ pub use register_window::RegisterWindow;
 pub use string::{JsString, MAX_ROPE_DEPTH};
 pub use symbol::{JsSymbol, SymbolBody, SymbolRegistry, WellKnown, WellKnownSymbols};
 pub use temporal::{JsTemporal, TemporalKind, TemporalPayload};
-pub use timers::{
-    TimerAdmission, TimerCallbacks, TimerEntry, TimerKind, TimerScheduler, TimerSchedulerHandle,
-};
+pub use timers::{TimerAdmission, TimerCallbacks, TimerKind, TimerScheduler, TimerSchedulerHandle};
 pub use value_window::ValueWindow;
 pub use weak_refs::{JsFinalizationRegistry, JsWeakRef};
 

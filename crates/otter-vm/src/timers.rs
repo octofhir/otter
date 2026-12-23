@@ -6,7 +6,7 @@
 //! relative to "tasks" (§9.4 Jobs and Job Queues): every host task
 //! must drain pending microtasks before another task starts.
 //!
-//! # Architecture
+//! # Contents
 //!
 //! Timers are an *isolate-local* construct because the callback is
 //! a JS [`Value`] (closure / native) bound to a specific
@@ -35,6 +35,9 @@
 //! - Bulk teardown drains callback ownership before asking the host to cancel
 //!   deadlines. A cancellation race can therefore only observe a missing
 //!   callback, never revive a process that has already finalized.
+//! - Callback, arguments and async context have writable root cells.
+//!   Delivery parks them in one scope before detaching an immediate or
+//!   switching realms. No copied entry escapes into the runtime.
 //! - Each callback is tagged with its scalar origin realm. Realm disposal
 //!   removes its entries and cancels the matching host deadlines.
 //!
@@ -43,7 +46,10 @@
 //! - [HTML setTimeout](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#dom-settimeout)
 //! - [Microtask queue](crate::microtask)
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
+use crate::gc_trace::RootCell;
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -149,31 +155,31 @@ pub type TimerSchedulerHandle = Arc<dyn TimerScheduler>;
 /// is intentionally isolate-local state, not VM state crossing to
 /// the host scheduler: the entry stays on the isolate side and
 /// only the opaque token leaves the VM.
-#[derive(Debug, Clone)]
-pub struct TimerEntry {
+#[derive(Debug)]
+struct TimerEntry {
     /// Scalar realm identity that scheduled the callback.
-    pub realm_id: u32,
+    realm_id: u32,
     /// JS callable to invoke when the delay elapses.
-    pub callback: Value,
+    callback: RootCell<Value>,
     /// Extra positional arguments forwarded to the callback per
     /// HTML §8.1.5.5.4 (`setTimeout(handler, delay, ...arguments)`).
-    pub extra_args: SmallVec<[Value; 4]>,
+    extra_args: SmallVec<[RootCell<Value>; 4]>,
     /// Optional admitted source of the scheduling operation. Native-only
     /// admission retains None. A bytecode callback resolves its own exact
     /// FunctionID through the canonical call owner when this timer fires.
-    pub context: Option<ExecutionContext>,
+    context: Option<ExecutionContext>,
     /// `Some(ms)` for `setInterval`; `None` for `setTimeout`.
     /// Re-arming is the host's job — the VM only inspects this
     /// field to keep the entry alive after firing instead of
     /// removing it.
-    pub repeat_ms: Option<u64>,
+    repeat_ms: Option<u64>,
     /// Which API scheduled the entry. `setImmediate` and
     /// `setTimeout(fn, 0)` are indistinguishable by delay alone, and a host
     /// reporting its live resources has to tell them apart.
-    pub kind: TimerKind,
+    kind: TimerKind,
     /// Async context captured when the timer was scheduled; the host restores
     /// it around the callback.
-    pub async_context: Value,
+    async_context: RootCell<Value>,
 }
 
 /// The API a pending timer entry came from.
@@ -186,13 +192,61 @@ pub enum TimerKind {
 }
 
 impl TimerEntry {
-    /// Trace every GC-bearing slot held by this entry.
-    pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        self.callback.trace_value_slots(visitor);
-        self.async_context.trace_value_slots(visitor);
-        for arg in &self.extra_args {
-            arg.trace_value_slots(visitor);
-        }
+    fn roots(&self) -> impl Iterator<Item = &RootCell<Value>> {
+        [&self.callback, &self.async_context]
+            .into_iter()
+            .chain(&self.extra_args)
+    }
+}
+
+impl crate::Interpreter {
+    /// Deliver a live timer in its scheduling realm. A cancelled token has
+    /// no callback. Handles cannot escape the invocation or be invalidated
+    /// by cancelling the timer from its own callback.
+    #[doc(hidden)]
+    pub fn with_timer_callback<R>(
+        &mut self,
+        token: u64,
+        invoke: impl for<'s> FnOnce(&mut NativeCtx<'_>, crate::Local<'s>, &[crate::Local<'s>]) -> R,
+    ) -> Result<Option<(bool, R)>, crate::VmError> {
+        self.with_handle_scope(|vm, scope| {
+            let Some(entry) = vm.timer_callbacks.entries.get(&token) else {
+                return Ok(None);
+            };
+            let repeat = entry.repeat_ms.is_some();
+            let immediate = entry.kind == TimerKind::Immediate;
+            let realm = entry.realm_id;
+            let context = entry.context.clone();
+            let callback = vm.handle_arena.park(scope, entry.callback.get());
+            let origin = vm.handle_arena.park(scope, entry.async_context.get());
+            let args: SmallVec<[_; 4]> = entry
+                .extra_args
+                .iter()
+                .map(|arg| vm.handle_arena.park(scope, arg.get()))
+                .collect();
+
+            // Immediates disappear before invocation. A one-shot timeout
+            // remains visible during its callback, even to resource queries.
+            if !repeat && immediate {
+                vm.timer_callbacks.remove(token);
+            }
+            let result = vm.with_host_realm_id(realm, |vm| {
+                Ok(NativeCtx::with_host_context(
+                    vm,
+                    crate::NativeCallInfo::default_call(),
+                    context.as_ref(),
+                    |ctx| {
+                        ctx.scope(|mut scope| {
+                            scope.with_async_context(origin, |ctx| invoke(ctx, callback, &args))
+                        })
+                    },
+                ))
+            });
+            if !repeat && !immediate {
+                vm.timer_callbacks.remove(token);
+            }
+            result.map(|value| Some((repeat, value)))
+        })
     }
 }
 
@@ -210,15 +264,15 @@ impl TimerCallbacks {
     }
 
     /// Register a freshly scheduled timer.
-    pub fn insert(&mut self, token: u64, entry: TimerEntry) {
+    fn insert(&mut self, token: u64, entry: TimerEntry) {
         self.entries.insert(token, entry);
     }
 
     /// Remove a timer entry, e.g. on `clearTimeout` or after a
     /// one-shot fires. Repeating timers stay in the table until
     /// the host cancels them.
-    pub fn remove(&mut self, token: u64) -> Option<TimerEntry> {
-        self.entries.remove(&token)
+    pub(crate) fn remove(&mut self, token: u64) -> bool {
+        self.entries.remove(&token).is_some()
     }
 
     /// Drain every registered callback and yield its host token.
@@ -258,12 +312,10 @@ impl TimerCallbacks {
         tokens
     }
 
-    /// Borrow an entry by token without removing it. Used by the
-    /// fire path so a repeating callback's `repeat_ms` can be
-    /// observed before deciding whether to keep the entry.
-    #[must_use]
-    pub fn get(&self, token: u64) -> Option<&TimerEntry> {
-        self.entries.get(&token)
+    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
+        for root in self.entries.values().flat_map(TimerEntry::roots) {
+            crate::code_liveness::visit_value(&root.get(), visitor);
+        }
     }
 
     /// Number of registered timers — diagnostic only.
@@ -283,8 +335,8 @@ impl TimerCallbacks {
     /// callbacks survive across collections that occur between
     /// scheduling and firing.
     pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for entry in self.entries.values() {
-            entry.trace_gc_slots(visitor);
+        for root in self.entries.values().flat_map(TimerEntry::roots) {
+            root.trace(visitor);
         }
     }
 }
@@ -406,7 +458,7 @@ pub(crate) fn schedule_timer_entry(
                 name: native_name,
                 reason,
             })?;
-    let extra_args: SmallVec<[Value; 4]> = extra_args.iter().cloned().collect();
+    let extra_args = extra_args.iter().copied().map(RootCell::new).collect();
     let context = ctx.execution_context().cloned();
     let interp = ctx.interp_mut();
     let async_context = interp.async_context();
@@ -418,16 +470,16 @@ pub(crate) fn schedule_timer_entry(
         })?;
     interp.record_runtime_host_op_enqueued();
     let realm_id = interp.active_host_realm_id();
-    interp.timer_callbacks_mut().insert(
+    interp.timer_callbacks.insert(
         token,
         TimerEntry {
             realm_id,
-            callback,
+            callback: RootCell::new(callback),
             extra_args,
             context,
             repeat_ms,
             kind,
-            async_context,
+            async_context: RootCell::new(async_context),
         },
     );
     Ok(token)

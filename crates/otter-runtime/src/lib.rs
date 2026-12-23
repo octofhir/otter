@@ -287,7 +287,7 @@ pub use otter_vm::host_completion::{
 pub use otter_vm::promise_rejection::{PromiseRejectionHook, PromiseRejectionHookHandle};
 pub use otter_vm::{
     DynamicImportAdmission, DynamicImportLoader, DynamicImportLoaderHandle, TimerAdmission,
-    TimerEntry, TimerScheduler, TimerSchedulerHandle,
+    TimerScheduler, TimerSchedulerHandle,
 };
 pub use runtime_activity::{RuntimeKeepAlive, RuntimeTask, RuntimeTaskSpawner};
 pub use structured_clone::{

@@ -170,6 +170,54 @@ fn set_interval_stays_live_so_the_host_can_rearm_it() {
 }
 
 #[test]
+fn timer_arguments_survive_collection_and_self_cancellation() {
+    let scheduler = Arc::new(RecordingScheduler::default());
+    let mut runtime = runtime_with(&scheduler);
+    eval(
+        &mut runtime,
+        "(() => {
+            const item = { id: 41 };
+            globalThis.token = setInterval((first, b, c, d, last) => {
+                clearInterval(globalThis.token);
+                const row = [first, { id: b + c + d }, last];
+                globalThis.answer = row[0] === row[2] ? row[2].id + row[1].id : -1;
+            }, 1, item, 1, 2, 3, item);
+        })()",
+    );
+    let token = scheduler.tokens()[0];
+    runtime
+        .force_gc()
+        .expect("only the timer retains the arguments");
+    runtime.fire_timer(token).expect("fire");
+    assert_eq!(eval(&mut runtime, "globalThis.answer"), "47");
+    assert_eq!(
+        runtime.fire_timer(token).unwrap(),
+        TimerFireOutcome::Missing
+    );
+}
+
+#[test]
+fn immediate_arguments_remain_live_after_removing_the_entry() {
+    let scheduler = Arc::new(RecordingScheduler::default());
+    let mut runtime = runtime_with(&scheduler);
+    eval(
+        &mut runtime,
+        "setImmediate((item, alias) => {
+            const row = [{ id: item.id + 1 }, alias];
+            globalThis.answer = row[1] === item ? row[0].id : -1;
+        }, ...(() => { const item = { id: 41 }; return [item, item]; })())",
+    );
+    let token = scheduler.tokens()[0];
+    runtime.force_gc().expect("retain immediate");
+    runtime.fire_timer(token).expect("fire");
+    assert_eq!(eval(&mut runtime, "globalThis.answer"), "42");
+    assert_eq!(
+        runtime.fire_timer(token).unwrap(),
+        TimerFireOutcome::Missing
+    );
+}
+
+#[test]
 fn a_timer_callback_drains_its_own_microtasks_before_returning() {
     let scheduler = Arc::new(RecordingScheduler::default());
     let mut runtime = runtime_with(&scheduler);

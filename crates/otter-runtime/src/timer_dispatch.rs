@@ -86,37 +86,19 @@ impl Runtime {
         &mut self,
         token: u64,
     ) -> Result<TimerFireOutcome, OtterError> {
-        let entry = match self.interp.timer_callbacks().get(token).cloned() {
-            Some(entry) => entry,
-            None => return Ok(TimerFireOutcome::Missing),
+        let Some((repeat, delivered)) = self
+            .interp
+            .with_timer_callback(token, timer_delivery::invoke)
+            .map_err(|error| map_vm_error(otter_vm::RunError::bare(error)))?
+        else {
+            return Ok(TimerFireOutcome::Missing);
         };
-        let repeat = entry.repeat_ms.is_some();
-        // A one-shot Timeout stays visible to `getActiveResourcesInfo()`
-        // while its own callback runs — Node destroys it after the callback
-        // returns. An Immediate is gone before its callback, also as in Node.
-        let immediate = matches!(entry.kind, otter_vm::TimerKind::Immediate);
-        if !repeat && immediate {
-            self.interp.timer_callbacks_mut().remove(token);
-        }
-        // Entry values are rooted by timer_delivery before any callback or
-        // handler can collect. The existing realm swap encloses the entire
-        // callback/report extent and restores the caller realm on all outcomes.
-        let delivered = self.interp.with_host_realm_id(entry.realm_id, |interp| {
-            Ok(timer_delivery::invoke(interp, &entry))
-        });
-        if !repeat && !immediate {
-            self.interp.timer_callbacks_mut().remove(token);
-        }
-        match delivered {
-            Err(error) => return Err(map_vm_error(otter_vm::RunError::bare(error))),
-            Ok(Err(error)) => {
-                if let Some(code) = error.exit_code() {
-                    self.pending_exit_code = Some(code);
-                    return Ok(TimerFireOutcome::Fired { repeat });
-                }
-                return Err(map_native_error(error));
+        if let Err(error) = delivered {
+            if let Some(code) = error.exit_code() {
+                self.pending_exit_code = Some(code);
+                return Ok(TimerFireOutcome::Fired { repeat });
             }
-            Ok(Ok(())) => {}
+            return Err(map_native_error(error));
         }
         // The drain offers an uncaught task throw to `process` and any active
         // domain exactly as the callback's own throw above was offered.

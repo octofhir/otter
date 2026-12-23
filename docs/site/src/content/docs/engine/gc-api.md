@@ -177,6 +177,13 @@ override and property bag, even after exhaustion. Changing either edge
 requires a write barrier. The default prototype is implicit; an explicit
 JavaScript null prototype is a different state.
 
+A scheduled timer keeps its callback, arguments and async context in VM
+root cells. The host holds only a token. Delivery moves the live values
+into a handle scope before switching realms or removing an immediate.
+Cancelling a timer inside its callback cannot invalidate the arguments.
+Rejection checkpoints also trace the promise and its async context while
+the notification is pending or awaiting a late handler.
+
 During a synchronous drain, keep the iterator, cached next method and
 previously yielded values in the handle scope. Reload them after getters
 or callbacks. Likewise, keep descriptor values and accessors in scoped

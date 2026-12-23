@@ -32,6 +32,9 @@
 //! `crates/otter-web/src/web_bootstrap.js` (`__otterFirePromiseRejection`) — the
 //! reporter that builds the `PromiseRejectionEvent`, invokes `globalThis.on*`,
 //! and falls back to `reportError`.
+#![forbid(unsafe_code)]
+
+use crate::gc_trace::RootCell;
 use std::sync::Arc;
 
 use crate::*;
@@ -88,17 +91,28 @@ impl std::fmt::Debug for PromiseRejectionHookHandle {
 /// the checkpoint with `(promise, reason, wasHandled)`.
 const REPORTER_GLOBAL: &str = "__otterFirePromiseRejection";
 
-/// The HTML "about-to-be-notified rejected promises" and
-/// "outstanding rejected promises" sets, kept per realm.
 /// One notification's admitted Promise operation extent. The realm is owned
 /// by this tracker; source and async context are captured at actual rejection.
 #[derive(Debug, Clone)]
 struct TrackedRejection {
-    promise: crate::promise::JsPromiseHandle,
+    promise: RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>>,
     context: Option<ExecutionContext>,
-    async_context: Value,
+    async_context: RootCell<Value>,
 }
 
+impl TrackedRejection {
+    fn promise(&self) -> crate::promise::JsPromiseHandle {
+        crate::promise::JsPromiseHandle::from_pure(crate::promise::PurePromise::from_gc(
+            self.promise.get(),
+        ))
+    }
+
+    fn is_handled(&self, heap: &otter_gc::GcHeap) -> bool {
+        self.promise().is_handled(heap)
+    }
+}
+
+/// Both notification lists belong to the rejecting realm.
 #[derive(Debug, Default)]
 pub(crate) struct RejectionTracker {
     /// Rejected while unhandled, awaiting the next checkpoint. Spec: the
@@ -118,9 +132,9 @@ impl RejectionTracker {
         async_context: Value,
     ) {
         self.pending.push(TrackedRejection {
-            promise,
+            promise: RootCell::new(promise.body_handle()),
             context,
-            async_context,
+            async_context: RootCell::new(async_context),
         });
     }
 
@@ -132,20 +146,16 @@ impl RejectionTracker {
 
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for record in self.pending.iter().chain(&self.notified) {
-            crate::code_liveness::visit_value(&record.async_context, visitor);
+            crate::code_liveness::visit_value(&record.async_context.get(), visitor);
         }
     }
 
     /// Trace both handle lists as GC roots; a moving collection rewrites each
     /// slot in place.
     pub(crate) fn trace(&self, visitor: &mut SlotVisitor<'_>) {
-        for promise in &self.pending {
-            promise.promise.trace_value_slots(visitor);
-            promise.async_context.trace_value_slots(visitor);
-        }
-        for promise in &self.notified {
-            promise.promise.trace_value_slots(visitor);
-            promise.async_context.trace_value_slots(visitor);
+        for record in self.pending.iter().chain(&self.notified) {
+            record.promise.trace_handle(visitor);
+            record.async_context.trace(visitor);
         }
     }
 }
@@ -171,8 +181,8 @@ impl Interpreter {
     pub fn has_unportable_checkpoint_effects(&self) -> bool {
         let heap = self.gc_heap();
         let pending = |tracker: &RejectionTracker| {
-            tracker.pending.iter().any(|r| !r.promise.is_handled(heap))
-                || tracker.notified.iter().any(|r| r.promise.is_handled(heap))
+            tracker.pending.iter().any(|r| !r.is_handled(heap))
+                || tracker.notified.iter().any(|r| r.is_handled(heap))
         };
         heap.weak_cleanup_due()
             || pending(&self.rejection_tracker)
@@ -263,15 +273,11 @@ impl Interpreter {
 
         // Pending → unhandled. Re-read the live flag: a handler attached since
         // the rejection suppresses the notification.
-        let idx = 0;
-        while idx < self.rejection_tracker.pending.len() {
-            let record = self.rejection_tracker.pending[idx].clone();
-            let promise = record.promise;
-            if promise.is_handled(&self.gc_heap) {
-                self.rejection_tracker.pending.remove(idx);
+        while !self.rejection_tracker.pending.is_empty() {
+            let record = self.rejection_tracker.pending.remove(0);
+            if record.is_handled(&self.gc_heap) {
                 continue;
             }
-            self.rejection_tracker.pending.remove(idx);
             // Retain in `notified` (a GC root) before firing so the handle
             // survives any collection the reporter triggers.
             self.rejection_tracker.notified.push(record.clone());
@@ -281,10 +287,8 @@ impl Interpreter {
         // Notified → handled. A late `.then`/`.catch` flips the live flag.
         let mut jdx = 0;
         while jdx < self.rejection_tracker.notified.len() {
-            let record = self.rejection_tracker.notified[jdx].clone();
-            let promise = record.promise;
-            if promise.is_handled(&self.gc_heap) {
-                self.rejection_tracker.notified.remove(jdx);
+            if self.rejection_tracker.notified[jdx].is_handled(&self.gc_heap) {
+                let record = self.rejection_tracker.notified.remove(jdx);
                 self.fire_promise_rejection(record, true, report)?;
                 continue;
             }
@@ -309,8 +313,8 @@ impl Interpreter {
         self.with_handle_scope(|vm, scope| {
             let ambient = vm.async_context();
             let ambient = vm.scoped_value(scope, ambient);
-            let promise = vm.scoped_value(scope, Value::promise(record.promise));
-            let async_context = vm.scoped_value(scope, record.async_context);
+            let promise = vm.scoped_value(scope, Value::promise(record.promise()));
+            let async_context = vm.scoped_value(scope, record.async_context.get());
             vm.set_async_context(vm.escape_scoped(async_context));
             let promise = vm
                 .escape_scoped(promise)

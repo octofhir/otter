@@ -465,12 +465,6 @@ impl PurePromise {
         Self::allocate(heap, PromiseState::Rejected(reason))
     }
 
-    /// Raw handle used by root tracing.
-    #[must_use]
-    pub(crate) fn raw(&self) -> RawGc {
-        self.inner.raw()
-    }
-
     /// Reinterpret a body handle as the public [`PurePromise`]
     /// wrapper. Used by [`crate::value::Value::as_promise`] after a
     /// `GcHeader::type_tag` check has confirmed the body is a
@@ -842,12 +836,17 @@ impl JsPromiseHandle {
         }
     }
 
+    /// Typed body for long-lived root cells owned by the VM.
+    pub(crate) fn body_handle(&self) -> otter_gc::Gc<PurePromiseBody> {
+        match self.inner {
+            PromiseRepr::Pure(p) => p.inner,
+        }
+    }
+
     /// Raw handle used by root tracing.
     #[must_use]
     pub(crate) fn raw(&self) -> RawGc {
-        match self.inner {
-            PromiseRepr::Pure(p) => p.raw(),
-        }
+        self.body_handle().raw()
     }
 
     /// Stable identity token.

@@ -147,11 +147,6 @@ impl Interpreter {
         self.promise_rejection_hook.clone()
     }
 
-    /// Mutable handle to the timer-callback registry.
-    pub fn timer_callbacks_mut(&mut self) -> &mut timers::TimerCallbacks {
-        &mut self.timer_callbacks
-    }
-
     /// Read-only view of the timer-callback registry.
     #[must_use]
     pub fn timer_callbacks(&self) -> &timers::TimerCallbacks {
@@ -164,7 +159,7 @@ impl Interpreter {
     /// Returns `true` when either side still knew the token.
     #[doc(hidden)]
     pub fn cancel_timer(&mut self, token: u64) -> bool {
-        let removed = self.timer_callbacks.remove(token).is_some();
+        let removed = self.timer_callbacks.remove(token);
         let host_cancelled = self
             .timer_scheduler()
             .is_some_and(|scheduler| scheduler.cancel(token));

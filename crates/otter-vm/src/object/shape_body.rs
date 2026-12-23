@@ -1431,6 +1431,8 @@ pub(crate) fn shape_enumerable_keys(heap: &GcHeap, mut shape: ShapeHandle) -> Ve
 
 #[cfg(test)]
 mod tests {
+    #![forbid(unsafe_code)]
+
     use super::*;
     use crate::string::{alloc_flat_string_body_with_roots, to_utf16_vec};
 
@@ -1466,56 +1468,50 @@ mod tests {
     fn child_shapes_keep_gc_string_keys_in_order() {
         let mut heap = GcHeap::new().expect("heap");
         let mut roots = |_visitor: &mut dyn FnMut(*mut RawGc)| {};
-        let mut root = ShapeHandle::null();
-        let mut x = JsStringHandle::null();
-        let mut y = JsStringHandle::null();
-        let mut sx = ShapeHandle::null();
-        let mut sxy = ShapeHandle::null();
-        let mut scope = otter_gc::RootScope::new(&mut heap);
-        // SAFETY: every handle slot precedes the scope and remains stationary
-        // through all allocations and the final parent-chain walk.
-        unsafe {
-            scope.add_raw_slot((&mut root as *mut ShapeHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut x as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut y as *mut JsStringHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut sx as *mut ShapeHandle).cast::<RawGc>());
-            scope.add_raw_slot((&mut sxy as *mut ShapeHandle).cast::<RawGc>());
-        }
-        root = alloc_root_shape_body_with_roots(
-            &mut heap,
-            ShapePrototype::Null,
-            crate::object::DEFAULT_INLINE_CAPACITY,
-            ShapeHandle::null(),
-            ShapeState::ORDINARY,
-            &mut roots,
-        )
-        .expect("root");
-        x = alloc_key(&mut heap, "x");
-        y = alloc_key(&mut heap, "y");
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let root = scope.local(
+            alloc_root_shape_body_with_roots(
+                &mut heap,
+                ShapePrototype::Null,
+                crate::object::DEFAULT_INLINE_CAPACITY,
+                ShapeHandle::null(),
+                ShapeState::ORDINARY,
+                &mut roots,
+            )
+            .expect("root"),
+        );
+        let x = scope.local(alloc_key(&mut heap, "x"));
+        let y = scope.local(alloc_key(&mut heap, "y"));
 
         let flags = PropertyFlags::data_default();
         let atom_x = AtomId::from_global(1);
         let atom_y = AtomId::from_global(2);
-        sx = alloc_child_shape_body_with_roots(
+        let sx = scope.local(
+            alloc_child_shape_body_with_roots(
+                &mut heap,
+                root.get(),
+                ShapeKey::string(x.get()),
+                atom_x,
+                flags,
+                false,
+                &mut roots,
+            )
+            .expect("sx"),
+        );
+        let sxy = alloc_child_shape_body_with_roots(
             &mut heap,
-            root,
-            ShapeKey::string(x),
-            atom_x,
-            flags,
-            false,
-            &mut roots,
-        )
-        .expect("sx");
-        sxy = alloc_child_shape_body_with_roots(
-            &mut heap,
-            sx,
-            ShapeKey::string(y),
+            sx.get(),
+            ShapeKey::string(y.get()),
             atom_y,
             flags,
             false,
             &mut roots,
         )
         .expect("sxy");
+        let sxy = scope.local(sxy);
+        heap.collect_minor_with_roots(&mut roots)
+            .expect("move string keys");
+        let (sxy, x, y) = (sxy.get(), x.get(), y.get());
 
         assert_eq!(shape_offset_of_key(&heap, sxy, x), Some(0));
         assert_eq!(shape_offset_of_key(&heap, sxy, y), Some(1));

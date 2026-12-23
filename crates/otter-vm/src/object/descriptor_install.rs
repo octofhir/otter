@@ -10,7 +10,8 @@
 //!
 //! # Invariants
 //! - `Ok(false)` means an ECMAScript descriptor rejection, never allocation failure.
-//! - Actual receiver and incoming fields are rewritten through every allocation.
+//! - Reservation protects the receiver and unpublished values. Mapped arguments
+//!   use the published value and only the field-presence facts of the input.
 //! - Rejecting and identical descriptors do not allocate or retire watched proofs.
 //! - A shaped definition carries its proven slot offset across shape preparation.
 //! - Prepared metadata stays rooted until a non-allocating publication.
@@ -20,8 +21,10 @@
 //! - `super::descriptor_core` owns ValidateAndApplyPropertyDescriptor.
 //! - `super::descriptor_mutation` retires watched dictionary proofs before writes.
 
+#![forbid(unsafe_code)]
+
 use super::*;
-use crate::rooting::RootScopeExt;
+use crate::pelt::PeltField;
 
 /// The append index if keys, attributes and words already have capacity.
 /// The caller has established ordinary dictionary state and a missing key.
@@ -31,10 +34,7 @@ pub(super) fn dictionary_append_index(body: &ObjectBody) -> Option<usize> {
     if index == keys.capacity() || index >= body.slab_capacity() {
         return None;
     }
-    let metadata = slot_meta_body_of(body.exotic()?.slots)?;
-    // SAFETY: the dictionary body keeps the table alive throughout this
-    // payload borrow. Both tables and the word bank share one slot order.
-    let metadata = unsafe { &*metadata };
+    let metadata = body.slot_table()?;
     debug_assert_eq!(metadata.len(), index);
     (index < metadata.capacity()).then_some(index)
 }
@@ -112,7 +112,7 @@ pub(super) fn define_string(
     object: &mut JsObject,
     heap: &mut GcHeap,
     key: &str,
-    mut descriptor: PartialPropertyDescriptor,
+    descriptor: PartialPropertyDescriptor,
 ) -> Result<bool, otter_gc::OutOfMemory> {
     let atom = crate::isolate_names::names(heap).lookup(key);
     let offset = heap.read_payload(*object, |body| body_offset_of_named_atom(heap, body, atom));
@@ -130,24 +130,19 @@ pub(super) fn define_string(
     {
         let stored = source.value;
         write_layout_slot(object, heap, offset as usize, stored);
-        if descriptor.value.is_some() {
-            descriptor.value = Some(stored);
-        }
-        apply_mapped_arguments_partial_define(object, heap, key, descriptor, Some(offset))?;
+        apply_mapped_arguments_partial_define(
+            object,
+            heap,
+            key,
+            (&descriptor).into(),
+            stored,
+            Some(offset),
+        );
         return Ok(true);
     }
-    let mut stored = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the caller slot and local slots stay stationary until this owner
-    // returns; the descriptor is cloned for the non-allocating mapped commit.
-    unsafe {
-        roots.add_object(object);
-        roots.add_value(&mut stored);
-        roots.add_pelt(&mut descriptor);
-    }
-    let (meta, value) = source.into_flat(heap, object)?;
-    stored = value;
-    ensure_exotic(object, heap)?;
+    let mapped = MappedDefine::from(&descriptor);
+    let (meta, mut stored) = source.into_flat(heap, object)?;
+    ensure_exotic_with_pending_values(object, heap, std::slice::from_mut(&mut stored))?;
     if offset.is_some() {
         materialize_slots_with_pending_values(object, heap, std::slice::from_mut(&mut stored))?;
         heap.with_payload(*object, |body| {
@@ -164,7 +159,6 @@ pub(super) fn define_string(
         let keys = dictionary_keys_for_shape_transition(heap, *object, None);
         let metas = slot_metas_for_shape_transition(heap, *object, None);
         reserve_slot_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
-        reserve_slot_meta_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
         let handles = otter_gc::HandleScope::new(heap.handle_stack());
         let table = slot_meta_table_for_install(
             object,
@@ -207,10 +201,7 @@ pub(super) fn define_string(
             heap.record_write(sidecar, &keys);
         }
     }
-    if descriptor.value.is_some() && !meta.is_accessor {
-        descriptor.value = Some(stored);
-    }
-    apply_mapped_arguments_partial_define(object, heap, key, descriptor.clone(), offset)?;
+    apply_mapped_arguments_partial_define(object, heap, key, mapped, stored, offset);
     record_slot_write(heap, *object, stored);
     Ok(true)
 }
@@ -219,30 +210,24 @@ pub(super) fn define_string_with_shape(
     object: &mut JsObject,
     heap: &mut GcHeap,
     key: &str,
-    mut descriptor: PartialPropertyDescriptor,
+    descriptor: PartialPropertyDescriptor,
     offset: Option<u32>,
-    mut next_shape: ShapeHandle,
+    next_shape: ShapeHandle,
 ) -> Result<bool, otter_gc::OutOfMemory> {
     let source = match resolve_string(*object, heap, key, &descriptor, offset) {
         Ok(resolved) => resolved,
         Err(outcome) => return Ok(outcome),
     };
-    let mut stored = Value::undefined();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: all registered slots remain stationary through publication.
-    unsafe {
-        roots.add_object(object);
-        roots.add_value(&mut stored);
-        roots.add_raw_slot((&mut next_shape as *mut ShapeHandle).cast::<RawGc>());
-        roots.add_pelt(&mut descriptor);
-    }
-    let (meta, value) = source.into_flat(heap, object)?;
-    stored = value;
+    let mapped = MappedDefine::from(&descriptor);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let next_shape = scope.local(next_shape);
+    let (meta, mut stored) = source.into_flat(heap, object)?;
     let index = offset.map_or_else(
-        || shape_body::shape_property_count(heap, next_shape) as usize - 1,
+        || shape_body::shape_property_count(heap, next_shape.get()) as usize - 1,
         |offset| offset as usize,
     );
     reserve_slot_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
+    let next_shape = next_shape.get();
     let physical = stored;
     heap.with_payload(*object, |body| {
         if offset.is_some() {
@@ -259,10 +244,7 @@ pub(super) fn define_string_with_shape(
             body.push_slot(index, meta, physical);
         }
     });
-    if descriptor.value.is_some() && !meta.is_accessor {
-        descriptor.value = Some(stored);
-    }
-    apply_mapped_arguments_partial_define(object, heap, key, descriptor.clone(), offset)?;
+    apply_mapped_arguments_partial_define(object, heap, key, mapped, stored, offset);
     record_slot_write(heap, *object, stored);
     record_exotic_write(heap, *object, &next_shape);
     #[cfg(debug_assertions)]
@@ -275,10 +257,10 @@ pub(super) fn define_string_with_shape(
 pub(super) fn define_symbol(
     object: &mut JsObject,
     heap: &mut GcHeap,
-    key: JsSymbol,
+    mut key: JsSymbol,
     mut descriptor: PartialPropertyDescriptor,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    if let Some(outcome) = symbol_slots::define_shaped(object, heap, key, &mut descriptor)? {
+    if let Some(outcome) = symbol_slots::define_shaped(object, heap, &mut key, &mut descriptor)? {
         return Ok(outcome);
     }
     let existing = heap.read_payload(*object, |body| {
@@ -317,16 +299,11 @@ pub(super) fn define_symbol(
         return Ok(false);
     }
     let mut key = Value::symbol(key);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: receiver, key and incoming descriptor stay in their actual slots
-    // until reservation completes; all later accesses reload their current values.
-    unsafe {
-        roots.add_object(object);
-        roots.add_value(&mut key);
-        roots.add_pelt(&mut descriptor);
-    }
     if append {
-        reserve_symbol_prop_capacity(object, heap, 1, &mut |_| {})?;
+        reserve_symbol_prop_capacity(object, heap, 1, &mut |visitor| {
+            key.trace_value_slot_mut(visitor);
+            descriptor.pelt_trace(visitor);
+        })?;
     }
     let current_key = key.as_symbol(heap).expect("rooted key stays a Symbol");
     let existing = heap.read_payload(*object, |body| {

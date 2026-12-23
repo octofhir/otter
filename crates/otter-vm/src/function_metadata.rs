@@ -296,13 +296,9 @@ pub(crate) fn bound_delete_own_property(
     key: &str,
 ) -> Result<bool, otter_gc::OutOfMemory> {
     if key != "name" && key != "length" {
-        let mut owner = bound.inner;
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: this old-space bound shell stays live while its actual bag is prepared.
-        unsafe {
-            roots.add_raw_slot(std::ptr::addr_of_mut!(owner).cast::<otter_gc::raw::RawGc>());
-        }
-        let mut own_properties = heap.read_payload(owner, |body| body.own_properties);
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let owner = scope.local(bound.inner);
+        let mut own_properties = heap.read_payload(owner.get(), |body| body.own_properties);
         return object::delete(&mut own_properties, heap, key);
     }
     Ok(heap.with_payload(bound.inner, |body| {

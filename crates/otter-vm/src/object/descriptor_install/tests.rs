@@ -376,3 +376,33 @@ fn no_op_rejection_and_symbol_kinds_preserve_watched_string_epoch_at_full_cap() 
         vm.gc_heap.release_bytes(reserved);
     });
 }
+
+#[test]
+fn refused_sidecar_updates_the_callers_young_receiver_and_pending_values() {
+    let mut heap = otter_gc::GcHeap::with_max_heap_bytes(4 * 1024 * 1024).unwrap();
+    heap.set_gc_stress(0, false);
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner =
+        scope.local(object::alloc_fixture_object_with_roots(&mut heap, &mut |_| {}).unwrap());
+    let child =
+        scope.local(object::alloc_fixture_object_with_roots(&mut heap, &mut |_| {}).unwrap());
+    let remaining = heap.max_heap_bytes() - heap.tracked_bytes();
+    heap.reserve_bytes_no_collect(remaining).unwrap();
+
+    let mut receiver = owner.get();
+    let mut pending = [Value::number_i32(37), Value::object(child.get())];
+    let before = (receiver.offset(), child.get().offset());
+    let error = object::ensure_exotic_with_pending_values(&mut receiver, &mut heap, &mut pending)
+        .expect_err("no room for the sidecar after collection");
+    heap.release_bytes(remaining);
+
+    assert!(matches!(
+        error,
+        otter_gc::OutOfMemory::HeapCapExceeded { .. }
+    ));
+    assert_ne!(before.0, owner.get().offset());
+    assert_ne!(before.1, child.get().offset());
+    assert_eq!(receiver, owner.get());
+    assert_eq!(pending, [Value::number_i32(37), Value::object(child.get())]);
+    assert!(heap.read_payload(receiver, |body| body.exotic.is_null()));
+}

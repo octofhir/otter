@@ -30,8 +30,10 @@
 //! - `super::shape_interner::ShapeInterner::symbol_child_with_roots` mints the
 //!   transitions.
 
+#![forbid(unsafe_code)]
+
 use super::*;
-use crate::rooting::RootScopeExt;
+use crate::pelt::PeltField;
 
 /// The slot a shaped object's hidden class gives `key`.
 #[must_use]
@@ -179,12 +181,12 @@ pub(super) fn spill_entries(
 pub(super) fn define_shaped(
     object: &mut JsObject,
     heap: &mut GcHeap,
-    key: JsSymbol,
+    key: &mut JsSymbol,
     descriptor: &mut PartialPropertyDescriptor,
 ) -> Result<Option<bool>, otter_gc::OutOfMemory> {
     let (slot, table_empty, count) = heap.read_payload(*object, |body| {
         (
-            shaped_slot(heap, body, key),
+            shaped_slot(heap, body, *key),
             body.symbol_props().is_empty(),
             body_property_count(heap, body),
         )
@@ -202,14 +204,19 @@ pub(super) fn define_shaped(
             write_layout_slot(object, heap, index, updated.value);
             return Ok(Some(true));
         }
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: receiver and descriptor stay in their slots through the
-        // conversion; the table path rereads both.
-        unsafe {
-            roots.add_object(object);
-            roots.add_pelt(descriptor);
-        }
-        materialize_slots(object, heap)?;
+        // Materialization may move the symbol and the descriptor contents.
+        // Preserve absent fields separately from explicit undefined.
+        let mut pending = [
+            Value::symbol(*key),
+            descriptor.value.unwrap_or_default(),
+            descriptor.get.unwrap_or_default(),
+            descriptor.set.unwrap_or_default(),
+        ];
+        materialize_slots_with_pending_values(object, heap, &mut pending)?;
+        *key = pending[0].as_symbol(heap).expect("rooted symbol");
+        descriptor.value = descriptor.value.map(|_| pending[1]);
+        descriptor.get = descriptor.get.map(|_| pending[2]);
+        descriptor.set = descriptor.set.map(|_| pending[3]);
         return Ok(None);
     }
     let fast = heap.read_payload(*object, |body| !body.is_dictionary() && body.extensible());
@@ -219,34 +226,24 @@ pub(super) fn define_shaped(
     let complete = descriptor.complete_for_new_property();
     let flags = complete.flags;
     let is_accessor = matches!(complete.kind, DescriptorKind::Accessor { .. });
-    let mut key_value = Value::symbol(key);
-    let mut stored = Value::undefined();
-    let mut next_shape = ShapeHandle::null();
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: every registered slot stays stationary until publication; all
-    // later reads go through them.
-    unsafe {
-        roots.add_object(object);
-        roots.add_value(&mut key_value);
-        roots.add_value(&mut stored);
-        roots.add_raw_slot((&mut next_shape as *mut ShapeHandle).cast::<RawGc>());
-        roots.add_pelt(descriptor);
-    }
     let parent = shape(*object, heap);
-    let (child, _) = shape_interner::ShapeInterner::symbol_child_with_roots(
-        heap,
-        parent,
-        key,
-        flags,
-        is_accessor,
-        &mut |_| {},
-    )?;
-    next_shape = child;
+    let (child, _) = with_rooted_receiver(object, heap, |heap, _| {
+        shape_interner::ShapeInterner::symbol_child_with_roots(
+            heap,
+            parent,
+            *key,
+            flags,
+            is_accessor,
+            &mut |visitor| descriptor.pelt_trace(visitor),
+        )
+    })?;
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let child = scope.local(child);
     let source = SlotData::from_descriptor(descriptor.complete_for_new_property());
-    let (meta, value) = source.into_flat(heap, object)?;
-    stored = value;
-    let index = shape_body::shape_property_count(heap, next_shape) as usize - 1;
+    let (meta, mut stored) = source.into_flat(heap, object)?;
+    let index = shape_body::shape_property_count(heap, child.get()) as usize - 1;
     reserve_slot_capacity(object, heap, index + 1, std::slice::from_mut(&mut stored))?;
+    let next_shape = child.get();
     let physical = stored;
     heap.with_payload(*object, |body| {
         debug_assert_object_shape_handle(next_shape, "shape-slot store");

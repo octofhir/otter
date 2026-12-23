@@ -18,9 +18,10 @@
 //! - `super::shape_interner` owns state variants and canonical append identity.
 //! - `crate::interp::shapes` prepares descriptor variants using the same roots.
 
+#![forbid(unsafe_code)]
+
 use super::{JsObject, ShapeHandle, ShapeState, shape_body};
-use crate::rooting::RootScopeExt;
-use otter_gc::{GcHeap, HandleScope, RootScope, heap::RootSlotVisitor};
+use otter_gc::{GcHeap, HandleScope, heap::RootSlotVisitor};
 
 pub(super) fn prepare_state_shape(
     heap: &mut GcHeap,
@@ -142,13 +143,9 @@ pub(super) fn transition_state(
     state: ShapeState,
 ) -> Result<(), otter_gc::OutOfMemory> {
     let source = super::shape(*object, heap);
-    let mut roots = RootScope::new(heap);
-    // SAFETY: the caller-owned receiver slot stays stationary and outlives the
-    // scope. Every collection rewrites the actual slot which is published below.
-    unsafe {
-        roots.add_object(object);
-    }
-    let prepared = prepare_state_shape(heap, source, state, &mut |_| {})?;
+    let prepared = super::with_rooted_receiver(object, heap, |heap, _| {
+        prepare_state_shape(heap, source, state, &mut |_| {})
+    })?;
     install_state_shape(*object, heap, prepared);
     Ok(())
 }

@@ -559,10 +559,7 @@ pub(crate) fn alloc_accessor_cell(
         getter: getter.unwrap_or(Value::undefined()),
         setter: setter.unwrap_or(Value::undefined()),
     };
-    let mut roots = |visit: &mut dyn FnMut(*mut RawGc)| {
-        visit(obj as *mut JsObject as *mut RawGc);
-    };
-    let cell = heap.alloc_with_roots(body, &mut roots)?;
+    let cell = with_rooted_receiver(obj, heap, |heap, _| heap.alloc(body))?;
     Ok(Value::from_object_gc(cell.raw()))
 }
 
@@ -1563,20 +1560,16 @@ fn slot_meta_table_from(
     external_visit: &mut RootSlotVisitor<'_>,
 ) -> Result<SlotMetaHandle, otter_gc::OutOfMemory> {
     let capacity = capacity.max(metas.len()).max(1);
-    let table: SlotMetaHandle = heap.alloc_variable_with_roots(
+    heap.alloc_variable_with_roots_initialized(
         SlotMetaBody::new(capacity),
         SlotMetaBody::trailing_bytes(capacity),
         external_visit,
-    )?;
-    if !metas.is_empty() {
-        // SAFETY: the handle names the table just allocated.
-        let body = slot_meta_body_of(table).expect("fresh table");
-        for meta in metas {
-            // SAFETY: capacity covers every record.
-            unsafe { (*body).push(*meta) };
-        }
-    }
-    Ok(table)
+        |table| {
+            for &meta in metas {
+                table.push(meta);
+            }
+        },
+    )
 }
 
 /// Make room for `additional` more symbol properties on `object`.
@@ -1600,12 +1593,9 @@ fn reserve_symbol_prop_capacity(
         body.exotic().expect("reserved sidecar").symbol_props
     });
     let old = table;
-    let owner_slot = std::ptr::from_mut(object).cast::<RawGc>();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        visitor(owner_slot);
-    };
-    symbol_table::reserve_table(&mut table, heap, additional, &mut visit)?;
+    with_rooted_receiver(object, heap, |heap, _| {
+        symbol_table::reserve_table(&mut table, heap, additional, external_visit)
+    })?;
     if table != old {
         let sidecar = heap.read_payload(*object, |body| body.exotic.get());
         heap.with_payload(sidecar, |exotic| exotic.symbol_props = table);
@@ -1678,13 +1668,9 @@ pub(crate) fn ensure_exotic_with_roots(
     if !heap.read_payload(*object, |body| body.exotic.is_null()) {
         return Ok(());
     }
-    let owner_slot = std::ptr::addr_of_mut!(*object);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        external_visit(visitor);
-        visitor(owner_slot.cast::<RawGc>());
-    };
-    let sidecar: ExoticHandle =
-        heap.alloc_variable_with_roots(ExoticSlots::default(), 0, &mut visit)?;
+    let sidecar: ExoticHandle = with_rooted_receiver(object, heap, |heap, _| {
+        heap.alloc_variable_with_roots(ExoticSlots::default(), 0, external_visit)
+    })?;
     let owner = *object;
     heap.with_payload(owner, |body| {
         body.exotic.set(sidecar);
@@ -1719,16 +1705,7 @@ pub(crate) fn ensure_exotic_with_pending_values(
     heap: &mut otter_gc::GcHeap,
     pending: &mut [Value],
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        for index in 0..pending_len {
-            // SAFETY: `index < pending_len`, and `pending` outlives the
-            // allocation. `Value` rewrites a moving cell offset in place.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
-    };
-    ensure_exotic_with_roots(object, heap, &mut visit)
+    ensure_exotic_with_roots(object, heap, &mut pending_roots(pending))
 }
 
 /// Remember a write against the sidecar that actually holds it.
@@ -2415,11 +2392,13 @@ impl ObjectBody {
     /// publishing dictionary state, without exposing a second lookup owner.
     #[inline]
     fn slots(&self) -> &[SlotMeta] {
-        self.exotic()
-            .and_then(|e| slot_meta_body_of(e.slots))
-            // SAFETY: a non-null handle names a live table whose prefix
-            // outlives this borrow of the object body.
-            .map_or(&[], |table| unsafe { (*table).entries() })
+        self.slot_table().map_or(&[], SlotMetaBody::entries)
+    }
+
+    fn slot_table(&self) -> Option<&SlotMetaBody> {
+        let table = slot_meta_body_of(self.exotic()?.slots)?;
+        // SAFETY: the receiver owns the live table throughout this borrow.
+        Some(unsafe { &*table })
     }
 
     /// Exclusive access to a pre-reserved metadata table. This never allocates;
@@ -2625,6 +2604,30 @@ impl otter_gc::SafeTraceable for ObjectBody {
 /// every borrow path threads the heap.
 pub type JsObject = otter_gc::Gc<ObjectBody>;
 
+/// Keep the receiver live without publishing a pointer to the caller's slot.
+/// Even an allocation that returns OOM may have moved the receiver.
+#[inline]
+fn with_rooted_receiver<R>(
+    object: &mut JsObject,
+    heap: &mut GcHeap,
+    allocate: impl FnOnce(&mut GcHeap, &otter_gc::Local<'_, ObjectBody>) -> R,
+) -> R {
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let owner = scope.local(*object);
+    let result = allocate(heap, &owner);
+    *object = owner.get();
+    result
+}
+
+/// Borrow unpublished values exclusively for the allocating operation.
+fn pending_roots(pending: &mut [Value]) -> impl FnMut(&mut dyn FnMut(*mut RawGc)) + '_ {
+    move |visitor| {
+        for value in pending.iter_mut() {
+            value.trace_value_slot_mut(visitor);
+        }
+    }
+}
+
 /// Maximum prototype-chain hops a property lookup will follow.
 pub const PROTO_CHAIN_HARD_CAP: usize = 1024;
 
@@ -2660,57 +2663,35 @@ pub(crate) fn reserve_slot_capacity(
     let grown = needed
         .max(capacity.saturating_mul(2))
         .max(DEFAULT_INLINE_CAPACITY * 2);
-    let object_slot = (object as *mut JsObject).cast::<otter_gc::raw::RawGc>();
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        // The object is about to receive the slab, so it must survive the
-        // allocation that produces it — and the caller's handle is what the
-        // collector rewrites, so the caller sees the moved object.
-        visitor(object_slot);
-        // Pending values are not in the object yet, so trace them as explicit
-        // roots across the slab allocation.
-        for index in 0..pending_len {
-            // SAFETY: `index < pending_len`, and the slice outlives this call.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
-    };
     let inline_capacity = heap.read_payload(*object, ObjectBody::inline_capacity);
     let suffix_capacity = grown - inline_capacity;
-    let slab = heap.alloc_variable_with_roots_initialized(
-        slot_slab::SlotSlabBody::new(suffix_capacity),
-        slot_slab::SlotSlabBody::trailing_bytes(suffix_capacity),
-        &mut visit,
-        |target| {
-            // The allocator has already rewritten the rooted owner. Read its
-            // live suffix now; no interior pointer crosses the collection.
-            // SAFETY: object_slot is the rooted ordinary owner's handle.
-            let owner = unsafe { (*object_slot).cast::<ObjectBody>() };
-            let body = unsafe {
-                &*owner
-                    .as_header_ptr()
-                    .cast::<u8>()
-                    .add(otter_gc::header::HEADER_SIZE)
-                    .cast::<ObjectBody>()
-            };
-            let live = body.slot_count().saturating_sub(inline_capacity);
-            debug_assert!(live <= suffix_capacity);
-            if live != 0 {
-                // Copy only suffix words before the allocation's edge scan;
-                // the new slab owns the copied young/marking edges itself.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        (*body.slab_body_ptr()).words_ptr(),
-                        target.words_ptr(),
-                        live,
-                    )
-                };
-            }
-            for index in live..suffix_capacity {
-                unsafe { *target.words_ptr().add(index) = Value::undefined() };
-            }
-        },
-    )?;
+    let slab = with_rooted_receiver(object, heap, |heap, owner| {
+        heap.alloc_variable_with_roots_initialized(
+            slot_slab::SlotSlabBody::new(suffix_capacity),
+            slot_slab::SlotSlabBody::trailing_bytes(suffix_capacity),
+            &mut pending_roots(pending),
+            |target| {
+                otter_gc::read_payload(owner.get(), |body| {
+                    let live = body.slot_count().saturating_sub(inline_capacity);
+                    debug_assert!(live <= suffix_capacity);
+                    if live != 0 {
+                        // Copy only suffix words before the allocation's edge scan;
+                        // the new slab owns the copied young/marking edges itself.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                (*body.slab_body_ptr()).words_ptr(),
+                                target.words_ptr(),
+                                live,
+                            )
+                        };
+                    }
+                    for index in live..suffix_capacity {
+                        unsafe { *target.words_ptr().add(index) = Value::undefined() };
+                    }
+                })
+            },
+        )
+    })?;
     let owner = *object;
     heap.with_payload(owner, |body| {
         body.adopt_slab(slab);
@@ -2736,45 +2717,33 @@ pub(crate) fn reserve_slot_meta_capacity(
     needed: usize,
     pending: &mut [Value],
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let state = heap.read_payload(*object, |body| {
-        if !body.slots_materialized() {
-            return None;
-        }
-        let table = body.exotic().map(|e| e.slots).unwrap_or_default();
-        let (len, capacity) = match slot_meta_body_of(table) {
-            // SAFETY: a non-null handle names a live table.
-            Some(body) => unsafe { ((*body).len(), (*body).capacity()) },
-            None => (0, 0),
-        };
-        Some((table, len, capacity))
+    let capacity = heap.read_payload(*object, |body| {
+        body.slots_materialized()
+            .then(|| body.slot_table().map_or(0, SlotMetaBody::capacity))
     });
-    let Some((current, len, capacity)) = state else {
+    let Some(capacity) = capacity else {
         return Ok(());
     };
     if needed <= capacity {
         return Ok(());
     }
     let grown = needed.max(capacity.saturating_mul(2)).max(4);
-    let object_slot = (object as *mut JsObject).cast::<otter_gc::raw::RawGc>();
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visitor(object_slot);
-        for index in 0..pending_len {
-            // SAFETY: `index < pending_len`, and the slice outlives this
-            // call; rewrite the embedded moving offset in place.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
-    };
-    // The old table is old space and does not move; copy after the
-    // allocation, then swap the sidecar's handle.
-    let existing: Vec<SlotMeta> = match slot_meta_body_of(current) {
-        // SAFETY: live table payload.
-        Some(body) => unsafe { (*body).entries().to_vec() },
-        None => Vec::new(),
-    };
-    let _ = len;
-    let table = slot_meta_table_from(heap, &existing, grown, &mut visit)?;
+    // Copy directly from the forwarded receiver into the new table. Neither
+    // a payload borrow nor a temporary vector needs to survive collection.
+    let table = with_rooted_receiver(object, heap, |heap, owner| {
+        heap.alloc_variable_with_roots_initialized(
+            SlotMetaBody::new(grown),
+            SlotMetaBody::trailing_bytes(grown),
+            &mut pending_roots(pending),
+            |table| {
+                otter_gc::read_payload(owner.get(), |body| {
+                    for &meta in body.slots() {
+                        table.push(meta);
+                    }
+                })
+            },
+        )
+    })?;
     let owner = *object;
     let sidecar = heap.read_payload(owner, |body| body.exotic.get());
     debug_assert!(!sidecar.is_null(), "materialized slots imply a sidecar");
@@ -2802,18 +2771,9 @@ fn slot_meta_table_for_install(
     let Some(metas) = metas else {
         return Ok(None);
     };
-    let object_slot = (object as *mut JsObject).cast::<otter_gc::raw::RawGc>();
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        visitor(object_slot);
-        for index in 0..pending_len {
-            // SAFETY: `index < pending_len`, and the slice outlives this
-            // call; rewrite the embedded moving offset in place.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
-    };
-    let table = slot_meta_table_from(heap, metas, capacity, &mut visit)?;
+    let table = with_rooted_receiver(object, heap, |heap, _| {
+        slot_meta_table_from(heap, metas, capacity, &mut pending_roots(pending))
+    })?;
     Ok(Some(table))
 }
 
@@ -3202,7 +3162,7 @@ pub(crate) fn install_pending_receiver_shape(
 fn install_fresh_shape(
     obj: JsObject,
     heap: &mut GcHeap,
-    mut shape: ShapeHandle,
+    shape: ShapeHandle,
     values: &[Value],
     capacity: usize,
     observe: bool,
@@ -3216,17 +3176,13 @@ fn install_fresh_shape(
     );
     let mut obj = obj;
     let mut stored = SmallVec::<[Value; 8]>::from_slice(values);
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the receiver/shape slots remain stationary through preparation.
-    unsafe {
-        use crate::rooting::RootScopeExt;
-        roots.add_object(&mut obj);
-        roots.add_raw_slot(std::ptr::addr_of_mut!(shape).cast::<RawGc>());
-    }
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let shape = scope.local(shape);
     debug_assert_eq!(heap.read_payload(obj, ObjectBody::slot_count), 0);
     if reserve_slot_capacity(&mut obj, heap, capacity.max(stored.len()), &mut stored).is_err() {
         return;
     }
+    let shape = shape.get();
     heap.with_payload(obj, |body| {
         debug_assert_eq!(
             body.slot_count(),
@@ -3537,21 +3493,12 @@ pub(crate) fn install_mapped_arguments(
     heap: &mut GcHeap,
     mapped: MappedArguments,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let MappedArguments {
-        mut context,
-        entries,
-    } = mapped;
+    let MappedArguments { context, entries } = mapped;
     if entries.is_empty() {
         return Ok(());
     }
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: both live slots precede the scope and stay stationary until the
-    // sidecar owns the map. Cap-triggered collection can rewrite both in place.
-    unsafe {
-        roots.add_object(obj);
-        roots.add_raw_slot(std::ptr::addr_of_mut!(context).cast::<RawGc>());
-    }
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let context = scope.local(context);
     ensure_exotic(obj, heap)?;
     // An arguments object built on the ParameterMap lineage already carries
     // the lookup fact.
@@ -3560,6 +3507,7 @@ pub(crate) fn install_mapped_arguments(
     if target != current {
         state_transition::transition_state(obj, heap, target)?;
     }
+    let context = context.get();
     heap.with_payload(*obj, |body| {
         body.exotic_mut().host_data = Some(HostData::Untraced(Box::new(MappedArgumentsData {
             context,
@@ -3603,16 +3551,35 @@ fn remove_mapped_argument(body: &mut ObjectBody, key: &str) {
     }
 }
 
+/// Only presence and flags survive descriptor preparation. The value comes
+/// from the published slot word, not a pre-collection descriptor copy.
+struct MappedDefine {
+    accessor: bool,
+    has_value: bool,
+    freeze: bool,
+}
+
+impl From<&PartialPropertyDescriptor> for MappedDefine {
+    fn from(descriptor: &PartialPropertyDescriptor) -> Self {
+        Self {
+            accessor: descriptor.is_accessor(),
+            has_value: descriptor.value.is_some(),
+            freeze: descriptor.writable == Some(false),
+        }
+    }
+}
+
 fn apply_mapped_arguments_partial_define(
     obj: &mut JsObject,
     heap: &mut otter_gc::GcHeap,
     key: &str,
-    descriptor: PartialPropertyDescriptor,
+    descriptor: MappedDefine,
+    stored: Value,
     existing_offset: Option<u32>,
-) -> Result<(), otter_gc::OutOfMemory> {
+) {
     let mapped_cell = heap.read_payload(*obj, |body| mapped_argument_cell(body, key));
     let Some(cell) = mapped_cell else {
-        return Ok(());
+        return;
     };
 
     // §10.4.4.2 steps 5-6 — consult the partial descriptor:
@@ -3620,17 +3587,17 @@ fn apply_mapped_arguments_partial_define(
     // accessor or an explicit writable:false unmaps. If
     // writable:false is present without [[Value]], the unmapped own
     // data property must first capture the current parameter value.
-    if descriptor.is_accessor() {
+    if descriptor.accessor {
         heap.with_payload(*obj, |body| remove_mapped_argument(body, key));
-        return Ok(());
+        return;
     }
 
-    if let Some(value) = descriptor.value {
-        mapped_write(heap, cell, value);
+    if descriptor.has_value {
+        mapped_write(heap, cell, stored);
     }
 
-    if descriptor.writable == Some(false) {
-        if descriptor.value.is_none() {
+    if descriptor.freeze {
+        if !descriptor.has_value {
             let current = mapped_read(heap, cell);
             let stored = current;
             if let Some(offset) = existing_offset {
@@ -3645,7 +3612,6 @@ fn apply_mapped_arguments_partial_define(
         }
         heap.with_payload(*obj, |body| remove_mapped_argument(body, key));
     }
-    Ok(())
 }
 
 /// Immutable semantic state of an object's exact hidden class.
@@ -5575,19 +5541,14 @@ pub(crate) fn cached_instance_root(
 pub(crate) fn cache_instance_root(
     proto: &mut JsObject,
     heap: &mut GcHeap,
-    mut root: ShapeHandle,
+    root: ShapeHandle,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    use crate::rooting::RootScopeExt;
-    let mut roots = otter_gc::RootScope::new(heap);
-    // SAFETY: the receiver and prepared root slots precede this registration
-    // and remain stationary until both publications and barriers complete.
-    unsafe {
-        roots.add_object(proto);
-        roots.add_raw_slot(std::ptr::addr_of_mut!(root).cast::<RawGc>());
-    }
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let root = scope.local(root);
     ensure_exotic(proto, heap)?;
     let target = state(*proto, heap).with_prototype_role(true);
     state_transition::transition_state(proto, heap, target)?;
+    let root = root.get();
     heap.with_payload(*proto, |body| body.exotic_mut().instance_root = root);
     let sidecar = heap.read_payload(*proto, |body| body.exotic.get());
     heap.record_write(sidecar, &root);
@@ -6982,23 +6943,19 @@ fn materialize_slots_with_pending_values(
     heap: &mut GcHeap,
     pending: &mut [Value],
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let Some((mut slots, mut keys)) = prepare_dictionary_tables(obj, heap, pending)? else {
+    let Some((slots, keys)) = prepare_dictionary_tables(obj, heap, pending)? else {
         return Ok(());
     };
     let spilled = heap.read_payload(*obj, |body| symbol_slots::shaped_symbol_count(heap, body));
-    if spilled > 0 {
-        let mut roots = otter_gc::RootScope::new(heap);
-        // SAFETY: the prepared tables and pending values stay in their slots
-        // through the side-table reservation; publication rereads them.
-        unsafe {
-            roots.add_raw_slot(std::ptr::addr_of_mut!(slots).cast::<RawGc>());
-            roots.add_raw_slot(std::ptr::addr_of_mut!(keys).cast::<RawGc>());
-            for value in pending.iter_mut() {
-                crate::rooting::RootScopeExt::add_value(&mut roots, value);
-            }
-        }
-        reserve_symbol_prop_capacity(obj, heap, spilled, &mut |_| {})?;
-    }
+    let (slots, keys) = if spilled > 0 {
+        let scope = otter_gc::HandleScope::new(heap.handle_stack());
+        let slots = scope.local(slots);
+        let keys = scope.local(keys);
+        reserve_symbol_prop_capacity(obj, heap, spilled, &mut pending_roots(pending))?;
+        (slots.get(), keys.get())
+    } else {
+        (slots, keys)
+    };
     // Read after the last allocation: the values below are current.
     let (strings, symbols) =
         heap.read_payload(*obj, |body| symbol_slots::spill_entries(heap, body));
@@ -7041,17 +6998,13 @@ fn prepare_dictionary_tables(
         )
     });
     let count = metas.len();
-    let mut slots = slot_meta_table_for_install(obj, heap, &Some(metas), count, pending)?
+    let slots = slot_meta_table_for_install(obj, heap, &Some(metas), count, pending)?
         .expect("Some metadata always prepares a table");
-    let mut prepared = otter_gc::RootScope::new(heap);
-    // SAFETY: this stationary local precedes the scope and is returned without
-    // another allocation. The next key-table allocation may full-collect it.
-    unsafe {
-        prepared.add_raw_slot(std::ptr::addr_of_mut!(slots).cast::<RawGc>());
-    }
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let slots = scope.local(slots);
     let keys = dict_keys_table_for_install(obj, heap, Some(&keys), pending)?
         .expect("Some keys always prepare a table");
-    Ok(Some((slots, keys)))
+    Ok(Some((slots.get(), keys)))
 }
 
 fn order_string_key_entries(entries: Vec<(&str, usize)>) -> Vec<(&str, usize)> {

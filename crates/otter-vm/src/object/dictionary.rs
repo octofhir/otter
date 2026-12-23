@@ -21,7 +21,7 @@
 //! - `crate::property_atom` owns spelling and atom identity.
 
 use otter_gc::heap::RootSlotVisitor;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::SlotVisitor;
 use otter_gc::{Gc, GcHeap};
 
 use crate::Value;
@@ -255,15 +255,8 @@ pub(super) fn table_for_install(
             None => 4,
         }
     };
-    let object_slot = (object as *mut JsObject).cast::<RawGc>();
-    let pending_base = pending.as_mut_ptr();
-    let pending_len = pending.len();
-    let table = allocate(heap, capacity, &mut |visitor| {
-        visitor(object_slot);
-        for index in 0..pending_len {
-            // SAFETY: pending slots stay in this slice and are rewritten in place.
-            unsafe { (*pending_base.add(index)).trace_value_slot_mut(visitor) };
-        }
+    let table = super::with_rooted_receiver(object, heap, |heap, _| {
+        allocate(heap, capacity, &mut super::pending_roots(pending))
     })?;
     if let Some(ordered) = ordered {
         heap.with_payload(table, |target| {

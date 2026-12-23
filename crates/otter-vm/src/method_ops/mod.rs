@@ -1837,14 +1837,7 @@ impl Interpreter {
         let roots = NativeCallRoots::new(recv, args);
         self.with_runtime_roots(|vm| {
             vm.with_call_roots(&roots, |vm| {
-                vm.array_live_method_dispatch(
-                    stack,
-                    context,
-                    tag,
-                    roots.receiver(),
-                    roots.window(),
-                    &mut [],
-                )
+                vm.array_live_method_dispatch(stack, context, tag, roots.receiver(), roots.window())
             })
         })
     }

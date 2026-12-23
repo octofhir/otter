@@ -42,10 +42,9 @@ fn default_species_shell_returns_current_body_and_preserves_actual_oom() {
             (*vm.escape_scoped(child).as_object().unwrap().as_header_ptr()).is_young()
         });
         let before = vm.gc_heap.gc_cycle_counts();
-        let mut pending = [vm.escape_scoped(child)];
         let source_value = vm.escape_scoped(source);
         vm.gc_heap.set_gc_stress(1, false);
-        let result = vm.array_create_with_length(source_value, 29, &mut [&mut pending]);
+        let result = vm.array_create_with_length(source_value, 29);
         vm.gc_heap.set_gc_stress(0, false);
         let result = result.expect("default species length preparation");
         let result = vm.scoped_value(scope, result);
@@ -87,7 +86,7 @@ fn default_species_shell_returns_current_body_and_preserves_actual_oom() {
         .reserve_bytes_with_roots(reserve, &mut |_| {})
         .expect("full live admission");
     let before_anchors = vm.iteration_anchors_for_trace().len();
-    let result = vm.array_create_with_length(Value::undefined(), 1 << 20, &mut []);
+    let result = vm.array_create_with_length(Value::undefined(), 1 << 20);
     vm.gc_heap.release_bytes(reserve);
     let error = result.expect_err("array shell cannot fit under a full live cap");
     match error {

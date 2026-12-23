@@ -99,59 +99,10 @@ fn object_ctor_call(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Va
     // §7.1.18 ToObject — wrap a primitive with its %X.prototype% and
     // the matching internal data slot. Object-typed operands fall
     // through and return unchanged.
-    let v = *value;
-    // The wrapped heap primitive is re-read from the rooted value after the
-    // wrapper allocation, which can move it.
-    if let Some(b) = v.as_boolean() {
-        return wrap_primitive(
-            ctx,
-            crate::realm_intrinsics::Intrinsic::BooleanPrototype,
-            v,
-            |obj, heap, _| crate::object::set_boolean_data(obj, heap, b),
-        );
-    }
-    if let Some(n) = v.as_number() {
-        return wrap_primitive(
-            ctx,
-            crate::realm_intrinsics::Intrinsic::NumberPrototype,
-            v,
-            |obj, heap, _| crate::object::set_number_data(obj, heap, n),
-        );
-    }
-    if v.as_string(ctx.heap()).is_some() {
-        return wrap_primitive(
-            ctx,
-            crate::realm_intrinsics::Intrinsic::StringPrototype,
-            v,
-            |obj, heap, value| {
-                let s = value.as_string(heap).expect("rooted string primitive");
-                crate::object::set_string_data(obj, heap, s)
-            },
-        );
-    }
-    if v.as_symbol(ctx.heap()).is_some() {
-        return wrap_primitive(
-            ctx,
-            crate::realm_intrinsics::Intrinsic::SymbolPrototype,
-            v,
-            |obj, heap, value| {
-                let sym = value.as_symbol(heap).expect("rooted symbol primitive");
-                crate::object::set_symbol_data(obj, heap, sym)
-            },
-        );
-    }
-    if v.as_big_int().is_some() {
-        return wrap_primitive(
-            ctx,
-            crate::realm_intrinsics::Intrinsic::BigIntPrototype,
-            v,
-            |obj, heap, value| {
-                let bigint = value.as_big_int().expect("rooted bigint primitive");
-                crate::object::set_bigint_data(obj, heap, bigint)
-            },
-        );
-    }
-    Ok(v)
+    let interp = ctx.interp_mut();
+    interp
+        .box_primitive(*value)
+        .map_err(|error| crate::native_function::vm_to_native_error(interp, error, "Object"))
 }
 
 /// `true` when this constructor call's `new.target` is the active
@@ -170,39 +121,4 @@ fn new_target_is_self(ctx: &mut NativeCtx<'_>) -> bool {
         return false;
     };
     new_target == Value::native_function(self_ctor)
-}
-
-fn wrap_primitive<F>(
-    ctx: &mut NativeCtx<'_>,
-    wrapper_name: crate::realm_intrinsics::Intrinsic,
-    value: Value,
-    apply_data_slot: F,
-) -> Result<Value, NativeError>
-where
-    F: FnOnce(&mut JsObject, &mut otter_gc::GcHeap, Value) -> Result<(), otter_gc::OutOfMemory>,
-{
-    ctx.scope(|mut scope| {
-        let primitive = scope.value(value);
-        let prototype = scope
-            .context()
-            .interp_mut()
-            .primitive_wrapper_prototype(wrapper_name);
-        let prototype = prototype.map_err(|error| {
-            crate::native_function::vm_to_native_error(
-                scope.context().interp_mut(),
-                error,
-                "Object",
-            )
-        })?;
-        let prototype = scope.value(Value::object(prototype));
-        let object = scope.bare_object()?;
-        scope.set_prototype(object, Some(prototype))?;
-        let mut receiver = scope
-            .raw(object)
-            .as_object()
-            .expect("scoped wrapper object");
-        let current = scope.raw(primitive);
-        apply_data_slot(&mut receiver, scope.context().heap_mut(), current)?;
-        Ok(scope.finish(object))
-    })
 }

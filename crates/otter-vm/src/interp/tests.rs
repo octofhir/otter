@@ -4531,23 +4531,24 @@ fn primitive_wrapper_boxing_uses_stack_rooted_young_allocation() {
             context.exec_function(1).expect("callee"),
             &stack,
             Value::number(NumberValue::from_i32(33)),
-            &mut [],
         )
         .expect("boxed this");
-    let mut primitive_string =
+    assert!(boxed_this.is_object());
+    let primitive_string =
         Value::string(crate::JsString::from_str("abc", interp.gc_heap_mut()).unwrap());
     let property_base = interp
-        .object_for_primitive_property_base_stack_rooted(&stack, &mut primitive_string)
-        .expect("property base")
-        .expect("primitive base");
+        .with_allocation_roots(&stack, |vm| vm.box_primitive(primitive_string))
+        .unwrap()
+        .as_object()
+        .unwrap();
+    let payload = crate::object::string_data(property_base, interp.gc_heap()).unwrap();
+    assert_eq!(payload.to_lossy_string(interp.gc_heap()), "abc");
 
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
     assert!(
         after > before,
         "primitive wrapper boxing should allocate through stack-rooted young allocation"
     );
-    assert!(boxed_this.is_object());
-    assert!(Value::object(property_base).is_object());
 }
 
 #[test]

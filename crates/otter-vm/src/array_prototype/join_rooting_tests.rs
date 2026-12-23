@@ -78,7 +78,7 @@ fn join_abrupt_get_and_coercion_release_roots_after_actual_collection() {
                             let anchors = interp.iteration_anchors_for_trace().len();
                             let source = interp.escape_scoped(source);
                             let error = interp
-                                .array_join(stack, &context, source, None, &mut [])
+                                .array_join(stack, &context, source, None)
                                 .expect_err("actual collecting getter/coercion throws");
                             assert!(matches!(error, CommittedValueError::JavaScript(_)));
                             assert_eq!(

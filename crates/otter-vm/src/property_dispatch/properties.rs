@@ -678,23 +678,10 @@ impl Interpreter {
             ));
         }
         let key = VmPropertyKey::String(name);
-        let wrapper_name = if receiver.is_boolean() {
-            Some(crate::realm_intrinsics::Intrinsic::BooleanPrototype)
-        } else if receiver.is_number() {
-            Some(crate::realm_intrinsics::Intrinsic::NumberPrototype)
-        } else if receiver.is_string() {
-            Some(crate::realm_intrinsics::Intrinsic::StringPrototype)
-        } else if receiver.is_symbol() {
-            Some(crate::realm_intrinsics::Intrinsic::SymbolPrototype)
-        } else if receiver.is_big_int() {
-            Some(crate::realm_intrinsics::Intrinsic::BigIntPrototype)
-        } else {
-            None
-        };
-        let accepted = if let Some(wrapper_name) = wrapper_name {
-            let parent = self
-                .primitive_wrapper_prototype(wrapper_name)
-                .map_err(CommittedValueError::JavaScript)?;
+        let accepted = if let Some(parent) = self
+            .primitive_prototype(receiver)
+            .map_err(CommittedValueError::JavaScript)?
+        {
             self.ordinary_set_data_value(
                 stack,
                 context,

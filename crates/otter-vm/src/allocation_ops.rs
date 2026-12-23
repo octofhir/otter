@@ -192,36 +192,6 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn alloc_runtime_rooted_object_with_proto(
-        &mut self,
-        proto: crate::object::JsObject,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.with_runtime_roots(|vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let root = crate::object::heap_instance_root(
-                crate::object::ObjectPrototype::Object(proto),
-                &mut vm.gc_heap,
-                crate::object::DEFAULT_INLINE_CAPACITY,
-                crate::object::ShapeState::ORDINARY,
-                &mut external_visit,
-            )?;
-            vm.shape_runtime.register_shape(&vm.gc_heap, root);
-            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
-                .map_err(VmError::from)
-        })
-    }
-
     /// The slab allocator traces the exclusively borrowed input until the
     /// array owns the elements. Callers must not reuse the inputs afterwards.
     pub(crate) fn alloc_array_from_pending(
@@ -492,37 +462,6 @@ impl Interpreter {
             )?;
             vm.shape_runtime.register_shape(&vm.gc_heap, root);
             crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut |_| {})
-                .map_err(VmError::from)
-        })
-    }
-
-    pub(crate) fn alloc_stack_rooted_object_with_proto(
-        &mut self,
-        stack: &ActivationStack,
-        proto: crate::object::JsObject,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.with_allocation_roots(stack, |vm| {
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let root = crate::object::heap_instance_root(
-                crate::object::ObjectPrototype::Object(proto),
-                &mut vm.gc_heap,
-                crate::object::DEFAULT_INLINE_CAPACITY,
-                crate::object::ShapeState::ORDINARY,
-                &mut external_visit,
-            )?;
-            vm.shape_runtime.register_shape(&vm.gc_heap, root);
-            crate::object::alloc_object_with_shape_roots(&mut vm.gc_heap, root, &mut external_visit)
                 .map_err(VmError::from)
         })
     }

@@ -267,7 +267,7 @@ impl Interpreter {
                 let array_like = if items.is_object_type() || items.is_proxy() {
                     items
                 } else {
-                    self.box_sloppy_this_primitive_runtime_rooted(items, &mut [])
+                    self.box_primitive(items)
                         .map_err(CommittedValueError::JavaScript)?
                 };
                 let array_like_slot = self.push_iteration_anchor(array_like) - 1;

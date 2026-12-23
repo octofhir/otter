@@ -1023,7 +1023,7 @@ pub extern "C" fn prepare_activation(ctx: *mut JitCtx) -> NativeResultPair {
         let receiver = turn.frame().this_value;
         let receiver = turn
             .vm
-            .this_for_bytecode_call_stack_rooted(function, turn.stack, receiver, &mut [])
+            .this_for_bytecode_call_stack_rooted(function, turn.stack, receiver)
             .map_err(CommittedValueError::JavaScript)?;
         turn.frame_mut().this_value = receiver;
         Ok(HostStep::Complete(NativeResultPair::success(

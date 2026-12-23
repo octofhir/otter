@@ -703,7 +703,7 @@ impl Interpreter {
                 )));
             } else {
                 interp
-                    .box_sloppy_this_primitive_stack_rooted(stack, target_input, &mut [])
+                    .with_allocation_roots(stack, |vm| vm.box_primitive(target_input))
                     .map_err(CommittedValueError::JavaScript)?
             };
             // Copying a source can allocate or reenter JavaScript. Keep the

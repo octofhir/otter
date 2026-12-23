@@ -34,14 +34,13 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         receiver: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let o_root = interp.scoped_value(scope, receiver);
             let receiver = interp.escape_scoped(o_root);
             if !receiver.is_object_type() {
                 let boxed = interp
-                    .box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+                    .box_primitive(receiver)
                     .map_err(CommittedValueError::JavaScript)?;
                 interp.set_scoped(o_root, boxed);
             }
@@ -128,7 +127,6 @@ impl Interpreter {
         receiver: Value,
         value: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             // The start coercion may move the end operand before it is read.
@@ -140,7 +138,7 @@ impl Interpreter {
             let receiver = interp.escape_scoped(o_root);
             if !receiver.is_object_type() {
                 let boxed = interp
-                    .box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+                    .box_primitive(receiver)
                     .map_err(CommittedValueError::JavaScript)?;
                 interp.set_scoped(o_root, boxed);
             }
@@ -178,20 +176,13 @@ impl Interpreter {
                     .as_array()
                     .expect("rooted fill receiver");
                 let value = interp.escape_scoped(value_root);
-                let mut external_visit = |visit: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    for root in roots.iter_mut() {
-                        for value in root.iter_mut() {
-                            value.trace_value_slot_mut(visit);
-                        }
-                    }
-                };
                 crate::array::fill_dense_range_with_roots(
                     arr,
                     interp.gc_heap_mut(),
                     start,
                     end,
                     value,
-                    &mut external_visit,
+                    &mut |_| {},
                 )
                 .map_err(|_| interp.err_range(("Invalid array length".to_string()).into()))
                 .map_err(CommittedValueError::JavaScript)?;

@@ -461,7 +461,7 @@ impl Interpreter {
                 if value0.is_nullish() {
                     return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
                 }
-                self.box_sloppy_this_primitive_runtime_rooted(value0, &mut [])
+                self.box_primitive(value0)
                     .map_err(CommittedValueError::JavaScript)?
             }
             ScalarValueOp::ToPropertyKey => {

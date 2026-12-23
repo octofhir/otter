@@ -43,7 +43,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         separator_arg: Option<Value>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             // Root both inputs before ToObject: boxing a primitive can collect
@@ -56,7 +55,7 @@ impl Interpreter {
                 receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+                    .box_primitive(receiver)
                     .map_err(CommittedValueError::JavaScript)?
             };
             let o_root = interp.scoped_value(scope, o);

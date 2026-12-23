@@ -210,7 +210,7 @@ impl Interpreter {
             || receiver.is_big_int()
         {
             let boxed = self
-                .box_sloppy_this_primitive_stack_rooted(stack, receiver, &mut [])
+                .with_allocation_roots(stack, |vm| vm.box_primitive(receiver))
                 .map_err(CommittedValueError::JavaScript)?;
             // Boxing can move a string, symbol or BigInt receiver. Its source
             // register is the existing root; the copied value is no longer live.
@@ -866,7 +866,7 @@ impl Interpreter {
         value: Value,
         scratch_reg: u16,
     ) -> Result<bool, CommittedValueError> {
-        // The wrapper, the key string, traps and setters can all collect:
+        // Key conversion, traps and setters can all collect:
         // the receiver and the stored value are anchored for the whole store
         // and read back at each use.
         let receiver_anchor = self.push_iteration_anchor(receiver) - 1;
@@ -892,15 +892,16 @@ impl Interpreter {
         value_anchor: usize,
         scratch_reg: u16,
     ) -> Result<bool, CommittedValueError> {
-        let mut receiver = self.iteration_anchor(receiver_anchor);
-        let Some(base_object) = self
-            .object_for_primitive_property_base_stack_rooted(stack, &mut receiver)
+        // Only the prototype participates in this walk. Setters receive the
+        // original primitive, never a transient wrapper.
+        let Some(parent) = self
+            .primitive_prototype(self.iteration_anchor(receiver_anchor))
             .map_err(CommittedValueError::JavaScript)?
         else {
             return Ok(false);
         };
         let strict = Self::current_frame_is_strict(stack, context);
-        let mut current = object::prototype_value(base_object, &self.gc_heap);
+        let mut current = Some(Value::object(parent));
         let mut hops = 0;
         while let Some(proto) = current {
             if hops >= object::PROTO_CHAIN_HARD_CAP {

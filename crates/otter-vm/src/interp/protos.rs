@@ -585,231 +585,50 @@ impl Interpreter {
             .ok_or(VmError::InvalidOperand)
     }
 
-    pub(crate) fn box_sloppy_this_primitive_runtime_rooted(
-        &mut self,
-        mut this_value: Value,
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<Value, VmError> {
-        let object = if let Some(value) = this_value.as_boolean() {
-            let proto = self.primitive_wrapper_prototype(
-                crate::realm_intrinsics::Intrinsic::BooleanPrototype,
-            )?;
-            let mut obj = self.alloc_runtime_rooted_object_with_proto(
-                proto,
-                &mut [&mut this_value],
-                slice_roots,
-            )?;
-            object::set_boolean_data(&mut obj, &mut self.gc_heap, value)?;
-            obj
-        } else if let Some(value) = this_value.as_number() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::NumberPrototype)?;
-            let mut obj = self.alloc_runtime_rooted_object_with_proto(
-                proto,
-                &mut [&mut this_value],
-                slice_roots,
-            )?;
-            object::set_number_data(&mut obj, &mut self.gc_heap, value)?;
-            obj
-        } else if this_value.as_string(&self.gc_heap).is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::StringPrototype,
-                )?;
-                let mut obj =
-                    interp.alloc_runtime_rooted_object_with_proto(proto, &mut [], slice_roots)?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_string(&interp.gc_heap)
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_string_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else if this_value.as_symbol(&self.gc_heap).is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::SymbolPrototype,
-                )?;
-                let mut obj =
-                    interp.alloc_runtime_rooted_object_with_proto(proto, &mut [], slice_roots)?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_symbol(&interp.gc_heap)
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_symbol_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else if this_value.as_big_int().is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::BigIntPrototype,
-                )?;
-                let mut obj =
-                    interp.alloc_runtime_rooted_object_with_proto(proto, &mut [], slice_roots)?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_big_int()
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_bigint_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else {
-            return Ok(this_value);
-        };
-        Ok(Value::object(object))
-    }
-
-    pub(crate) fn box_sloppy_this_primitive_stack_rooted(
-        &mut self,
-        stack: &ActivationStack,
-        mut this_value: Value,
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<Value, VmError> {
-        let object = if let Some(value) = this_value.as_boolean() {
-            let proto = self.primitive_wrapper_prototype(
-                crate::realm_intrinsics::Intrinsic::BooleanPrototype,
-            )?;
-            let mut obj = self.alloc_stack_rooted_object_with_proto(
-                stack,
-                proto,
-                &mut [&mut this_value],
-                slice_roots,
-            )?;
-            object::set_boolean_data(&mut obj, &mut self.gc_heap, value)?;
-            obj
-        } else if let Some(value) = this_value.as_number() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::NumberPrototype)?;
-            let mut obj = self.alloc_stack_rooted_object_with_proto(
-                stack,
-                proto,
-                &mut [&mut this_value],
-                slice_roots,
-            )?;
-            object::set_number_data(&mut obj, &mut self.gc_heap, value)?;
-            obj
-        } else if this_value.as_string(&self.gc_heap).is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::StringPrototype,
-                )?;
-                let mut obj = interp.alloc_stack_rooted_object_with_proto(
-                    stack,
-                    proto,
-                    &mut [],
-                    slice_roots,
-                )?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_string(&interp.gc_heap)
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_string_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else if this_value.as_symbol(&self.gc_heap).is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::SymbolPrototype,
-                )?;
-                let mut obj = interp.alloc_stack_rooted_object_with_proto(
-                    stack,
-                    proto,
-                    &mut [],
-                    slice_roots,
-                )?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_symbol(&interp.gc_heap)
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_symbol_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else if this_value.as_big_int().is_some() {
-            self.with_handle_scope(|interp, scope| -> Result<JsObject, VmError> {
-                let rooted = interp.scoped_value(scope, this_value);
-                let proto = interp.primitive_wrapper_prototype(
-                    crate::realm_intrinsics::Intrinsic::BigIntPrototype,
-                )?;
-                let mut obj = interp.alloc_stack_rooted_object_with_proto(
-                    stack,
-                    proto,
-                    &mut [],
-                    slice_roots,
-                )?;
-                let value = interp
-                    .escape_scoped(rooted)
-                    .as_big_int()
-                    .ok_or(VmError::InvalidOperand)?;
-                object::set_bigint_data(&mut obj, &mut interp.gc_heap, value)?;
-                Ok(obj)
-            })?
-        } else {
-            return Ok(this_value);
-        };
-        Ok(Value::object(object))
-    }
-
-    pub(crate) fn object_for_primitive_property_base_stack_rooted(
-        &mut self,
-        stack: &ActivationStack,
-        value: &mut Value,
-    ) -> Result<Option<JsObject>, VmError> {
-        let object = if let Some(v) = value.as_boolean() {
-            let proto = self.primitive_wrapper_prototype(
-                crate::realm_intrinsics::Intrinsic::BooleanPrototype,
-            )?;
-            let mut obj = self.alloc_stack_rooted_object_with_proto(
-                stack,
-                proto,
-                &mut [&mut *value],
-                &mut [],
-            )?;
-            object::set_boolean_data(&mut obj, &mut self.gc_heap, v)?;
-            obj
-        } else if let Some(v) = value.as_number() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::NumberPrototype)?;
-            let mut obj = self.alloc_stack_rooted_object_with_proto(
-                stack,
-                proto,
-                &mut [&mut *value],
-                &mut [],
-            )?;
-            object::set_number_data(&mut obj, &mut self.gc_heap, v)?;
-            obj
-        } else if value.as_string(&self.gc_heap).is_some() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::StringPrototype)?;
-            let mut obj = self.alloc_stack_rooted_object_with_proto(
-                stack,
-                proto,
-                &mut [&mut *value],
-                &mut [],
-            )?;
-            // `value` rode the allocation as a root; read the moved string
-            // from it.
-            let v = value
-                .as_string(&self.gc_heap)
-                .ok_or(VmError::InvalidOperand)?;
-            object::set_string_data(&mut obj, &mut self.gc_heap, v)?;
-            obj
+    /// Resolve a primitive's intrinsic without creating a temporary wrapper.
+    pub(crate) fn primitive_prototype(&self, value: Value) -> Result<Option<JsObject>, VmError> {
+        use crate::realm_intrinsics::Intrinsic;
+        let intrinsic = if value.is_boolean() {
+            Intrinsic::BooleanPrototype
+        } else if value.is_number() {
+            Intrinsic::NumberPrototype
+        } else if value.is_string() {
+            Intrinsic::StringPrototype
         } else if value.is_symbol() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::SymbolPrototype)?;
-            self.alloc_stack_rooted_object_with_proto(stack, proto, &mut [&mut *value], &mut [])?
+            Intrinsic::SymbolPrototype
         } else if value.is_big_int() {
-            let proto = self
-                .primitive_wrapper_prototype(crate::realm_intrinsics::Intrinsic::BigIntPrototype)?;
-            self.alloc_stack_rooted_object_with_proto(stack, proto, &mut [&mut *value], &mut [])?
+            Intrinsic::BigIntPrototype
         } else {
             return Ok(None);
         };
-        Ok(Some(object))
+        self.primitive_wrapper_prototype(intrinsic).map(Some)
+    }
+
+    /// The caller handles nullish values according to the operation. Other
+    /// non-primitives pass through. Install the final prototype at allocation.
+    pub(crate) fn box_primitive(&mut self, value: Value) -> Result<Value, VmError> {
+        let Some(prototype) = self.primitive_prototype(value)? else {
+            return Ok(value);
+        };
+        self.with_handle_scope(|vm, scope| {
+            let input = vm.scoped_value(scope, value);
+            let mut object = vm.alloc_object_with_prototype(Value::object(prototype))?;
+            let current = vm.escape_scoped(input);
+            if let Some(boolean) = current.as_boolean() {
+                object::set_boolean_data(&mut object, &mut vm.gc_heap, boolean)?;
+            } else if let Some(number) = current.as_number() {
+                object::set_number_data(&mut object, &mut vm.gc_heap, number)?;
+            } else if let Some(string) = current.as_string(&vm.gc_heap) {
+                object::set_string_data(&mut object, &mut vm.gc_heap, string)?;
+            } else if let Some(symbol) = current.as_symbol(&vm.gc_heap) {
+                object::set_symbol_data(&mut object, &mut vm.gc_heap, symbol)?;
+            } else if let Some(bigint) = current.as_big_int() {
+                object::set_bigint_data(&mut object, &mut vm.gc_heap, bigint)?;
+            } else {
+                return Err(VmError::InvalidOperand);
+            }
+            Ok(Value::object(object))
+        })
     }
 
     pub(crate) fn this_for_bytecode_call_stack_rooted(
@@ -817,7 +636,6 @@ impl Interpreter {
         function: &CodeBlock,
         stack: &ActivationStack,
         this_value: Value,
-        slice_roots: &mut [&mut [Value]],
     ) -> Result<Value, VmError> {
         if function.is_strict || function.is_arrow {
             return Ok(this_value);
@@ -828,7 +646,7 @@ impl Interpreter {
         if this_value.is_undefined() || this_value.is_null() {
             Ok(Value::object(self.global_this_for_function(function.id)?))
         } else {
-            self.box_sloppy_this_primitive_stack_rooted(stack, this_value, slice_roots)
+            self.with_allocation_roots(stack, |vm| vm.box_primitive(this_value))
         }
     }
 

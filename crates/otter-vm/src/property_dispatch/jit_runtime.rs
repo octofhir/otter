@@ -1075,23 +1075,10 @@ impl Interpreter {
             }
             let receiver = vm.escape_scoped(owner);
             let value = vm.escape_scoped(pending);
-            let wrapper_name = if receiver.is_boolean() {
-                Some(crate::realm_intrinsics::Intrinsic::BooleanPrototype)
-            } else if receiver.is_number() {
-                Some(crate::realm_intrinsics::Intrinsic::NumberPrototype)
-            } else if receiver.is_string() {
-                Some(crate::realm_intrinsics::Intrinsic::StringPrototype)
-            } else if receiver.is_symbol() {
-                Some(crate::realm_intrinsics::Intrinsic::SymbolPrototype)
-            } else if receiver.is_big_int() {
-                Some(crate::realm_intrinsics::Intrinsic::BigIntPrototype)
-            } else {
-                None
-            };
-            let accepted = if let Some(wrapper_name) = wrapper_name {
-                let parent = vm
-                    .primitive_wrapper_prototype(wrapper_name)
-                    .map_err(CommittedValueError::JavaScript)?;
+            let accepted = if let Some(parent) = vm
+                .primitive_prototype(receiver)
+                .map_err(CommittedValueError::JavaScript)?
+            {
                 vm.ordinary_set_data_value(
                     stack,
                     context,

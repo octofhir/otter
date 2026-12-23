@@ -714,7 +714,7 @@ fn native_array_method(
     };
     ctx.with_turn_parts(|interp, stack| {
         interp
-            .array_live_method_dispatch(stack, exec, tag, receiver, args, &mut [])
+            .array_live_method_dispatch(stack, exec, tag, receiver, args)
             .map_err(|err| err.into_native(interp, name))
     })
 }
@@ -1285,12 +1285,11 @@ impl Interpreter {
         name: &str,
         search: Value,
         from_arg: Option<Value>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         if name == "includes" {
@@ -1310,103 +1309,72 @@ impl Interpreter {
         tag: ArrayMethodTag,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
-        // A primitive receiver is boxed up front: every arm below copies
-        // argument Values out of `args`, and boxing allocates — a copy taken
-        // before the box would carry a pre-move handle into the method. The
-        // receiver and arguments ride anchor slots across the box and are
-        // re-read afterwards.
-        if !receiver.is_object_type() {
-            let base = self.push_iteration_anchor(receiver) - 1;
-            for arg in args {
-                self.push_iteration_anchor(*arg);
-            }
-            let boxed = self.box_sloppy_this_primitive_runtime_rooted(receiver, roots);
-            let outcome = match boxed {
-                Ok(boxed) => {
-                    let args_now: SmallVec<[Value; 8]> = (0..args.len())
-                        .map(|i| self.iteration_anchor(base + 1 + i))
-                        .collect();
-                    self.array_live_method_dispatch(
-                        stack,
-                        context,
-                        tag,
-                        boxed,
-                        ValueWindow::from(&args_now),
-                        roots,
-                    )
-                }
-                Err(err) => Err(CommittedValueError::JavaScript(err)),
-            };
-            self.pop_iteration_anchors_to(base);
-            return outcome;
-        }
+        // Both native frames and direct method calls publish a writable
+        // argument window. Box first; only then read its relocated arguments.
+        let receiver = if receiver.is_object_type() {
+            receiver
+        } else {
+            self.box_primitive(receiver)
+                .map_err(CommittedValueError::JavaScript)?
+        };
         use ArrayMethodTag as T;
         match tag {
             T::IndexOf | T::LastIndexOf | T::Includes => {
                 let search = args.first().copied().unwrap_or_else(Value::undefined);
                 let from_arg = args.get(1).copied();
-                self.array_indexed_search(
-                    stack,
-                    context,
-                    receiver,
-                    tag.name(),
-                    search,
-                    from_arg,
-                    roots,
-                )
+                self.array_indexed_search(stack, context, receiver, tag.name(), search, from_arg)
             }
             T::Join => {
                 let separator_arg = args.first().copied();
-                self.array_join(stack, context, receiver, separator_arg, roots)
+                self.array_join(stack, context, receiver, separator_arg)
             }
-            T::ToString => self.array_to_string(stack, context, receiver, roots),
-            T::ToLocaleString => self.array_to_locale_string(stack, context, receiver, args, roots),
-            T::Concat => self.array_concat(stack, context, receiver, args, roots),
+            T::ToString => self.array_to_string(stack, context, receiver),
+            T::ToLocaleString => self.array_to_locale_string(stack, context, receiver, args),
+            T::Concat => self.array_concat(stack, context, receiver, args),
             T::Sort => {
                 let comparefn = args.first().copied().unwrap_or_else(Value::undefined);
-                self.array_sort(stack, context, receiver, comparefn, roots)
+                self.array_sort(stack, context, receiver, comparefn)
             }
-            T::Push => self.array_push(stack, context, receiver, args, roots),
-            T::Pop => self.array_pop(stack, context, receiver, roots),
-            T::Shift => self.array_shift(stack, context, receiver, roots),
-            T::Unshift => self.array_unshift(stack, context, receiver, args, roots),
+            T::Push => self.array_push(stack, context, receiver, args),
+            T::Pop => self.array_pop(stack, context, receiver),
+            T::Shift => self.array_shift(stack, context, receiver),
+            T::Unshift => self.array_unshift(stack, context, receiver, args),
             T::At => {
                 let index = args.first().copied().unwrap_or_else(Value::undefined);
-                self.array_at(stack, context, receiver, index, roots)
+                self.array_at(stack, context, receiver, index)
             }
-            T::Reverse => self.array_reverse(stack, context, receiver, roots),
+            T::Reverse => self.array_reverse(stack, context, receiver),
             T::Fill => {
                 let value = args.first().copied().unwrap_or_else(Value::undefined);
-                self.array_fill(stack, context, receiver, value, args, roots)
+                self.array_fill(stack, context, receiver, value, args)
             }
             T::Flat => {
                 let depth = args.first().copied().unwrap_or_else(Value::undefined);
-                self.array_flat(stack, context, receiver, depth, roots)
+                self.array_flat(stack, context, receiver, depth)
             }
-            T::CopyWithin => self.array_copy_within(stack, context, receiver, args, roots),
-            T::Slice => self.array_slice(stack, context, receiver, args, roots),
-            T::Splice => self.array_splice(stack, context, receiver, args, roots),
-            T::ToReversed => self.array_to_reversed(stack, context, receiver, roots),
-            T::ToSpliced => self.array_to_spliced(stack, context, receiver, args, roots),
+            T::CopyWithin => self.array_copy_within(stack, context, receiver, args),
+            T::Slice => self.array_slice(stack, context, receiver, args),
+            T::Splice => self.array_splice(stack, context, receiver, args),
+            T::ToReversed => self.array_to_reversed(stack, context, receiver),
+            T::ToSpliced => self.array_to_spliced(stack, context, receiver, args),
             T::ToSorted => {
                 let comparefn = args.first().copied().unwrap_or_else(Value::undefined);
-                self.array_to_sorted(stack, context, receiver, comparefn, roots)
+                self.array_to_sorted(stack, context, receiver, comparefn)
             }
             T::With => {
                 let index = args.first().copied().unwrap_or_else(Value::undefined);
                 let value = args.get(1).copied().unwrap_or_else(Value::undefined);
-                self.array_with(stack, context, receiver, index, value, roots)
+                self.array_with(stack, context, receiver, index, value)
             }
             T::Keys => self
-                .array_iterator_method(context, receiver, "keys", roots)
+                .array_iterator_method(context, receiver, "keys")
                 .map_err(CommittedValueError::JavaScript),
             T::Values => self
-                .array_iterator_method(context, receiver, "values", roots)
+                .array_iterator_method(context, receiver, "values")
                 .map_err(CommittedValueError::JavaScript),
             T::Entries => self
-                .array_iterator_method(context, receiver, "entries", roots)
+                .array_iterator_method(context, receiver, "entries")
                 .map_err(CommittedValueError::JavaScript),
         }
     }
@@ -1418,12 +1386,11 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         index: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // `length` and the index coercion can run user code that collects:
@@ -1504,16 +1471,10 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         depth_arg: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let receiver = interp.scoped_value(scope, receiver);
             let depth_arg = interp.scoped_value(scope, depth_arg);
-            for values in roots.iter_mut() {
-                for value in values.iter_mut() {
-                    let _argument = interp.scoped_value(scope, *value);
-                }
-            }
             // ToObject, LengthOfArrayLike and depth coercion may collect or
             // call user code. All pending inputs are rooted before the first
             // operation and each value is resolved at its next point of use.
@@ -1522,7 +1483,7 @@ impl Interpreter {
                 current_receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(current_receiver, &mut [])
+                    .box_primitive(current_receiver)
                     .map_err(CommittedValueError::JavaScript)?
             };
             let o = interp.scoped_value(scope, o);
@@ -1544,7 +1505,7 @@ impl Interpreter {
                 }
             };
             let source = interp.escape_scoped(o);
-            let target = interp.array_species_create(stack, context, source, 0, &mut [])?;
+            let target = interp.array_species_create(stack, context, source, 0)?;
             let target = interp.scoped_value(scope, target);
             let current_target = interp.escape_scoped(target);
             let current_source = interp.escape_scoped(o);
@@ -1568,12 +1529,11 @@ impl Interpreter {
         _context: &ExecutionContext,
         receiver: Value,
         kind: &str,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, VmError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)?
+            self.box_primitive(receiver)?
         };
         // §23.1.5.1 CreateArrayIterator(O, kind). A real array uses the
         // dense `Array*` states (its own GC handle reflects mutation); a
@@ -1648,7 +1608,6 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         receiver: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let receiver_root = interp.scoped_value(scope, receiver);
@@ -1657,7 +1616,7 @@ impl Interpreter {
                 receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+                    .box_primitive(receiver)
                     .map_err(CommittedValueError::JavaScript)?
             };
             let object_root = interp.scoped_value(scope, o);
@@ -1691,7 +1650,7 @@ impl Interpreter {
                 input
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(input, &mut [])
+                    .box_primitive(input)
                     .map_err(CommittedValueError::JavaScript)?
             };
             let receiver_root = interp.scoped_value(scope, receiver);
@@ -1806,7 +1765,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let receiver_root = interp.scoped_value(scope, receiver);
@@ -1820,10 +1778,7 @@ impl Interpreter {
                 receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(
-                        interp.escape_scoped(receiver_root),
-                        roots,
-                    )
+                    .box_primitive(interp.escape_scoped(receiver_root))
                     .map_err(CommittedValueError::JavaScript)?
             };
             let array_root = interp.scoped_value(scope, o);
@@ -2082,7 +2037,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         if let Some(result) = self.dense_concat(stack, receiver, args) {
             return result.map_err(CommittedValueError::JavaScript);
@@ -2093,17 +2047,12 @@ impl Interpreter {
                 .iter()
                 .map(|value| interp.scoped_value(scope, *value))
                 .collect();
-            for values in roots.iter_mut() {
-                for value in values.iter_mut() {
-                    let _argument = interp.scoped_value(scope, *value);
-                }
-            }
             let current_receiver = interp.escape_scoped(receiver);
             let o = if current_receiver.is_object_type() {
                 current_receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(current_receiver, &mut [])
+                    .box_primitive(current_receiver)
                     .map_err(CommittedValueError::JavaScript)?
             };
             // The established concat loop consumes anchor indices. Keep its
@@ -2115,8 +2064,7 @@ impl Interpreter {
             }
             let result = (|| {
                 let current_receiver = interp.iteration_anchor(o_anchor);
-                let a =
-                    interp.array_species_create(stack, context, current_receiver, 0, &mut [])?;
+                let a = interp.array_species_create(stack, context, current_receiver, 0)?;
                 let a_anchor = interp.push_iteration_anchor(a) - 1;
                 let mut n = interp.concat_append_to(stack, context, o_anchor, a_anchor, 0)?;
                 for index in 0..arguments.len() {
@@ -2334,7 +2282,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         comparefn: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         // §23.1.3.30 step 1 — comparefn must be undefined or callable.
         if !comparefn.is_undefined() && !self.is_callable_runtime(&comparefn) {
@@ -2349,7 +2296,7 @@ impl Interpreter {
         let o = if receiver.is_object_type() {
             Ok(receiver)
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)
         };
         let o = match o {
@@ -2620,12 +2567,11 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         receiver: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Dense fast path (symmetric with `array_push`): a plain extensible
@@ -2693,12 +2639,11 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         receiver: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Dense fast path (symmetric with `array_pop`): a fully dense array with
@@ -2773,12 +2718,11 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Dense fast path (symmetric with `array_push`): inserting at the head
@@ -2909,12 +2853,11 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         let len = length_of_array_like(self, stack, context, &o)?;
@@ -3078,7 +3021,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         if let Some(result) = self.dense_slice(stack, receiver, args) {
             return result.map_err(CommittedValueError::JavaScript);
@@ -3086,7 +3028,7 @@ impl Interpreter {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Length/index coercion, species construction, and every copy
@@ -3102,7 +3044,7 @@ impl Interpreter {
                 interp.array_relative_index(stack, context, args.get(1), len as f64, len)?;
             let count = final_index.saturating_sub(start);
             let o_now = interp.escape_scoped(o_handle);
-            let a = interp.array_species_create(stack, context, o_now, count, roots)?;
+            let a = interp.array_species_create(stack, context, o_now, count)?;
             let a_handle = interp.scoped_value(scope, a);
             if count <= MAX_ARRAY_LIKE_PROBE_LEN {
                 for n in 0..count {
@@ -3329,7 +3271,6 @@ impl Interpreter {
         context: &ExecutionContext,
         original: Value,
         length: usize,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         // Arrays of the default realm have no prototype override. An empty
         // sidecar and expando rule out an own constructor. The existing
@@ -3341,23 +3282,18 @@ impl Interpreter {
             && self.array_species_is_default()
         {
             return self
-                .array_create_with_length(original, length, roots)
+                .array_create_with_length(original, length)
                 .map_err(CommittedValueError::JavaScript);
         }
         self.with_handle_scope(|interp, scope| {
             let original_root = interp.scoped_value(scope, original);
-            for values in roots.iter_mut() {
-                for value in values.iter_mut() {
-                    let _argument = interp.scoped_value(scope, *value);
-                }
-            }
 
             if !interp
                 .is_array(&interp.escape_scoped(original_root))
                 .map_err(CommittedValueError::JavaScript)?
             {
                 return interp
-                    .array_create_with_length(interp.escape_scoped(original_root), length, &mut [])
+                    .array_create_with_length(interp.escape_scoped(original_root), length)
                     .map_err(CommittedValueError::JavaScript);
             }
             let default_ctor = interp
@@ -3386,7 +3322,7 @@ impl Interpreter {
                 })
             {
                 return interp
-                    .array_create_with_length(interp.escape_scoped(original_root), length, &mut [])
+                    .array_create_with_length(interp.escape_scoped(original_root), length)
                     .map_err(CommittedValueError::JavaScript);
             }
             let constructor = if c.is_undefined() {
@@ -3435,7 +3371,7 @@ impl Interpreter {
                 &interp.gc_heap,
             ) {
                 return interp
-                    .array_create_with_length(interp.escape_scoped(original_root), length, &mut [])
+                    .array_create_with_length(interp.escape_scoped(original_root), length)
                     .map_err(CommittedValueError::JavaScript);
             }
             let argv: SmallVec<[Value; 8]> =
@@ -3454,18 +3390,12 @@ impl Interpreter {
         &mut self,
         receiver_root: Value,
         length: usize,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, VmError> {
         if length > u32::MAX as usize {
             return Err(self.err_range(("Invalid array length".to_string()).into()));
         }
         self.with_handle_scope(|interp, scope| {
             let _receiver = interp.scoped_value(scope, receiver_root);
-            for values in roots.iter_mut() {
-                for value in values.iter_mut() {
-                    let _argument = interp.scoped_value(scope, *value);
-                }
-            }
             let array = interp.scoped_array(scope, length)?;
             Ok(interp.escape_scoped(array))
         })
@@ -3578,7 +3508,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let original_receiver = interp.scoped_value(scope, receiver);
@@ -3586,11 +3515,6 @@ impl Interpreter {
                 .iter()
                 .map(|value| interp.scoped_value(scope, *value))
                 .collect();
-            for values in roots.iter_mut() {
-                for value in values.iter_mut() {
-                    let _argument = interp.scoped_value(scope, *value);
-                }
-            }
             // Length and start/delete-count coercion precede species creation
             // and may re-enter JavaScript. Retain the receiver and every pending
             // insertion before any of those observable operations.
@@ -3599,7 +3523,7 @@ impl Interpreter {
                 current_receiver
             } else {
                 interp
-                    .box_sloppy_this_primitive_runtime_rooted(current_receiver, &mut [])
+                    .box_primitive(current_receiver)
                     .map_err(CommittedValueError::JavaScript)?
             };
             let receiver = interp.scoped_value(scope, o);
@@ -3658,7 +3582,6 @@ impl Interpreter {
                 context,
                 current_receiver,
                 actual_delete_count,
-                &mut [],
             )?;
             let removed = interp.scoped_value(scope, removed);
             if actual_delete_count <= MAX_ARRAY_LIKE_PROBE_LEN
@@ -4007,12 +3930,11 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         receiver: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Each read can run user code that collects: the receiver and every
@@ -4048,12 +3970,11 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         args: ValueWindow<'_>,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Each coercion and read can run user code that collects: the
@@ -4122,7 +4043,6 @@ impl Interpreter {
         context: &ExecutionContext,
         receiver: Value,
         comparefn: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         if !comparefn.is_undefined() && !self.is_callable_runtime(&comparefn) {
             return Err(CommittedValueError::JavaScript(self.err_type(
@@ -4134,7 +4054,7 @@ impl Interpreter {
         let o = if receiver.is_object_type() {
             Ok(receiver)
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)
         };
         let o = match o {
@@ -4184,12 +4104,11 @@ impl Interpreter {
         receiver: Value,
         index: Value,
         value: Value,
-        roots: &mut [&mut [Value]],
     ) -> Result<Value, CommittedValueError> {
         let o = if receiver.is_object_type() {
             receiver
         } else {
-            self.box_sloppy_this_primitive_runtime_rooted(receiver, roots)
+            self.box_primitive(receiver)
                 .map_err(CommittedValueError::JavaScript)?
         };
         // Each coercion and read can run user code that collects: the
@@ -4427,7 +4346,7 @@ fn array_callback_native_dispatch(
         let receiver = if raw_receiver.is_object_type() {
             raw_receiver
         } else {
-            let boxed = interp.box_sloppy_this_primitive_runtime_rooted(raw_receiver, &mut []);
+            let boxed = interp.box_primitive(raw_receiver);
             boxed.map_err(|err| {
                 crate::native_function::vm_to_native_error(interp, err, "Array.prototype callback")
             })?
@@ -4486,8 +4405,7 @@ fn array_callback_native_dispatch(
                 } else {
                     0
                 };
-                let created =
-                    interp.array_species_create(stack, context, receiver, species_len, &mut []);
+                let created = interp.array_species_create(stack, context, receiver, species_len);
                 match created {
                     Ok(created) => Some(created),
                     Err(err) => {

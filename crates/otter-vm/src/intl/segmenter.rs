@@ -263,7 +263,7 @@ fn segments_symbol_iterator(
         });
     };
     interp
-        .array_iterator_method(context, receiver, "values", &mut [])
+        .array_iterator_method(context, receiver, "values")
         .map_err(|err| crate::native_function::vm_to_native_error(interp, err, "[Symbol.iterator]"))
 }
 

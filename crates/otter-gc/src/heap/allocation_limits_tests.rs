@@ -1,16 +1,19 @@
-//! Real heap pressure for the one-shot startup allocation budget.
+//! Allocation size boundaries and heap pressure during startup.
 //!
 //! # Contents
+//! - Impossible tails cannot enter any allocation path or run an initializer.
 //! - A rooted young chain grows to 64 MiB with major-collection headroom.
 //! - Promoted cohorts die before the first natural major, which reclaims them.
 //!
 //! # Invariants
 //! - Every retained edge is held by the heap's traced embedder slots.
-//! - Neither test forces a full collection or changes the default old limit.
+//! - Neither pressure test forces a full collection or changes the default old limit.
 //! - Promotion fixtures use real minor evacuation and physical cell bytes.
 //!
 //! # See also
 //! - [`super::GcHeap::seed_initial_old_generation_limit`] owns the one-shot update.
+
+#![forbid(unsafe_code)]
 
 use super::*;
 use crate::compressed::RawGc;
@@ -22,7 +25,7 @@ const MIB: u64 = 1024 * 1024;
 const CELL_BYTES: usize = 8 * 1024;
 
 struct ChainCell {
-    next: RawGc,
+    next: crate::Gc<ChainCell>,
     marker: u64,
 }
 
@@ -30,8 +33,7 @@ impl SafeTraceable for ChainCell {
     const TYPE_TAG: u8 = 0xec;
 
     fn trace_slots_safe(&mut self, visitor: &mut BodyTracer<'_>) {
-        // SAFETY: this test field is a nullable compressed edge.
-        unsafe { visitor.compressed(&mut self.next) };
+        visitor.handle(&mut self.next);
     }
 }
 
@@ -45,7 +47,9 @@ fn append(heap: &mut GcHeap, root: usize, marker: u64) {
     let cell = heap
         .alloc_trailing_with_roots(
             ChainCell {
-                next: heap.embedder_root(root),
+                next: heap
+                    .cast_raw_if_type(heap.embedder_root(root))
+                    .unwrap_or_default(),
                 marker,
             },
             CELL_BYTES - std::mem::size_of::<GcHeader>() - std::mem::size_of::<ChainCell>(),
@@ -94,16 +98,17 @@ fn bootstrap_live_young_chain_keeps_headroom_through_sixty_four_mib() {
         (1..8).contains(&heap.gc_stats().gc_cycles),
         "bounded major count for fully live growth"
     );
-    let mut raw = heap.embedder_root(0);
+    let mut cell = heap
+        .cast_raw_if_type::<ChainCell>(heap.embedder_root(0))
+        .unwrap();
     for expected in (0..cells).rev() {
-        // SAFETY: the sole chain root and each traced link contain ChainCell handles.
-        let cell = unsafe { raw.cast::<ChainCell>() };
-        raw = heap.read_payload(cell, |body| {
+        assert!(!cell.is_null());
+        cell = heap.read_payload(cell, |body| {
             assert_eq!(body.marker, expected);
             body.next
         });
     }
-    assert!(raw.is_null());
+    assert!(cell.is_null());
 }
 
 #[test]
@@ -138,8 +143,9 @@ fn bootstrap_natural_major_reclaims_promoted_garbage_before_ninety_six_mib() {
         "startup cannot retain the old 256 MiB allowance"
     );
     assert!(heap.stats().last_full_reclaimed as u64 >= 8 * MIB);
-    // SAFETY: root zero retains the same OpaqueLeaf through every collection.
-    let sentinel = unsafe { heap.embedder_root(0).cast::<OpaqueLeaf>() };
+    let sentinel = heap
+        .cast_raw_if_type::<OpaqueLeaf>(heap.embedder_root(0))
+        .unwrap();
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 317));
 }
 
@@ -163,7 +169,52 @@ fn bootstrap_explicit_override_survives_first_minor_feedback() {
     assert!(!heap.initial_old_limit_pending);
     assert_eq!(heap.old_generation_limit, override_limit);
     assert_eq!(heap.concurrent_marking_start, threshold);
-    // SAFETY: root zero keeps the OpaqueLeaf through the actual scavenge.
-    let sentinel = unsafe { heap.embedder_root(0).cast::<OpaqueLeaf>() };
+    let sentinel = heap
+        .cast_raw_if_type::<OpaqueLeaf>(heap.embedder_root(0))
+        .unwrap();
     heap.read_payload(sentinel, |body| assert_eq!(body.payload, 719));
+}
+
+#[test]
+fn oversized_tails_are_rejected_before_publication() {
+    let mut heap = heap();
+    let leaf = OpaqueLeaf { payload: 12 };
+    let before = heap.allocation_counters();
+    let fixed = GcHeap::cell_bytes::<OpaqueLeaf>(0);
+    let largest = u32::MAX as usize & !(crate::OBJECT_ALIGNMENT - 1);
+    assert_eq!(GcHeap::cell_bytes::<OpaqueLeaf>(largest - fixed), largest);
+    assert!(GcHeap::cell_bytes::<OpaqueLeaf>(largest - fixed + 1) > largest);
+    for extra in [
+        largest - fixed + 1,
+        u32::MAX as usize,
+        usize::MAX - fixed,
+        usize::MAX,
+    ] {
+        let decline =
+            heap.try_alloc_trailing_no_collect_or_return(leaf, extra, |_| panic!("initialized"));
+        assert_eq!(decline.unwrap_err().payload, leaf.payload);
+        for placement in [crate::SitePlacement::Young(0), crate::SitePlacement::Old] {
+            let result = heap.alloc_trailing_at_site_with_roots_initialized(
+                leaf,
+                extra,
+                placement,
+                &mut |_| panic!("collected"),
+                |_| panic!("initialized"),
+            );
+            assert!(
+                matches!(result, Err(crate::OutOfMemory::AllocationTooLarge { requested_bytes, max_bytes }) if requested_bytes > max_bytes && max_bytes == largest as u64)
+            );
+        }
+        assert!(matches!(
+            heap.alloc_old_trailing_no_collect(leaf, extra, |_| panic!("initialized")),
+            Err(crate::OutOfMemory::AllocationTooLarge { .. })
+        ));
+    }
+    assert_eq!(heap.allocation_counters(), before);
+}
+
+#[test]
+#[should_panic(expected = "cell size overflow")]
+fn impossible_group_size_never_wraps_into_a_small_cell() {
+    let _ = GcHeap::cell_bytes::<OpaqueLeaf>(usize::MAX);
 }

@@ -7,29 +7,21 @@
 //!
 //! # Invariants
 //!
-//! - The cap is **load-bearing**: when the heap rejects an
-//!   allocation, the slot is **not** materialised. The legacy
-//!   "cap check sets a flag but the alloc still runs" anti-pattern
-//!   is forbidden (GC architecture plan §2.1 caveat).
+//! - Rejected allocations never publish a cell. A size that cannot
+//!   fit the header fails before charging the heap or running GC.
 //! - `HeapCapExceeded` carries `requested_bytes` and
 //!   `heap_limit_bytes` so the host can map directly onto
 //!   `OtterError::OutOfMemory` without re-deriving them.
 //!
 //! # See also
 //!
-//! - GC architecture plan §1.2 NF3 (cap enforcement),
-//!   §2.1 (legacy `would_exceed_limit` caveat),
-//!   §2.3 inheritance ledger row 4, §7.5.
-//! - Task 73 — `Runtime::max_heap_bytes` from informational →
-//!   load-bearing.
+//! - [`crate::heap::GcHeap::cell_bytes`] for aligned sizing.
 
-/// Allocation refused — cage exhausted or heap cap exceeded.
+/// Allocation refused because of layout, capacity or budget limits.
 ///
 /// Returned by [`crate::heap::GcHeap::alloc`] and
 /// [`crate::heap::GcHeap::reserve_bytes`] as a recoverable error;
-/// surfaces through `otter-runtime` as
-/// `OtterError::OutOfMemory` (catchable as JS `RangeError` after
-/// task 84's spec-shaped wrapper).
+/// surfaces through `otter-runtime` as `OtterError::OutOfMemory`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OutOfMemory {
@@ -49,15 +41,14 @@ pub enum OutOfMemory {
         /// that case).
         heap_limit_bytes: u64,
     },
-    /// A single allocation cannot fit in the collector's one-page large-object
-    /// layout. This is reported explicitly instead of panicking in `bump_alloc`.
+    /// The cell header or the selected space cannot represent this request.
     #[error(
         "out of memory: allocation too large ({requested_bytes} requested, maximum {max_bytes})"
     )]
     AllocationTooLarge {
-        /// Aligned bytes requested, including the GC header.
+        /// Aligned bytes including the header, saturated at `u64::MAX`.
         requested_bytes: u64,
-        /// Maximum bytes supported by one GC page.
+        /// Maximum bytes supported by the rejecting layout or space.
         max_bytes: u64,
     },
     /// The shared runtime ledger refused the external-bytes reservation

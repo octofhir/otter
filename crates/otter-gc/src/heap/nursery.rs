@@ -17,7 +17,7 @@ use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
-use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
+use crate::page::LARGE_OBJECT_THRESHOLD;
 use crate::trace::SafeTraceable;
 
 impl GcHeap {
@@ -145,21 +145,12 @@ impl GcHeap {
         tail: TrailingInit,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, T> {
-        const {
-            assert!(
-                std::mem::align_of::<T>() <= crate::OBJECT_ALIGNMENT,
-                "GC body alignment exceeds OBJECT_ALIGNMENT; box the over-aligned field",
-            )
-        };
         if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
-        let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
-        let aligned = align_up(total, CELL_SIZE);
-        debug_assert!(
-            aligned <= u32::MAX as usize,
-            "object size exceeds u32 limit"
-        );
+        let Ok(aligned) = Self::checked_cell_bytes::<T>(extra_bytes) else {
+            return Err(value);
+        };
         if aligned > LARGE_OBJECT_THRESHOLD {
             return Err(value);
         }
@@ -280,27 +271,11 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        // A cell payload sits one `GcHeader` past an
-        // `OBJECT_ALIGNMENT`-aligned cell start, so it is at most
-        // `OBJECT_ALIGNMENT`-aligned. A body needing more (e.g. an
-        // inline `i128`) would be read through a misaligned reference —
-        // UB. Box the over-aligned field instead (see `TemporalBody`).
-        const {
-            assert!(
-                std::mem::align_of::<T>() <= crate::OBJECT_ALIGNMENT,
-                "GC body alignment exceeds OBJECT_ALIGNMENT; box the over-aligned field",
-            )
-        };
         // Lazy register so callers never forget. Idempotent.
         if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
-        let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
-        let aligned = align_up(total, CELL_SIZE);
-        debug_assert!(
-            aligned <= u32::MAX as usize,
-            "object size exceeds u32 limit"
-        );
+        let aligned = Self::checked_cell_bytes::<T>(extra_bytes)?;
         // The buffer is non-empty only when a plain young cell is legal, so
         // the bump is the whole policy test; heap cap, stress, marking,
         // tenuring and major-GC triggers run when the slow path refills it.

@@ -29,7 +29,7 @@ use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::oom::OutOfMemory;
-use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
+use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD};
 use crate::trace::SafeTraceable;
 
 /// Bytes one old-space buffer refill asks for beyond the requesting cell.
@@ -161,8 +161,7 @@ impl GcHeap {
         if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
-        let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
-        let aligned = align_up(total, CELL_SIZE);
+        let aligned = Self::checked_cell_bytes::<T>(extra_bytes)?;
         if aligned <= LARGE_OBJECT_THRESHOLD
             && let Some(address) = self.old_lab.bump(aligned)
         {

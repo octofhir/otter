@@ -15,7 +15,7 @@ use super::{GcHeap, RootSlotVisitor, TrailingInit};
 use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
-use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, align_up};
+use crate::page::LARGE_OBJECT_THRESHOLD;
 use crate::trace::SafeTraceable;
 use std::sync::atomic::Ordering;
 
@@ -109,10 +109,7 @@ impl GcHeap {
             initialize,
         )?;
         if self.max_heap_bytes != 0 {
-            let aligned = align_up(
-                std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes,
-                CELL_SIZE,
-            );
+            let aligned = Self::cell_bytes::<T>(extra_bytes);
             self.tracked_bytes = self.tracked_bytes.saturating_add(aligned as u64);
         }
         Ok(out)
@@ -162,10 +159,7 @@ impl GcHeap {
         )?;
         if self.max_heap_bytes != 0 {
             self.drain_shared_external_releases();
-            let aligned = align_up(
-                std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes,
-                CELL_SIZE,
-            );
+            let aligned = Self::cell_bytes::<T>(extra_bytes);
             // This allocator bypassed charged admission, not LAB ownership.
             // Book only its completed physical cell: replacing the ledger with
             // live page bytes would omit the still-charged unused LAB tail and
@@ -186,23 +180,10 @@ impl GcHeap {
         external_visit: &mut RootSlotVisitor<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
-        // See `alloc_with_roots`: payloads are at most
-        // `OBJECT_ALIGNMENT`-aligned, so over-aligned bodies must box.
-        const {
-            assert!(
-                std::mem::align_of::<T>() <= crate::OBJECT_ALIGNMENT,
-                "GC body alignment exceeds OBJECT_ALIGNMENT; box the over-aligned field",
-            )
-        };
         if !self.trace_table.registered_as::<T>() {
             self.register_traceable::<T>();
         }
-        let total = std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes;
-        let aligned = align_up(total, CELL_SIZE);
-        debug_assert!(
-            aligned <= u32::MAX as usize,
-            "object size exceeds u32 limit"
-        );
+        let aligned = Self::checked_cell_bytes::<T>(extra_bytes)?;
         let mut allocation_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
             external_visit(visitor);
             // The payload is still on the stack. Its tail does not exist.

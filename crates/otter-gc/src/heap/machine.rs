@@ -7,6 +7,8 @@
 //!
 //! # Invariants
 //! - Generated windows use the heap-owned LAB and decline at policy boundaries.
+//! - Every placement checks the aligned size against the 32-bit header before
+//!   charging or advancing an allocation buffer.
 //! - No group publishes uninitialized cells or hides a collecting fallback.
 //!
 //! # See also
@@ -97,7 +99,9 @@ impl GcHeap {
     ) -> bool {
         let header = cell.as_header_ptr();
         let start = header as usize;
-        let extended = Self::cell_bytes::<T>(trailing_bytes);
+        let Ok(extended) = Self::checked_cell_bytes::<T>(trailing_bytes) else {
+            return false;
+        };
         if self.lab_start == 0
             || start < self.lab_start
             || start >= self.lab.top
@@ -298,10 +302,10 @@ impl GcHeap {
         extra_bytes: usize,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
-        let aligned = Self::cell_bytes::<T>(extra_bytes);
+        let aligned = Self::checked_cell_bytes::<T>(extra_bytes).expect("invalid group cell size");
         let address = carve.next;
         assert!(
-            address + aligned <= carve.end,
+            aligned <= carve.end - address,
             "a group's cells exceed the bytes carved for them"
         );
         assert!(
@@ -343,11 +347,41 @@ impl GcHeap {
     /// Bytes a `T` cell with `extra_bytes` of trailing storage takes from an
     /// allocation buffer: the unit [`Self::ensure_machine_allocation_with_roots`]
     /// admits, so a group of cells reserved together is the sum of these.
+    ///
+    /// # Panics
+    /// Panics on arithmetic overflow. Sizing probes can compare a large
+    /// request to a threshold before falling back to a fallible allocator.
     #[must_use]
     pub const fn cell_bytes<T: SafeTraceable>(extra_bytes: usize) -> usize {
-        align_up(
-            std::mem::size_of::<GcHeader>() + std::mem::size_of::<T>() + extra_bytes,
-            CELL_SIZE,
-        )
+        let fixed = size_of::<GcHeader>() + size_of::<T>();
+        fixed
+            .checked_add(extra_bytes)
+            .expect("cell size overflow")
+            .checked_next_multiple_of(CELL_SIZE)
+            .expect("cell size overflow")
+    }
+
+    /// Check the tail before adding the header, payload or alignment padding.
+    /// The fixed-size allocation path folds this entire check at compile time.
+    #[inline]
+    pub(super) const fn checked_cell_bytes<T: SafeTraceable>(
+        extra_bytes: usize,
+    ) -> Result<usize, OutOfMemory> {
+        const {
+            assert!(align_of::<T>() <= crate::OBJECT_ALIGNMENT);
+        }
+        const MAX: usize = u32::MAX as usize & !(CELL_SIZE - 1);
+        let fixed = size_of::<GcHeader>() + size_of::<T>();
+        if fixed > MAX || extra_bytes > MAX - fixed {
+            let requested = (extra_bytes as u64).saturating_add(fixed as u64);
+            return Err(OutOfMemory::AllocationTooLarge {
+                requested_bytes: match requested.checked_next_multiple_of(CELL_SIZE as u64) {
+                    Some(bytes) => bytes,
+                    None => u64::MAX,
+                },
+                max_bytes: MAX as u64,
+            });
+        }
+        Ok(align_up(fixed + extra_bytes, CELL_SIZE))
     }
 }

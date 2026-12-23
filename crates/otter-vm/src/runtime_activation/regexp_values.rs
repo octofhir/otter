@@ -29,6 +29,8 @@
 //! - [`crate::bootstrap_regexp`] owns the method bodies.
 //! - [`crate::call_ops::invoke_frame_native_call`] roots the call.
 
+#![forbid(unsafe_code)]
+
 use crate::ValueWindow;
 use crate::{CommittedValueError, Value};
 
@@ -43,20 +45,7 @@ impl crate::native_abi::JitCtx {
         test: bool,
     ) -> Result<Value, CommittedValueError> {
         let direct = {
-            // SAFETY: the trampoline publishes this activation for the
-            // dynamic extent of the shared context; `&mut self` keeps any
-            // runtime call from being bound while the borrow lives, and the
-            // borrow ends before one is.
-            let vm = unsafe {
-                self.thread
-                    .as_ref()
-                    .map(|thread| thread.runtime_context as *const crate::VmRuntimeActivation)
-                    .filter(|activation| !activation.is_null())
-                    .and_then(|activation| (*activation).vm.as_mut())
-            };
-            let Some(vm) = vm else {
-                return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
-            };
+            let vm = self.direct_vm().map_err(CommittedValueError::Fatal)?;
             crate::regexp_result::exec_result(vm, &mut receiver, &mut argument, test)
         };
         match direct {
@@ -124,20 +113,7 @@ impl crate::native_abi::JitCtx {
                 || (kind == Some(crate::IntrinsicCallKind::StringReplace)
                     && arguments[1].is_string()))
         {
-            // SAFETY: the trampoline publishes this activation for the
-            // dynamic extent of the shared context; `&mut self` keeps any
-            // runtime call from being bound while the borrow lives, and the
-            // borrow ends before one is.
-            let vm = unsafe {
-                self.thread
-                    .as_ref()
-                    .map(|thread| thread.runtime_context as *const crate::VmRuntimeActivation)
-                    .filter(|activation| !activation.is_null())
-                    .and_then(|activation| (*activation).vm.as_mut())
-            };
-            let Some(vm) = vm else {
-                return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
-            };
+            let vm = self.direct_vm().map_err(CommittedValueError::Fatal)?;
             let pristine = vm.is_pristine_regexp_proved(arguments[0]);
             if pristine
                 && kind == Some(crate::IntrinsicCallKind::StringMatch)
@@ -170,15 +146,13 @@ impl crate::native_abi::JitCtx {
 impl RuntimeCall<'_> {
     /// Project a failure of the direct match through the calling source.
     fn regexp_error(&mut self, error: crate::VmError) -> CommittedValueError {
-        // SAFETY: the bound runtime call owns exclusive access to its VM and
-        // activation stack for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         let error = crate::native_function::vm_to_native_error(vm, error, "RegExp");
         crate::error_ops::native_error_to_committed_with_stack(
             vm,
             stack,
-            Some(&self.context),
+            Some(&self.source.context),
             error,
         )
     }
@@ -191,11 +165,9 @@ impl RuntimeCall<'_> {
         matched: &crate::regexp::engine::MatchRecord,
         has_indices: bool,
     ) -> Result<Value, CommittedValueError> {
-        // SAFETY: the bound runtime call owns exclusive access to its VM and
-        // activation stack for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context: &crate::ExecutionContext = &self.context;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context: &crate::ExecutionContext = &self.source.context;
         let result = crate::call_ops::with_frame_native_ctx(
             vm,
             stack,
@@ -226,11 +198,9 @@ impl RuntimeCall<'_> {
         receiver: Value,
         arguments: &[Value],
     ) -> Result<Value, CommittedValueError> {
-        // SAFETY: the bound runtime call owns exclusive access to its VM and
-        // activation stack for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context: &crate::ExecutionContext = &self.context;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context: &crate::ExecutionContext = &self.source.context;
         let result = crate::call_ops::invoke_frame_native_call(
             vm,
             stack,

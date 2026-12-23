@@ -18,6 +18,8 @@
 //! # See also
 //! - [`crate::native_abi::Frame`] owns the canonical register window.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 use crate::VmError;
 use crate::native_abi::NativeFrameKind;
 use crate::work_budget::WorkBudgetCheckpoint;
@@ -38,13 +40,11 @@ pub enum BackedgePollOutcome {
 impl RuntimeCall<'_> {
     /// Poll interrupts and the work budget at one compiled back-edge.
     pub fn backedge_poll(&mut self) -> Result<BackedgePollOutcome, VmError> {
-        // SAFETY: the branded call owns exclusive mutator access for this
-        // short operation and retains only a raw descriptor afterwards.
-        let context = &self.context;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        // SAFETY: copy the published identity before the VM walks the chain.
+        let context = &self.source.context;
+        let vm = self.vm.get_mut();
+        // Copy the published identity before the VM walks the chain.
         let (header, code_object_id) = {
-            let frame = unsafe { self.frame.as_ref() };
+            let frame = self.frame.get();
             (frame.header, frame.code_object_id)
         };
         let batch = vm.jit_backedge_fuel_window;
@@ -70,9 +70,9 @@ impl RuntimeCall<'_> {
         }
         if checkpoint == WorkBudgetCheckpoint::Yield {
             if header.kind == NativeFrameKind::Optimizing && vm.work_slice_gate.is_some() {
-                // SAFETY: the stack walk is over. The branded call has
+                // The stack walk is over. The branded call has
                 // exclusive access to this still-published frame.
-                let frame = unsafe { self.frame.as_mut() };
+                let frame = self.frame.get_mut();
                 if vm.jit_anchored_safepoint(frame, 0)?.is_some() {
                     // The batch is charged. Resume after the machine epilogue
                     // has reconstructed the exact interpreter register window.
@@ -104,7 +104,7 @@ impl RuntimeCall<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{marker::PhantomData, ptr::NonNull, sync::Arc};
+    use std::{ptr::NonNull, sync::Arc};
 
     use super::*;
     use crate::native_abi::{CodeObjectMetadata, Frame, VmFrameHeader};
@@ -165,13 +165,18 @@ mod tests {
             unsafe { vm.jit_push_native_frame(&mut frame) }.unwrap();
             vm.enable_cpu_profiler(1);
             std::thread::sleep(std::time::Duration::from_millis(2));
-            let mut runtime = RuntimeCall {
-                vm: NonNull::from(&mut vm),
-                stack: NonNull::from(&mut stack),
-                context: crate::code_space::ResolvedCtx::Ambient(&context),
-                bound_function_id: frame.header.function_id,
-                frame: NonNull::from(&mut frame),
-                _exclusive: PhantomData,
+            // SAFETY: this test owns the services and the initialized
+            // zero-window frame until the poll returns.
+            let mut runtime = unsafe {
+                RuntimeCall {
+                    vm: super::super::Entry::claim(NonNull::from(&mut vm)),
+                    stack: super::super::Entry::claim(NonNull::from(&mut stack)),
+                    source: super::super::BoundSource {
+                        context: crate::code_space::ResolvedCtx::Ambient(&context),
+                        bound_function_id: frame.header.function_id,
+                    },
+                    frame: super::super::Entry::claim(NonNull::from(&mut frame)),
+                }
             };
             assert_eq!(
                 runtime.backedge_poll().unwrap(),
@@ -212,13 +217,18 @@ mod tests {
             );
             frame.code_object_id = 41;
             let poll = |vm: &mut Interpreter, stack: &mut ActivationStack, frame: &mut Frame| {
-                let mut runtime = RuntimeCall {
-                    vm: NonNull::from(vm),
-                    stack: NonNull::from(stack),
-                    context: crate::code_space::ResolvedCtx::Ambient(&context),
-                    bound_function_id: frame.header.function_id,
-                    frame: NonNull::from(frame),
-                    _exclusive: PhantomData,
+                // SAFETY: this test owns the services and the initialized
+                // zero-window frame until the poll returns.
+                let mut runtime = unsafe {
+                    RuntimeCall {
+                        vm: super::super::Entry::claim(NonNull::from(vm)),
+                        stack: super::super::Entry::claim(NonNull::from(stack)),
+                        source: super::super::BoundSource {
+                            context: crate::code_space::ResolvedCtx::Ambient(&context),
+                            bound_function_id: frame.header.function_id,
+                        },
+                        frame: super::super::Entry::claim(NonNull::from(frame)),
+                    }
                 };
                 runtime.backedge_poll().unwrap()
             };

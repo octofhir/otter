@@ -36,6 +36,8 @@
 //! - `crate::function_ops::Interpreter::instanceof_operator`
 //! - `crate::object_internal_ops::Interpreter::ordinary_has_property_value`
 
+#![forbid(unsafe_code)]
+
 use otter_bytecode::Op;
 
 use crate::{Interpreter, Value, VmError, VmPropertyKey, abstract_ops, number::NumberValue};
@@ -507,29 +509,31 @@ impl RuntimeCall<'_> {
         value0: Value,
         value1: Value,
     ) -> Result<Value, CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+        self.vm
+            .get_mut()
+            .record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         // A compiled `+` places its concatenation at its own site.
         if let ObjectProtocolValueOp::Binary(operator @ crate::BinaryOperator::Add) = operation {
             let (function_id, pc) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
             let owner = self
-                .owner(function_id)
+                .source
+                .owner(self.vm.get(), function_id)
                 .map_err(CommittedValueError::Fatal)?;
             let site = owner
                 .exec_function(function_id)
                 .and_then(|function| function.allocation_site_at(pc as usize));
-            return vm.binary_operator_value(
-                unsafe { &mut *self.stack.as_ptr() },
-                &self.context,
+            return self.vm.get_mut().binary_operator_value(
+                self.stack.get_mut(),
+                &self.source.context,
                 operator,
                 value0,
                 value1,
                 site,
             );
         }
-        vm.object_protocol_value(
-            unsafe { &mut *self.stack.as_ptr() },
-            &self.context,
+        self.vm.get_mut().object_protocol_value(
+            self.stack.get_mut(),
+            &self.source.context,
             operation,
             value0,
             value1,
@@ -541,6 +545,7 @@ impl RuntimeCall<'_> {
     fn throw_lands_in_local_handler(&self) -> Result<bool, CommittedValueError> {
         let (function_id, pc) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let owner = self
+            .source
             .context
             .for_function(function_id)
             .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
@@ -577,7 +582,7 @@ impl RuntimeCall<'_> {
             // absorbs the throw inside this activation, which acknowledges the
             // catch; only a throw leaving the activation needs its site.
             let handled_here = self.throw_lands_in_local_handler()?;
-            let vm = unsafe { &mut *self.vm.as_ptr() };
+            let vm = self.vm.get_mut();
             vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
             if !handled_here {
                 vm.record_throw_site();
@@ -587,6 +592,7 @@ impl RuntimeCall<'_> {
         if operation == ScalarValueOp::NewError {
             let (function_id, _) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
             let context = self
+                .source
                 .context
                 .for_function(function_id)
                 .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
@@ -597,15 +603,9 @@ impl RuntimeCall<'_> {
                 .string_constant_str_for_function(function_id, constant)
                 .and_then(crate::ErrorKind::from_class_name)
                 .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-            let vm = unsafe { &mut *self.vm.as_ptr() };
+            let vm = self.vm.get_mut();
             vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-            return vm.new_error_value(
-                &context,
-                unsafe { &mut *self.stack.as_ptr() },
-                function_id,
-                kind,
-                value0,
-            );
+            return vm.new_error_value(&context, self.stack.get_mut(), function_id, kind, value0);
         }
         let new_target = if operation == ScalarValueOp::LoadNewTarget {
             self.with_frame(|frame| Ok(frame.new_target_value()))
@@ -613,11 +613,12 @@ impl RuntimeCall<'_> {
         } else {
             Value::undefined()
         };
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-        vm.scalar_value(
-            unsafe { &mut *self.stack.as_ptr() },
-            &self.context,
+        self.vm
+            .get_mut()
+            .record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+        self.vm.get_mut().scalar_value(
+            self.stack.get_mut(),
+            &self.source.context,
             operation,
             value0,
             value1,
@@ -636,7 +637,7 @@ impl RuntimeCall<'_> {
     /// value and must either take a compiled landing or invoke the typed throw
     /// router. Structural host failures remain `Err`.
     pub fn take_js_throw(&mut self, err: VmError) -> Result<Value, VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         if matches!(err, VmError::Uncaught) {
             let exception = vm
                 .take_pending_uncaught_throw()
@@ -645,8 +646,8 @@ impl RuntimeCall<'_> {
             return Ok(exception);
         }
         let exception = vm.vm_error_to_throwable_with_stack_roots(
-            Some(&self.context),
-            unsafe { self.stack.as_ref() },
+            Some(&self.source.context),
+            self.stack.get(),
             &err,
         )?;
         let _ = vm.take_error_detail();

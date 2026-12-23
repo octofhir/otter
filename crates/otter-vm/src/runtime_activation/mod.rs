@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`RuntimeCall`] binds VM services, function context and one native frame.
+//! - `entry` owns the ABI pointer checks and short service borrows.
 //! - Focused modules implement bindings, values, classes, calls and exceptions.
 //! - Code-owned inline recipes identify sources for committed cold reentry.
 //!
@@ -23,6 +24,7 @@ mod class_ops;
 mod committed_values;
 mod control;
 mod deopt;
+mod entry;
 mod exceptions;
 mod forward_arguments;
 mod iterators;
@@ -41,12 +43,9 @@ pub use control::BackedgePollOutcome;
 pub use iterators::IteratorRuntimeOutcome;
 pub use value_loads::ValueLoadRuntimeOp;
 
-use std::{marker::PhantomData, ptr::NonNull};
+use entry::Entry;
 
-use crate::{
-    ActivationStack, ActiveFrameMut, ActiveFrameRef, Interpreter, Value, VmError,
-    jit::VmRuntimeActivation, native_abi::Frame,
-};
+use crate::{ActivationStack, ActiveFrameMut, Interpreter, Value, VmError, native_abi::Frame};
 
 /// Exclusive, short-lived semantic view of one compiled activation.
 ///
@@ -56,80 +55,31 @@ use crate::{
 /// identity only. In particular, no retained native-frame or
 /// materialized-stack reference aliases the GC's active-frame root walk.
 pub struct RuntimeCall<'a> {
-    pub(super) vm: NonNull<Interpreter>,
-    pub(super) stack: NonNull<ActivationStack>,
-    pub(super) context: crate::code_space::ResolvedCtx<'a>,
-    pub(super) frame: NonNull<Frame>,
-    /// Function for which the bound context was selected.
-    bound_function_id: u32,
-    _exclusive: PhantomData<&'a mut ()>,
+    vm: Entry<'a, Interpreter>,
+    stack: Entry<'a, ActivationStack>,
+    frame: Entry<'a, Frame>,
+    source: BoundSource<'a>,
 }
 
-impl<'a> RuntimeCall<'a> {
-    /// Bind the opaque entry-lifetime record to its currently published frame.
-    ///
-    /// VM-service pointer validation happens here once. Operation methods open
-    /// short references only for the exact semantic call they perform.
-    ///
-    /// # Safety
-    ///
-    /// `activation` must be the live record created from exclusive VM/stack
-    /// borrows for this entry. `frame` and all non-empty windows it describes
-    /// must remain initialized, published, and exclusively mutator-owned for
-    /// the returned call's lifetime.
-    pub unsafe fn bind(
-        activation: NonNull<VmRuntimeActivation>,
-        frame: NonNull<Frame>,
-    ) -> Result<Self, VmError> {
-        // SAFETY: the caller keeps the activation record live for `'a`. Copy
-        // only its opaque pointers; no reference is retained across a VM call.
-        let activation = unsafe { activation.as_ref() };
-        let vm = NonNull::new(activation.vm).ok_or(VmError::InvalidOperand)?;
-        let stack = NonNull::new(activation.stack).ok_or(VmError::InvalidOperand)?;
+struct BoundSource<'a> {
+    context: crate::code_space::ResolvedCtx<'a>,
+    bound_function_id: u32,
+}
 
-        // Validate both published windows before exposing any semantic method.
-        // SAFETY: the entry contract retains the initialized raw descriptor for
-        // `'a`; ActiveFrameRef itself stores no native Rust reference.
-        unsafe { ActiveFrameRef::from_ptr(frame.as_ptr()) }.map_err(|_| VmError::InvalidOperand)?;
-        let function_id = unsafe { frame.as_ref().header.function_id };
-        // A host-only entry may have no admitted source. Once a bytecode
-        // frame is published, its own live FunctionID is the authoritative
-        // metadata owner, including transparent Proxy/Bound child entries.
-        let context =
-            unsafe { activation.owner_context(function_id) }.ok_or(VmError::InvalidOperand)?;
-        Ok(Self {
-            vm,
-            stack,
-            context,
-            frame,
-            bound_function_id: function_id,
-            _exclusive: PhantomData,
-        })
-    }
-
-    /// Absolute index in the one physical activation chain. The bound frame
-    /// must be the published record at that index.
+#[forbid(unsafe_code)]
+impl RuntimeCall<'_> {
+    /// The absolute index must still name this physical frame.
     fn frame_index(&self) -> Result<usize, VmError> {
-        // SAFETY: construction validated the frame; its caller chain is live.
-        let index = usize::try_from(unsafe {
-            crate::native_abi::Frame::logical_depth(self.frame.as_ptr())
-        })
-        .ok()
-        .and_then(|depth| depth.checked_sub(1))
-        .ok_or(VmError::InvalidOperand)?;
-        let stack = unsafe { self.stack.as_ref() };
-        match stack.get(index) {
-            Some(published) if std::ptr::eq(published, self.frame.as_ptr()) => Ok(index),
+        let index = self.frame.index()?;
+        match self.stack.get().get(index) {
+            Some(published) if std::ptr::eq(published, self.frame.get()) => Ok(index),
             _ => Err(VmError::InvalidOperand),
         }
     }
 
     /// Read one checked register and end the frame borrow before returning.
     pub fn read(&self, register: u16) -> Result<Value, VmError> {
-        // SAFETY: construction validated the published frame and its windows.
-        unsafe { ActiveFrameRef::from_ptr(self.frame.as_ptr()) }
-            .map_err(|_| VmError::InvalidOperand)?
-            .read(register)
+        self.frame.view()?.read(register)
     }
 
     /// Write one checked register and end the frame borrow before returning.
@@ -140,21 +90,18 @@ impl<'a> RuntimeCall<'a> {
     /// Current function identity.
     #[must_use]
     pub fn function_id(&self) -> u32 {
-        // SAFETY: one scalar copy from the live published descriptor.
-        unsafe { self.frame.as_ref().header.function_id }
+        self.frame.get().header.function_id
     }
 
     /// Current logical instruction index.
     #[must_use]
     pub fn pc(&self) -> u32 {
-        // SAFETY: one scalar copy from the live published descriptor.
-        unsafe { self.frame.as_ref().header.pc }
+        self.frame.get().header.pc
     }
 
     /// Publish a logical resume instruction.
     pub fn set_pc(&mut self, pc: u32) {
-        // SAFETY: exclusive logical ownership is branded by `&mut self`.
-        unsafe { self.frame.as_mut().header.pc = pc };
+        self.frame.get_mut().header.pc = pc;
     }
 
     /// Complete one materialized global-access transition against the
@@ -167,22 +114,19 @@ impl<'a> RuntimeCall<'a> {
         arg2: u64,
     ) -> Result<(), CommittedValueError> {
         let frame_index = self.frame_index().map_err(CommittedValueError::Fatal)?;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = (*self.context).clone();
-        self.with_frame(|frame| {
-            Ok(vm.jit_runtime_global_op(
-                &context,
-                stack,
-                frame_index,
-                frame,
-                opcode,
-                arg0,
-                arg1,
-                arg2,
-            ))
-        })
-        .map_err(CommittedValueError::Fatal)?
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
+        vm.jit_runtime_global_op(
+            &self.source.context,
+            stack,
+            frame_index,
+            &mut frame,
+            opcode,
+            arg0,
+            arg1,
+            arg2,
+        )
     }
 
     /// Complete one materialized `delete` transition against the published
@@ -196,22 +140,19 @@ impl<'a> RuntimeCall<'a> {
         arg2: u64,
     ) -> Result<(), CommittedValueError> {
         let frame_index = self.frame_index().map_err(CommittedValueError::Fatal)?;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = (*self.context).clone();
-        self.with_frame(|frame| {
-            Ok(vm.jit_runtime_delete_op(
-                &context,
-                stack,
-                frame_index,
-                frame,
-                opcode,
-                arg0,
-                arg1,
-                arg2,
-            ))
-        })
-        .map_err(CommittedValueError::Fatal)?
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
+        vm.jit_runtime_delete_op(
+            &self.source.context,
+            stack,
+            frame_index,
+            &mut frame,
+            opcode,
+            arg0,
+            arg1,
+            arg2,
+        )
     }
 
     /// Run one synchronous direct eval from the materialized caller frame.
@@ -219,9 +160,9 @@ impl<'a> RuntimeCall<'a> {
     /// 16-bit lanes; `flags` is the instruction's flags immediate.
     pub fn eval_op(&mut self, packed_registers: u64, flags: u64) -> Result<(), VmError> {
         let frame_index = self.frame_index()?;
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let context = &self.context;
+        let stack = self.stack.get_mut();
+        let vm = self.vm.get_mut();
+        let context = &self.source.context;
         vm.jit_runtime_eval_op(context, stack, frame_index, packed_registers, flags)
     }
 
@@ -229,9 +170,7 @@ impl<'a> RuntimeCall<'a> {
         &mut self,
         operation: impl FnOnce(&mut ActiveFrameMut<'_>) -> Result<T, VmError>,
     ) -> Result<T, VmError> {
-        // SAFETY: construction validated the frame and owns it exclusively.
-        let mut frame = unsafe { ActiveFrameMut::from_ptr(self.frame.as_ptr()) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let mut frame = self.frame.view_mut()?;
         operation(&mut frame)
     }
 }
@@ -240,8 +179,10 @@ impl<'a> RuntimeCall<'a> {
 mod tests {
     use super::*;
     use crate::ExecutionContext;
+    use crate::jit::VmRuntimeActivation;
     use crate::native_abi::{NativeFrameKind, VmFrameHeader};
     use otter_bytecode::{Function, Instruction, Op, Operand, SourceKind};
+    use std::ptr::NonNull;
 
     fn bind_this_fixture() -> (ExecutionContext, Function) {
         let function = Function {

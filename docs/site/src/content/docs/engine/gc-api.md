@@ -300,6 +300,14 @@ Full marking reads pinned layout, constructor, array boilerplate, regexp
 and property transition cache edges by value. They are old-space objects,
 so minor collection does not visit these caches for relocation.
 
+A compiled operation borrows one `RuntimeCall` from the trampoline. Binding
+checks the published frame and its windows. The VM, stack and frame have
+separate non-copyable entry tokens. Borrow only the service needed for the
+operation. A checked frame view cannot outlive its token borrow. Keep source
+metadata separate from mutable VM access, and reload managed values from
+their roots after reentry. A direct intrinsic must release its VM borrow
+before binding a fallback call.
+
 Published frames keep SELF, `this`, `new.target`, the arguments cache and
 construction roots in transparent cells. Only a constructing frame has
 an initialized construction suffix. The interpreter and generated code

@@ -74,6 +74,15 @@ pub struct JitCtx {
 }
 
 impl JitCtx {
+    /// Borrow the VM for a direct intrinsic before binding a frame. The
+    /// borrow ends before a fallback can enter the full runtime boundary.
+    pub(crate) fn direct_vm(&mut self) -> Result<&mut crate::Interpreter, VmError> {
+        let vm = self.checked_activation().ok_or(VmError::InvalidOperand)?.vm;
+        // SAFETY: the trampoline owns the live activation. The context's
+        // exclusive loan excludes a concurrent RuntimeCall or direct loan.
+        unsafe { vm.as_mut() }.ok_or(VmError::InvalidOperand)
+    }
+
     /// Bind the current machine-published frame to the VM-owned typed runtime
     /// boundary. This is the sole unsafe reconstruction point used by semantic
     /// stubs; [`RuntimeCall`] exposes no raw VM, stack, context, or frame handles.

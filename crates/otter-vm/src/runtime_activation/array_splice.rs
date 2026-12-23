@@ -21,6 +21,8 @@
 //! # See also
 //! - `crate::array_prototype::splice_discard` owns dense admission and native fallback.
 
+#![forbid(unsafe_code)]
+
 use super::RuntimeCall;
 use crate::{CommittedValueError, Value, VmError};
 
@@ -29,16 +31,7 @@ impl crate::native_abi::JitCtx {
         &mut self,
         run: impl FnOnce(&mut crate::Interpreter) -> T,
     ) -> Result<T, CommittedValueError> {
-        // SAFETY: the trampoline publishes the activation for this context.
-        // The mutable borrow excludes a bound RuntimeCall during the operation.
-        let vm = unsafe {
-            self.thread
-                .as_ref()
-                .map(|thread| thread.runtime_context as *const crate::VmRuntimeActivation)
-                .filter(|activation| !activation.is_null())
-                .and_then(|activation| (*activation).vm.as_mut())
-        }
-        .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+        let vm = self.direct_vm().map_err(CommittedValueError::Fatal)?;
         Ok(run(vm))
     }
 
@@ -106,14 +99,13 @@ impl RuntimeCall<'_> {
     fn array_mutation_error(&mut self, error: VmError, name: &'static str) -> CommittedValueError {
         let context = match self
             .semantic_source()
-            .and_then(|(function, _)| self.owner(function))
+            .and_then(|(function, _)| self.source.owner(self.vm.get(), function))
         {
             Ok(context) => context,
             Err(error) => return CommittedValueError::Fatal(error),
         };
-        // SAFETY: this bound operation owns exclusive VM and stack access.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         let error = crate::native_function::vm_to_native_error(vm, error, name);
         crate::error_ops::native_error_to_committed_with_stack(vm, stack, Some(&context), error)
     }
@@ -125,7 +117,8 @@ impl RuntimeCall<'_> {
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
         let (function_id, pc) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let context = self
-            .owner(function_id)
+            .source
+            .owner(self.vm.get(), function_id)
             .map_err(CommittedValueError::Fatal)?;
         let function = context
             .exec_function(function_id)
@@ -145,10 +138,8 @@ impl RuntimeCall<'_> {
         if instruction.instruction_pc != pc || args.len() != count {
             return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
         }
-        // SAFETY: this bound operation owns exclusive access to the VM and
-        // activation stack; metadata borrows above have ended.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         vm.array_splice_discard(stack, &context, *receiver, args)
     }

@@ -19,6 +19,8 @@
 //! # See also
 //! `semantic_source` keeps source operations distinct from physical frame positions.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 use smallvec::SmallVec;
 
 use crate::{
@@ -32,8 +34,8 @@ impl RuntimeCall<'_> {
     /// Bind the boxed `super()` result carried by the committed-value boundary.
     pub fn bind_derived_this_value(&mut self, value: Value) -> Result<(), CommittedValueError> {
         let frame_index = self.frame_index().map_err(CommittedValueError::Fatal)?;
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let stack = self.stack.get_mut();
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         vm.record_jit_derived_this_bind_transition();
         vm.bind_this_value(stack, frame_index, value)
@@ -50,7 +52,7 @@ impl RuntimeCall<'_> {
     pub fn construct_values(&mut self, values: &[Value]) -> Result<Value, VmError> {
         let (callee, args) = values.split_first().ok_or(VmError::InvalidOperand)?;
         let (function_id, call_pc) = self.semantic_source()?;
-        let context = self.owner(function_id)?;
+        let context = self.source.owner(self.vm.get(), function_id)?;
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;
@@ -70,8 +72,8 @@ impl RuntimeCall<'_> {
             return Err(VmError::InvalidOperand);
         }
         let args = SmallVec::from_slice(args);
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.jit_runtime_construct_values(&context, stack, function_id, call_pc, *callee, args)
     }
 
@@ -84,7 +86,7 @@ impl RuntimeCall<'_> {
         let (callee, rest) = values.split_first().ok_or(VmError::InvalidOperand)?;
         let (receiver, args) = rest.split_first().ok_or(VmError::InvalidOperand)?;
         let (function_id, call_pc) = self.semantic_source()?;
-        let context = self.owner(function_id)?;
+        let context = self.source.owner(self.vm.get(), function_id)?;
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;
@@ -107,8 +109,8 @@ impl RuntimeCall<'_> {
             return Err(VmError::InvalidOperand);
         }
         let args = SmallVec::from_slice(args);
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.jit_runtime_call_with_this_values(
             &context,
             stack,
@@ -133,7 +135,8 @@ impl RuntimeCall<'_> {
             .map_err(CommittedValueError::Fatal)?;
         let (function_id, call_pc) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let context = self
-            .owner(function_id)
+            .source
+            .owner(self.vm.get(), function_id)
             .map_err(CommittedValueError::Fatal)?;
         let function = context
             .exec_function(function_id)
@@ -165,8 +168,8 @@ impl RuntimeCall<'_> {
         // an owned inline vector for the existing VM anchor so no borrowed JIT
         // stack memory survives allocation or JavaScript reentry.
         let args = SmallVec::from_slice(args);
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.jit_runtime_method_call_values(
             &context,
             stack,
@@ -190,7 +193,8 @@ impl RuntimeCall<'_> {
         };
         let (function_id, call_pc) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let context = self
-            .owner(function_id)
+            .source
+            .owner(self.vm.get(), function_id)
             .map_err(CommittedValueError::Fatal)?;
         let function = context
             .exec_function(function_id)
@@ -214,8 +218,8 @@ impl RuntimeCall<'_> {
             .and_then(|count| usize::try_from(count).ok())
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.jit_runtime_resolve_method(
             &context,
             stack,
@@ -234,14 +238,10 @@ impl RuntimeCall<'_> {
         key: u16,
         value: u16,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: RuntimeCall owns the canonical published descriptor.
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_define_data_property(stack, context, &mut frame, object, key, value)
     }
 
@@ -253,30 +253,19 @@ impl RuntimeCall<'_> {
         key: u16,
         descriptor: u16,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: RuntimeCall exclusively owns this validated descriptor.
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_define_own_property(stack, context, &mut frame, target, key, descriptor)
     }
 
     /// Complete generic ECMAScript addition.
     pub fn add(&mut self, dst: u16, lhs: u16, rhs: u16) -> Result<(), CommittedValueError> {
-        // SAFETY: RuntimeCall brands exclusive mutator access for this exact
-        // operation; neither reference is retained by the raw frame view.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: RuntimeCall construction validated and exclusively owns the
-        // published descriptor; ActiveFrame stores no borrowed register slice.
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_add(stack, context, &mut frame, dst, lhs, rhs)
     }
 
@@ -287,14 +276,10 @@ impl RuntimeCall<'_> {
         lhs: u16,
         operation: NumericRuntimeOp,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_numeric_op(stack, context, &mut frame, dst, lhs, operation)
     }
 
@@ -305,14 +290,10 @@ impl RuntimeCall<'_> {
         src: u16,
         operation: UnaryCoercionOp,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_coerce_unary(stack, context, &mut frame, dst, src, operation)
     }
 
@@ -324,9 +305,10 @@ impl RuntimeCall<'_> {
         src: u16,
         hint_index: u32,
     ) -> Result<(), CommittedValueError> {
-        // SAFETY: immutable context is live for the branded call extent; the
+        // immutable context is live for the branded call extent; the
         // returned token is consumed before any VM transition.
         let token = &self
+            .source
             .context
             .string_constant_str_for_function(self.function_id(), hint_index)
             .ok_or(VmError::InvalidOperand)
@@ -341,10 +323,8 @@ impl RuntimeCall<'_> {
     /// `Op::NewArrayBoilerplate` source the published instruction names the
     /// constant and the span is empty.
     pub fn new_array_value(&mut self, elements: &[Value]) -> Result<Value, VmError> {
-        // SAFETY: the branded runtime call exclusively owns VM access and its
-        // published native roots remain active through the shared allocator.
         let (function_id, pc) = self.semantic_source()?;
-        let owner = self.owner(function_id)?;
+        let owner = self.source.owner(self.vm.get(), function_id)?;
         let boilerplate = {
             let function = owner
                 .exec_function(function_id)
@@ -360,7 +340,7 @@ impl RuntimeCall<'_> {
                 _ => None,
             }
         };
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         let placement = vm.literal_site_placement(
             owner
                 .exec_function(function_id)
@@ -377,13 +357,10 @@ impl RuntimeCall<'_> {
 
     /// Read one compiler-proven activation-local arguments property.
     pub fn arguments_value(&mut self, key: Option<Value>) -> Result<Value, CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        // SAFETY: RuntimeCall retains the validated published native descriptor.
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(self.frame.as_ptr()) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        vm.jit_read_arguments(&self.context, stack, &mut frame, key)
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
+        vm.jit_read_arguments(&self.source.context, stack, &mut frame, key)
     }
 
     /// Build the activation's `arguments` object and commit it to `dst`.
@@ -392,20 +369,17 @@ impl RuntimeCall<'_> {
     /// of a stack-owned frame or from the cold record of the materialized
     /// interpreter activation this call views.
     pub fn collect_arguments(&mut self, dst: u16) -> Result<(), VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut()?;
         vm.jit_runtime_collect_arguments(context, stack, &mut frame, dst)
     }
 
     /// Record the callable `callee` a baseline call site with empty feedback
     /// called on `receiver`; `executions` is the site's execution count word.
     pub fn record_baseline_call_target(&mut self, executions: u64, callee: Value, receiver: Value) {
-        let vm = unsafe { &*self.vm.as_ptr() };
+        let vm = self.vm.get();
         vm.record_baseline_call_target(executions, callee, receiver);
     }
 
@@ -413,7 +387,7 @@ impl RuntimeCall<'_> {
     /// copied before collection.
     pub fn new_object_literal_value(&mut self, values: &[Value]) -> Result<Value, VmError> {
         let (function_id, pc) = self.semantic_source()?;
-        let owner = self.owner(function_id)?;
+        let owner = self.source.owner(self.vm.get(), function_id)?;
         let first_key = {
             let function = owner
                 .exec_function(function_id)
@@ -432,8 +406,7 @@ impl RuntimeCall<'_> {
             }
             crate::operand_decode::const_operand(function.operand_view(instruction).get(2))?
         };
-        // SAFETY: as `new_array_value`.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         let placement = vm.literal_site_placement(
             owner
                 .exec_function(function_id)
@@ -444,17 +417,16 @@ impl RuntimeCall<'_> {
 
     /// Allocate an ordinary object without an interpreter destination.
     pub fn new_object_value(&mut self) -> Result<Value, VmError> {
-        // SAFETY: as `new_array_value`; the returned handle is published by
+        // The returned handle is published by
         // generated code before the next allocating operation.
         let (function_id, _) = self.semantic_source()?;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.allocate_object_literal_value(function_id)
     }
 
     /// An empty object whose `[[Prototype]]` is `null`.
     pub fn new_null_prototype_object_value(&mut self) -> Result<Value, VmError> {
-        // SAFETY: as `new_object_value`.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.allocate_null_prototype_object()
     }
 
@@ -465,8 +437,8 @@ impl RuntimeCall<'_> {
         &mut self,
         recipes: &[VirtualObject<VirtualMaterializationValue>],
     ) -> Result<Vec<Value>, VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        vm.materialize_virtual_objects(&self.context, recipes)
+        let vm = self.vm.get_mut();
+        vm.materialize_virtual_objects(&self.source.context, recipes)
     }
 
     /// `CreateContext dst, parent, scope` over the current activation.
@@ -476,22 +448,16 @@ impl RuntimeCall<'_> {
         parent: u16,
         scope_index: u32,
     ) -> Result<(), VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let vm = self.vm.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut()?;
         vm.jit_runtime_create_context(context, &mut frame, dst, parent, scope_index)
     }
 
     /// `CopyContext dst, src` over the current activation.
     pub fn copy_context(&mut self, dst: u16, src: u16) -> Result<(), VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let vm = self.vm.get_mut();
+        let mut frame = self.frame.view_mut()?;
         vm.jit_runtime_copy_context(&mut frame, dst, src)
     }
 
@@ -507,9 +473,9 @@ impl RuntimeCall<'_> {
     ) -> Result<Value, CommittedValueError> {
         let function_id = self.function_id();
         let instruction_pc = self.pc();
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
         vm.jit_runtime_load_element_value(
             stack,
             context,
@@ -527,42 +493,32 @@ impl RuntimeCall<'_> {
         dst: u16,
         name_index: u32,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
+        let stack = self.stack.get_mut();
         vm.jit_runtime_load_global(stack, context, &mut frame, function_id, dst, name_index)
     }
 
     /// The RegExp of the regex literal at constant `index` of function
     /// `function_id`'s chunk, as a value.
     pub fn regexp_literal_value(&mut self, function_id: u32, index: u32) -> Result<Value, VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        vm.load_regexp_literal_value(&self.context, function_id, index)
+        let vm = self.vm.get_mut();
+        vm.load_regexp_literal_value(&self.source.context, function_id, index)
     }
 
     /// Materialize a regular-expression literal.
     pub fn load_regexp(&mut self, dst: u16, index: u32) -> Result<(), VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let context = &self.context;
-        let frame = self.frame.as_ptr();
-        // SAFETY: as [`Self::add`].
-        let mut frame = unsafe { crate::ActiveFrameMut::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let vm = self.vm.get_mut();
+        let context = &self.source.context;
+        let mut frame = self.frame.view_mut()?;
         vm.jit_runtime_load_regexp(context, &mut frame, dst, index)
     }
 
     /// Run the generational write barrier for one property store.
     pub fn write_barrier(&mut self, object: u16, source: u16) -> Result<(), VmError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let frame = self.frame.as_ptr();
-        // SAFETY: RuntimeCall construction validated the shared descriptor.
-        let frame = unsafe { crate::ActiveFrameRef::from_ptr(frame) }
-            .map_err(|_| VmError::InvalidOperand)?;
+        let vm = self.vm.get_mut();
+        let frame = self.frame.view()?;
         vm.jit_runtime_write_barrier(&frame, object, source)
     }
 
@@ -578,10 +534,11 @@ impl RuntimeCall<'_> {
         instruction_pc: u32,
         receiver: Value,
     ) -> Result<Value, CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         let context = self
-            .owner(function_id)
+            .source
+            .owner(vm, function_id)
             .map_err(CommittedValueError::Fatal)?;
         vm.jit_runtime_load_property_value(stack, &context, function_id, instruction_pc, receiver)
     }
@@ -596,10 +553,11 @@ impl RuntimeCall<'_> {
         receiver: Value,
         value: Value,
     ) -> Result<(), CommittedValueError> {
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         let context = self
-            .owner(function_id)
+            .source
+            .owner(vm, function_id)
             .map_err(CommittedValueError::Fatal)?;
         // Every tier enters the same committed store and publishes the same
         // eligible action facts for subsequent live shared-table probes.
@@ -626,9 +584,9 @@ impl RuntimeCall<'_> {
     ) -> Result<(), CommittedValueError> {
         let function_id = self.function_id();
         let instruction_pc = self.pc();
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
-        let context = &self.context;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
+        let context = &self.source.context;
         vm.jit_runtime_store_element_value(
             stack,
             context,

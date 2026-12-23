@@ -15,6 +15,8 @@
 //! # See also
 //! - [`crate::class_ops`]
 
+#![forbid(unsafe_code)]
+
 use crate::{ClassConstructor, Value, VmError, abstract_ops, object};
 
 use super::RuntimeCall;
@@ -57,8 +59,7 @@ pub enum ClassRuntimeOp {
 impl RuntimeCall<'_> {
     /// Complete one decoded class operation without materializing the caller.
     pub fn class_op(&mut self, operation: ClassRuntimeOp) -> Result<(), VmError> {
-        // SAFETY: RuntimeCall brands exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         match operation {
             ClassRuntimeOp::MakeClass {
@@ -68,27 +69,33 @@ impl RuntimeCall<'_> {
                 statics,
                 parent,
             } => {
-                let ctor = self.read(constructor)?;
+                let ctor = self.frame.view()?.read(constructor)?;
                 if !vm.is_callable_runtime(&ctor) {
                     return Err(VmError::NotCallable);
                 }
                 let prototype_object = self
+                    .frame
+                    .view()?
                     .read(prototype)?
                     .as_object()
                     .ok_or(VmError::TypeMismatch)?;
                 let statics_object = self
+                    .frame
+                    .view()?
                     .read(statics)?
                     .as_object()
                     .ok_or(VmError::TypeMismatch)?;
-                // SAFETY: the activation keeps its stack alive and stationary during allocation.
-                let stack = unsafe { self.stack.as_ref() };
+                // The activation keeps its stack alive and stationary during allocation.
+                let stack = self.stack.get();
                 let class = vm.with_allocation_roots(stack, |vm| {
                     ClassConstructor::new(&mut vm.gc_heap, ctor, prototype_object, statics_object)
                 })?;
                 let scope = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
                 let class_root = scope.local(class.handle());
-                let ctor = self.read(constructor)?;
+                let ctor = self.frame.view()?.read(constructor)?;
                 let statics_object = self
+                    .frame
+                    .view()?
                     .read(statics)?
                     .as_object()
                     .ok_or(VmError::TypeMismatch)?;
@@ -103,7 +110,7 @@ impl RuntimeCall<'_> {
                     }
                 }
                 if let Some(parent) = parent {
-                    let parent = self.read(parent)?;
+                    let parent = self.frame.view()?.read(parent)?;
                     if !parent.is_undefined() && !parent.is_null() {
                         class.set_ctor_proto(&mut vm.gc_heap, parent);
                     }
@@ -112,6 +119,8 @@ impl RuntimeCall<'_> {
                     && let Some(function_prototype) = vm.realm_intrinsics.function_prototype()
                 {
                     let mut statics_object = self
+                        .frame
+                        .view()?
                         .read(statics)?
                         .as_object()
                         .ok_or(VmError::TypeMismatch)?;
@@ -124,7 +133,9 @@ impl RuntimeCall<'_> {
                     }
                 }
                 let class = ClassConstructor::from_gc(class_root.get());
-                self.write(destination, Value::class_constructor(class))?;
+                self.frame
+                    .view_mut()?
+                    .write(destination, Value::class_constructor(class))?;
                 let constructor_descriptor = object::PartialPropertyDescriptor {
                     value: Some(Value::class_constructor(class)),
                     writable: Some(true),
@@ -133,6 +144,8 @@ impl RuntimeCall<'_> {
                     ..Default::default()
                 };
                 let mut prototype_object = self
+                    .frame
+                    .view()?
                     .read(prototype)?
                     .as_object()
                     .ok_or(VmError::TypeMismatch)?;
@@ -149,10 +162,10 @@ impl RuntimeCall<'_> {
                 Ok(())
             }
             ClassRuntimeOp::Check { register, kind } => {
-                let value = self.read(register)?;
+                let value = self.frame.view()?.read(register)?;
                 if kind == 0 {
                     if !value.is_null()
-                        && !abstract_ops::is_constructor(&value, &self.context, &vm.gc_heap)
+                        && !abstract_ops::is_constructor(&value, &self.source.context, &vm.gc_heap)
                     {
                         return Err(vm.err_type(
                             "Class extends value is not a constructor or null"
@@ -177,11 +190,11 @@ impl RuntimeCall<'_> {
                 key,
                 prefix_index,
             } => {
-                let callee = self.read(function)?;
-                let key_value = self.read(key)?;
-                let context = &self.context;
+                let callee = self.frame.view()?.read(function)?;
+                let key_value = self.frame.view()?.read(key)?;
+                let context = &self.source.context;
                 let prefix = context
-                    .property_atom_for_function(self.function_id(), prefix_index)
+                    .property_atom_for_function(self.frame.get().header.function_id, prefix_index)
                     .map(|atom| atom.name().to_string())
                     .unwrap_or_default();
                 let name = vm.function_name_spelling(key_value, &prefix);
@@ -206,7 +219,7 @@ impl RuntimeCall<'_> {
                             flags: object::PropertyFlags::new(false, false, true),
                         };
                         vm.ordinary_function_define_own_property(
-                            unsafe { &mut *self.stack.as_ptr() },
+                            self.stack.get_mut(),
                             Some(context),
                             owner,
                             function_id,

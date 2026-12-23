@@ -15,6 +15,8 @@
 //! # See also
 //! - [`crate::CodeBlockControlFlowView::handler_at`]
 
+#![forbid(unsafe_code)]
+
 use super::RuntimeCall;
 use crate::{JitExceptionOutcome, Value, VmError};
 use otter_bytecode::Op;
@@ -32,11 +34,9 @@ impl RuntimeCall<'_> {
             return Err(VmError::InvalidOperand);
         }
         let local_index = u32::try_from(arg0).map_err(|_| VmError::InvalidOperand)?;
-        // SAFETY: the bound call owns exclusive mutator access; no frame view
-        // is retained across the throwable allocation.
-        let value = unsafe { &mut *self.vm.as_ptr() }.jit_tdz_throwable(
-            &self.context,
-            unsafe { &mut *self.stack.as_ptr() },
+        let value = self.vm.get_mut().jit_tdz_throwable(
+            &self.source.context,
+            self.stack.get_mut(),
             local_index,
         )?;
         Ok(match self.route_throw(value)? {
@@ -51,6 +51,7 @@ impl RuntimeCall<'_> {
     pub fn route_throw(&mut self, exception: Value) -> Result<Option<u32>, VmError> {
         let handler = {
             let function = self
+                .source
                 .context
                 .exec_function(self.function_id())
                 .ok_or(VmError::InvalidOperand)?;
@@ -62,7 +63,7 @@ impl RuntimeCall<'_> {
         self.write(handler.exception, exception)?;
         // The published register now roots the value; acknowledgement neither
         // allocates nor changes the activation's language-visible state.
-        unsafe { &mut *self.vm.as_ptr() }.jit_acknowledge_caught_throw();
+        self.vm.get_mut().jit_acknowledge_caught_throw();
         Ok(Some(handler.target))
     }
 }

@@ -16,6 +16,8 @@
 //! # See also
 //! `bindings` and `value_ops` validate source opcodes and complete boxed semantics.
 
+#![forbid(unsafe_code)]
+
 use super::RuntimeCall;
 use crate::{
     ExecutionContext, Interpreter, VmError,
@@ -63,34 +65,29 @@ pub(crate) fn frame_semantic_source_at(
     Ok((source.function_id, pc))
 }
 
-impl RuntimeCall<'_> {
-    /// The owner of `function_id` as this call's admitted context names it,
-    /// through the isolate's owner cache.
+impl super::BoundSource<'_> {
     pub(super) fn owner(
         &self,
+        vm: &Interpreter,
         function_id: u32,
     ) -> Result<crate::code_space::ResolvedCtx<'_>, VmError> {
         if function_id == self.bound_function_id {
             return Ok(crate::code_space::ResolvedCtx::Ambient(&self.context));
         }
-        // SAFETY: RuntimeCall retains the VM; the owner lookup reads its cache
-        // and ends before any exclusive VM borrow.
-        unsafe { self.vm.as_ref() }.owner_of(&self.context, function_id)
+        vm.owner_of(&self.context, function_id)
     }
+}
 
+impl RuntimeCall<'_> {
     pub(super) fn semantic_source(&self) -> Result<(u32, u32), VmError> {
-        // SAFETY: RuntimeCall retains these published records. Metadata reads
-        // end before any exclusive VM borrow, allocation or JavaScript reentry.
-        frame_semantic_source(unsafe { self.vm.as_ref() }, &self.context, unsafe {
-            self.frame.as_ref()
-        })
+        frame_semantic_source(self.vm.get(), &self.source.context, self.frame.get())
     }
 }
 
 impl RuntimeCall<'_> {
     pub(super) fn published_opcode(&self) -> Result<Op, VmError> {
         let (function_id, instruction_pc) = self.semantic_source()?;
-        let context = self.owner(function_id)?;
+        let context = self.source.owner(self.vm.get(), function_id)?;
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;
@@ -106,7 +103,7 @@ impl RuntimeCall<'_> {
     /// The published instruction's string-constant operand at `operand`.
     pub(super) fn published_const_index(&self, operand: u8) -> Result<u32, VmError> {
         let (function_id, instruction_pc) = self.semantic_source()?;
-        let context = self.owner(function_id)?;
+        let context = self.source.owner(self.vm.get(), function_id)?;
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;

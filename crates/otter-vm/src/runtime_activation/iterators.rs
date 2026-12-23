@@ -20,6 +20,8 @@
 //! - [`crate::Interpreter::jit_runtime_iterator_op`]
 //! - [`crate::array_prototype::ArrayMethodTag::Values`]
 
+#![forbid(unsafe_code)]
+
 use otter_bytecode::Op;
 
 use crate::iterator_record::RecordCursor;
@@ -65,11 +67,10 @@ impl RuntimeCall<'_> {
         array_register: u16,
         value_register: u16,
     ) -> Result<(), VmError> {
-        let array_value = self.read(array_register)?;
-        let value = self.read(value_register)?;
+        let array_value = self.frame.view()?.read(array_register)?;
+        let value = self.frame.view()?.read(value_register)?;
         let array = array_value.as_array().ok_or(VmError::TypeMismatch)?;
-        // SAFETY: RuntimeCall owns exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Alloc);
         vm.with_runtime_roots(|vm| {
             array::push(array, &mut vm.gc_heap, value)?;
@@ -85,12 +86,11 @@ impl RuntimeCall<'_> {
         destination: u16,
         source: u16,
     ) -> Result<IteratorRuntimeOutcome, VmError> {
-        let source_value = self.read(source)?;
+        let source_value = self.frame.view()?.read(source)?;
         if !source_value.is_array() {
             return Ok(IteratorRuntimeOutcome::Bail);
         }
-        // SAFETY: RuntimeCall owns exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         let proven = {
             // Proving the chain caches its prototype roles once.
             vm.with_runtime_roots(|vm| vm.fast_array_iterable(source_value, false))
@@ -98,29 +98,32 @@ impl RuntimeCall<'_> {
         if !proven {
             return Ok(IteratorRuntimeOutcome::Bail);
         }
-        let array = self.read(source)?;
-        self.write(destination, array)?;
-        self.write(destination + 1, Value::number_i32(0))?;
+        let array = self.frame.view()?.read(source)?;
+        self.frame.view_mut()?.write(destination, array)?;
+        self.frame
+            .view_mut()?
+            .write(destination + 1, Value::number_i32(0))?;
         Ok(IteratorRuntimeOutcome::Completed)
     }
 
     /// Close a fast Array record that is done, or whose `return` the realm
     /// proves absent; anything that may run `return` is refused first.
     fn close_fast_record(&mut self, record: u16) -> Result<IteratorRuntimeOutcome, VmError> {
-        // SAFETY: RuntimeCall owns exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        Ok(match RecordCursor::of(self.read(record + 1)?) {
-            RecordCursor::Exhausted => IteratorRuntimeOutcome::Completed,
-            RecordCursor::Fast(_) => {
-                let proven = { vm.with_runtime_roots(|vm| vm.array_iterator_close_proven()) };
-                if proven {
-                    IteratorRuntimeOutcome::Completed
-                } else {
-                    IteratorRuntimeOutcome::Bail
+        let vm = self.vm.get_mut();
+        Ok(
+            match RecordCursor::of(self.frame.view()?.read(record + 1)?) {
+                RecordCursor::Exhausted => IteratorRuntimeOutcome::Completed,
+                RecordCursor::Fast(_) => {
+                    let proven = { vm.with_runtime_roots(|vm| vm.array_iterator_close_proven()) };
+                    if proven {
+                        IteratorRuntimeOutcome::Completed
+                    } else {
+                        IteratorRuntimeOutcome::Bail
+                    }
                 }
-            }
-            RecordCursor::Generic => IteratorRuntimeOutcome::Bail,
-        })
+                RecordCursor::Generic => IteratorRuntimeOutcome::Bail,
+            },
+        )
     }
 
     /// Step a fast Array record whose element is one plain dense value, or a
@@ -131,23 +134,34 @@ impl RuntimeCall<'_> {
         done_destination: u16,
         record: u16,
     ) -> Result<IteratorRuntimeOutcome, VmError> {
-        // SAFETY: RuntimeCall owns exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        match RecordCursor::of(self.read(record + 1)?) {
+        let vm = self.vm.get_mut();
+        match RecordCursor::of(self.frame.view()?.read(record + 1)?) {
             RecordCursor::Exhausted => {
-                self.write(value_destination, Value::undefined())?;
-                self.write(done_destination, Value::boolean(true))?;
+                self.frame
+                    .view_mut()?
+                    .write(value_destination, Value::undefined())?;
+                self.frame
+                    .view_mut()?
+                    .write(done_destination, Value::boolean(true))?;
                 return Ok(IteratorRuntimeOutcome::Completed);
             }
             RecordCursor::Fast(index) => {
                 let array = self
+                    .frame
+                    .view()?
                     .read(record)?
                     .as_array()
                     .ok_or(VmError::InvalidOperand)?;
                 if index as usize >= array::len(array, &vm.gc_heap) {
-                    self.write(record + 1, Value::boolean(true))?;
-                    self.write(value_destination, Value::undefined())?;
-                    self.write(done_destination, Value::boolean(true))?;
+                    self.frame
+                        .view_mut()?
+                        .write(record + 1, Value::boolean(true))?;
+                    self.frame
+                        .view_mut()?
+                        .write(value_destination, Value::undefined())?;
+                    self.frame
+                        .view_mut()?
+                        .write(done_destination, Value::boolean(true))?;
                     return Ok(IteratorRuntimeOutcome::Completed);
                 }
                 let (Some(value), Ok(next)) = (
@@ -156,14 +170,18 @@ impl RuntimeCall<'_> {
                 ) else {
                     return Ok(IteratorRuntimeOutcome::Bail);
                 };
-                self.write(record + 1, Value::number_i32(next))?;
-                self.write(value_destination, value)?;
-                self.write(done_destination, Value::boolean(false))?;
+                self.frame
+                    .view_mut()?
+                    .write(record + 1, Value::number_i32(next))?;
+                self.frame.view_mut()?.write(value_destination, value)?;
+                self.frame
+                    .view_mut()?
+                    .write(done_destination, Value::boolean(false))?;
                 return Ok(IteratorRuntimeOutcome::Completed);
             }
             RecordCursor::Generic => {}
         }
-        let Some(iterator) = self.read(record)?.as_iterator() else {
+        let Some(iterator) = self.frame.view()?.read(record)?.as_iterator() else {
             return Ok(IteratorRuntimeOutcome::Bail);
         };
         let position = vm.gc_heap.read_payload(iterator, |state| match &**state {
@@ -185,8 +203,10 @@ impl RuntimeCall<'_> {
             return Ok(IteratorRuntimeOutcome::Bail);
         }
         let (value, done) = step_iterator(iterator, &mut vm.gc_heap)?;
-        self.write(value_destination, value)?;
-        self.write(done_destination, Value::boolean(done))?;
+        self.frame.view_mut()?.write(value_destination, value)?;
+        self.frame
+            .view_mut()?
+            .write(done_destination, Value::boolean(done))?;
         Ok(IteratorRuntimeOutcome::Completed)
     }
 }

@@ -26,6 +26,8 @@
 //! - `otter_bytecode::opcode_schema::BindingSemantics`
 //! - [`super::CommittedValueError`]
 
+#![forbid(unsafe_code)]
+
 use otter_bytecode::opcode_schema::{
     BindingDelete, BindingMissing, BindingRead, BindingSemantics, BindingWrite,
     GlobalDeclarationSemantics, opcode_schema,
@@ -53,6 +55,7 @@ impl RuntimeCall<'_> {
         let (function_id, instruction_pc) =
             self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let owner = self
+            .source
             .context
             .for_function(function_id)
             .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
@@ -78,9 +81,9 @@ impl RuntimeCall<'_> {
                 .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))
         };
         // Source and immutable operands are resolved before exclusive VM access.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let stack = self.stack.get_mut();
 
         vm.with_handle_scope(|vm, scope| {
             let _inputs = [
@@ -272,6 +275,7 @@ impl RuntimeCall<'_> {
         let (function_id, instruction_pc) =
             self.semantic_source().map_err(CommittedValueError::Fatal)?;
         let owner = self
+            .source
             .context
             .for_function(function_id)
             .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
@@ -297,11 +301,9 @@ impl RuntimeCall<'_> {
                 .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))
         };
         // Source and immutable operands are resolved before exclusive VM access.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-        // SAFETY: RuntimeCall holds exclusive ownership of this current
-        // activation stack for the complete committed operation.
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let stack = self.stack.get_mut();
 
         vm.with_handle_scope(|vm, scope| {
             let _input = vm.scoped_value(scope, value0);

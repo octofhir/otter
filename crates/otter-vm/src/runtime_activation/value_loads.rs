@@ -15,6 +15,8 @@
 //! - [`crate::static_load_ops`]
 //! - [`crate::constant_ops`]
 
+#![forbid(unsafe_code)]
+
 use crate::{JsString, Value, VmError, symbol_dispatch, symbol_to_vm_error};
 
 use super::RuntimeCall;
@@ -50,13 +52,12 @@ pub enum ValueLoadRuntimeOp {
 impl RuntimeCall<'_> {
     /// Complete one decoded static load without requiring a materialized frame.
     pub fn value_load_op(&mut self, operation: ValueLoadRuntimeOp) -> Result<(), VmError> {
-        // SAFETY: RuntimeCall brands exclusive mutator access for this operation.
-        let vm = unsafe { &mut *self.vm.as_ptr() };
+        let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         // Constant indexes are chunk-local. `RuntimeCall::bind` has already
         // resolved this frame's owning chunk even when a generated direct call
         // entered it under a sibling chunk's activation.
-        let context = &self.context;
+        let context = &self.source.context;
         let (dst, value) = match operation {
             ValueLoadRuntimeOp::Symbol { dst, name_index } => {
                 let name = context
@@ -73,10 +74,12 @@ impl RuntimeCall<'_> {
                 index,
             } => {
                 let receiver = self
+                    .frame
+                    .view()?
                     .read(receiver)?
                     .as_string(&vm.gc_heap)
                     .ok_or(VmError::TypeMismatch)?;
-                let index = self.read(index)?;
+                let index = self.frame.view()?.read(index)?;
                 let index = if let Some(number) = index.as_number() {
                     match number.as_smi() {
                         Some(value) if value >= 0 => value as u32,
@@ -92,6 +95,6 @@ impl RuntimeCall<'_> {
                 (dst, Value::string(string))
             }
         };
-        self.write(dst, value)
+        self.frame.view_mut()?.write(dst, value)
     }
 }

@@ -13,8 +13,10 @@
 //! # See also
 //! - [`crate::forward_arguments`] — source semantics and mapped bindings.
 
+#![forbid(unsafe_code)]
+
 use super::RuntimeCall;
-use crate::ActiveFrameRef;
+
 use crate::native_abi::CommittedValueError;
 
 impl RuntimeCall<'_> {
@@ -34,9 +36,7 @@ impl RuntimeCall<'_> {
         ),
         CommittedValueError,
     > {
-        // SAFETY: the bound activation owns the context and published frame;
-        // the checked source borrows no managed slice across reentrant work.
-        let context = &self.context;
+        let context = &self.source.context;
         let function = context
             .exec_function(self.function_id())
             .ok_or(crate::VmError::InvalidOperand)
@@ -61,11 +61,9 @@ impl RuntimeCall<'_> {
         {
             return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
         }
-        let source = unsafe { ActiveFrameRef::from_ptr(self.frame.as_ptr()) }
-            .map_err(|_| crate::VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let vm = unsafe { &mut *self.vm.as_ptr() };
-        let stack = unsafe { &mut *self.stack.as_ptr() };
+        let source = self.frame.view().map_err(CommittedValueError::Fatal)?;
+        let vm = self.vm.get_mut();
+        let stack = self.stack.get_mut();
         vm.jit_runtime_forward_request(context, stack, &source, values)
     }
 }

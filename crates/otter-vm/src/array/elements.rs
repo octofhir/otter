@@ -1490,11 +1490,7 @@ mod tests {
     fn widened_slab_traces_a_cell_through_full_collection() {
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
         let array = interp
-            .array_from_elements_host_rooted(
-                [1.25, 2.5, 3.75].map(Value::number_f64),
-                &mut [],
-                &mut [],
-            )
+            .alloc_array_from_pending(&mut [1.25, 2.5, 3.75].map(Value::number_f64))
             .expect("numeric array");
         let root = interp.persistent_root_insert(Value::array(array));
         let mut child = interp.alloc_bare_object().expect("child object");

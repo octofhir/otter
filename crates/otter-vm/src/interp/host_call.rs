@@ -951,7 +951,12 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     let args = turn.actuals();
     let argv = turn
         .vm
-        .alloc_stack_rooted_array_from_values(turn.stack, args.iter().copied(), &mut [], &mut [])
+        .alloc_stack_array(
+            turn.stack,
+            args.iter()
+                .copied()
+                .collect::<smallvec::SmallVec<[Value; 8]>>(),
+        )
         .map_err(CommittedValueError::JavaScript)?;
     let trap = turn.frame().this_value;
     let receiver = turn.register(TRAP_ARGUMENTS_REGISTER + 1);

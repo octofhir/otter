@@ -3,9 +3,8 @@
 //! Native Rust code building JS values holds raw [`Value`] cage offsets. The
 //! young generation is a moving Cheney semispace, so any allocation can
 //! relocate any young object and turn a copy held in a Rust local into a
-//! dangling offset. The handle scope replaces the ad-hoc "thread `value_roots`
-//! into every allocating call and re-read afterwards" contract with a single
-//! rooted store — the [`HandleArena`] — that the collector rewrites in place.
+//! dangling offset. The collector updates one rooted store, the [`HandleArena`],
+//! rather than relying on callers to pass lists of temporary roots.
 //!
 //! A [`Local`] handle carries an owner and index into that store, never a cached
 //! payload, so every read resolves through the current slot and can never be
@@ -383,7 +382,7 @@ impl Local<'_> {
 /// Scope entry point and scoped allocation/access built on the arena.
 ///
 /// These are the surface VM-internal callers use to build JS values without
-/// hand-threading `value_roots`. They are the private backend for
+/// passing temporary roots by hand. They are the private backend for
 /// [`crate::NativeScope`]'s `Local`-based builders and interpreter-internal
 /// adoption.
 impl Interpreter {
@@ -760,30 +759,18 @@ impl Interpreter {
         })
     }
 
-    /// Build the `JsString` values the key spellings `keys` stand for (see
-    /// [`crate::wtf16_escape`]), rooting each in a handle
-    /// scope so an earlier key is never stranded by a later string allocation,
-    /// and return them as plain `Value`s for immediate hand-off to an array
-    /// allocator.
-    ///
-    /// Key-list reflection (`Object.keys`, `Object.getOwnPropertyNames`,
-    /// for-in) allocates one key string at a time; each allocation can drive a
-    /// full sweep that reclaims a previously built, still-unrooted key. Parking
-    /// every key in the arena as it is built lets the collector keep them live,
-    /// and each is read back out once building finishes. The returned `Value`s
-    /// are handed straight to the caller's single array allocation — which
-    /// traces the pending element vector itself — with no intervening
-    /// allocation, so the post-scope reads are current.
+    /// Allocate the final array before its strings so each completed key
+    /// stays reachable through a single handle during later allocations.
     pub(crate) fn scoped_key_strings(&mut self, keys: &[String]) -> Result<Value, VmError> {
         // The answer array is built first and each name is written straight
         // into it. Parking the whole set of names as handles instead makes
         // the work quadratic: every allocation drives collections that
         // re-trace the arena, which by then holds one live handle per name.
-        let array = self.alloc_runtime_rooted_array_from_values(
-            std::iter::repeat_n(Value::undefined(), keys.len()),
-            &mut [],
-            &mut [],
-        )?;
+        let array = {
+            let mut values: smallvec::SmallVec<[Value; 8]> =
+                smallvec::smallvec![Value::undefined(); keys.len()];
+            self.alloc_array_from_pending(&mut values)?
+        };
         self.with_handle_scope(|interp, scope| {
             let parked = interp.scoped_value(scope, Value::array(array));
             for (index, key) in keys.iter().enumerate() {
@@ -811,11 +798,11 @@ impl Interpreter {
     /// order, with the same allocate-then-fill discipline as
     /// [`Self::scoped_key_strings`]. Lone surrogates stay exact.
     pub(crate) fn scoped_code_unit_strings(&mut self, units: &[u16]) -> Result<Value, VmError> {
-        let array = self.alloc_runtime_rooted_array_from_values(
-            std::iter::repeat_n(Value::undefined(), units.len()),
-            &mut [],
-            &mut [],
-        )?;
+        let array = {
+            let mut values: smallvec::SmallVec<[Value; 8]> =
+                smallvec::smallvec![Value::undefined(); units.len()];
+            self.alloc_array_from_pending(&mut values)?
+        };
         self.with_handle_scope(|interp, scope| {
             let parked = interp.scoped_value(scope, Value::array(array));
             for (index, unit) in units.iter().enumerate() {

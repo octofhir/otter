@@ -282,9 +282,9 @@ impl Interpreter {
     where
         I: IntoIterator<Item = Value>,
     {
-        let array =
-            self.alloc_runtime_rooted_array_at_site(elements, placement, &mut [], &mut [])?;
-        Ok(Value::array(array))
+        let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
+        self.alloc_array_at_site(&mut elements, placement)
+            .map(Value::array)
     }
 }
 

@@ -154,7 +154,7 @@ impl Interpreter {
                     .map(|string| scope.local(string.handle()))
             })
             .transpose()?;
-        let mut obj = self.alloc_stack_rooted_object_with_pending_values(stack, &mut [])?;
+        let mut obj = self.with_allocation_roots(stack, |vm| vm.alloc_bare_object())?;
         // Fetch the prototype only after every allocation in this function:
         // the message-string and object allocs above can each trigger a major
         // GC that relocates the (old-gen) error prototype. The class registry

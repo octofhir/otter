@@ -66,16 +66,16 @@ fn large_growth_publishes_live_words_before_tracing() {
     let mut vm = Interpreter::new().unwrap();
     let count = otter_gc::page::LARGE_OBJECT_THRESHOLD / 9;
     vm.with_handle_scope(|vm, scope| {
-        let values = (0..count).map(|index| {
-            if index == 1 {
-                Value::hole()
-            } else {
-                Value::number_i32(7)
-            }
-        });
-        let array = vm
-            .array_from_elements_host_rooted(values, &mut [], &mut [])
-            .unwrap();
+        let mut values: Vec<_> = (0..count)
+            .map(|index| {
+                if index == 1 {
+                    Value::hole()
+                } else {
+                    Value::number_i32(7)
+                }
+            })
+            .collect();
+        let array = vm.alloc_array_from_pending(&mut values).unwrap();
         let array = vm.scoped_value(scope, Value::array(array));
         vm.with_handle_scope(|vm, inner| {
             let child = vm.scoped_object_bare(inner).unwrap();

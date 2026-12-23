@@ -279,7 +279,7 @@ impl std::fmt::Debug for HostValueSlot {
 /// raw slot visitor or heap. Implementations must enumerate each strong slot
 /// exactly once and must not allocate or re-enter JavaScript while tracing.
 pub struct HostDataTracer<'a> {
-    visitor: &'a mut SlotVisitor<'a>,
+    visitor: &'a mut dyn FnMut(&mut Value),
 }
 
 /// Allocation-free function-id visitor paired with [`HostDataTracer`].
@@ -297,7 +297,7 @@ impl HostCodeLivenessTracer<'_> {
 impl HostDataTracer<'_> {
     /// Trace one strong host slot.
     pub fn trace(&mut self, slot: &mut HostValueSlot) {
-        slot.value.trace_value_slots(self.visitor);
+        (self.visitor)(&mut slot.value);
     }
 }
 
@@ -333,7 +333,9 @@ impl<T: TracedHostObjectData> ErasedTracedHostObjectData for T {
     }
 
     fn trace_gc_slots_erased(&mut self, visitor: &mut SlotVisitor<'_>) {
-        let mut tracer = HostDataTracer { visitor };
+        let mut tracer = HostDataTracer {
+            visitor: &mut |value| value.trace_value_slot_mut(visitor),
+        };
         self.trace_gc_slots(&mut tracer);
     }
 
@@ -3400,7 +3402,9 @@ pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>
     let source = scope.local(shape);
     let mut pending_roots = |visitor: &mut dyn FnMut(*mut RawGc)| {
         external_visit(visitor);
-        data.trace_gc_slots(&mut HostDataTracer { visitor });
+        data.trace_gc_slots(&mut HostDataTracer {
+            visitor: &mut |value| value.trace_value_slot_mut(visitor),
+        });
     };
     let host_state = shape_body::state_of(source.get()).with_lookup(LookupFact::HostLookup, true);
     let shape =
@@ -3408,44 +3412,27 @@ pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>
     let shape = scope.local(shape);
     // The sidecar is allocated before the object exists, so installing
     // the host payload needs no second allocation point inside a borrow.
-    let mut sidecar: ExoticHandle =
+    let sidecar: ExoticHandle =
         heap.alloc_variable_with_roots(ExoticSlots::default(), 0, &mut pending_roots)?;
-    let sidecar_slot = std::ptr::addr_of_mut!(sidecar);
-    let mut visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-        pending_roots(visitor);
-        visitor(sidecar_slot.cast::<RawGc>());
-    };
+    let sidecar = scope.local(sidecar);
     let mut slot = ExoticSlot::null();
-    slot.set(sidecar);
-    let object =
-        alloc_object_body_with_roots(heap, host_object_body(shape.get(), slot), &mut visit)?;
-    // The sidecar is an old-space body from birth, so the host slots just
-    // installed never crossed the mutator write barrier. Record each
-    // child edge now, or an old(sidecar)→young(child) reference is
-    // missing from the remembered set and the first scavenge strands the
-    // slot on the vacated from-space copy.
-    let mut children: smallvec::SmallVec<[RawGc; 4]> = smallvec::SmallVec::new();
-    {
-        let mut collect = |slot: *mut RawGc| {
-            // SAFETY: the tracer hands pointers to live slots inside `data`.
-            let child = unsafe { *slot };
-            if !child.is_null() {
-                children.push(child);
-            }
-        };
-        let mut tracer = HostDataTracer {
-            visitor: &mut collect,
-        };
-        data.trace_gc_slots(&mut tracer);
-    }
+    slot.set(sidecar.get());
+    let object = alloc_object_body_with_roots(
+        heap,
+        host_object_body(shape.get(), slot),
+        &mut pending_roots,
+    )?;
+    let sidecar = sidecar.get();
+    // The old sidecar receives its payload without another safepoint.
+    // Record each pending edge directly, before transferring ownership.
+    data.trace_gc_slots(&mut HostDataTracer {
+        visitor: &mut |value| heap.record_write(sidecar, value),
+    });
     heap.with_payload(sidecar, |exotic| {
         exotic.host_data = Some(HostData::Traced(Box::new(data)));
         true
     });
     heap.record_write(object, &sidecar);
-    for child in children {
-        heap.record_write_edge(sidecar, child);
-    }
     Ok(object)
 }
 

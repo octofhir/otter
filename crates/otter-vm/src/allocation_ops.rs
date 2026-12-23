@@ -147,20 +147,13 @@ impl Interpreter {
         module_url: std::sync::Arc<str>,
     ) -> Result<crate::object::JsObject, otter_gc::OutOfMemory> {
         self.with_handle_scope(|interp, scope| {
-            let env = interp.scoped_value(scope, Value::object(env));
+            // The pending host payload traces the environment until installation.
             let shape_root = interp.null_prototype_root();
-            let env_value = interp.escape_scoped(env);
-            let env_object = env_value
-                .as_object()
-                .expect("rooted module environment remains an object");
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                env_value.trace_value_slots(visitor);
-            };
             let obj = crate::object::alloc_traced_host_object_with_shape_roots(
                 &mut interp.gc_heap,
                 shape_root,
-                crate::object::ModuleNamespaceData::new(env_object, module_url),
-                &mut external_visit,
+                crate::object::ModuleNamespaceData::new(env, module_url),
+                &mut |_| {},
             )?;
             let obj = interp.scoped_value(scope, Value::object(obj));
             let module_str = crate::JsString::from_str("Module", &mut interp.gc_heap)?;
@@ -198,115 +191,23 @@ impl Interpreter {
         &mut self,
         values: &mut [Value],
     ) -> Result<crate::array::JsArray, VmError> {
+        self.alloc_array_at_site(values, otter_gc::SitePlacement::Young(0))
+    }
+
+    pub(crate) fn alloc_array_at_site(
+        &mut self,
+        values: &mut [Value],
+        placement: otter_gc::SitePlacement,
+    ) -> Result<crate::array::JsArray, VmError> {
         self.with_runtime_roots(|vm| {
             let array = crate::array::from_values_with_roots(
                 &mut vm.gc_heap,
                 values,
-                otter_gc::SitePlacement::Young(0),
+                placement,
                 &mut |_| {},
             )?;
             vm.register_array_prototype_override(array)
                 .map_err(VmError::from)
-        })
-    }
-
-    pub(crate) fn alloc_runtime_rooted_array_from_values<I>(
-        &mut self,
-        elements: I,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::array::JsArray, VmError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        self.alloc_runtime_rooted_array_at_site(
-            elements,
-            otter_gc::SitePlacement::Young(0),
-            value_roots,
-            slice_roots,
-        )
-    }
-
-    /// [`Self::alloc_runtime_rooted_array_from_values`] for one array-literal
-    /// allocation site: the shell carries the site, and a tenured site's
-    /// slab and shell are both born old.
-    pub(crate) fn alloc_runtime_rooted_array_at_site<I>(
-        &mut self,
-        elements: I,
-        placement: otter_gc::SitePlacement,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::array::JsArray, VmError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        self.with_runtime_roots(|vm| {
-            let prototype = vm.current_array_prototype_override();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let array = crate::array::from_values_with_roots(
-                &mut vm.gc_heap,
-                &mut elements,
-                placement,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)?;
-            let array = vm.register_array_prototype_override(array)?;
-            Ok(array)
-        })
-    }
-
-    /// Allocate a host-created array while exposing runtime roots and
-    /// caller-owned pending values.
-    ///
-    /// The array payload itself is traced by the GC allocation API; `slice_roots`
-    /// covers sibling buffers and host-local values that are not part of the
-    /// returned array.
-    pub fn array_from_elements_host_rooted<I>(
-        &mut self,
-        elements: I,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::array::JsArray, otter_gc::OutOfMemory>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        self.with_runtime_roots(|vm| {
-            let prototype = vm.current_array_prototype_override();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let array = crate::array::from_values_with_roots(
-                &mut vm.gc_heap,
-                &mut elements,
-                otter_gc::SitePlacement::Young(0),
-                &mut external_visit,
-            )?;
-            let array = vm.register_array_prototype_override(array)?;
-            Ok(array)
         })
     }
 
@@ -420,33 +321,6 @@ impl Interpreter {
         Ok(self.scoped_value(scope, result))
     }
 
-    /// Allocate an ordinary object while forwarding caller-owned mutable
-    /// `Value` slots in place.
-    ///
-    /// Unlike the legacy `&[&Value]` helpers, this boundary makes relocation
-    /// explicit in the type: callers that use a pending value after the
-    /// allocation read the collector-rewritten word from the same slice.
-    pub(crate) fn alloc_stack_rooted_object_with_pending_values(
-        &mut self,
-        stack: &ActivationStack,
-        pending: &mut [Value],
-    ) -> Result<crate::object::JsObject, VmError> {
-        self.with_allocation_roots(stack, |vm| {
-            let shape_root = vm.null_prototype_root();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                for value in pending.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-            };
-            crate::object::alloc_object_with_shape_roots(
-                &mut vm.gc_heap,
-                shape_root,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
-        })
-    }
-
     /// Allocate directly in the final shape. A caller with a detached
     /// activation stack publishes it around the whole operation.
     pub(crate) fn alloc_object_with_prototype(
@@ -466,60 +340,12 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn alloc_stack_rooted_array_from_values<I>(
+    pub(crate) fn alloc_stack_array(
         &mut self,
         stack: &ActivationStack,
-        elements: I,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [Value],
-    ) -> Result<crate::array::JsArray, VmError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        self.alloc_stack_rooted_array_from_values_with_root_slices(
-            stack,
-            elements,
-            value_roots,
-            &mut [slice_roots],
-        )
-    }
-
-    pub(crate) fn alloc_stack_rooted_array_from_values_with_root_slices<I>(
-        &mut self,
-        stack: &ActivationStack,
-        elements: I,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<crate::array::JsArray, VmError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        let mut elements: smallvec::SmallVec<[Value; 8]> = elements.into_iter().collect();
-        self.with_allocation_roots(stack, |vm| {
-            let prototype = vm.current_array_prototype_override();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-                for value in value_roots.iter_mut() {
-                    value.trace_value_slot_mut(visitor);
-                }
-                for slice in slice_roots.iter_mut() {
-                    for value in slice.iter_mut() {
-                        value.trace_value_slot_mut(visitor);
-                    }
-                }
-            };
-            let array = crate::array::from_values_with_roots(
-                &mut vm.gc_heap,
-                &mut elements,
-                otter_gc::SitePlacement::Young(0),
-                &mut external_visit,
-            )
-            .map_err(VmError::from)?;
-            let array = vm.register_array_prototype_override(array)?;
-            Ok(array)
-        })
+        mut values: impl AsMut<[Value]>,
+    ) -> Result<crate::array::JsArray, VmError> {
+        self.with_allocation_roots(stack, |vm| vm.alloc_array_from_pending(values.as_mut()))
     }
 
     /// [`crate::array::slice_plain_dense`] of `source` under the stack's
@@ -532,17 +358,11 @@ impl Interpreter {
         range: impl FnOnce(usize) -> std::ops::Range<usize>,
     ) -> Option<Result<crate::array::JsArray, VmError>> {
         self.with_allocation_roots(stack, |vm| {
-            let prototype = vm.current_array_prototype_override();
-            let mut external_visit = |visitor: &mut dyn FnMut(*mut RawGc)| {
-                if let Some(prototype) = &prototype {
-                    prototype.trace_value_slots(visitor);
-                }
-            };
             let array = match crate::array::slice_plain_dense(
                 &mut vm.gc_heap,
                 &mut source,
                 range,
-                &mut external_visit,
+                &mut |_| {},
             )? {
                 Ok(array) => array,
                 Err(error) => return Some(Err(VmError::from(error))),
@@ -820,20 +640,19 @@ impl Interpreter {
         }
         // SAFETY: the deoptimizing code names this hidden class and roots it
         // for as long as it lives; old-space shapes never move.
-        let mut shape: crate::object::ShapeHandle = unsafe { otter_gc::Gc::from_offset(shape) };
+        let shape: crate::object::ShapeHandle = unsafe { otter_gc::Gc::from_offset(shape) };
         if crate::object::shape_body::property_count_of(shape) as usize != fields.len()
             || crate::object::shape_body::is_dictionary_of(shape)
         {
             return Err(VmError::InvalidOperand);
         }
-        let shape_slot = std::ptr::addr_of_mut!(shape).cast::<otter_gc::raw::RawGc>();
-        let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| visitor(shape_slot);
+        // The allocator roots its shape and pending fields together.
         let object = crate::object::alloc_object_with_shape_and_values_roots(
             &mut self.gc_heap,
             shape,
             &mut fields,
             otter_gc::SitePlacement::Young(0),
-            &mut roots,
+            &mut |_| {},
         )
         .map_err(VmError::from)?;
         Ok(Value::object(object))

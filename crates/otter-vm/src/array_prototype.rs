@@ -1914,10 +1914,7 @@ impl Interpreter {
                 None => values.push(part),
             }
         }
-        Some(
-            self.alloc_stack_rooted_array_from_values(stack, values, &mut [], &mut [])
-                .map(Value::array),
-        )
+        Some(self.alloc_stack_array(stack, values).map(Value::array))
     }
 
     /// §22.1.3.10.1 IsConcatSpreadable(O): a non-object is never spread;
@@ -3121,15 +3118,7 @@ impl Interpreter {
                 .map(|result| result.map(Value::array));
         }
         let copied = self.slice_source_range(receiver, range)?;
-        Some(
-            self.alloc_stack_rooted_array_from_values(
-                stack,
-                copied.iter().copied(),
-                &mut [],
-                &mut [],
-            )
-            .map(Value::array),
-        )
+        Some(self.alloc_stack_array(stack, copied).map(Value::array))
     }
 
     /// The elements `slice` reads from `receiver` in the index range
@@ -4187,12 +4176,12 @@ impl Interpreter {
 
     pub(crate) fn array_create_from_dense_values(
         &mut self,
-        values: Vec<Value>,
+        mut values: Vec<Value>,
     ) -> Result<Value, VmError> {
         if values.len() > u32::MAX as usize {
             return Err(self.err_range(("Invalid array length".to_string()).into()));
         }
-        let array = self.alloc_runtime_rooted_array_from_values(values, &mut [], &mut [])?;
+        let array = self.alloc_array_from_pending(&mut values)?;
         Ok(Value::array(array))
     }
 }

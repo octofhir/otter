@@ -6,7 +6,7 @@ This is the standard way to add a JS-visible surface to Otter — a host
 class, a namespace, or a whole extension bundle. Declare the surface
 once; the framework owns prototype linkage, `instanceof`, branding,
 argument extraction, return-value construction, async, and install
-choreography. If you are writing `value_roots`, hand-rolled receiver
+choreography. If you are writing manual root lists, hand-rolled receiver
 checks, or a global-name registry — stop and use this layer.
 
 The model to emulate is [handle scopes](/extensions/handle-scopes/):

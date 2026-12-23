@@ -4255,21 +4255,13 @@ fn host_rooted_object_and_array_helpers_use_young_allocation() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
 
-    let mut host = interp.alloc_bare_object().expect("host object allocation");
-    let mut host_root = Value::object(host);
-    let elements = [Value::number(NumberValue::from_i32(1))];
-    let array = interp
-        .array_from_elements_host_rooted(elements, &mut [&mut host_root], &mut [])
-        .expect("host array allocation");
-    assert!(
-        object::define_own_property_in_place(
-            &mut host,
-            interp.gc_heap_mut(),
-            "items",
-            crate::object::PropertyDescriptor::data(Value::array(array), true, true, true)
-        )
-        .expect("fixture property allocation")
-    );
+    let host = interp.with_handle_scope(|interp, scope| {
+        let host = interp.scoped_object_bare(scope).unwrap();
+        let one = interp.scoped_value(scope, Value::number_i32(1));
+        let array = interp.scoped_array_from(scope, &[one]).unwrap();
+        interp.scoped_set(scope, host, "items", array).unwrap();
+        interp.escape_scoped(host).as_object().unwrap()
+    });
 
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
     assert!(

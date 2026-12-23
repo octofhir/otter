@@ -1847,27 +1847,19 @@ impl Interpreter {
             M::DefineProperty => unreachable!("object targets are handled before proxy dispatch"),
             // Object.getOwnPropertyNames returns string keys from the validated ownKeys result.
             M::GetOwnPropertyNames => {
-                let mut target_clone = *target;
-                let trap_keys = self.own_property_keys_value(stack, context, &target_clone)?;
+                let trap_keys = self.own_property_keys_value(stack, context, target)?;
                 let values: Vec<Value> = trap_keys.into_iter().filter(|v| v.is_string()).collect();
                 let array = self
-                    .alloc_stack_rooted_array_from_values_with_root_slices(
-                        stack,
-                        values,
-                        &mut [&mut target_clone],
-                        &mut [],
-                    )
+                    .alloc_stack_array(stack, values)
                     .map_err(CommittedValueError::JavaScript)?;
                 Ok(Some(Value::array(array)))
             }
             M::GetOwnPropertySymbols => {
-                let mut target_clone = *target;
                 // A byte view's own keys are its element indices plus its
                 // expandos. Building the whole key list to keep the symbols
                 // would spell out one string per element and discard every
                 // one of them, which is quadratic on a large buffer.
-                let values: Vec<Value> = if let Some(bag) =
-                    byte_view_expando(&target_clone, &self.gc_heap)
+                let values: Vec<Value> = if let Some(bag) = byte_view_expando(target, &self.gc_heap)
                 {
                     match bag {
                         Some(bag) => crate::object::with_properties(bag, &self.gc_heap, |p| {
@@ -1879,16 +1871,11 @@ impl Interpreter {
                         None => Vec::new(),
                     }
                 } else {
-                    let trap_keys = self.own_property_keys_value(stack, context, &target_clone)?;
+                    let trap_keys = self.own_property_keys_value(stack, context, target)?;
                     trap_keys.into_iter().filter(|v| v.is_symbol()).collect()
                 };
                 let array = self
-                    .alloc_stack_rooted_array_from_values_with_root_slices(
-                        stack,
-                        values,
-                        &mut [&mut target_clone],
-                        &mut [],
-                    )
+                    .alloc_stack_array(stack, values)
                     .map_err(CommittedValueError::JavaScript)?;
                 Ok(Some(Value::array(array)))
             }

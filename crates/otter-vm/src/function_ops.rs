@@ -41,7 +41,7 @@ use smallvec::SmallVec;
 use crate::{
     ActiveFrameMut, ClassConstructor, ExecutionContext, Frame, Interpreter, JsObject, JsString,
     PendingBindFunction, PendingBindStage, Value, VmError, VmGetOutcome, VmIntrinsicFunction,
-    VmPropertyKey, abstract_ops, array, function_metadata, object, object_statics,
+    VmPropertyKey, abstract_ops, function_metadata, object, object_statics,
     operand_decode::register_operand, read_register, symbol, to_length, write_register,
 };
 
@@ -2264,13 +2264,8 @@ impl Interpreter {
                     .filter(|v| v.is_string())
                     .collect();
                 return Ok(Some(Value::array(
-                    self.function_static_array_from_values(
-                        &*stack,
-                        values,
-                        &mut [&mut target],
-                        &mut [],
-                    )
-                    .map_err(CommittedValueError::JavaScript)?,
+                    self.alloc_stack_array(stack, values)
+                        .map_err(CommittedValueError::JavaScript)?,
                 )));
             }
             if matches!(method, M::Keys) {
@@ -2323,7 +2318,7 @@ impl Interpreter {
             }
             return match desc {
                 Some(desc) => Ok(Some(Value::object(
-                    self.function_static_descriptor_to_object(&desc, &mut [&mut target], &mut [])
+                    self.function_static_descriptor_to_object(&desc)
                         .map_err(CommittedValueError::JavaScript)?,
                 ))),
                 None => Ok(Some(Value::undefined())),
@@ -2529,12 +2524,8 @@ impl Interpreter {
                 };
                 match desc {
                     Some(desc) => Ok(Some(Value::object(
-                        self.function_static_descriptor_to_object(
-                            &desc,
-                            &mut [&mut target],
-                            &mut [],
-                        )
-                        .map_err(CommittedValueError::JavaScript)?,
+                        self.function_static_descriptor_to_object(&desc)
+                            .map_err(CommittedValueError::JavaScript)?,
                     ))),
                     None => Ok(Some(Value::undefined())),
                 }
@@ -2645,39 +2636,11 @@ impl Interpreter {
         }
     }
 
-    fn function_static_array_from_values(
-        &mut self,
-        stack: &ActivationStack,
-        values: Vec<Value>,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [&mut [Value]],
-    ) -> Result<array::JsArray, VmError> {
-        self.alloc_stack_rooted_array_from_values_with_root_slices(
-            stack,
-            values,
-            value_roots,
-            slice_roots,
-        )
-    }
-
     fn function_static_descriptor_to_object(
         &mut self,
         desc: &object::PropertyDescriptor,
-        value_roots: &mut [&mut Value],
-        slice_roots: &mut [Value],
     ) -> Result<JsObject, VmError> {
         self.with_handle_scope(|interp, scope| {
-            // Keep the caller-supplied boundary values in the same canonical
-            // arena as the descriptor fields. `scoped_descriptor_object`
-            // parks its result before the first property write and resolves
-            // that slot again for every later write, so a shape/slab
-            // allocation cannot strand a copied `JsObject`.
-            for value in value_roots.iter_mut() {
-                let _ = interp.scoped_value(scope, **value);
-            }
-            for value in slice_roots.iter_mut() {
-                let _ = interp.scoped_value(scope, *value);
-            }
             let result = interp.scoped_descriptor_object(scope, desc)?;
             interp
                 .escape_scoped(result)
@@ -2835,27 +2798,27 @@ impl Interpreter {
         let Some(mut args) = args else {
             return Ok(Value::null());
         };
-        args.push(callee);
-        let mut obj = self.alloc_stack_rooted_object_with_pending_values(stack, &mut args)?;
-        let callee = args.pop().expect("callee appended above");
         let roots = crate::runtime_cx::NativeCallRoots::new(callee, &mut args);
-        self.with_call_roots(&roots, |vm| {
-            let window = roots.window();
-            for index in 0..window.len() {
-                let desc = object::PropertyDescriptor::data(window[index], true, true, true);
-                object::define_own_property_in_place(
-                    &mut obj,
-                    &mut vm.gc_heap,
-                    &index.to_string(),
-                    desc,
-                )?;
-            }
-            let length = Value::number(crate::NumberValue::from_i32(window.len() as i32));
-            let desc = object::PropertyDescriptor::data(length, true, false, true);
-            object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "length", desc)?;
-            let desc = object::PropertyDescriptor::data(roots.receiver(), true, false, true);
-            object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "callee", desc)?;
-            Ok(Value::object(obj))
+        self.with_allocation_roots(stack, |vm| {
+            vm.with_call_roots(&roots, |vm| {
+                let mut obj = vm.alloc_bare_object()?;
+                let window = roots.window();
+                for index in 0..window.len() {
+                    let desc = object::PropertyDescriptor::data(window[index], true, true, true);
+                    object::define_own_property_in_place(
+                        &mut obj,
+                        &mut vm.gc_heap,
+                        &index.to_string(),
+                        desc,
+                    )?;
+                }
+                let length = Value::number(crate::NumberValue::from_i32(window.len() as i32));
+                let desc = object::PropertyDescriptor::data(length, true, false, true);
+                object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "length", desc)?;
+                let desc = object::PropertyDescriptor::data(roots.receiver(), true, false, true);
+                object::define_own_property_in_place(&mut obj, &mut vm.gc_heap, "callee", desc)?;
+                Ok(Value::object(obj))
+            })
         })
     }
 

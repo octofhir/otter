@@ -212,8 +212,9 @@ may move an object returned by the previous call. Keep each result in a
 `Local` until a traced array owns it. If the operation only consumes each
 item once, prefer `NativeScope::try_for_each`.
 
-If you find yourself typing `value_roots`, `slice_roots`, or re-reading a
-local "because GC might have moved it" — stop and use a scope.
+The array allocator traces its input slice only during allocation. Keep
+unrelated values in a scope, not in auxiliary lists of root slots. Read
+the handle again after any operation that can collect.
 
 ## Testing your native
 

@@ -187,7 +187,7 @@ fn exercise_pending_publication(boundary: AllocationBoundary) {
         AllocationBoundary::StackRootedObject => {
             vm.gc_heap.set_gc_stress(1, false);
             let stack = crate::ActivationStack::new();
-            vm.alloc_stack_rooted_object_with_pending_values(&stack, &mut [])
+            vm.with_allocation_roots(&stack, |vm| vm.alloc_bare_object())
                 .expect("actual young allocation");
             assert_eq!(vm.gc_heap.gc_stats().gc_cycles, full_before);
             assert_eq!(vm.gc_heap.gc_stats().minor_gc_cycles, minor_before + 1);
@@ -274,7 +274,7 @@ fn stack_rooted_allocation_traces_actuals_outside_an_unrelated_runtime_turn() {
         let minor_before = vm.gc_heap.gc_stats().minor_gc_cycles;
         let full_before = vm.gc_heap.gc_stats().gc_cycles;
         vm.gc_heap.set_gc_stress(1, false);
-        vm.alloc_stack_rooted_object_with_pending_values(&actuals, &mut [])
+        vm.with_allocation_roots(&actuals, |vm| vm.alloc_bare_object())
             .expect("allocation with a distinct actual-argument owner");
         assert_eq!(vm.gc_heap.gc_stats().minor_gc_cycles, minor_before + 1);
         assert_eq!(vm.gc_heap.gc_stats().gc_cycles, full_before);

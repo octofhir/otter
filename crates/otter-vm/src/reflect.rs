@@ -213,17 +213,12 @@ pub fn call(
         // §28.1.11 Reflect.ownKeys(target)
         // <https://tc39.es/ecma262/#sec-reflect.ownkeys>
         M::OwnKeys => {
-            let mut target =
+            let target =
                 expect_object_value(args.first()).map_err(CommittedValueError::JavaScript)?;
             let keys = interp.own_property_keys_value(stack, context, &target)?;
             Ok(Value::array(
                 interp
-                    .alloc_stack_rooted_array_from_values_with_root_slices(
-                        stack,
-                        keys,
-                        &mut [&mut target],
-                        &mut [],
-                    )
+                    .alloc_stack_array(stack, keys)
                     .map_err(CommittedValueError::JavaScript)?,
             ))
         }

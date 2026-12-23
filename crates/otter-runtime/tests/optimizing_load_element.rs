@@ -225,9 +225,17 @@ fn fixture_module() -> BytecodeModule {
     }
 }
 
-/// Root a host-created value across every later allocation of the test.
-fn root(interp: &mut Interpreter, value: Value) -> PersistentRootId {
-    interp.persistent_root_insert(value)
+/// Publish the array before leaving the host allocation context.
+fn rooted_array(interp: &mut Interpreter, elements: [Value; 4]) -> PersistentRootId {
+    otter_vm::NativeCtx::with_host_context(
+        interp,
+        otter_vm::NativeCallInfo::default_call(),
+        None,
+        |ctx| {
+            let array = ctx.array_from_elements(elements).expect("fixture array");
+            ctx.persistent_root_insert(Value::array(array))
+        },
+    )
 }
 
 /// Current (possibly relocated) value of a rooted host allocation.
@@ -278,49 +286,26 @@ fn run(selection: JitSelection) -> (Value, Value, Value, Value, String, Vec<u32>
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture");
-    let array = Value::array(
-        interp
-            .array_from_elements_host_rooted(
-                [
-                    Value::number_i32(1),
-                    Value::number_i32(2),
-                    Value::number_i32(3),
-                    Value::number_i32(4),
-                ],
-                &mut [],
-                &mut [],
-            )
-            .expect("array allocation"),
+    let array = rooted_array(
+        &mut interp,
+        [
+            Value::number_i32(1),
+            Value::number_i32(2),
+            Value::number_i32(3),
+            Value::number_i32(4),
+        ],
     );
-    let array = root(&mut interp, array);
-    let float_array = Value::array(
-        interp
-            .array_from_elements_host_rooted(
-                [
-                    Value::number_f64(1.25),
-                    Value::number_f64(2.5),
-                    Value::number_f64(3.75),
-                    Value::number_f64(5.0),
-                ],
-                &mut [],
-                &mut [],
-            )
-            .expect("float array allocation"),
+    let float_array = rooted_array(
+        &mut interp,
+        [
+            Value::number_f64(1.25),
+            Value::number_f64(2.5),
+            Value::number_f64(3.75),
+            Value::number_f64(5.0),
+        ],
     );
-    let float_array = root(&mut interp, float_array);
-    let many_arrays =
-        [[1, 2, 3, 4], [10, 20, 30, 40], [2, 4, 6, 8], [1, 2, 3, 4]].map(|elements| {
-            let array = Value::array(
-                interp
-                    .array_from_elements_host_rooted(
-                        elements.map(Value::number_i32),
-                        &mut [],
-                        &mut [],
-                    )
-                    .expect("many-array allocation"),
-            );
-            root(&mut interp, array)
-        });
+    let many_arrays = [[1, 2, 3, 4], [10, 20, 30, 40], [2, 4, 6, 8], [1, 2, 3, 4]]
+        .map(|elements| rooted_array(&mut interp, elements.map(Value::number_i32)));
 
     for _ in 0..4010 {
         assert_eq!(
@@ -442,21 +427,15 @@ fn float_array_loop_enters_optimized_code() {
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture");
-    let array = Value::array(
-        interp
-            .array_from_elements_host_rooted(
-                [
-                    Value::number_f64(1.25),
-                    Value::number_f64(2.5),
-                    Value::number_f64(3.75),
-                    Value::number_f64(5.0),
-                ],
-                &mut [],
-                &mut [],
-            )
-            .expect("float array allocation"),
+    let array = rooted_array(
+        &mut interp,
+        [
+            Value::number_f64(1.25),
+            Value::number_f64(2.5),
+            Value::number_f64(3.75),
+            Value::number_f64(5.0),
+        ],
     );
-    let array = root(&mut interp, array);
     for _ in 0..4010 {
         assert_eq!(
             call(&mut interp, &context, 3, |i| smallvec![
@@ -484,14 +463,8 @@ fn several_live_arrays_enter_optimized_code() {
             otter_vm::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture");
-    let arrays = [[1, 2, 3, 4], [10, 20, 30, 40], [2, 4, 6, 8], [1, 2, 3, 4]].map(|elements| {
-        let array = Value::array(
-            interp
-                .array_from_elements_host_rooted(elements.map(Value::number_i32), &mut [], &mut [])
-                .expect("many-array allocation"),
-        );
-        root(&mut interp, array)
-    });
+    let arrays = [[1, 2, 3, 4], [10, 20, 30, 40], [2, 4, 6, 8], [1, 2, 3, 4]]
+        .map(|elements| rooted_array(&mut interp, elements.map(Value::number_i32)));
     for _ in 0..4010 {
         assert_eq!(
             call(&mut interp, &context, 4, |i| smallvec![

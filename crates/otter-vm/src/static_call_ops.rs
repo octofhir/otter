@@ -862,12 +862,7 @@ impl Interpreter {
                     _ => return Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
                 };
                 let array = self
-                    .alloc_stack_rooted_array_from_values_with_root_slices(
-                        stack,
-                        values,
-                        &mut [],
-                        &mut [],
-                    )
+                    .alloc_stack_array(stack, values)
                     .map_err(CommittedValueError::JavaScript)?;
                 Ok(Some(Value::array(array)))
             }
@@ -941,12 +936,7 @@ impl Interpreter {
                         let key_value = interp.escape_scoped(key_h);
                         let value = interp.escape_scoped(value_h);
                         let pair = interp
-                            .alloc_stack_rooted_array_from_values_with_root_slices(
-                                stack,
-                                [key_value, value],
-                                &mut [],
-                                &mut [],
-                            )
+                            .alloc_stack_array(stack, [key_value, value])
                             .map_err(CommittedValueError::JavaScript)?;
                         // Park the freshly built pair so later pair allocations
                         // never strand it.
@@ -957,12 +947,7 @@ impl Interpreter {
                         .map(|pair_h| interp.escape_scoped(*pair_h))
                         .collect();
                     interp
-                        .alloc_stack_rooted_array_from_values_with_root_slices(
-                            stack,
-                            pairs,
-                            &mut [],
-                            &mut [],
-                        )
+                        .alloc_stack_array(stack, pairs)
                         .map_err(CommittedValueError::JavaScript)
                 })?;
                 Ok(Some(Value::array(array)))
@@ -1481,14 +1466,8 @@ impl Interpreter {
                 } else {
                     return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
                 };
-                let mut target_root = args.first().cloned().unwrap_or(Value::undefined());
                 let array = self
-                    .alloc_stack_rooted_array_from_values_with_root_slices(
-                        stack,
-                        syms,
-                        &mut [&mut target_root],
-                        &mut [],
-                    )
+                    .alloc_stack_array(stack, syms)
                     .map_err(CommittedValueError::JavaScript)?;
                 Ok(Some(Value::array(array)))
             }

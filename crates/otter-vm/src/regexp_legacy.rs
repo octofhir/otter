@@ -147,9 +147,9 @@ impl RegExpLegacyState {
     }
 
     /// Visit the one GC handle the state owns.
-    pub(crate) fn trace_roots(&self, visitor: &mut crate::gc_trace::GcRootVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         if let Some(input) = &self.input {
-            input.trace(visitor);
+            input.trace_extra(visitor);
         }
     }
 }

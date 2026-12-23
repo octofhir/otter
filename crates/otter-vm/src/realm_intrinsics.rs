@@ -52,7 +52,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::gc_trace::{GcRootVisitor, RootCell};
+use crate::gc_trace::RootCell;
 use crate::native_function::NativeFunction;
 use crate::object::{self, JsObject};
 
@@ -544,22 +544,14 @@ impl RealmIntrinsics {
     }
 
     /// Snapshots restore a fixed number of slots, even before bootstrap.
-    pub(crate) fn visit_slots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.walk::<true>(visitor);
-    }
-
-    pub(crate) fn trace_roots(&self, visitor: &mut GcRootVisitor<'_>) {
-        self.walk::<false>(visitor);
-    }
-
-    fn walk<const INCLUDE_EMPTY: bool>(&self, visitor: &mut GcRootVisitor<'_>) {
+    pub(crate) fn trace_roots<P: crate::gc_trace::HandlePass>(&self, visitor: &mut P) {
         for slot in &self.slots {
-            if INCLUDE_EMPTY || !slot.get().is_null() {
+            if P::INCLUDE_EMPTY || !slot.get().is_null() {
                 slot.trace_handle(visitor);
             }
         }
         let mut visit_native = |slot: &RootCell<NativeFunction>| {
-            if INCLUDE_EMPTY || !slot.get().raw().is_null() {
+            if P::INCLUDE_EMPTY || !slot.get().raw().is_null() {
                 slot.trace_native(visitor);
             }
         };
@@ -576,7 +568,7 @@ impl RealmIntrinsics {
         visit_native(&self.array_species);
         visit_native(&self.regexp_species);
         visit_native(&self.regexp_constructor);
-        if INCLUDE_EMPTY || !self.restricted_callee.get().is_null() {
+        if P::INCLUDE_EMPTY || !self.restricted_callee.get().is_null() {
             self.restricted_callee.trace_handle(visitor);
         }
     }
@@ -631,19 +623,8 @@ impl crate::Interpreter {
 mod tests {
     use super::*;
     use crate::Interpreter;
-    use crate::runtime_state::RuntimeState;
-
     fn collect_minor_with_runtime_roots(interp: &mut Interpreter) {
-        let mut roots = Vec::new();
-        RuntimeState::new(interp).walk_words(otter_gc::RootSet::All, &mut |slot| roots.push(slot));
-        interp
-            .gc_heap_mut()
-            .collect_minor_with_roots(&mut |visitor| {
-                for &slot in &roots {
-                    visitor(slot);
-                }
-            })
-            .expect("minor GC");
+        interp.collect_minor_tracing_runtime_roots();
     }
 
     #[test]
@@ -701,8 +682,16 @@ mod tests {
     #[test]
     fn every_slot_is_visited_even_when_empty() {
         let empty = RealmIntrinsics::default();
-        let mut visited = 0usize;
-        empty.visit_slots(&mut |_| visited += 1);
+        struct Count(usize);
+        impl crate::gc_trace::HandlePass for Count {
+            const INCLUDE_EMPTY: bool = true;
+            fn handle<T: otter_gc::SafeTraceable>(&mut self, _: &std::cell::Cell<otter_gc::Gc<T>>) {
+                self.0 += 1;
+            }
+        }
+        let mut count = Count(0);
+        empty.trace_roots(&mut count);
+        let visited = count.0;
         assert_eq!(
             visited,
             Intrinsic::COUNT
@@ -713,7 +702,7 @@ mod tests {
             "a fixed-shape walk must not depend on which slots are filled"
         );
         let mut traced = 0usize;
-        empty.trace_roots(&mut |_| traced += 1);
+        empty.trace_roots(&mut otter_gc::RootTrace::Mark(&mut |_| traced += 1));
         assert_eq!(traced, 0, "the collector still skips empty slots");
     }
 
@@ -833,17 +822,13 @@ mod tests {
         .expect("young canonical root fixtures");
         let old = crate::IntrinsicCallKind::ALL
             .map(|kind| vm.realm_intrinsics.callable(kind).unwrap().raw());
-        let mut addresses = Vec::new();
+        let mut marked = Vec::new();
         vm.realm_intrinsics
-            .trace_roots(&mut |slot| addresses.push(slot));
-        for kind in crate::IntrinsicCallKind::ALL {
-            assert!(
-                addresses.contains(
-                    &vm.realm_intrinsics.callables[kind as usize]
-                        .as_mut_ptr()
-                        .cast()
-                )
-            );
+            .trace_roots(&mut otter_gc::RootTrace::Mark(&mut |edge| {
+                marked.push(edge)
+            }));
+        for before in old {
+            assert!(marked.contains(&otter_gc::GcEdge::from_raw(before).unwrap()));
         }
         collect_minor_with_runtime_roots(&mut vm);
         for (kind, before) in crate::IntrinsicCallKind::ALL.into_iter().zip(old) {

@@ -35,6 +35,8 @@
 //! - [`crate::jit_registry`] for installed generations.
 //! - [`crate::object::prototype_validity`] for mutation dependencies.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -117,9 +119,20 @@ impl CalleeIdentityCell {
         crate::Value::from_bits(self.value.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
-        if self.strong && crate::value::tag::is_cell_bits(self.value.load(Ordering::Relaxed)) {
-            visitor(self.value.as_ptr().cast());
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
+        if !self.strong {
+            return;
+        }
+        let mut value = self.held();
+        match visitor {
+            otter_gc::RootTrace::Mark(mark) => otter_gc::GcStore::visit_gc_edges(&value, *mark),
+            otter_gc::RootTrace::Relocate(pass) => {
+                let before = value.to_bits();
+                value.relocate_root(pass);
+                if before != value.to_bits() {
+                    self.value.store(value.to_bits(), Ordering::Relaxed);
+                }
+            }
         }
     }
 
@@ -272,12 +285,18 @@ impl CompilationRoot {
         }
     }
 
-    pub(crate) fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         match self {
-            // Shapes never move, so the tracer never rewrites this slot.
-            Self::Shape(shape) => visitor(std::ptr::from_ref(shape).cast_mut().cast()),
-            // Family cells live in old space and never move either.
-            Self::Family(family) => visitor(std::ptr::from_ref(family).cast_mut().cast()),
+            Self::Shape(shape) => {
+                if let otter_gc::RootTrace::Mark(mark) = visitor {
+                    otter_gc::GcStore::visit_gc_edges(shape, *mark);
+                }
+            }
+            Self::Family(family) => {
+                if let otter_gc::RootTrace::Mark(mark) = visitor {
+                    otter_gc::GcStore::visit_gc_edges(family, *mark);
+                }
+            }
             Self::Prototype(_) => {}
             Self::CalleeIdentity(cell) => cell.trace(visitor),
             Self::Instanceof(_) => {}
@@ -320,7 +339,9 @@ mod tests {
                     self.live.set(live);
                 }
             }
-            crate::root_words::RootWords::Compiled(&self.roots).trace(trace);
+            for root in &self.roots {
+                root.trace(trace);
+            }
         }
 
         fn process_weak(&self, visitor: &mut dyn FnMut(RawGc) -> Option<RawGc>) {

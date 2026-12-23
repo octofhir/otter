@@ -23,9 +23,8 @@
 //!
 //! - Every source [`crate::runtime_state`] walks appears here, so a new
 //!   root source shows up in the inventory as soon as it is traced.
-//! - Counts are slot counts, matching what the walker would visit; a
-//!   source holding only null handles still counts them, because a
-//!   snapshot has to reproduce the shape, not just the contents.
+//! - Counts reflect live strong edges. The fixed snapshot walk separately
+//!   includes empty positions to preserve the restore layout.
 //!
 //! # See also
 //!
@@ -100,14 +99,6 @@ impl RootCensus {
     }
 }
 
-/// Count the slots behind one root-walking closure.
-fn count(visit: impl FnOnce(&mut dyn FnMut(*mut otter_gc::raw::RawGc))) -> u64 {
-    let mut slots = 0u64;
-    let mut visitor = |_: *mut otter_gc::raw::RawGc| slots += 1;
-    visit(&mut visitor);
-    slots
-}
-
 /// Count actual edges, excluding immediate values and cleared slots.
 fn count_edges(visit: impl FnOnce(&mut otter_gc::RootTrace<'_>)) -> u64 {
     let mut edges = 0;
@@ -126,18 +117,21 @@ impl Interpreter {
         let mut sources = Vec::new();
         let mut push = |name: &'static str, slots: u64| sources.push(RootSource { name, slots });
 
-        push("global_this", count(|v| self.global_this.trace_handle(v)));
+        push(
+            "global_this",
+            count_edges(|v| self.global_this.trace_handle(v)),
+        );
         push(
             "realm_intrinsics",
-            count(|v| self.realm_intrinsics().trace_roots(v)),
+            count_edges(|v| self.realm_intrinsics().trace_roots(v)),
         );
         push(
             "regexp_legacy",
-            count(|v| self.regexp_legacy.trace_roots(v)),
+            count_edges(|v| self.regexp_legacy.trace_roots(v)),
         );
         push(
             "extra_realms",
-            count(|v| {
+            count_edges(|v| {
                 for realm in self.extra_realms_for_trace() {
                     realm.trace_roots(v);
                 }
@@ -145,7 +139,7 @@ impl Interpreter {
         );
         push(
             "module_environments",
-            count(|v| {
+            count_edges(|v| {
                 for env in self.module_environments_for_trace() {
                     env.trace_handle(v);
                 }
@@ -153,7 +147,7 @@ impl Interpreter {
         );
         push(
             "host_module_env_cache",
-            count(|v| {
+            count_edges(|v| {
                 for env in self.host_module_envs_for_trace() {
                     env.trace_handle(v);
                 }
@@ -161,15 +155,15 @@ impl Interpreter {
         );
         push(
             "module_init_closures",
-            count(|v| {
+            count_edges(|v| {
                 for closure in self.module_init_closures_for_trace() {
-                    closure.trace(v);
+                    closure.trace_extra(v);
                 }
             }),
         );
         push(
             "template_objects",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.template_objects_for_trace() {
                     value.trace_handle(v);
                 }
@@ -177,21 +171,21 @@ impl Interpreter {
         );
         push(
             "literal_cells",
-            count(|v| self.trace_literal_cells(otter_gc::RootSet::All, v)),
+            count_edges(|v| self.trace_literal_cells(otter_gc::RootSet::All, v)),
         );
         push(
             "number_strings",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.number_strings_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "typeof_strings",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.typeof_strings_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
@@ -205,7 +199,7 @@ impl Interpreter {
         );
         push(
             "global_lexicals",
-            count(|v| {
+            count_edges(|v| {
                 for slot in self.global_lexicals_for_trace() {
                     slot.trace_handle(v);
                 }
@@ -213,7 +207,7 @@ impl Interpreter {
         );
         push(
             "global_lexical_load_ic",
-            count(|v| {
+            count_edges(|v| {
                 for slot in self.global_lexical_load_ic_for_trace() {
                     slot.trace_handle(v);
                 }
@@ -221,7 +215,7 @@ impl Interpreter {
         );
         push(
             "module_namespaces",
-            count(|v| {
+            count_edges(|v| {
                 for ns in self.module_namespaces_for_trace() {
                     ns.trace_handle(v);
                 }
@@ -229,15 +223,15 @@ impl Interpreter {
         );
         push(
             "module_errors",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.module_errors_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "module_async_init_promises",
-            count(|v| {
+            count_edges(|v| {
                 for promise in self.module_async_init_promises_for_trace() {
                     promise.trace_handle(v);
                 }
@@ -261,19 +255,19 @@ impl Interpreter {
         );
         push(
             "symbol_registry",
-            count(|v| self.symbol_registry_for_trace().trace_slots(v)),
+            count_edges(|v| self.symbol_registry_for_trace().trace_roots(v)),
         );
         push(
             "well_known_symbols",
-            count(|v| self.well_known_symbols_for_trace().visit_handles(v)),
+            count_edges(|v| self.well_known_symbols_for_trace().visit_handles(v)),
         );
         push(
             "error_classes",
-            count(|v| self.error_classes_for_trace().trace_gc_roots(v)),
+            count_edges(|v| self.error_classes_for_trace().trace_gc_roots(v)),
         );
         push(
             "function_user_props",
-            count(|v| {
+            count_edges(|v| {
                 for obj in self.function_user_props_for_trace() {
                     obj.trace_handle(v);
                 }
@@ -281,27 +275,27 @@ impl Interpreter {
         );
         push(
             "function_prototype_overrides",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.function_prototype_overrides_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "function_prototype_slots",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.function_prototype_slots_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "iterator_prototypes",
-            count(|v| self.trace_iterator_prototypes(v)),
+            count_edges(|v| self.trace_iterator_prototypes(v)),
         );
         push(
             "function_kind_prototypes",
-            count(|v| self.trace_function_kind_roots(v)),
+            count_edges(|v| self.trace_function_kind_roots(v)),
         );
         let mut pins = 0;
         crate::isolate_names::IsolateNames::of(&self.gc_heap)
@@ -325,23 +319,23 @@ impl Interpreter {
         push("store_property_ics", targets);
         push(
             "pending_throws",
-            count(|v| {
+            count_edges(|v| {
                 if let Some(value) = self.pending_uncaught_throw.as_ref() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "iteration_anchors",
-            count(|v| {
+            count_edges(|v| {
                 for value in self.iteration_anchors_for_trace() {
-                    value.trace(v);
+                    value.trace_extra(v);
                 }
             }),
         );
         push(
             "rejection_tracker",
-            count(|v| self.rejection_tracker_for_trace().trace(v)),
+            count_edges(|v| self.rejection_tracker_for_trace().trace(v)),
         );
         push(
             "native_jit_activations",

@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [RootCell] stores collector-writable words behind a shared borrow.
-//! - [GcRootVisitor] receives slots for marking and relocation.
+//! - [HandlePass] walks typed handles for collection and fixed snapshot roots.
 //!
 //! # Invariants
 //! - Root walks run with the mutator stopped. A moving collection must see
@@ -17,12 +17,22 @@
 #![forbid(unsafe_code)]
 
 use crate::native_function::NativeFunction;
-use otter_gc::raw::RawGc;
+use otter_gc::{Gc, RootTrace, SafeTraceable};
 
-/// Visitor passed by the GC root walker. Receives the **slot
-/// pointer** (`*mut RawGc`), not the value, so the scavenger
-/// can rewrite the slot in place when an object moves.
-pub(crate) type GcRootVisitor<'a> = dyn FnMut(*mut RawGc) + 'a;
+/// Fixed snapshot positions include empty handles. A collector visits only
+/// populated positions. Implementations can only replace a handle with one
+/// of the same body type.
+pub(crate) trait HandlePass {
+    const INCLUDE_EMPTY: bool;
+    fn handle<T: SafeTraceable>(&mut self, cell: &std::cell::Cell<Gc<T>>);
+}
+
+impl HandlePass for RootTrace<'_> {
+    const INCLUDE_EMPTY: bool = false;
+    fn handle<T: SafeTraceable>(&mut self, cell: &std::cell::Cell<Gc<T>>) {
+        RootTrace::handle(self, cell);
+    }
+}
 
 /// A single mutable root word owned by an interpreter, arena or call.
 #[repr(transparent)]
@@ -50,9 +60,13 @@ impl<T: Copy> RootCell<T> {
 }
 
 impl RootCell<NativeFunction> {
-    /// NativeFunction is transparent over the compressed body handle.
-    pub(crate) fn trace_native(&self, visitor: &mut GcRootVisitor<'_>) {
-        visitor(self.as_mut_ptr().cast());
+    pub(crate) fn trace_native(&self, visitor: &mut impl HandlePass) {
+        let before = self.get().handle();
+        let handle = std::cell::Cell::new(before);
+        visitor.handle(&handle);
+        if before.offset() != handle.get().offset() {
+            self.set(NativeFunction::from_gc(handle.get()));
+        }
     }
 }
 
@@ -66,10 +80,11 @@ impl<T> RootCell<otter_gc::Gc<T>> {
         (!handle.is_null()).then_some(handle)
     }
 
-    /// Only the Cell supplies writable storage, including when restoring
-    /// an initially null compressed handle from a snapshot.
-    pub(crate) fn trace_handle(&self, visitor: &mut GcRootVisitor<'_>) {
-        visitor(self.as_mut_ptr().cast());
+    pub(crate) fn trace_handle(&self, visitor: &mut impl HandlePass)
+    where
+        T: SafeTraceable,
+    {
+        visitor.handle(&self.0);
     }
 }
 
@@ -99,11 +114,11 @@ pub(crate) fn trace_value_cell(
 }
 
 impl RootCell<crate::Value> {
-    pub(crate) fn trace_extra(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        trace_value_cell(&self.0, trace);
+    pub(crate) fn trace_pending(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+        crate::Value::trace_root_cell(&self.0, visitor);
     }
 
-    pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
-        crate::Value::trace_root_cell(&self.0, visitor);
+    pub(crate) fn trace_extra(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        trace_value_cell(&self.0, trace);
     }
 }

@@ -133,6 +133,10 @@ impl JsString {
         code_units::CodeUnits::new(heap, self.handle)
     }
 
+    pub(crate) fn relocate_root(&mut self, pass: &mut otter_gc::RootRelocator<'_>) {
+        self.handle.relocate_root(pass);
+    }
+
     /// Trace this wrapper's body handle as a GC slot so a moving collector
     /// rewrites it in place. `cached_len` is content-derived
     /// and never change under a move, so only the handle needs updating. Used

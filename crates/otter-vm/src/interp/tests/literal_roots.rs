@@ -70,19 +70,25 @@ fn addresses(vm: &Interpreter) -> BTreeMap<Key, usize> {
 }
 
 fn literal_root_count(vm: &Interpreter, roots: RootSet) -> usize {
-    let mut literal_slots = BTreeSet::new();
-    for (_, cell) in vm.literal_cells().iter() {
-        cell.trace(&mut |slot| {
-            assert!(literal_slots.insert(slot as usize));
-        });
-    }
-    let mut visited = BTreeSet::new();
-    crate::runtime_state::RuntimeState::new(vm).walk_words(roots, &mut |slot| {
-        if literal_slots.contains(&(slot as usize)) {
-            assert!(visited.insert(slot as usize), "one visit per literal slot");
+    let mut expected = std::collections::HashMap::new();
+    for (key, cell) in vm.literal_cells().iter() {
+        if roots == RootSet::All || young(vm, *key) {
+            otter_gc::GcStore::visit_gc_edges(&cell.get(), &mut |edge| {
+                *expected.entry(edge).or_insert(0usize) += 1;
+            });
         }
-    });
-    visited.len()
+    }
+    let mut visited = 0;
+    vm.trace_literal_cells(
+        roots,
+        &mut otter_gc::RootTrace::Mark(&mut |edge| {
+            let count = expected.get_mut(&edge).expect("unexpected literal");
+            *count = count.checked_sub(1).expect("duplicate literal");
+            visited += 1;
+        }),
+    );
+    assert!(expected.values().all(|n| *n == 0));
+    visited
 }
 
 fn prepare(vm: &Interpreter) {

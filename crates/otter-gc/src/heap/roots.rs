@@ -142,12 +142,9 @@ impl GcHeap {
         self.embedder_roots[index].set(raw);
     }
 
-    /// Visit every embedder root slot, filled or not, in index order: the
-    /// fixed-shape walk a heap snapshot captures and restores.
-    pub fn visit_embedder_root_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
-        for slot in &self.embedder_roots {
-            visitor(slot.as_ptr());
-        }
+    /// Fixed snapshot positions, including currently empty embedder roots.
+    pub fn embedder_root_count(&self) -> usize {
+        self.embedder_roots.len()
     }
 
     /// Take ownership of the embedder's per-isolate state for the heap's

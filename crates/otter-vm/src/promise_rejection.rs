@@ -38,7 +38,6 @@ use crate::gc_trace::RootCell;
 use std::sync::Arc;
 
 use crate::*;
-use otter_gc::raw::SlotVisitor;
 
 /// Rust-side observer for the HTML Promise rejection checkpoint.
 ///
@@ -146,10 +145,10 @@ impl RejectionTracker {
 
     /// Trace both handle lists as GC roots; a moving collection rewrites each
     /// slot in place.
-    pub(crate) fn trace(&self, visitor: &mut SlotVisitor<'_>) {
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for record in self.pending.iter().chain(&self.notified) {
             record.promise.trace_handle(visitor);
-            record.async_context.trace(visitor);
+            record.async_context.trace_extra(visitor);
         }
     }
 }

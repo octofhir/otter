@@ -51,7 +51,6 @@
 use crate::gc_trace::RootCell;
 use std::cell::RefCell;
 
-use otter_gc::raw::SlotVisitor;
 use otter_macros::Pelt;
 
 use crate::string::JsString;
@@ -607,7 +606,7 @@ impl WellKnownSymbols {
         }
     }
 
-    pub(crate) fn visit_handles(&self, visitor: &mut SlotVisitor<'_>) {
+    pub(crate) fn visit_handles(&self, visitor: &mut impl crate::gc_trace::HandlePass) {
         for entry in &self.entries {
             entry.handle.trace_handle(visitor);
         }
@@ -694,10 +693,22 @@ impl SymbolRegistry {
             .map(|(_, s)| *s)
     }
 
-    /// Borrow the registry exclusively for the duration of forwarding.
-    pub(crate) fn trace_slots(&self, visitor: &mut SlotVisitor<'_>) {
-        for (_, symbol) in self.entries.borrow_mut().iter_mut() {
-            symbol.trace_slots(&mut otter_gc::raw::body_tracer(visitor));
+    /// Mark shared entries by copy. Only forwarding borrows the registry mutably.
+    pub(crate) fn trace_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
+        match trace {
+            otter_gc::RootTrace::Mark(mark) => {
+                for (_, symbol) in self.entries.borrow().iter() {
+                    otter_gc::GcStore::visit_gc_edges(symbol, *mark);
+                }
+            }
+            otter_gc::RootTrace::Relocate(pass) => {
+                for (_, symbol) in self.entries.borrow_mut().iter_mut() {
+                    symbol.inner.relocate_root(pass);
+                    if let Some(description) = &mut symbol.description {
+                        description.relocate_root(pass);
+                    }
+                }
+            }
         }
     }
 

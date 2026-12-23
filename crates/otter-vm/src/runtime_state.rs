@@ -34,8 +34,6 @@
 #![forbid(unsafe_code)]
 
 use crate::Interpreter;
-use crate::gc_trace::GcRootVisitor;
-use otter_gc::RootSet;
 
 /// Borrowed view over an [`Interpreter`] used by the GC root
 /// walker. Holds no state of its own; the lifetime is tied to
@@ -66,7 +64,7 @@ impl<'a> RuntimeState<'a> {
         vm.timer_callbacks().trace_roots(trace);
         vm.dynamic_import_registry().trace_roots(trace);
         vm.trace_native_jit_activations(trace);
-        crate::root_words::RootWords::Interpreter(vm).trace(trace);
+        self.trace_state(trace);
     }
 
     fn mark_pinned(&self, mark: &mut dyn FnMut(otter_gc::GcEdge)) {
@@ -93,7 +91,7 @@ impl<'a> RuntimeState<'a> {
         vm.property_cache.mark_targets(mark);
     }
 
-    /// Walk the remaining VM-owned words under the collector pause.
+    /// Walk the typed VM-owned roots under the collector pause.
     ///
     /// Per §4.2, roots are:
     /// - shared `globalThis` object;
@@ -109,9 +107,10 @@ impl<'a> RuntimeState<'a> {
     /// - function-user-prop bag;
     /// - pending generator / uncaught throw side-channels.
     ///
-    /// For [`RootSet::Young`], hidden-class tables and promoted immutable
+    /// For [`otter_gc::RootSet::Young`], hidden-class tables and promoted immutable
     /// literal cells are skipped: a scavenge neither moves nor frees old cells.
-    pub(crate) fn walk_words(&self, roots: RootSet, visitor: &mut GcRootVisitor<'_>) {
+    fn trace_state(&self, visitor: &mut otter_gc::RootTrace<'_>) {
+        let roots = visitor.root_set();
         let interp = self.interp;
         // 1) Shared globalThis.
         interp.global_this.trace_handle(visitor);
@@ -135,7 +134,7 @@ impl<'a> RuntimeState<'a> {
         // 2b) Persistent module-init SELF closures (their contexts are the
         // module environment records shared between link and eval phases).
         for closure in interp.module_init_closures_for_trace() {
-            closure.trace(visitor);
+            closure.trace_extra(visitor);
         }
         // 2b-ter) Template-object realm cache (§13.2.8.4).
         for value in interp.template_objects_for_trace() {
@@ -148,7 +147,7 @@ impl<'a> RuntimeState<'a> {
         // Cached small-integer decimal strings (`SmallStrings`-style). Immutable
         // shared handles that must move with the heap.
         for value in interp.number_strings_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         // 2c) Global declarative-record cells (§9.1.1.4 script
         // top-level lexical bindings).
@@ -162,18 +161,18 @@ impl<'a> RuntimeState<'a> {
             ns.trace_handle(visitor);
         }
         for value in interp.module_errors_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         for promise in interp.module_async_init_promises_for_trace() {
             promise.trace_handle(visitor);
         }
         // 4) Symbol registry + well-known table.
-        interp.symbol_registry_for_trace().trace_slots(visitor);
+        interp.symbol_registry_for_trace().trace_roots(visitor);
         if let Some(symbol) = &interp.intl_fallback_symbol {
             symbol.trace_handle(visitor);
         }
         for value in interp.typeof_strings_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         interp.well_known_symbols_for_trace().visit_handles(visitor);
         // 5) Error-class registry.
@@ -183,10 +182,10 @@ impl<'a> RuntimeState<'a> {
             obj.trace_handle(visitor);
         }
         for value in interp.function_prototype_overrides_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         for value in interp.function_prototype_slots_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         interp.trace_iterator_prototypes(visitor);
         interp.trace_function_kind_roots(visitor);
@@ -194,25 +193,25 @@ impl<'a> RuntimeState<'a> {
         // data roots current-turn pins and canonical key strings itself; its
         // identity and transition tables are weak.
 
-        interp.trace_compiled_shapes(visitor, roots);
+        interp.trace_compiled_shapes(visitor);
         // 8) Pending throw side-channels retain arbitrary JS values. They are
         //    roots even while no frame or job queue references the thrown
         //    value, and a moving collection must rewrite their slots in place.
         if let Some(value) = interp.pending_uncaught_throw.as_ref() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         if let Some(value) = interp.completed_activation_result.as_ref() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         // 8a) The async context is reachable only from here between jobs, and a
         //     moving collection must rewrite it in place.
-        interp.async_context.trace(visitor);
+        interp.async_context.trace_extra(visitor);
         // 8b) Iteration-anchor stack — handles for in-flight
         //     iterator drains live here so a GC triggered inside a
         //     user `next` body cannot reclaim them. See
         //     [`Interpreter::push_iteration_anchor`].
         for value in interp.iteration_anchors_for_trace() {
-            value.trace(visitor);
+            value.trace_extra(visitor);
         }
         // 8c) Promise-rejection tracker: rejected promises awaiting the
         //     unhandled-rejection checkpoint are roots until reported.

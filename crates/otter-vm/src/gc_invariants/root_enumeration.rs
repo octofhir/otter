@@ -39,9 +39,7 @@ fn root_walker_runs_with_empty_state() {
     let interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let state = RuntimeState::new(&interp);
     let mut count = 0usize;
-    state.walk_words(otter_gc::RootSet::All, &mut |_slot| {
-        count = count.wrapping_add(1);
-    });
+    state.trace_roots(&mut otter_gc::RootTrace::Mark(&mut |_| count += 1));
     assert!(
         count >= 1,
         "root walker must surface at least globalThis (got {count})"
@@ -50,23 +48,15 @@ fn root_walker_runs_with_empty_state() {
 
 #[test]
 fn pending_uncaught_throw_is_enumerated_as_a_root() {
-    use otter_gc::raw::RawGc;
-
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let thrown = crate::object::alloc_fixture_object_with_roots(interp.gc_heap_mut(), &mut |_| {})
         .expect("alloc object");
     interp.set_pending_uncaught_throw(crate::Value::object(thrown));
 
-    let expected_slot = interp
-        .pending_uncaught_throw
-        .as_ref()
-        .expect("pending throw")
-        .as_mut_ptr()
-        .cast::<RawGc>();
     let mut found = false;
-    RuntimeState::new(&interp).walk_words(otter_gc::RootSet::All, &mut |slot| {
-        found |= slot == expected_slot;
-    });
+    RuntimeState::new(&interp).trace_roots(&mut otter_gc::RootTrace::Mark(&mut |edge| {
+        found |= Some(edge) == otter_gc::GcEdge::from_gc(thrown);
+    }));
 
     assert!(found, "pending uncaught throw must be part of the root set");
 }

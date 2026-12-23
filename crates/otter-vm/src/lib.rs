@@ -241,7 +241,6 @@ pub mod regexp_prototype;
 pub(crate) mod regexp_result;
 mod register_window;
 pub mod root_census;
-mod root_words;
 pub mod run_control;
 mod runtime_activation;
 pub mod runtime_cx;
@@ -436,7 +435,7 @@ pub(crate) struct RealmState {
 }
 
 impl RealmState {
-    pub(crate) fn trace_roots(&self, visitor: &mut gc_trace::GcRootVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         self.global_this.trace_handle(visitor);
         self.error_classes.trace_gc_roots(visitor);
         self.realm_intrinsics.trace_roots(visitor);
@@ -458,7 +457,7 @@ impl RealmState {
             object.trace_handle(visitor);
         }
         for closure in self.module_init_closures.values() {
-            closure.trace(visitor);
+            closure.trace_extra(visitor);
         }
         for slot in self
             .global_lexicals
@@ -473,7 +472,7 @@ impl RealmState {
                 meta.trace_handle(visitor);
             }
             if let Some(value) = &record.evaluation_error {
-                value.trace(visitor);
+                value.trace_extra(visitor);
             }
             if let Some(promise) = &record.evaluation_promise {
                 promise.trace_handle(visitor);
@@ -485,7 +484,7 @@ impl RealmState {
 
 impl otter_gc::ExtraRootSource for RealmState {
     fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        crate::root_words::RootWords::RealmState(self).trace(trace);
+        self.trace_roots(trace);
     }
 }
 

@@ -223,7 +223,7 @@ struct RegistryRoots<'a>(&'a JitCodeRegistry);
 
 impl otter_gc::ExtraRootSource for RegistryRoots<'_> {
     fn trace_extra_roots(&self, trace: &mut otter_gc::RootTrace<'_>) {
-        crate::root_words::RootWords::Registry(self.0).trace(trace);
+        self.0.trace_retained_roots(trace);
     }
 
     fn process_weak(
@@ -314,7 +314,7 @@ fn reclamation_keeps_invalid_generation_constants_until_physical_retirement() {
         "retirement drops ownership without rewriting data"
     );
     let mut slots = 0;
-    registry.trace_retained_roots(&mut |_| slots += 1, false);
+    registry.trace_retained_roots(&mut otter_gc::RootTrace::Mark(&mut |_| slots += 1));
     assert_eq!(slots, 0);
     let generation = registry.generation_snapshot().pop().unwrap();
     assert_eq!(generation.lifecycle, CodeLifetimeState::Retired);

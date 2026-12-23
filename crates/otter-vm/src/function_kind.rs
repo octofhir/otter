@@ -35,7 +35,7 @@ use crate::{
     js_surface::JsSurfaceError, native_function::NativeFunction, object, symbol::WellKnown,
 };
 use otter_gc::HandleScope;
-use otter_gc::raw::{RawGc, SlotVisitor};
+use otter_gc::raw::RawGc;
 
 pub(crate) struct FunctionKindPrototypes {
     generator_constructor: RootCell<JsObject>,
@@ -228,7 +228,7 @@ impl FunctionKindPrototypes {
         }
     }
 
-    pub(crate) fn trace_roots(&self, visitor: &mut SlotVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for slot in self.slots() {
             if !slot.get().is_null() {
                 slot.trace_handle(visitor);
@@ -392,7 +392,7 @@ impl Interpreter {
     }
 
     /// Trace function-kind constructor/prototype caches.
-    pub fn trace_function_kind_roots(&self, visitor: &mut SlotVisitor<'_>) {
+    pub fn trace_function_kind_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         self.function_kind_prototypes.trace_roots(visitor);
     }
 }

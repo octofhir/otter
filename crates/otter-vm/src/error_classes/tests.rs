@@ -21,7 +21,7 @@ fn assert_complete_registry(interp: &Interpreter) {
     let registry = &interp.error_classes;
     let heap = interp.gc_heap();
     let mut roots = 0;
-    registry.trace_gc_roots(&mut |_| roots += 1);
+    registry.trace_gc_roots(&mut otter_gc::RootTrace::Mark(&mut |_| roots += 1));
     assert_eq!(
         roots, 23,
         "one constructor/prototype pair per intrinsic and %CallSite.prototype%"

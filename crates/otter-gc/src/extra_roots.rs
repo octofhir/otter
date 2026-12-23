@@ -46,6 +46,14 @@ pub enum RootTrace<'a> {
 }
 
 impl RootTrace<'_> {
+    /// Which generations the current collector pass needs.
+    pub fn root_set(&self) -> RootSet {
+        match self {
+            Self::Mark(_) => RootSet::All,
+            Self::Relocate(_) => RootSet::Young,
+        }
+    }
+
     /// Trace a compressed handle in collector-writable storage.
     #[inline]
     pub fn handle<T: ?Sized>(&mut self, slot: &std::cell::Cell<crate::Gc<T>>) {

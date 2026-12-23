@@ -67,6 +67,16 @@ fn thread_stack_floor() -> Option<usize> {
     None
 }
 
+struct CaptureRoots(Vec<otter_gc::raw::RawGc>);
+
+impl crate::gc_trace::HandlePass for CaptureRoots {
+    const INCLUDE_EMPTY: bool = true;
+
+    fn handle<T: otter_gc::SafeTraceable>(&mut self, cell: &std::cell::Cell<otter_gc::Gc<T>>) {
+        self.0.push(cell.get().raw());
+    }
+}
+
 impl Interpreter {
     /// Run host/runtime construction work while the complete interpreter root
     /// set is registered with its heap.
@@ -663,9 +673,9 @@ impl Interpreter {
     /// not it is filled, so the sequence has the same length and order on
     /// a built isolate and on an empty one. That is what lets a capture
     /// collect the slots into a list and a restore write them back.
-    pub(crate) fn visit_snapshot_roots(&self, visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {
+    pub(crate) fn visit_snapshot_roots(&self, visitor: &mut impl crate::gc_trace::HandlePass) {
         self.global_this.trace_handle(visitor);
-        self.realm_intrinsics.visit_slots(visitor);
+        self.realm_intrinsics.trace_roots(visitor);
         // The well-known symbol set is fixed by the spec, so its entry
         // order is identical on every isolate. Only the body handle is
         // walked — one slot per symbol, state-independent; the wrapper's
@@ -674,10 +684,6 @@ impl Interpreter {
         // The error class registry's sixteen prototype/constructor
         // handles are realm-authoritative, fixed in count and order.
         self.error_classes.trace_gc_roots(visitor);
-        // The shape runtime's side tables are caches a restore rebuilds
-        // from the heap; the heap's embedder roots (the `null`-prototype
-        // root shape) are the authoritative handles.
-        self.gc_heap.visit_embedder_root_slots(visitor);
     }
 
     /// Frozen code directory with empty feedback for an isolate snapshot.
@@ -700,11 +706,12 @@ impl Interpreter {
     /// Collect the snapshot root slots in walk order.
     #[must_use]
     pub(crate) fn capture_snapshot_roots(&self) -> Vec<otter_gc::raw::RawGc> {
-        let mut out = Vec::new();
-        // SAFETY: every slot address the walk yields is a live field of
-        // this interpreter, read while nothing else holds it.
-        self.visit_snapshot_roots(&mut |slot| out.push(unsafe { *slot }));
-        out
+        let mut capture = CaptureRoots(Vec::new());
+        self.visit_snapshot_roots(&mut capture);
+        capture
+            .0
+            .extend((0..self.gc_heap.embedder_root_count()).map(|i| self.gc_heap.embedder_root(i)));
+        capture.0
     }
 
     /// Write a Chrome DevTools `.heapsnapshot` JSON document for the

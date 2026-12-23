@@ -585,7 +585,7 @@ fn finish_array(
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        object_proto.trace(visitor);
+        object_proto.trace_pending(visitor);
         trace_builder_stack(stack, visitor);
     };
     let array = crate::array::from_values_with_roots(
@@ -611,10 +611,10 @@ fn finish_object<'input>(
     object_proto: &RootCell<Value>,
 ) -> Result<Value, ParseError> {
     let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        object_proto.trace(visitor);
+        object_proto.trace_pending(visitor);
         trace_builder_stack(stack, visitor);
         for (_, value) in &entries {
-            value.trace(visitor);
+            value.trace_pending(visitor);
         }
     };
     if let Some(value) = super::record::materialize(
@@ -712,7 +712,7 @@ fn trace_builder_stack(
             }
             Builder::Object { entries, .. } => {
                 for (_, value) in entries {
-                    value.trace(visitor);
+                    value.trace_pending(visitor);
                 }
             }
         }
@@ -885,7 +885,7 @@ fn read_string(
         // as roots, or a moving GC leaves the finished container with dangling
         // element / property pointers.
         let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-            object_proto.trace(visitor);
+            object_proto.trace_pending(visitor);
             trace_builder_stack(stack, visitor);
         };
         // The source and both ASCII delimiters already establish valid UTF-8.
@@ -919,7 +919,7 @@ fn read_string_with_escapes(
             b'"' => {
                 cursor.pos += 1;
                 let mut roots = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-                    object_proto.trace(visitor);
+                    object_proto.trace_pending(visitor);
                     trace_builder_stack(stack, visitor);
                 };
                 return JsString::from_utf16_units_with_roots(&buf, heap, &mut roots)

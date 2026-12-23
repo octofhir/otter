@@ -18,7 +18,7 @@
 //! - `crate::compile_shared` owns the compiler/mutator sharing boundary.
 //! - `crate::interp::jit_bake` embeds cell addresses into native relocations.
 
-use crate::gc_trace::{GcRootVisitor, RootCell};
+use crate::gc_trace::RootCell;
 use crate::mutator_owned::MutatorToken;
 use crate::{Interpreter, Value};
 use otter_gc::RootSet;
@@ -87,12 +87,12 @@ impl LiteralCells {
         &self,
         roots: RootSet,
         _mutator: &MutatorToken,
-        visitor: &mut GcRootVisitor<'_>,
+        visitor: &mut otter_gc::RootTrace<'_>,
     ) {
         match roots {
             RootSet::All => {
                 for value in self.cells.values() {
-                    value.trace(visitor);
+                    value.trace_extra(visitor);
                 }
             }
             RootSet::Young => {
@@ -100,7 +100,7 @@ impl LiteralCells {
                     self.cells
                         .get(key)
                         .expect("frontier owns a live literal cell")
-                        .trace(visitor);
+                        .trace_extra(visitor);
                 }
             }
         }
@@ -146,7 +146,11 @@ impl LiteralCells {
 }
 
 impl Interpreter {
-    pub(crate) fn trace_literal_cells(&self, roots: RootSet, visitor: &mut GcRootVisitor<'_>) {
+    pub(crate) fn trace_literal_cells(
+        &self,
+        roots: RootSet,
+        visitor: &mut otter_gc::RootTrace<'_>,
+    ) {
         self.literal_cells()
             .trace_roots(roots, &self.mutator, visitor);
     }

@@ -222,7 +222,7 @@ impl IteratorPrototypes {
         self.0[origin as usize].get_handle()
     }
 
-    pub(crate) fn trace(&self, visitor: &mut crate::gc_trace::GcRootVisitor<'_>) {
+    pub(crate) fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for slot in &self.0 {
             if !slot.get().is_null() {
                 slot.trace_handle(visitor);

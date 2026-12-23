@@ -924,15 +924,11 @@ impl JitCodeRegistry {
 
     /// Visit every hidden class a registered (not yet retired) code object
     /// embeds, as strong roots.
-    pub(crate) fn trace_retained_roots(
-        &self,
-        visitor: &mut otter_gc::raw::SlotVisitor<'_>,
-        young: bool,
-    ) {
+    pub(crate) fn trace_retained_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for registered in self.codes.values() {
             // A scavenge moves no old cell: only the value cells can name a
             // young one.
-            let roots = if young {
+            let roots = if visitor.root_set() == otter_gc::RootSet::Young {
                 crate::jit_roots::CompilationRoot::value_cells(&registered.roots)
             } else {
                 &registered.roots

@@ -54,7 +54,7 @@
 #![forbid(unsafe_code)]
 
 use crate::ValueWindow;
-use crate::gc_trace::{GcRootVisitor, RootCell};
+use crate::gc_trace::RootCell;
 use crate::native_abi::CommittedValueError;
 use crate::native_function::NativeFunction;
 use crate::number::NumberValue;
@@ -410,7 +410,7 @@ impl ErrorClassRegistry {
         }
     }
 
-    pub(crate) fn trace_gc_roots(&self, visitor: &mut GcRootVisitor<'_>) {
+    pub(crate) fn trace_gc_roots(&self, visitor: &mut impl crate::gc_trace::HandlePass) {
         for entry in &self.entries {
             entry.prototype.trace_handle(visitor);
             entry.constructor.trace_handle(visitor);

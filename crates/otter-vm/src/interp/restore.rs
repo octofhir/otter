@@ -65,6 +65,34 @@ fn relocate_root<T: otter_gc::SafeTraceable>(
         .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })
 }
 
+/// Consume the same typed positions as capture. Stop installing handles on
+/// the first invalid body and discard the incomplete isolate.
+struct RestoreRoots<'a> {
+    heap: &'a otter_gc::GcHeap,
+    relocation: &'a otter_gc::Relocation,
+    roots: std::slice::Iter<'a, RawGc>,
+    error: Option<otter_gc::ImageError>,
+}
+
+impl crate::gc_trace::HandlePass for RestoreRoots<'_> {
+    const INCLUDE_EMPTY: bool = true;
+
+    fn handle<T: otter_gc::SafeTraceable>(&mut self, cell: &std::cell::Cell<otter_gc::Gc<T>>) {
+        if self.error.is_some() {
+            return;
+        }
+        let captured = *self.roots.next().expect("restore walk longer than capture");
+        if captured.is_null() {
+            cell.set(otter_gc::Gc::null());
+        } else {
+            match relocate_root(self.heap, self.relocation, captured) {
+                Ok(handle) => cell.set(handle),
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+}
+
 fn relocate_object_roots<const N: usize>(
     heap: &otter_gc::GcHeap,
     relocation: &otter_gc::Relocation,
@@ -347,29 +375,31 @@ impl Interpreter {
 
         // Write the captured fixed roots back through the same walk that
         // collected them, relocated to the restored pages.
-        let mut cursor = 0usize;
-        let roots = &snapshot.fixed_roots;
-        interp.visit_snapshot_roots(&mut |slot| {
-            let captured = roots
-                .get(cursor)
-                .copied()
+        let mut restore = RestoreRoots {
+            heap: &interp.gc_heap,
+            relocation: &relocation,
+            roots: snapshot.fixed_roots.iter(),
+            error: None,
+        };
+        interp.visit_snapshot_roots(&mut restore);
+        if let Some(error) = restore.error {
+            return Err(error);
+        }
+        for index in 0..interp.gc_heap.embedder_root_count() {
+            let captured = *restore
+                .roots
+                .next()
                 .expect("restore walk longer than capture");
-            cursor += 1;
             let restored = if captured.is_null() {
                 RawGc::NULL
             } else {
                 relocation
                     .relocate_raw(captured)
-                    .expect("captured root points into the image")
+                    .ok_or(otter_gc::ImageError::DanglingSlot { offset: captured.0 })?
             };
-            // SAFETY: the walk yields live slots of `interp`'s fields.
-            unsafe { *slot = restored };
-        });
-        assert_eq!(
-            cursor,
-            roots.len(),
-            "restore walk shorter than capture — root layout drifted"
-        );
+            interp.gc_heap.set_embedder_root(index, restored);
+        }
+        assert_eq!(restore.roots.len(), 0, "restore walk shorter than capture");
         interp
             .well_known_symbols
             .refresh_from_bodies(&interp.gc_heap);
@@ -534,6 +564,26 @@ mod tests {
                         .expect("registered symbol"),
                 )),
             Some("otter.image.registered".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_symbol_in_global_object_slot() {
+        let mut source = Interpreter::new().unwrap();
+        source.symbol_for_key("wrong-global").unwrap();
+        source.collect_minor_tracing_runtime_roots();
+        source.force_gc().unwrap();
+        let mut snapshot = source.capture_isolate_snapshot().unwrap();
+        let data = std::sync::Arc::get_mut(&mut snapshot.data).unwrap();
+        let symbol = data.registered_symbols[0].1;
+        data.fixed_roots[0] = symbol;
+        drop(source);
+        let result = Interpreter::from_isolate_snapshot(
+            &snapshot,
+            &otter_resource::ResourceAccount::default(),
+        );
+        assert!(
+            matches!(result, Err(otter_gc::ImageError::DanglingSlot { offset }) if offset == symbol.0)
         );
     }
 

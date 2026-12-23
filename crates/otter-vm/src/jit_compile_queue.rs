@@ -182,7 +182,7 @@ impl BakeProducts {
         std::mem::take(&mut *self.lock())
     }
 
-    fn trace(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    fn trace(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for root in &self.lock().roots {
             root.trace(visitor);
         }
@@ -396,7 +396,7 @@ impl OptimizingCompileQueue {
     }
 
     /// Visit the roots of every compilation in flight.
-    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::raw::SlotVisitor<'_>) {
+    pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for pending in self.pending.values() {
             for cell in &*pending.captured {
                 cell.trace(visitor);
